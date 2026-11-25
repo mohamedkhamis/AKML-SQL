@@ -24,7 +24,8 @@ Use a copy of the Debug engine, as CLAUDE.md describes for browser checks: roboc
 $root = "<scratch>\team-sandbox"
 # engine-config.json: {"configVersion":1,"bridge":{"enabled":true,"bindAddress":"127.0.0.1","port":47391,"webRoot":"","tokenStorePath":"$root\\tokens.json","tokenTtlDays":1}}
 
-# Turn Team mode on (the support tool; the password, then the backup passphrase, on standard input; an elevated prompt)
+# Turn Team mode on (the support tool; the password, then the backup passphrase, on standard input).
+# A sandbox store needs no elevation; on an installed server, run the tool from an elevated prompt.
 "Owner-Passw0rd-123`nBackup-Passphrase-456" | & "<copy>\AkmlSql.Engine.exe" team on --owner owner --display "Team Owner" --config "$root\engine-config.json"
 
 # Run the engine (redirect output, or it blocks on a full pipe)
@@ -44,21 +45,22 @@ Live connection checks use SQL Server on `localhost:1433` (Northwind_AutoTest) a
 
 | Story | Command | What it proves |
 | --- | --- | --- |
-| Foundation | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Store\|FullyQualifiedName~Team.Secrets\|FullyQualifiedName~Team.Access"` | store schema and migrations; master key and AES-GCM; `TeamAccessMap` covers every registered type (ratchet); `ISessionScoped` ratchet |
-| US1 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Accounts\|FullyQualifiedName~Team.Sessions\|FullyQualifiedName~Team.SignIn\|FullyQualifiedName~Team.Mode"` | hashing and policy; lockout and throttle; sessions (idle, max, restart, revoke ≤ 5 s); transport gate; enable and disable; support verbs |
+| Foundation | `dotnet test tests/AkmlSql.Core.Tests --filter "FullyQualifiedName~TeamMessagesRoundTripTests\|FullyQualifiedName~SessionScopedRatchetTests\|FullyQualifiedName~TeamPermissionsTests"` and `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~TeamStoreTests\|FullyQualifiedName~TeamSecretVaultTests\|FullyQualifiedName~TeamAccessMapRatchetTests\|FullyQualifiedName~AccessGuardTests\|FullyQualifiedName~SessionOwnershipTests\|FullyQualifiedName~TeamGateTests\|FullyQualifiedName~BridgeConnectionPrincipalTests\|FullyQualifiedName~LocalAddressesTests"` | store schema and laziness; master key and AES-GCM; `TeamAccessMap` covers every registered type (ratchet); `ISessionScoped` ratchet; the transport gate; session ownership |
+| US1 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Accounts\|FullyQualifiedName~Team.Sessions\|FullyQualifiedName~TeamModeServiceTests\|FullyQualifiedName~AccountHandlersTests\|FullyQualifiedName~UserAdminHandlerTests\|FullyQualifiedName~TeamPolicyHandlerTests\|FullyQualifiedName~TeamHandshakeEndToEndTests\|FullyQualifiedName~TeamSupportCommandTests"` | hashing and policy; lockout and throttle; sessions (idle, max, restart, revoke ≤ 5 s); enable and disable; administration handlers; the support verbs |
 | US1 (web) | `dotnet test tests/AkmlSql.Web.Tests --filter "FullyQualifiedName~Team"` and `node --test "tests/AkmlSql.Web.Tests/js/*.test.mjs"` | gate rendering; sign-in and change-password pages; account menu; per-user database routing |
-| US2 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Library"` | folders, versions (100 cap), conflicts, recycle (30 days), FTS, import limits, ownership; scale: 5,000 queries searched in ≤ 1 s |
-| US3 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~History"` | v5 migration; stamping; ownership of every action; administrator review read-only; activation copy |
-| US4 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~StatementClass\|FullyQualifiedName~Team.Roles"` and `dotnet test tests/AkmlSql.PostgreSql.Tests --filter "Category=StatementClasses"` | the corpus at 100% (SC-004); refusal runs nothing; grid and AI gating |
+| US2 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~LibraryStoreTests\|FullyQualifiedName~LibraryScaleTests\|FullyQualifiedName~LibraryHandlersTests"` | folders, versions (100 cap), conflicts, recycle (30 days), FTS, import limits, ownership; 5,000 queries searched in ≤ 1 s |
+| US3 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~HistorySchemaV5Tests\|FullyQualifiedName~TeamHistoryTests"` | v5 migration; stamping; ownership of every action; administrator review read-only; activation copy |
+| US4 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Statements\|FullyQualifiedName~RoleAdminHandlerTests\|FullyQualifiedName~PermissionChangeTests"` and `dotnet test tests/AkmlSql.PostgreSql.Tests --filter "Category=StatementClasses"` | the corpus at 100% (SC-004); a refusal runs nothing; grid and redaction gating; roles |
 | US5 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Connections"` | grants and levels; allowed databases; the browser string ignored for shared connections; Windows-authentication rules; PostgreSQL read-only sessions; revoke disconnects |
-| US6 | `… --filter "FullyQualifiedName~Team.Library.Shared"` | folder grants and inheritance; owner transfer |
-| US7 | `… --filter "FullyQualifiedName~Team.Audit"` | catalogue; started → final outcome; 64 KB cap; retention; no secrets (SC-006 scan) |
-| US8 | `… --filter "FullyQualifiedName~Team.Preferences\|FullyQualifiedName~Team.Content"` and the web `Settings` tests | envelope subset; per-user styles and snippets; publish rules; legacy import once |
-| Backups | `… --filter "FullyQualifiedName~Team.Backup"` | format round trip; tamper, truncation and wrong passphrase fail; restore into an empty folder with another master-key protector (SC-013); schedule and keep-14 |
+| US6 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~SharedFolderAccessTests\|FullyQualifiedName~FolderGrantsHandlerTests"` | folder grants and inheritance; owner transfer |
+| US7 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Audit"` | catalogue; started → final outcome; 64 KB cap; retention; no secrets (SC-006 scan) |
+| US8 | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Content"` and `dotnet test tests/AkmlSql.Web.Tests --filter "FullyQualifiedName~PreferencesSyncTests\|FullyQualifiedName~LegacyImportTests"` | envelope subset; per-user styles and snippets; publish rules; legacy import once |
+| Backups | `dotnet test tests/AkmlSql.Engine.Tests --filter "FullyQualifiedName~Team.Backup"` | format round trip; tamper, truncation and wrong passphrase fail; restore into an empty folder with another master-key protector (SC-013); schedule and keep-14 |
 | Browser (all stories) | `powershell -ExecutionPolicy Bypass -File scripts/run-playwright.ps1` (runs serially; the Team classes start `SandboxEngine.StartTeamAsync`) | §4 scenarios V1–V24 |
 | Load (opt-in) | `dotnet test tests/AkmlSql.Engine.Tests --filter "Category=TeamLoad"` with `AKML_PG_TEST_CONNECTION` or a local SQL Server | SC-008: 50 users; sign-in and open saved query p95 ≤ 2 s |
 
 **Regression gates that must stay green**, run unchanged:
+
 - the whole Engine, Web and Core suites;
 - the parity and completion corpora;
 - `AxeAccessibilityTests`, extended with the new routes;
@@ -73,14 +75,14 @@ Run these in the browser against the sandbox of §2, or through the Playwright c
 | --- | --- | --- | --- |
 | V1 | Fresh sandbox, Team mode never on: open the app | The workspace appears as before; Settings › Team mode shows the turn-on form (on the server). A remote browser sees `team-enable-unavailable`. | US1-1, FR-001, FR-002, SC-010 |
 | V2 | Turn on Team mode from the form with a paired second browser open | The owner is created; the second browser is disconnected and shows the sign-in page with "Team mode turned on"; the enabling browser reloads signed in as the owner | US1-2, FR-002, FR-003 |
-| V3 | Signed out: try `/`, `/settings`, `/history`, `/admin` | Only the sign-in page; the editor, formatter and settings never mount | US1-11, FR-003 |
+| V3 | Signed out: try `/`, `/settings`, `/history`, `/admin` | Only the sign-in page; the editor, formatter and settings never mount. The page-manifest case (`teamMode: true` while the engine is unreachable, for a browser that has never reached the server) is covered by the gate tests (T047). | US1-11, FR-003 |
 | V4 | Create user `ana` (Analyst) with a temporary password; sign in as ana | Forced to the change-password page; the policy enforced (too short, contains the username, a common password); then the workspace and the first-sign-in notice | US1-3, FR-008, FR-009, FR-044 |
 | V5 | Five wrong passwords for `ana` | Locked; the sign-in message never says why; the audit log has `sign_in failed / locked`; an administrator unlocks | US1-4, FR-011 |
 | V6 | ana runs a 60-second query; the owner disables ana | Within 5 s ana's browser shows the sign-in page with the reason and the query is cancelled on the server | US1-5, FR-013, SC-005 |
-| V7 | Set idle to 5 minutes; ana idles 6 minutes, then signs in again | Session ended; after sign-in ana's open tabs and unsaved text are back | US1-6, FR-012 |
+| V7 | ana opens two tabs with unsaved text; the owner uses "Sign out everywhere" on ana; ana signs in again | ana's browser shows the sign-in page with the reason; after sign-in her tabs and unsaved text are back. Idle and maximum expiry are proven by `TeamSessionsTests` (T042), not by waiting in the browser. | US1-6, FR-012 |
 | V8 | ana signs out; `ben` signs in on the same browser | None of ana's tabs, text, connections or settings are visible to ben; "Sign out and remove this browser's data" for ana deletes her browser database | US1-7, FR-018, SC-003 |
 | V9 | Try to disable, delete or demote the only administrator | Refused with the reason | US1-8, FR-015 |
-| V10 | `team reset-password --user owner`; then `team unlock`, `team off` | A temporary password is printed and works once; the unlock works; off ends all sessions and the PIN returns (LAN) | US1-9, FR-004, FR-006 |
+| V10 | `team reset-password --user owner`; then `team unlock`, `team off` | A temporary password is printed and works once; the unlock works; off ends all sessions and the PIN returns (LAN). The running engine applies each change within 5 s, with no service restart. | US1-9, FR-004, FR-006 |
 | V11 | Restart the engine while ana is signed in | ana stays signed in after the browser reconnects | US1-10, FR-016 |
 | V12 | ana saves a query to My queries, edits, saves, compares versions, restores one, deletes, then restores from Recently deleted, then imports 3 `.sql` files | Each works as in US2; the tab is linked and Ctrl+S saves back | US2-1…6, US2-9 |
 | V13 | ben searches the library; tries ana's query by id; the owner reviews ana's library | ben sees nothing and `notFound`; the owner opens it read-only and the audit log has `review.query` | US2-7, US2-8, FR-041 |

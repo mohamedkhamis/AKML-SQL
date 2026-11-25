@@ -11,9 +11,9 @@ the existing patterns.
 
 | Condition | Renders | Test id |
 | --- | --- | --- |
-| Engine not yet answered, page engine known or Team mode remembered (≤ 2 s) | "Connecting to the AKML server…" panel only | `team-connecting` |
+| Engine not yet answered, and a page engine is known, or the page manifest says `teamMode: true`, or Team mode is remembered (≤ 2 s) | "Connecting to the AKML server…" panel only | `team-connecting` |
 | Team mode on, no valid session | Sign-in page only: no header nav, no editor, no status bar | `signin-page` |
-| Team mode remembered, engine unreachable | Sign-in page with "Can't reach the AKML server. Try again when it's available." | `signin-unreachable` |
+| Team mode known (manifest `teamMode: true` or remembered in `teamAuth`), engine unreachable; also for a browser that has never reached the server | Sign-in page with "Can't reach the AKML server. Try again when it's available." | `signin-unreachable` |
 | Session valid, password change due | Change-password page only | `password-change-page` |
 | Session valid, first sign-in | Workspace, plus a one-time dialog: "Administrators can view your query history and your private saved queries." | `first-signin-notice` |
 | Otherwise | The workspace as today | — |
@@ -76,7 +76,7 @@ The navigation test ids `nav-saved` and `nav-admin` follow the existing `nav-{id
 | Section id | Title | Shown when | Content |
 | --- | --- | --- | --- |
 | `account` | Account | Team mode on | Display name and username (read-only); Change password (`account-change-password`); "Your sessions" list (`account-sessions`, rows `account-session-{id}`, "This session" marked, `account-session-end-{id}`); Sign out everywhere else (`account-signout-others`) |
-| `team` | Team mode | Engine advertises `team.v1` and Team mode is off | State text. When `CanManageTeamHere`, the "Turn on Team mode" form: owner username, display name, password, confirm, backup passphrase, confirm passphrase; the warning "Browsers paired with this AKML server will be disconnected and must sign in."; button `team-enable` (`team-enable-form`). Otherwise `team-enable-unavailable`: "Turn on Team mode from a browser on the AKML server itself, or with the support tool." |
+| `team` | Team mode | Engine advertises `team.v1` and Team mode is off | State text. When `CanManageTeamHere`, the "Turn on Team mode" form: owner username, display name, password, confirm, backup passphrase, confirm passphrase; the warning "Browsers paired with this AKML server will be disconnected and must sign in. Running statements get 30 seconds to finish." (amendment A2); button `team-enable` (`team-enable-form`). Otherwise `team-enable-unavailable`: "Turn on Team mode from a browser on the AKML server itself, or with the support tool." |
 
 The Connections section hides paired browsers in Team mode, because no pairings exist then.
 
@@ -116,6 +116,7 @@ for good after 30 days."
 queries."
 
 **Versions dialog** (`library-versions-dialog`):
+
 - The version list.
 - "Compare" of two selected versions. The History page's version comparison is extracted into
   `Shared/TextCompareView.razor`, so both pages use it.
@@ -179,8 +180,9 @@ queries."
 
 - **For non-administrators**: a notice (`history-admin-notice`) at the top: "Administrators can view your query
   history."
-- **For `activity.review`**: a "User" picker (`history-user`) in the search bar. Another user's history is
-  read-only: no favourite, rename or delete; open and compare work.
+- **For `activity.review`**: a "User" picker (`history-user`) in the search bar, filled from `Directory` with
+  `IncludeDeleted`. A deleted account reads "{username} (deleted account)". Another user's history is read-only: no
+  favourite, rename or delete; open and compare work.
 
 ## 10. Administration (`/admin/*`, `Pages/Admin/*.razor`)
 
@@ -195,10 +197,10 @@ queries."
 | Roles | `/admin/roles` | `roles.manage` | List (`admin-roles`), editor (`admin-role-editor`) with permission checkboxes in two groups using the spec's wording; built-in roles read-only with "Copy"; the FR-024 note (`admin-roles-note`). |
 | Connections | `/admin/connections` | `connections.manage` | List (`admin-connections`), editor (`admin-connection-editor`): name, kind, server, port, default database, allowed databases, authentication (SQL login and password; or "This server's Windows account"). The password field shows "Stored. Leave empty to keep it." Test (`admin-connection-test`) shows the result and the R12 warning (`admin-connection-canwrite`). Grants editor (`admin-connection-grants`): role or user, plus level. |
 | Shared folders | `/admin/folders` | any administrator permission | Every shared folder, its owner and its grants; open the grants editor. |
-| Activity | `/admin/activity` | `activity.review` | Tabs: **Audit log** (`admin-audit`: filters user, event, connection, dates, text; paged table; row detail; Export CSV `admin-audit-export`, labelled "Contains personal data"); **History** (opens `/history?user={id}`); **Saved queries** (opens `/saved-queries?review={id}`). |
-| Backups | `/admin/backups` | `team.manage` | Status (last success or failure, next due; `admin-backup-status`), passphrase set or change (`admin-backup-passphrase`), folder (`admin-backup-folder`), Back up now (`admin-backup-now`), list with Download (`admin-backup-download-{name}`). The "Restore" text names the support tool command. |
+| Activity | `/admin/activity` | `activity.review` | Tabs: **Audit log** (`admin-audit`: filters user, event, connection, dates, text; paged table, where a deleted account reads "{username} (deleted account)"; row detail; Export CSV `admin-audit-export`, labelled "Contains personal data"); **History** (opens `/history?user={id}`); **Saved queries** (opens `/saved-queries?review={id}`). |
+| Backups | `/admin/backups` | `team.manage` | Status (last success or failure, next due; `admin-backup-status`), passphrase set or change (`admin-backup-passphrase`), folder (`admin-backup-folder`), Back up now (`admin-backup-now`), list with Download (`admin-backup-download-{name}`). Beside the passphrase (`admin-backup-passphrase-note`): "Without the passphrase, a backup can't be read. Keep it somewhere safe." (FR-006b). The "Restore" text names the support tool command. |
 | Security | `/admin/security` | `team.manage` | The policy form (data-model §1.2) with ranges, Save (`admin-policy-save`). |
-| Team mode | `/admin/team-mode` | `team.manage` | State, owner, "Turn off Team mode" (`admin-team-disable`; on the server only; typed confirmation `TURN OFF`; the consequences listed). |
+| Team mode | `/admin/team-mode` | `team.manage` | State, owner, "Turn off Team mode" (`admin-team-disable`; on the server only; typed confirmation `TURN OFF`; the consequences listed, including "Running statements get 30 seconds to finish."). |
 
 **A failed backup** shows a banner on every Administration page for `team.manage` holders (`admin-backup-failed`)
 until a backup succeeds (FR-006d).

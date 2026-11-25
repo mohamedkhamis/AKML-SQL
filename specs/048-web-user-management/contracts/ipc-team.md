@@ -50,6 +50,21 @@ follow the existing `HistoryAction` pattern: one request type, a string `Action`
 
 The browser reads the reason and shows it on the sign-in page.
 
+### 2.4 Page manifest (`akml-engine.json`)
+
+- **What it is.** For IIS and "Don't host" installs, setup writes `{app}\Web\akml-engine.json` (spec 047):
+  `{"manifestVersion":1,"bridgePort":…,"scheme":"ws|wss"}`.
+- **New field.** This feature adds `"teamMode": true|false`. `manifestVersion` stays 1 because the field is
+  additive; a page without it treats it as `false`.
+- **Who writes it.** A web-mode engine rewrites the field at start-up and on every Team transition, atomically
+  (temp file + rename), keeping every other field. It does so only when the file exists at
+  `<engine folder>\..\Web\akml-engine.json`; the path is never taken from a request.
+- **Setup and repair** (`web-engine-manifest.ps1`) keep an existing `teamMode` value when they rewrite the file. The
+  engine rewrites it at its next start in any case.
+- **Who reads it.** The page reads the manifest without cache (`fetch(…, { cache: 'no-store' })`) and passes
+  `teamMode` to the sign-in gate (web-ui.md §1).
+- **What it never holds**, as in spec 047: a host, PIN, token, user or path.
+
 ## 3. Shared DTOs
 
 **AccountDto**:
@@ -99,6 +114,7 @@ Requests are odd; each response is the request number plus one.
 | 241/242 | `SessionEnd` | 0 `string[] SessionIds`, 1 `string? UserId` (all of a user's sessions: `users.manage`) | 0 `Ok`, 1 `int Ended` | own sessions; others with `users.manage` |
 
 **Sign-in rules.**
+
 - Generic `failed` text for every failure: "The username or password is not correct, or the account cannot sign in
   now." `throttled` is for the per-address window (R7).
 - **Password change.** Ending the user's *other* sessions keeps the current one; an administrator's reset ends all
@@ -122,7 +138,7 @@ Requests are odd; each response is the request number plus one.
 | 255/256 | `TeamPolicy` | `get` · `set` | `team.manage` (`get`: any administrator permission) |
 | 257/258 | `Backup` | `status` · `setPassphrase` · `setFolder` · `backupNow` · `list` · `download` | `team.manage` |
 | 259/260 | `AuditSearch` | (filters) | `activity.review` |
-| 275/276 | `Directory` | (empty) | `folders.share` or any administrator permission |
+| 275/276 | `Directory` | — (request fields under **Directory** below) | `folders.share` or any administrator permission; `IncludeDeleted` needs `activity.review` |
 
 **UserAdmin request keys**:
 
@@ -164,6 +180,7 @@ Requests are odd; each response is the request number plus one.
 | 12 | `int ActiveSessions` |
 
 **RoleAdmin**:
+
 - Request keys: 0 `Action`, 1 `RoleId`, 2 `RoleDto Role`, 3 `CopyFromRoleId`.
 - **RoleDto**: 0 `Id`, 1 `Name`, 2 `Permissions`, 3 `IsBuiltIn`, 4 `RowVersion`, 5 `int MemberCount`.
 - Response keys: 0 `Ok`, 1 `RoleDto[] Roles`, 2 `Problems`, 3 `Message`, 4 `Conflict`.
@@ -210,6 +227,7 @@ Requests are odd; each response is the request number plus one.
 | 6 | `Message` | |
 
 **TeamPolicy**:
+
 - Request keys: 0 `Action`, 1 `TeamPolicyDto Policy`.
 - **TeamPolicyDto**: 0 `PasswordMinLength`, 1 `LockoutThreshold`, 2 `LockoutMinutes`, 3 `IdleMinutes`,
   4 `MaxSessionHours`, 5 `AuditRetentionDays`, 6 `RowVersion`. Ranges are in data-model §1.2.
@@ -274,12 +292,19 @@ Requests are odd; each response is the request number plus one.
 | 14 | `long? RowsAffected` |
 | 15 | `long? DurationMs` |
 
-**Directory** response keys: 0 `DirectoryUserDto[] Users` (0 `Id`, 1 `Username`, 2 `DisplayName`), 1 `RoleDto[] Roles`
-(id and name only).
+**Directory**:
+
+- **Request**: 0 `bool IncludeDeleted`. Tombstoned accounts are listed only with `activity.review`, so their
+  history can still be reviewed until retention removes it.
+- **Response**: 0 `DirectoryUserDto[] Users` (0 `Id`, 1 `Username`, 2 `DisplayName`, 3 `bool IsDeleted`), and
+  1 `RoleDto[] Roles` (id and name only).
+- **Labels.** A deleted account is shown as "{username} (deleted account)" everywhere a user is named (data-model
+  §1.3).
 
 ### 4.4 Library (`library.v1`)
 
 **`Library` (261/262), reads.**
+
 - Actions: `tree` · `search` · `get` · `versions` · `getVersion` · `deleted`.
 - Request keys: 0 `Action`, 1 `ForUserId` (`activity.review` only; read-only), 2 `FolderId`, 3 `QueryId`, 4 `Text`,
   5 `int Version`, 6 `Offset`, 7 `Limit`.
@@ -339,6 +364,7 @@ Requests are odd; each response is the request number plus one.
 | 5 | `SqlText` | `getVersion` only |
 
 **`LibraryAction` (263/264), writes.**
+
 - Actions: `createFolder` · `renameFolder` · `moveFolder` · `deleteFolder` · `save` · `saveAs` · `rename` · `move` ·
   `duplicate` · `delete` · `restore` · `purge` · `import` · `restoreVersion`.
 
@@ -376,6 +402,7 @@ Requests are odd; each response is the request number plus one.
 | 7 | `string[] Skipped` | import |
 
 **`FolderGrants` (265/266).**
+
 - Actions: `get` · `set`, for shared roots only.
 - Request keys: 0 `Action`, 1 `FolderId`, 2 `FolderGrantDto[] Grants` (0 `PrincipalType`, 1 `PrincipalId`,
   2 `Access`).
@@ -388,6 +415,7 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 ### 4.5 Connections for users (`team.v1`)
 
 **`ConnectionsList` (267/268).**
+
 - Request: empty.
 - Response keys: 0 `SharedConnectionSummaryDto[] Shared`, 1 `PersonalConnectionDto[] Personal`,
   2 `bool CanAddPersonal`.
@@ -422,6 +450,7 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 | 10 | `RowVersion` |
 
 **`PersonalConnection` (269/270).**
+
 - Actions: `add` · `update` · `remove` · `forgetPassword`.
 - Request keys: 0 `Action`, 1 `PersonalConnectionDto Connection`, 2 `string? Password` (write-only),
   3 `bool Remember`.
@@ -443,12 +472,14 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 ### 4.6 Preferences and team content (`team.v1`)
 
 **`Preferences` (271/272).**
+
 - Actions: `get` · `set`.
 - Request keys: 0 `Action`, 1 `Key` (`settings`), 2 `Json` (at most 1 MB), 3 `BaseUpdatedUtc`.
 - Response keys: 0 `Ok`, 1 `Json`, 2 `UpdatedUtc`.
 - Last-writer-wins; the response always returns what is stored.
 
 **`TeamContent` (273/274).**
+
 - Actions: `list` · `publishStyle` · `unpublishStyle` · `publishSnippet` · `unpublishSnippet`.
 - Request keys: 0 `Action`, 1 `Name`.
 - Response keys: 0 `Ok`, 1 `Message`, 2 `string[] Styles`, 3 `string[] Snippets`.
@@ -457,6 +488,7 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 ### 4.7 Engine → browser notification
 
 **`AccountNotice` (277)**:
+
 - Request id 0; no reply.
 - Keys: 0 `Kind`, 1 `Text`, 2 `string[] SessionIds` (affected engine sessions).
 

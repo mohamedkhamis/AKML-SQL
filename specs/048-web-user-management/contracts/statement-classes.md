@@ -87,6 +87,7 @@ Each top-level statement of `PgParser.Parse` is classed by its parse node.
 ## 5. Allowed databases
 
 When the shared connection lists allowed databases:
+
 - `USE db` (T-SQL) and `ChangeDatabase` must name a listed database. PostgreSQL has no `USE`; its database is fixed
   per connection.
 - A three-part name naming an unlisted database (`otherdb.dbo.t`) is **administration**, because it reaches

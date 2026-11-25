@@ -5,6 +5,7 @@
 ## 1. The Team store
 
 **Root.**
+
 - For the installed service: `<directory of --config>\team\`, which is `%ProgramData%\AKML SQL Web\team\`.
 - For an engine started without `--config`: `Constants.AppDataPath\team\`. That covers SSMS-started engines, which
   use it for the library only.
@@ -22,12 +23,16 @@
 | `shared\styles\`, `shared\snippets\` | first publish | team content |
 | `backups\` | first backup into the default folder | backup files |
 
-**ACL.** The root is created through `SecureDirectory.EnsureSecured`: Administrators and SYSTEM with full control,
-inheritance off. Under `%ProgramData%\AKML SQL Web\` it inherits that folder's installer ACL. Nothing in it is ever
-readable by standard users.
+**ACL.** The root inherits its parent's ACL.
+
+- **Installed service:** the parent is `%ProgramData%\AKML SQL Web\`, which the installer hardens to Administrators
+  and SYSTEM, so nothing in the store is readable by standard users. When that default parent is missing, it is first
+  created through `SecureDirectory.EnsureSecured`.
+- **Sandbox engines** (tests) inherit their temporary folder's ACL.
 
 **Activation** (state `never` → `on`, R4). All of it is idempotent, so a crash mid-way is re-run on the next start
 until `activated_utc` is set:
+
 1. Copy the classic web history (`Constants.AppDataPath\history\sqlhistory.db` of the engine account) into
    `history.db` with `user_id = owner`, through `ATTACH` + `INSERT … SELECT`.
 2. Copy the engine's custom styles (`ProfileManager` custom folder) and personal snippets into `users\owner\`.
@@ -68,6 +73,7 @@ chunk*                           uint32 big-endian ciphertext length L, cipherte
 ```
 
 **Chunks.**
+
 - Chunk *i* uses the nonce `noncePrefix ‖ uint32-BE(i)`.
 - Its AAD is `SHA-256(magic ‖ header bytes) ‖ byte(isFinal)`.
 - The last chunk has `isFinal = 1`. A file without a final chunk is truncated and is rejected.
@@ -82,6 +88,7 @@ chunk*                           uint32 big-endian ciphertext length L, cipherte
 | `manifest.json` | `{ files:[ { path, sha256, size } ], storeSchemaVersion, akmlVersion }` |
 
 **Schedule.**
+
 - The first engine run after 02:00 local time, at least 20 h after the last successful scheduled backup.
 - Checked every 15 minutes.
 - Kept: the newest 14 `*.akmlbackup` files in the folder. Deletion happens only after a new backup succeeds.
@@ -100,25 +107,33 @@ AkmlSql.Engine.exe team <verb> [--config "<path to config.json>"]
 ```
 
 - `--config` defaults to `%ProgramData%\AKML SQL Web\config.json`.
-- Every verb needs an elevated administrator (exit code 5 otherwise, with "Run this from an elevated command prompt
-  on the AKML server.").
+- **Access.** Every verb opens the Team store. When Windows denies access, the tool exits with code 5 and prints
+  "Run this from an elevated command prompt on the AKML server." On the installed server the folder ACL admits only
+  an elevated administrator.
 - Every verb writes `support.{verb}` to the audit log, with the Windows account that ran it, and bumps
   `store_epoch`.
 
 | Verb | Arguments | Does | Exit codes |
 | --- | --- | --- | --- |
 | `status` | — | Prints the state, owner, user count, administrators, the last backup and the store path | 0 |
-| `on` | `--owner <name> [--display <name>]`; the password, then the passphrase, on standard input (one line each) | Turns Team mode on (state `never` or `off`, with the same checks as `TeamEnable`); restarts the service | 0 · 2 (policy problems, printed) · 3 (already on) |
-| `off` | `--yes` | Turns Team mode off; restarts the service (all sessions end) | 0 · 3 (already off) |
+| `on` | `--owner <name> [--display <name>]`; the password, then the passphrase, on standard input (one line each) | Turns Team mode on (state `never` or `off`, with the same checks as `TeamEnable`); a running engine applies it at its next poll (≤ 5 s) | 0 · 2 (policy problems, printed) · 3 (already on) |
+| `off` | `--yes` | Turns Team mode off and ends every session; a running engine applies it at its next poll (≤ 5 s), with the 30-second grace of amendment A2 | 0 · 3 (already off) |
 | `reset-password` | `--user <name>` | Generates a 16-character temporary password, prints it once, requires a change, ends that user's sessions | 0 · 4 (no such user) |
 | `unlock` | `--user <name>` | Clears the lockout and the failure count | 0 · 4 |
 | `restore` | `--file <path>`; the passphrase on standard input; `--yes` skips the typed confirmation | §5 | 0 · 6 (wrong passphrase or damaged file) · 7 (newer store schema) |
 
 **Concurrency with a running service.**
-- `reset-password` and `unlock` write through SQLite (WAL). The running engine reloads at its next `store_epoch`
-  poll, within 5 s.
-- `on`, `off` and `restore` stop and start the `AkmlSqlWebEngine` service when it exists (`sc.exe stop/start`,
-  waiting up to 30 s each way).
+
+- **`on`, `off`, `reset-password` and `unlock`** write through SQLite (WAL), write their audit entries and bump
+  `store_epoch`.
+  - A running engine applies them at its next poll, within 5 s: it reloads its sessions and permissions and, for
+    `on` and `off`, runs the same side effects as a transition made in the browser, the 30-second grace included
+    (research R22). It writes no audit entry of its own for them.
+  - An engine that is not running reads the state when it starts.
+- **Only `restore`** stops and starts the `AkmlSqlWebEngine` service (`sc.exe stop/start`, waiting up to 30 s each
+  way). It does so only when the service exists **and** `--config` resolves canonically to
+  `%ProgramData%\AKML SQL Web\config.json`, so a store elsewhere (a test sandbox) never touches the installed
+  service.
 
 ## 5. Restore
 

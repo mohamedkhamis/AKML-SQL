@@ -11,6 +11,7 @@ Clarifications section and the code reading below settle every point.
 ## R1 — Where Team mode runs
 
 **Decision**:
+
 - Team mode exists only in the **web-mode engine** (`AkmlSql.Engine.exe --web --config …`, normally the
   `AkmlSqlWebEngine` Windows service, `EngineHost.RunWebAsync`). Such an engine advertises a new capability,
   `team.v1`.
@@ -19,6 +20,7 @@ Clarifications section and the code reading below settle every point.
   to the local owner.
 
 **Rationale**:
+
 - A team server has to outlive any one Windows session. The SSMS-started engine is per user and ends with SSMS
   (parent-PID watch).
 - The service already holds machine state in `%ProgramData%\AKML SQL Web\`, behind an ACL limited to
@@ -26,6 +28,7 @@ Clarifications section and the code reading below settle every point.
 - Named-pipe requests (SSMS) never carry a Team principal, so SSMS behaves exactly as before (FR-053).
 
 **Alternatives**:
+
 - *Team mode in both engines*: rejected. It would make a per-user, short-lived process a multi-user server.
 - *A separate "team server" executable*: rejected under Principle V. The web-mode engine already is the server,
   with the transport, the TLS rule and the service registration.
@@ -33,9 +36,14 @@ Clarifications section and the code reading below settle every point.
 ## R2 — The Team store: location and layout
 
 **Decision**:
+
 - One folder, `<directory of the engine's --config>\team\`. For the installed service that is
   `%ProgramData%\AKML SQL Web\team\`. For an engine started without `--config` it is `Constants.AppDataPath\team\`.
-- It is created through `SecureDirectory.EnsureSecured`: inheritance off, Administrators and SYSTEM only.
+- It inherits its parent's ACL. For the installed service the parent is `%ProgramData%\AKML SQL Web\`, which the
+  installer hardens to Administrators and SYSTEM. When that default parent does not exist yet (a service started
+  outside the installer), it is first created through `SecureDirectory.EnsureSecured`, as the PIN file's folder
+  already is.
+- A sandbox engine started by a test inherits its temporary folder's ACL, so it runs without elevation.
 
 ```text
 team\
@@ -52,12 +60,14 @@ team\
 ```
 
 **Rationale**:
+
 - Deriving the folder from `--config` isolates every sandbox engine the tests start (each has its own config
   directory) with no new setting.
 - Keeping everything in one folder makes backup and restore one operation: archive the folder, replace the folder
   (R21).
 
 **Alternatives**:
+
 - *Tables inside the existing history database*: rejected. That database sits in the service account's roaming
   AppData, which the support tool, running as an administrator, cannot locate reliably. It is also shared with
   SSMS when an engine is run by hand.
@@ -67,6 +77,7 @@ team\
 ## R3 — Storage engine
 
 **Decision**:
+
 - SQLite through `Microsoft.Data.Sqlite` 10.*, which the engine already references.
 - The same pragmas as `HistoryDatabase`: `journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`. Plus the
   same `metadata(schema_version)` upsert, the same corruption handling and one connection per operation.
@@ -78,6 +89,7 @@ team\
 and corruption recovery already exist.
 
 **Alternatives**:
+
 - *LiteDB or JSON files*: rejected. LiteDB would be a new package; JSON files have no transactions.
 - *One file for everything*: rejected. Audit growth and vacuum would affect sign-in latency.
 
@@ -100,17 +112,20 @@ it. Three Team states, stored in `team.db`:
 - Browser-held data is offered per browser at first sign-in (FR-052, R18).
 
 **Rationale**:
+
 - The library exists in both modes (FR-033) and belongs to an owner who may not have credentials yet.
 - Once Team mode has been used, "off" must show the owner's data (FR-005).
 - Before activation nothing about the classic stores changes (SC-010).
 
 **Alternatives**:
+
 - *Migrate classic history on upgrade for every install*: rejected. It is an upgrade-time migration for installs
   that may never use Team mode, and SC-010 asks for no change.
 
 ## R5 — Signing in over the bridge
 
 **Decision**:
+
 - **Handshake.** `HandshakeRequest` gains key 7, `SessionToken`. A Team-mode engine answers:
   - `Ok` (with `TeamMode=on` and the account) for a valid token;
   - otherwise the new status `sign_in_required`, with the reason (expired, signed out, ended by an administrator).
@@ -130,6 +145,7 @@ it. Three Team states, stored in `team.db`:
   shows the sign-in page with the reason.
 
 **Rationale**:
+
 - It keeps one socket per browser and one handshake.
 - It reuses the transport's existing pre-handshake gate (spec 026 C1), the token-hash store pattern and the
   browser vault. No new HTTP endpoint and no cookie, so there is no CSRF surface.
@@ -137,6 +153,7 @@ it. Three Team states, stored in `team.db`:
   covers FR-017.
 
 **Alternatives**:
+
 - *HTTP cookie sign-in on the static page*: rejected. IIS hosting serves the page without the engine, and the
   bridge port is a different origin.
 - *Reuse pairing tokens as sessions*: rejected. They are device credentials with 90-day lifetimes and no user.
@@ -144,6 +161,7 @@ it. Three Team states, stored in `team.db`:
 ## R6 — Passwords
 
 **Decision**:
+
 - **Hashing.** PBKDF2-HMAC-SHA256 (`Rfc2898DeriveBytes.Pbkdf2`) with 600,000 iterations, a 16-byte salt and a
   32-byte hash. The stored form is versioned: `pbkdf2-sha256$600000${salt}${hash}`.
 - **Verification** uses `CryptographicOperations.FixedTimeEquals`.
@@ -161,12 +179,14 @@ it. Three Team states, stored in `team.db`:
   support tool generates them: 16 characters from an unambiguous alphabet.
 
 **Rationale**:
+
 - PBKDF2-SHA256 at 600k is the OWASP 2023 figure for PBKDF2, and it is built into .NET 10. Argon2id would need a
   new package.
 - About 0.2 s per verification keeps sign-in within SC-008's 2 s.
 - The versioned format allows a later move to Argon2id without a migration.
 
 **Alternatives**:
+
 - *Argon2id (Konscious, Isopoh)*: rejected for now (new dependency, Principle II); the hash format leaves room.
 - *An online breached-password check (k-anonymity)*: rejected. It needs network access from the server and
   discloses a hash prefix.
@@ -174,6 +194,7 @@ it. Three Team states, stored in `team.db`:
 ## R7 — Failed sign-ins, lockout and throttling
 
 **Decision**:
+
 - **Per account.** Consecutive failures are stored on the user (`failed_count`, `locked_until`). At the policy
   threshold (default 5) the account is locked for the policy period (default 15 minutes).
   - The account unlocks on expiry, by an administrator, or by the support tool.
@@ -188,12 +209,14 @@ it. Three Team states, stored in `team.db`:
 **Rationale**: FR-011 as specified, with the existing PIN rate-limit idea and no denial-of-service lever.
 
 **Alternatives**:
+
 - *Exponential delay instead of lockout*: rejected, because the spec fixes lockout.
 - *A CAPTCHA*: out of scope for an internal tool.
 
 ## R8 — Sessions
 
 **Decision**:
+
 - **Record.** A session row in `team.db` holds id, token hash, user, created, last activity, idle and absolute
   expiry, source address, browser label, and ended-at with a reason.
 - **Cache.** An in-memory cache (`TeamSessions`) serves every request. Activity is bumped in memory and flushed
@@ -210,15 +233,18 @@ it. Three Team states, stored in `team.db`:
 
   Both happen at once; the 5-second budget of SC-005 is for the browser to notice.
 - **Restarts.** Sessions survive an engine restart because they are stored rows (FR-016).
-- **Support-tool changes** bump a `store_epoch` row. The engine polls it every 5 s and reloads its caches (R22).
+- **Support-tool changes** bump a `store_epoch` row. The engine polls it every 5 s, reloads its caches, and applies a
+  changed Team state with the same side effects as an in-app transition (R22).
 
 **Alternatives**:
+
 - *Write every request's activity to SQLite*: rejected; too much write traffic.
 - *JWT-style stateless tokens*: rejected. They cannot be revoked within 5 s without a store anyway.
 
 ## R9 — Authorization: one gate before dispatch
 
 **Decision**:
+
 - **Where.** A new `RpcRouter.AccessGuard` hook runs before the existing `DialectGuard`, in the same pattern. It is
   active only for bridge requests.
 - **What it applies.** A static table, `TeamAccessMap`, gives each message type a rule:
@@ -240,6 +266,7 @@ it. Three Team states, stored in `team.db`:
   refreshes its account and hides what is no longer allowed.
 
 **Rationale**:
+
 - FR-026 (server-side enforcement) needs one choke point that cannot be skipped by a modified client.
 - The router already has exactly such a hook (spec 042 FR-092).
 - Several existing handlers write files on the server: `GridExport` takes an `OutputPath`; `ProfileExportSqlPrompt`
@@ -247,12 +274,14 @@ it. Three Team states, stored in `team.db`:
   holds the engine account's power", spec 047). In Team mode they must be closed to users.
 
 **Alternatives**:
+
 - *Checks inside each handler*: rejected. It is easy to miss one, and there is nothing to prove completeness.
 - *A browser-only gate*: rejected by FR-026.
 
 ## R10 — One user can never reach another's engine session
 
 **Decision**:
+
 - **Owner stamp.** `SessionState` gains `OwnerUserId`, stamped when a Team principal first creates the session.
 - **Lookups refuse foreign sessions.**
   - `SessionManager`: `GetSession`, `UpdateSession`, `UpdateDocument`, `Disconnect`, `RemoveSession`.
@@ -271,16 +300,19 @@ it. Three Team states, stored in `team.db`:
   rule.
 
 **Rationale**:
+
 - Session ids are random and unguessable, but SC-003 asks for 100% refusal, and ids appear in logs.
 - Ownership in the session registries is one rule in a few places, instead of rewriting payloads.
 
 **Alternatives**:
+
 - *Prefixing session ids per user at the transport*: rejected. The transport cannot rewrite MessagePack payloads
   generically.
 
 ## R11 — Statement classes and the pre-run check
 
 **Decision**:
+
 - **Where.** `StatementGuard` runs in `ExecuteQueryHandler` after the existing GO split and before
   `RunExclusiveAsync`, only for a Team principal. A refusal reuses `ExecuteOutcome.RefuseScript`: one Error message
   per refused statement, each with its `BatchIndex` and `Line`, so the existing Messages view jumps to it. Nothing
@@ -309,16 +341,19 @@ it. Three Team states, stored in `team.db`:
 - **The corpus** (`tests/fixtures/statement-classes/`, T-SQL and PostgreSQL) is the SC-004 gate at 100%.
 
 **Rationale**:
+
 - It reuses the two parsers the engine already runs and the existing whole-script refusal.
 - The table errs to *administration* wherever text escapes inspection.
 
 **Alternatives**:
+
 - *Keyword scanning*: rejected. Strings, comments and dollar quotes defeat it.
 - *Server-side `SET PARSEONLY` checks*: these do not classify.
 
 ## R12 — Defence in depth for read-only access
 
 **Decision**:
+
 - **PostgreSQL.** A session whose effective rights are read-only (a read-only grant, or a role with only *read*)
   opens with `Options=-c default_transaction_read_only=on`. The server then refuses writes the guard could not see,
   for example a volatile function called from `SELECT`. R11 makes lifting that setting an administration statement.
@@ -332,12 +367,14 @@ it. Three Team states, stored in `team.db`:
 where the server offers one, at no cost.
 
 **Alternatives**:
+
 - *Wrapping every run in a transaction and rolling it back*: rejected. It breaks reads that need commits (temp
   tables across batches, `SET` state) and gives false safety for non-transactional actions.
 
 ## R13 — Shared connections, grants and secrets
 
 **Decision**:
+
 - **Definitions.** A shared connection is stored in `team.db`: kind, server, port, default database, allowed
   databases (empty means every database the login can open), options (encrypt, trust certificate), and an auth mode
   of `sql` (login plus secret) or `engineWindows`.
@@ -364,11 +401,13 @@ where the server offers one, at no cost.
 - **Never sent.** No secret goes to a browser. An edit with an empty password keeps the stored one.
 
 **Rationale**:
+
 - `LocalMachine` DPAPI lets both the service (LocalSystem) and the support tool (an elevated administrator) use
   the key on that machine.
 - The master key lets secrets move with a backup, which DPAPI alone cannot do.
 
 **Alternatives**:
+
 - *DPAPI `CurrentUser` per secret* (as `SqlCredentialStore` does): rejected. It cannot be restored on another
   computer, and the support tool cannot open it.
 - *Storing secrets in Windows Credential Manager*: same problem.
@@ -376,6 +415,7 @@ where the server offers one, at no cost.
 ## R14 — Personal connections and Windows authentication
 
 **Decision**:
+
 - **Storage.** In Team mode, personal connections are rows in `team.db` owned by the user, listed with the granted
   shared connections by `ConnectionsList` (267). They need `connections.personal`.
 - **Remembered passwords** are the user's own (R13 vault). They replace `SqlCredentialStore` and the PostgreSQL
@@ -383,6 +423,11 @@ where the server offers one, at no cost.
 - **Windows authentication** (FR-032):
   - Ambient identity (Integrated Security, Entra integrated/default) is allowed only when `BridgeCaller.Current` is
     set: a browser on the server whose Windows user was resolved. It then signs in as that user, as today.
+  - **LAN-address connections from the server.** `LoopbackCaller` resolves only loopback peers today. In LAN mode,
+    a browser on the server usually connects through the server's own LAN address (`https://COMPUTERNAME:port`). So
+    in Team mode `WebSocketTransport.ResolveCaller` also resolves a peer whose address is one of this computer's own
+    addresses (`ILocalAddresses`). It uses the same TCP-table lookup, which only finds processes on this machine.
+    Classic mode keeps the loopback-only rule, so its behaviour does not change.
   - Every other personal connection with ambient identity is refused, **including a SQL Server on the engine's own
     machine**, which classic mode allows as the engine account.
   - When the browser's user cannot be resolved, the result is a refusal, never the engine account.
@@ -393,6 +438,7 @@ authentication gets LocalSystem's rights (`BridgeSqlTargetGuard` allows local ta
 ## R15 — The library
 
 **Decision**:
+
 - **Tables** in `team.db`: `folders`, `queries`, `query_versions`, `folder_grants`, plus an FTS5 table over
   name, description and SQL text.
   - Private roots: one per user, created on demand.
@@ -416,12 +462,14 @@ authentication gets LocalSystem's rights (`BridgeSqlTargetGuard` allows local ta
 editor's text-with-baseline model (spec 041).
 
 **Alternatives**:
+
 - *Library as `.sql` files in folders*: rejected. Sharing, grants, versions and search would all be rebuilt over a
   file system.
 
 ## R16 — Team-mode history, audit and review
 
 **Decision**:
+
 - **History.**
   - `HistoryDatabase` gets a public path constructor, so the Team store opens `team\history.db`.
   - Schema v5 adds a nullable `user_id` to `history` and `query_sessions`, with an index on
@@ -445,11 +493,13 @@ editor's text-with-baseline model (spec 041).
   `PWD=` from anything recorded as text.
 
 **Rationale**:
+
 - The browser reports history for its own convenience (it sends `HistoryRecord` today), so history cannot be the
   record of accountability. The engine-written audit is that record (FR-046), and it does not depend on the client.
 - Writing before the run means a crash cannot hide a statement that ran.
 
 **Alternatives**:
+
 - *Recording history on the engine instead of the browser*: not needed. Stamping the user fixes isolation, and
   audit covers accountability.
 - *A hash chain for tamper evidence*: rejected under Principle V. The spec asks for "nobody can change" through the
@@ -458,6 +508,7 @@ editor's text-with-baseline model (spec 041).
 ## R17 — Account, review and directory reads
 
 **Decision**:
+
 - **`AccountGet`** returns the user's id, username, display name, roles, permissions, owner flag, whether a
   password change is due, whether this is the first sign-in, and the policy's minimum password length.
 - **`Directory`** (275) lists active users (id, username, display name) and roles. Users who may share folders or
@@ -467,6 +518,7 @@ editor's text-with-baseline model (spec 041).
 ## R18 — Settings, styles and snippets that follow the user
 
 **Decision**:
+
 - **Settings.**
   - The synced document is the existing settings export envelope (`SettingsPortabilityService`). It holds only the
     sections FR-050 names: General, Editor, Format, Queries and Code analysis. AI and Layout stay per browser.
@@ -494,12 +546,14 @@ editor's text-with-baseline model (spec 041).
 constructors, and the team folder support of spec 040.
 
 **Alternatives**:
+
 - *A generic key-value sync of every IndexedDB store*: rejected. It would sync caches, keys and tabs, which the
   spec keeps per browser.
 
 ## R19 — Separating users in the browser
 
 **Decision**:
+
 - **Two kinds of database.** The global database `AkmlSqlWeb` keeps what is needed before anyone signs in:
   engines, pairing tokens, the wrap key and the new `teamAuth` store (Team flag, wrapped session token, user, the
   user's database name, the import choice). `DB_VERSION` goes 5 → 6.
@@ -517,41 +571,60 @@ constructors, and the team folder support of spec 040.
   Shared computers should use separate profiles or "remove data" at sign-out.
 
 **Rationale**:
+
 - Per-database partitioning is total by construction and needs no change to any of the twenty-odd store services.
 - The reload removes in-memory leaks.
 
 **Alternatives**:
+
 - *A per-user key prefix inside one database*: rejected. Every store would need changes, and one missed key leaks.
 - *Re-creating services in place on sign-in*: rejected. It is fragile across 40 singletons.
 
 ## R20 — The sign-in gate in the web app
 
 **Decision**:
+
 - **`TeamGate`.** A new component in `MainLayout` wraps the header, `@Body` and the status bar.
+- **The page manifest knows Team mode.** IIS and "Don't host" installs serve the page from `{app}\Web`, and setup
+  writes `akml-engine.json` there (spec 047). The engine now keeps a `teamMode` field in that file (`true` / `false`)
+  up to date:
+  - at start-up and on every Team transition;
+  - by an atomic rewrite that keeps the other fields;
+  - only when the file exists beside its own install, `{app}\Engine\..\Web\akml-engine.json`.
+
+  Setup and repair (`web-engine-manifest.ps1`) keep an existing `teamMode` value when they rewrite the file. With
+  Service hosting the engine serves the page itself, so a page that loads came from a running engine.
 - **Waiting for the engine.** While the bridge has not answered its first handshake, it renders a neutral
-  "Connecting to the AKML server…" panel, up to 2 s, when either of these holds:
+  "Connecting to the AKML server…" panel, up to 2 s, when any of these holds:
   - the page was served by or for an engine (`IPageEngine`);
+  - the manifest says `teamMode: true`;
   - `teamAuth` says this engine is in Team mode.
 
   Then:
   - In Team mode with no valid session, it shows the **sign-in page** only. That page has only the sign-in form and
     links to the public help, and nothing of the workspace is mounted (FR-003).
-  - When the engine cannot be reached but is known to be in Team mode, it shows the sign-in page with "cannot reach
-    the AKML server".
+  - When the engine cannot be reached but Team mode is known (from the manifest or `teamAuth`), it shows the sign-in
+    page with "cannot reach the AKML server". This holds even for a browser that has never reached the server.
   - Otherwise it renders the workspace exactly as today.
 - **A password change due** shows the change-password page only.
 - **First sign-in** shows a one-time notice with the administrator-visibility text (FR-044).
 - **Administration routes** (`/admin/*`) render only for administrators. A non-administrator gets "not available"
   and no request is sent. Every request is refused on the engine anyway.
-- **Limit.** A browser that has never reached the server cannot know Team mode is on. It can use only its own
-  browser-local tools until it reaches the server.
+- **Remaining limit.** It applies only to a copy of the bundle served from somewhere other than the AKML install,
+  such as a developer's `dotnet run`, which has no manifest. A browser that has never reached the engine cannot
+  know Team mode is on there, and sees only its own browser-local tools until it reaches the engine. No server data
+  is reachable without sign-in in any case.
 
-**Rationale**: FR-003 and FR-006e, with no cost to single-user installs. Their pages load at once from the
-browser's own data, or after one handshake (about 100 ms) when engine-served.
+**Rationale**: FR-003 and FR-006e, with no cost to single-user installs. Their manifest says `teamMode: false`, so
+pages load at once from the browser's own data, or after one handshake (about 100 ms) when engine-served.
+
+**Alternative rejected**: never showing the workspace before a handshake whenever a page engine is known. A
+single-user IIS install whose engine is down would then lose its offline formatter, which SC-010 forbids.
 
 ## R21 — Backups
 
 **Decision**:
+
 - **The file** is `AKML-Team-{yyyyMMdd-HHmmss}-{scheduled|manual}.akmlbackup`. It has:
   - a plain header: magic `AKMLTB01`, then JSON with the format version, time, AKML version, store schema version,
     kind, KDF (PBKDF2-SHA256, iterations, salt) and cipher (AES-256-GCM, 1 MB chunks, nonce prefix);
@@ -588,11 +661,13 @@ browser's own data, or after one handshake (about 100 ms) when engine-served.
   A backup from a newer store schema is refused.
 
 **Rationale**:
+
 - .NET's `AesGcm` is one-shot, so chunking keeps memory flat for large history databases.
 - The online backup API gives consistent copies while the engine runs.
 - Carrying the master key inside the encrypted body is what makes restore on new hardware work (SC-013).
 
 **Alternatives**:
+
 - *Zip with a password (ZipCrypto/AES-zip)*: rejected. It is weak or not supported by `System.IO.Compression`.
 - *Copying the folder with the engine running*: rejected. It gives inconsistent SQLite files.
 - *A download over a one-time HTTP URL*: rejected as a new HTTP surface on the bridge port.
@@ -600,6 +675,7 @@ browser's own data, or after one handshake (about 100 ms) when engine-served.
 ## R22 — The support tool
 
 **Decision**:
+
 - **Form.** Verbs on the engine executable, so nothing new is installed:
   `AkmlSql.Engine.exe team <verb> [--config <path>]`. The default config is
   `%ProgramData%\AKML SQL Web\config.json`.
@@ -611,23 +687,34 @@ browser's own data, or after one handshake (about 100 ms) when engine-served.
   - `unlock --user <name>`
   - `off`
   - `restore --file <path>`
-- **Checks.** Each verb checks that the token is elevated (exit 5 otherwise), writes its audit entry
-  (`support.{verb}`) and bumps `store_epoch`.
-- **`off` and `restore`** stop and start the `AkmlSqlWebEngine` service when it exists.
+- **Checks.** Each verb opens the Team store. When Windows denies access, the tool exits with code 5 and says to run
+  it from an elevated prompt. The folder ACL is the gate: on the installed server only an elevated administrator
+  gets through, while a test sandbox needs no elevation. Each verb writes its audit entry (`support.{verb}`) and
+  bumps `store_epoch`.
+- **Applying changes.** `on`, `off`, `reset-password` and `unlock` only write the store and bump `store_epoch`. A
+  running engine applies them at its next poll (≤ 5 s), with the same side effects as a transition made in the
+  browser, the 30-second grace included. The tool writes the audit entries (`support.{verb}`, and `team.enabled` /
+  `team.disabled` by `support`), and the engine adds none, so each event is recorded once.
+- **Restarts.** Only `restore` stops and starts the `AkmlSqlWebEngine` service, and only when `--config` resolves to
+  the service's own config (`%ProgramData%\AKML SQL Web\config.json`, compared canonically). A sandbox store never
+  touches an installed service.
 - **Documentation**: [contracts/storage-and-backup.md](./contracts/storage-and-backup.md) §4 and the new public
   topic.
 
 **Rationale**:
+
 - FR-006 needs recovery without signing in.
 - The engine executable already reads the store's code and runs on every server.
 - The folder ACL means only an administrator can open the store at all.
 
 **Alternatives**:
+
 - *A PowerShell script in `{app}\Support`*: rejected. It would reimplement the store, hashing and backup format.
 
 ## R23 — Turning Team mode on and off
 
 **Decision**:
+
 - **"On the AKML server"** means the TCP peer of the connection is one of this computer's addresses: loopback or
   any unicast address of its network interfaces. This is decided when the connection opens, through an injectable
   address source so tests can simulate a remote peer. The handshake publishes it as `CanManageTeamHere` (key 12).
@@ -649,6 +736,7 @@ browsers on the server itself connect from the machine's LAN address, so loopbac
 ## R24 — Performance and scale
 
 **Decision and evidence**:
+
 - **Sign-in** costs one PBKDF2 of about 0.2 s. Hashing is bounded by a semaphore of `Environment.ProcessorCount`,
   so a burst queues instead of starving the query threads.
 - **The per-request guard** is a dictionary lookup against an in-memory snapshot, with no database read.
@@ -663,6 +751,7 @@ browsers on the server itself connect from the machine's LAN address, so loopbac
 ## R25 — Tests and harness
 
 **Decision**:
+
 - Engine unit and integration tests run with `TestAppDataRoot` and temporary store folders. The WebSocket tests
   use the existing transport test pattern (`WebSocketTransportTests`).
 - **E2E.** `SandboxEngine` gains `StartTeamAsync(owner, password)`, which runs the support verb
@@ -680,6 +769,7 @@ browsers on the server itself connect from the machine's LAN address, so loopbac
 ## R26 — Compatibility and upgrade
 
 **Decision**:
+
 - All IPC changes are append-only: new types 231–277, new keys on existing DTOs, one new handshake status.
 - An engine that does not advertise `team.v1` / `library.v1` gets no Team or library interface.
 - A web build older than this feature, talking to a Team-mode engine, sees an unknown handshake status and reports
@@ -689,7 +779,26 @@ browsers on the server itself connect from the machine's LAN address, so loopbac
 
 ---
 
-## Plan-time spec amendment
+## Plan-time spec amendments
+
+**A2 (Edge Cases and Assumptions: the grace period).** The spec promised running statements "a stated grace
+period" (Edge Cases) and "a short grace period" (Assumptions) when Team mode is turned on, but never gave a number.
+
+- **Decision**: 30 seconds, for turning Team mode on and for turning it off.
+  - For an engine session with a running statement, the engine waits up to 30 s for `SessionConnection.IsRunning`
+    (T055) to turn false.
+  - Only then does it call `SessionConnectionRegistry.CloseAsync(id, 2 s)`. That call cancels whatever still runs
+    (its existing behaviour: it cancels first, then waits for the cancel to complete).
+  - Idle engine sessions are cleared at once.
+  - The browsers' sockets close at once in either case; only the server-side statement gets the grace.
+  - The clearing runs in the background after the transition commits, so the TeamEnable or TeamDisable reply is not
+    delayed.
+  - A transition applied from a support-tool change (R22) gets the same grace.
+  - The turn-on form and the turn-off confirmation say "Running statements get 30 seconds to finish."
+- **Why**: a long data change cut at an arbitrary moment rolls back work the owner may not expect. 30 s covers
+  ordinary statements without holding the transition open.
+
+Recorded in spec.md (Edge Cases, Assumptions).
 
 **A1 (FR-026, AI permission).** The web edition calls AI providers directly from the browser with the user's own
 key (spec 028, M6). The AKML server never sees those calls, so it cannot refuse them.

@@ -28,12 +28,14 @@ Research ([research.md](./research.md) R1–R26) builds it on seams the engine a
 **MVP**: Foundation + User Stories 1–3 (all P1). Then P2 (roles and statement permissions, shared connections), then
 P3 (shared folders, audit, follow-the-user), with backups and polish.
 
-**Spec amendment made at plan time** (recorded in spec.md):
+**Spec amendments made at plan time** (recorded in spec.md):
 
 - **A1 (FR-026)**: AI provider calls go from the browser straight to the provider, with the user's key (spec 028),
   so the server cannot refuse them. FR-026 now covers every permission whose action passes through the AKML server.
   AI is enforced in the browser (FR-025), and the server refuses its own AI services (redaction, engine-side AI) to
   users without `ai.use`.
+- **A2 (Edge Cases, Assumptions)**: the grace period for running statements when Team mode is turned on or off is
+  30 seconds. The turn-on and turn-off confirmations say so (analysis finding I2).
 
 ## Technical Context
 
@@ -64,6 +66,8 @@ P3 (shared folders, audit, follow-the-user), with backups and polish.
 - **Classic history databases** migrate to schema v5: an added nullable column, behaviour unchanged.
 - **Browser**: IndexedDB version 5 → 6 (new global store `teamAuth`), and one `AkmlSqlWeb.u.{h}` database per Team
   user.
+- **Page manifest** `{app}\Web\akml-engine.json` (IIS and "Don't host"): gains `teamMode`, which the engine keeps
+  up to date and setup preserves (ipc-team.md §2.4).
 - **Unchanged**: `config.json`, `tokens.json` (emptied when Team mode turns on).
 
 **Testing**:
@@ -126,9 +130,12 @@ extension is untouched.
 - **Size limits** are kept: saved queries respect the 10 MB editor limit in characters and UTF-8 bytes; snippet
   JSON stays at 1 MB; IPC requests stay under 16 MB through 12 MB import batches and 4 MB download chunks.
 - **Atomic writes**: SQLite transactions for the store; the backup is written to a temporary name and renamed.
-- **Network listener**: the constitution's "no network listener" line predates the approved web bridge (specs
-  021/025). This feature adds no listener and no HTTP route; everything rides the existing authenticated, TLS-only
-  bridge.
+- **Network exposure** (constitution 1.1.1; amended 2026-11-25 for this feature's analysis findings C1 and M3):
+  - Everything rides the sanctioned WebSocket bridge: TLS whenever it is reachable from another computer, and an
+    authenticated handshake before any handler. Team mode adds sign-in on loopback too.
+  - This feature adds no listener and no HTTP route.
+  - The page manifest `akml-engine.json` that the engine now keeps up to date is a file in the public web bundle,
+    not a new surface.
 - **Secrets**: wrapped at rest (DPAPI master key + AES-GCM), never logged. A test scans every artefact after a full
   run (SC-006).
 - **Documentation currency**: the new public topic `doc/topics/team-mode.md`; updates to `doc/ipc-api.md`,
@@ -176,24 +183,27 @@ src/AkmlSql.Engine/
 ├── Program.cs                                         # `team <verb>` support tool
 ├── EngineHost.cs · EngineComposition.cs · EngineHandlerRegistry.cs · Capabilities.cs · RpcRouter.cs · RpcContext.cs
 ├── Team/                                              # NEW
-│   ├── TeamStore.cs · TeamStoreLocator.cs · TeamModeService.cs · TeamActivation.cs
+│   ├── TeamServices.cs · TeamStore.cs · TeamStoreLocator.cs · TeamModeService.cs · TeamActivation.cs · TeamUserDeletion.cs
 │   ├── Accounts/  PasswordHasher.cs · PasswordPolicy.cs · CommonPasswords.cs (+ common-passwords.txt.gz) · AccountStore.cs · RoleStore.cs · SignInService.cs · SignInThrottle.cs
-│   ├── Sessions/  TeamSessions.cs · TeamPrincipal.cs
+│   ├── Sessions/  TeamSessions.cs · TeamPrincipal.cs · TeamNotifier.cs
 │   ├── Access/    AccessGuard.cs · TeamAccessMap.cs · SessionAccess.cs · LocalAddresses.cs · TeamPermissionCache.cs
 │   ├── Secrets/   TeamSecretVault.cs
 │   ├── Connections/ SharedConnectionStore.cs · PersonalConnectionStore.cs · SharedConnectionResolver.cs
 │   ├── Statements/  StatementGuard.cs · TsqlStatementClassifier.cs
 │   ├── Library/   LibraryStore.cs
-│   ├── Audit/     AuditLog.cs · AuditSanitizer.cs
+│   ├── Audit/     IAuditLog.cs · AuditLog.cs · AuditSanitizer.cs
 │   ├── Content/   PreferenceStore.cs · UserContent.cs · TeamContentService.cs
-│   ├── Backup/    BackupArchive.cs · BackupService.cs · RestoreOperation.cs
+│   ├── Backup/    BackupKeyStore.cs · BackupArchive.cs · BackupService.cs · RestoreOperation.cs
 │   └── Support/   TeamSupportCommand.cs
-├── Handlers/Team/                                     # NEW one handler per message pair (231–275)
-├── Handlers/Handshake/HandshakeHandler.cs             # Team path
+├── Handlers/Team/                                     # NEW, grouped by area as ControlHandlers.cs is:
+│                  AccountHandlers.cs · TeamModeHandlers.cs · UserAdminHandler.cs · RoleAdminHandler.cs · TeamPolicyHandler.cs · DirectoryHandler.cs
+│                  LibraryHandlers.cs · SharedConnectionAdminHandler.cs · ConnectionHandlers.cs · AuditSearchHandler.cs · BackupHandler.cs · ContentHandlers.cs
+├── Handlers/Handshake/HandshakeHandler.cs             # Team path; owner principal while Team mode is off
+├── Handlers/Formatting/* · Handlers/Snippets/*        # take a per-principal provider (US8)
 ├── Transports/WebSocketTransport.cs                   # holder-flag gate; SignIn inline; IsOnServer; notifier
-├── Pairing/  BridgeConnection.cs · BridgeSqlTargetGuard.cs · BridgeSqlPassword.cs · SessionPasswordCopy.cs · PairingPinFile.cs
+├── Pairing/  BridgeConnection.cs · BridgeSqlTargetGuard.cs · BridgeSqlPassword.cs · SessionPasswordCopy.cs · PairingPinFile.cs · LoopbackCaller.cs
 ├── Server/SessionManager.cs                           # OwnerUserId, SharedConnectionId, GrantLevel, ownership checks
-├── Execution/ ExecuteQueryHandler.cs · ApplyChangesHandler.cs · ExecuteCancelHandler.cs · SqlOpen.cs
+├── Execution/ ExecuteQueryHandler.cs · ApplyChangesHandler.cs · ExecuteCancelHandler.cs · SessionConnection.cs · SqlOpen.cs
 ├── Handlers/Control/ ConnectionChangedHandler.cs · TestSqlConnectionHandler.cs · ListDatabasesHandler.cs · ChangeDatabaseHandler.cs
 ├── PostgreSql/ PgConnectionFactory.cs · CredentialHandler.cs
 └── History/  HistoryDatabase.cs (v5, public path ctor) · HistoryRequestHandler.cs (principal, ownership, review)
@@ -202,20 +212,28 @@ src/AkmlSql.PostgreSql/Language/PgStatementClassifier.cs   # NEW
 
 src/AkmlSql.Web/
 ├── Services/  ITeamAccount.cs · ITeamAdminClient.cs · ILibraryService.cs · ITeamConnections.cs · IPreferencesSync.cs · IBrowserUserData.cs · ILegacyImport.cs   # NEW
-├── Services/  IEngineBridge.cs · IEngineAutoConnect.cs · JsIndexedDbAdapter.cs · ISqlConnectionService.cs · ISavedSqlConnectionStore.cs · IHistoryService.cs · QueryTabs.cs · EditorDocumentFlow.cs · WorkspaceKeyMap.cs · IProfileStore.cs · ISnippetStore.cs · Settings/SettingsCatalog.cs · Settings/SettingsPortabilityService.cs · Program.cs
-├── Pages/     SignIn.razor · ChangePassword.razor · SavedQueries.razor · Admin/{Users,Roles,Connections,Folders,Activity,Backups,Security,TeamMode}.razor   # NEW
-├── Pages/     History.razor · Snippets.razor · Styles.razor · Settings.razor
-├── Shared/    TeamGate.razor · AccountMenu.razor · TextCompareView.razor · Settings/{AccountSection,TeamModeSection}.razor · Library/* · Admin/*   # NEW
-├── Shared/    MainLayout.razor · NavMenu.razor · StatusBar.razor · ConnectionManagerModal.razor · ResultSetGrid.razor · AiPanel.razor · Settings/ConnectionsSection.razor · Settings/AiAssistanceSection.razor
-└── wwwroot/js/akml-indexeddb.js                       # version 6, global/user routing, delete
+├── Services/  IEngineBridge.cs · IEngineAutoConnect.cs · PageEngine.cs · JsIndexedDbAdapter.cs · ISqlConnectionService.cs · ISavedSqlConnectionStore.cs · IHistoryService.cs · QueryTabs.cs · EditorDocumentFlow.cs · WorkspaceKeyMap.cs · IProfileStore.cs · ISnippetStore.cs · IExecutionSettingsStore.cs · IAnalysisSettingsStore.cs · IAiGhostTextService.cs · IAiClientFactory.cs · Settings/SettingsCatalog.cs · Settings/SettingsPortabilityService.cs · Program.cs
+├── Pages/     SignIn.razor · ChangePassword.razor · SavedQueries.razor   # NEW
+├── Pages/Admin/ AdminHome · AdminUsers · AdminRoles · AdminConnections · AdminFolders · AdminActivity · AdminBackups · AdminSecurity · AdminTeamMode (.razor)   # NEW
+├── Pages/     Editor.razor · History.razor · Snippets.razor · Styles.razor · Settings.razor
+├── Shared/    TeamGate.razor · AccountMenu.razor · FirstSignInNotice.razor · LegacyImportDialog.razor · TextCompareView.razor · Settings/{AccountSection,TeamModeSection}.razor   # NEW
+├── Shared/Library/ LibraryTree · LibrarySaveDialog · LibraryVersionsDialog · LibraryConflictDialog · FolderGrantsEditor (.razor)   # NEW
+├── Shared/Admin/   AdminPage · AdminNav · UserEditorDialog · RoleEditor · ConnectionEditor · ConnectionGrantsEditor · AuditTable (.razor)   # NEW
+├── Shared/    MainLayout.razor · NavMenu.razor · StatusBar.razor · ConnectionManagerModal.razor · DatabaseSelectorComponent.razor · ResultSetGrid.razor · ResultsPaneComponent.razor · AiPanel.razor · AiChatPanel.razor · Settings/ConnectionsSection.razor · Settings/AiAssistanceSection.razor
+└── wwwroot/js/ akml-indexeddb.js (version 6, global/user routing, delete) · akml-download.js (downloadBytes) · akml-page-engine.js (manifest read without cache)
+
+src/AkmlSql.Engine/AkmlSql.Engine.csproj · THIRD-PARTY-NOTICES.txt     # embedded common-password list and its notice
+src/AkmlSql.Installer/web-installer.iss · web-engine-manifest.ps1     # summary lines; the manifest keeps teamMode
 
 tests/
-├── AkmlSql.Engine.Tests/Team/**  · History/HistorySchemaV5Tests.cs · Execution/StatementGuardTests.cs · StatementClassCorpusTests.cs · Transports/TeamGateTests.cs
-├── AkmlSql.PostgreSql.Tests/StatementClasses/PgStatementClassCorpusTests.cs
-├── AkmlSql.Core.Tests/Ipc/TeamMessagesRoundTripTests.cs · SessionScopedRatchetTests.cs
-├── AkmlSql.Web.Tests/Team/** · js/akml-indexeddb.userdb.test.mjs
-├── AkmlSql.Web.E2E.Tests/Team{Mode,Library,History,Permissions,Connections,Folders,Audit,Sync,Backup}Tests.cs · Harness/{SandboxEngine.cs, TeamTestClient.cs} · AxeAccessibilityTests.cs
-├── AkmlSql.E2E.Tests/PublishedEngineTeamVerbTests.cs
+├── AkmlSql.Engine.Tests/Team/{Accounts,Sessions,Handlers,Support,Library,Statements,Connections,Audit,Content,Backup}/** · Team/*.cs
+│   · History/{HistorySchemaV5Tests,TeamHistoryTests}.cs · Transports/TeamGateTests.cs · Pairing/BridgeConnectionPrincipalTests.cs
+│   · PostgreSql/PgReadOnlySessionTests.cs · InProcess/AllMessageTypesInProcessTests.cs (ExpectedUnwired)
+├── AkmlSql.PostgreSql.Tests/Language/PgStatementClassCorpusTests.cs
+├── AkmlSql.Core.Tests/Ipc/{TeamMessagesRoundTripTests,SessionScopedRatchetTests}.cs · Team/TeamPermissionsTests.cs
+├── AkmlSql.Web.Tests/{Team,Library,History,Bridge}/** · js/akml-indexeddb.userdb.test.mjs
+├── AkmlSql.Web.E2E.Tests/Team{Mode,Library,History,Permissions,Connections,Folders,Audit,Sync,Backup}Tests.cs · SingleUserLibraryTests.cs · Harness/{SandboxEngine.cs, TeamTestClient.cs} · AxeAccessibilityTests.cs
+├── AkmlSql.E2E.Tests/Engine/PublishedEngineTeamVerbTests.cs
 └── fixtures/statement-classes/{tsql,postgresql}/*.sql + *.expected.json
 
 doc/  topics/team-mode.md (NEW) · topics/{sql-history,connecting,browser-setup,troubleshooting}.md · ipc-api.md · architecture.md · configuration.md · deployment.md · m3-security.md · progress.md ;  CLAUDE.md

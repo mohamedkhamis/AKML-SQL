@@ -35,4 +35,19 @@
 - Product terms that are part of the user-facing vocabulary are kept on purpose: "AKML server", "engine", "SQL Server", "PostgreSQL", "SQL login", "Windows authentication", ".sql file". They name what users already see, not how the feature is built.
 - Defaults chosen without asking (session times, lockout, password minimum, audit retention, version and recycle limits, team size) are listed under Assumptions and in the FRs; `/speckit.clarify` can revisit any of them.
 - `/speckit.clarify` (2026-11-25) settled five more points, and the spec was re-checked after each one, with every item still passing: a separate "run procedures" class, read-only administrator view of private libraries, encrypted scheduled backups (FR-006a–d), a separate Administration area (FR-006e), and sign-in only for signed-out visitors.
+- `/speckit.analyze` (2026-11-25) found 21 issues; all were fixed the same day at the owner's request.
+  - **Constitution:** C1 was resolved by amending the constitution to 1.1.0, which scopes the "no network listener"
+    rule to the named pipe and sets conditions for the WebSocket bridge.
+  - **Spec:** amendment A2 fixes the grace period at 30 seconds. A1 (FR-026) stands.
+  - **Turned-off Team mode:** it now acts as the owner (G1).
+  - **Never-reached browser:** the page manifest carries `teamMode`, so such a browser still sees only the sign-in
+    page (I1).
+  - **Remaining findings:** they became task, contract, data-model and quickstart additions. Spec items still pass.
+- A second `/speckit.analyze` (2026-11-25) found 7 more issues, and all were fixed.
+  - **Support tool (H1):** its changes are applied by the running engine within 5 s, including the 30-second grace.
+    Only `restore` restarts the service.
+  - **Turn-on and turn-off replies (M1):** they never wait for the grace.
+  - **Constitution (M3):** patched to 1.1.1, so its text names `/akmlsql` as an unauthenticated read-only page.
+  - **Docs and installer (M2, L1):** the docs and the installer keep the manifest's `teamMode`.
+  - **Wording (L2, L3):** contract wording fixes.
 - Validation pass 1: every item passed. FR-026 (server-side enforcement) and FR-017 (sign-in only over the existing encrypted network connection) are security requirements stated as outcomes, not designs.

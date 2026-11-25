@@ -225,7 +225,7 @@ A user's settings (theme, editor, code analysis, execution), format styles and s
 
 - **Team mode turned off**: only an administrator on a browser on the AKML server, or the support tool, can turn it off. All sessions end, PIN pairing returns with a new PIN, and the single-user workspace uses the owner's data. Every other account's data is kept unchanged and is available again if Team mode is turned back on.
 - **Upgrade from an earlier version**: nothing changes until Team mode is turned on. Existing pairings, the shared history, browser settings and saved connections stay as they are.
-- **Turning Team mode on with paired browsers in use**: running statements are allowed to finish or are cancelled after a stated grace period, and each browser is told why it was signed out.
+- **Turning Team mode on or off while statements run**: running statements get 30 seconds to finish. After that they are cancelled. The confirmation says so beforehand, and each browser is told why it was signed out. *(Plan-time amendment A2, 2026-11-25: the grace period is 30 seconds.)*
 - **Same user on several browsers**: allowed. Each browser is its own session, listed on the user's sessions page, where the user can sign out the others.
 - **Password changed**: all other sessions of that user end.
 - **Saved query linked to a connection the user has lost access to**: it opens without connecting and says why.
@@ -397,7 +397,7 @@ A user's settings (theme, editor, code analysis, execution), format styles and s
 - AI provider keys stay in the browser, kept per user (FR-018). Administrator-managed AI agents for the team are not part of this feature.
 - Open query tabs stay in the browser where they were opened, kept per user. They do not follow the user to other browsers.
 - Account recovery needs a Windows administrator on the AKML server (the support tool). There is no self-service "forgot password" by email.
-- Turning Team mode on is expected to happen while few or no statements are running. Running ones get a short grace period before being cancelled.
+- Turning Team mode on or off is expected to happen while few or no statements are running. Running ones get 30 seconds to finish before they are cancelled (amendment A2).
 
 ## Out of Scope
 

@@ -4,6 +4,7 @@
 
 This applies only to **bridge** requests while Team mode is **on**. With Team mode off (states `never` and `off`),
 every bridge request behaves as today, with three exceptions:
+
 - `TeamEnable` needs the caller to be on the server.
 - The account, session and administration messages answer "Team mode is off".
 - The library serves the owner.
@@ -27,6 +28,7 @@ Named-pipe (SSMS) requests never pass through any of this (FR-053).
    - statement classes ([statement-classes.md](./statement-classes.md)).
 
 **What a refusal looks like.**
+
 - A typed request gets the router's error envelope with a person-readable text: "You don't have permission to
   {action}. Ask an administrator." A raw handler gets its usual failure shape with the same text.
 - Refusals change nothing.
@@ -41,6 +43,7 @@ the union over a user's roles, read from an in-memory snapshot rebuilt on any ch
 ## 3. TeamAccessMap: the rule for every message type
 
 **The rules:**
+
 - **P**: public (pre-auth).
 - **S**: signed in.
 - **S+**: signed in, plus the handler rules of §1.4.
@@ -109,7 +112,7 @@ the union over a user's roles, read from an in-memory snapshot rebuilt on any ch
 | 263 · 265 | LibraryAction · FolderGrants | S+ | creating a shared root: `folders.share` |
 | 267 · 269 | ConnectionsList · PersonalConnection | S / `connections.personal` | |
 | 271 · 273 | Preferences · TeamContent | S / `team.publish` (`list`: S) | |
-| 275 | Directory | `folders.share` or any administrator permission | |
+| 275 | Directory | `folders.share` or any administrator permission | `IncludeDeleted` needs `activity.review` (checked in the handler) |
 
 **Ratchet test (Engine.Tests):** every message type registered by `EngineHandlerRegistry.RegisterAll` has a row in
 `TeamAccessMap`, and every ✗ row is refused end to end over a Team-mode bridge.
@@ -117,6 +120,7 @@ the union over a user's roles, read from an in-memory snapshot rebuilt on any ch
 ## 4. Library and folder access
 
 Library and folder access follows the table in data-model §1.8.
+
 - **Private queries of another user**: a user without `activity.review` gets `notFound`. One with it gets
   read-only access, and every opening is audited (`review.query`).
 - **Changing another user's private query**: refused for everyone.
@@ -141,7 +145,8 @@ Library and folder access follows the table in data-model §1.8.
 - **Ratchet test:** every request DTO in `AkmlSql.Core.Ipc.Messages` with a `SessionId` property implements
   `ISessionScoped`.
 - **Cross-user matrix test (SC-003):** user B sends every S+ message type with user A's session id and is refused
-  or gets nothing each time.
+  or gets nothing each time. The test is data-driven: it iterates the S+ rows of `TeamAccessMap`, so a session-scoped
+  handler added later is covered without editing the test.
 
 ## 6. History (R16)
 
@@ -155,6 +160,7 @@ Library and folder access follows the table in data-model §1.8.
 ## 7. Connections (R13, R14)
 
 **Shared connection** (`SharedConnectionId`):
+
 1. The user must hold a grant on it, directly or through a role.
 2. The requested database must be in `allowed_databases`, unless that list is empty.
 3. The engine builds the connection string. With `engineWindows` it opens as the engine's own account, never as
@@ -162,15 +168,21 @@ Library and folder access follows the table in data-model §1.8.
 4. The session's statement classes are the user's permitted classes ∩ the grant level's classes.
 
 **Personal connection** (`PersonalConnectionId`, or a plain connection string):
+
 1. It needs `connections.personal`.
 2. **Ambient identity** (Integrated Security, Entra integrated, default or managed identity) is allowed only when
    the browser is on the server and its Windows user was resolved (`BridgeCaller.Current`). It then signs in as that
    user. Otherwise it is refused with: "Windows authentication from another computer is available only through a
    connection your administrator shares." This applies to a SQL Server on the engine's own machine too.
+   - **"On the server"** means a loopback peer or one of the server's own addresses. In LAN mode a browser on the
+     server often connects through the server's LAN address.
+   - **In Team mode** the browser's Windows user is resolved for both kinds of peer, through the same TCP-table
+     lookup. Classic mode keeps the loopback-only rule (research R14).
 3. The classic `BridgeSqlTargetGuard` rules still apply (TCP only for remote servers).
 4. The session's statement classes are the user's permitted classes.
 
 **Revoking a grant or deleting a connection**:
+
 1. The engine sessions using it disconnect (`SessionManager.Disconnect` plus `SessionConnections.CloseAsync`).
 2. `AccountNotice{connectionRevoked}` is pushed (FR-030).
 

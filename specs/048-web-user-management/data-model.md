@@ -30,11 +30,20 @@ off ──TeamEnable (on server; owner password) / support "team on"──▶ on
 - **Entering `on`:**
   - every bearer pairing token is revoked;
   - `pairing-pin.txt` says sign-in is required;
-  - every bridge connection except the caller's is closed.
+  - every bridge connection except the caller's is closed;
+  - engine sessions are cleared: idle ones at once, ones with a running statement after it finishes or 30 seconds,
+    whichever is first (amendment A2).
 - **Leaving `on`:**
   - every session ends;
   - every bridge connection closes;
+  - engine sessions are cleared with the same 30-second grace;
   - on LAN, a new PIN is minted.
+- **Every transition, and every engine start,** rewrites the `teamMode` field of the page manifest
+  `{app}\Web\akml-engine.json` when that file exists (research R20).
+- **Who a bridge request acts for:**
+  - in `never` and `off`, the owner (`TeamPrincipal.Owner`, no sign-in session), bound at the handshake;
+  - in `on`, the signed-in user;
+  - over the named pipe, nobody (research R4).
 - **Restore** puts back the state the backup holds and ends every session.
 
 ### 1.2 policy (one row)
@@ -70,6 +79,7 @@ next sweep.
 | `row_version` | int | |
 
 **Rules**:
+
 - **The last administrator.** The last *active* user holding the built-in `administrator` role cannot be disabled,
   deleted or have that role removed (FR-015). A lockout of that user still happens; the support tool unlocks.
 - **Delete** (FR-007, edge cases):
@@ -114,6 +124,7 @@ active ──N failures──▶ locked (active + locked_until) ──expiry / u
 | | `folders.share` | create shared folders |
 
 **Built-in roles** (fixed ids; they cannot be changed or deleted, but can be copied):
+
 - `administrator`: all 15 permissions.
 - `developer`: the 9 work permissions.
 - `analyst`: `run.read`, `ai.use`.
@@ -216,6 +227,7 @@ Subfolders inherit from their root (FR-040).
 **queries_fts** is FTS5 over name, description and SQL text. Triggers keep it in step, as in the history database.
 
 **The save protocol** (FR-038) carries a `base_version`:
+
 - `base_version == version` → save; `version + 1`; the prior text goes into `query_versions`.
 - They differ and `force` is false → `conflict`, with the current version.
 - They differ and `force` is true → save as the newest; the intervening version stays in `query_versions`.
@@ -236,6 +248,20 @@ Subfolders inherit from their root (FR-040).
 | `users\{id}\snippets\` | the user's own snippets (a per-user `SnippetRequestHandler`) |
 | `shared\styles\`, `shared\snippets\` | team content; writable only through `TeamContent` with `team.publish` |
 
+### 1.12 backup_status (one row)
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `folder` | text | The backup folder: absolute, canonical, outside the web root and the Team store, test-written when set (storage-and-backup.md §3). Defaults to `team\backups\`. |
+| `last_success_utc` | text? | The last backup that completed, of either kind. |
+| `last_scheduled_utc` | text? | The last successful *scheduled* backup; the schedule's 20-hour rule reads it. |
+| `last_failure_utc` | text? | Set by a failed backup, and cleared by the next success. |
+| `last_error` | text? | The failure as shown to administrators (FR-006d), never a secret. |
+| `next_due_utc` | text? | The next scheduled attempt, for the Backups page. |
+| `row_version` | int | |
+
+Whether a passphrase is set is not stored here; it is read from `keys\backup.key` (§4).
+
 ## 2. audit.db — audit_events
 
 | Field | Notes |
@@ -253,6 +279,7 @@ Subfolders inherit from their root (FR-040).
 | `rows_affected`, `duration_ms` | statement events |
 
 **Rules**:
+
 - The product exposes insert, search and retention purge only.
 - A `statement.run` row is inserted with `started`, and its outcome, rows and duration are completed exactly once
   (R16).
