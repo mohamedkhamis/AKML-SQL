@@ -1,0 +1,229 @@
+# Contract: Web edition interface for Team mode and saved queries
+
+**Feature**: [../spec.md](../spec.md) User Stories 1–8, FR-003, FR-006e, FR-014, FR-018, FR-044, FR-050–FR-052 ·
+**Research**: R18–R20
+
+Test ids are the selectors the Playwright and bUnit tests use. Every new page passes the axe gate of spec 047 (all
+three themes) and is fully keyboard operable: dialogs use the existing `IDialogService` focus stack, and lists use
+the existing patterns.
+
+## 1. The gate (`Shared/TeamGate.razor` in `MainLayout`)
+
+| Condition | Renders | Test id |
+| --- | --- | --- |
+| Engine not yet answered, page engine known or Team mode remembered (≤ 2 s) | "Connecting to the AKML server…" panel only | `team-connecting` |
+| Team mode on, no valid session | Sign-in page only: no header nav, no editor, no status bar | `signin-page` |
+| Team mode remembered, engine unreachable | Sign-in page with "Can't reach the AKML server. Try again when it's available." | `signin-unreachable` |
+| Session valid, password change due | Change-password page only | `password-change-page` |
+| Session valid, first sign-in | Workspace, plus a one-time dialog: "Administrators can view your query history and your private saved queries." | `first-signin-notice` |
+| Otherwise | The workspace as today | — |
+
+The page title is "AKML SQL — Sign in" on the sign-in page.
+
+**Sign-in page** (`Pages/SignIn.razor`, rendered by the gate; `/signin` also routes to it):
+
+| Element | Test id |
+| --- | --- |
+| Username | `signin-username` |
+| Password | `signin-password` |
+| Sign in | `signin-submit` |
+| Error line (`role="alert"`) | `signin-error` |
+| Ended-session reason | `signin-reason` |
+| "Help" link to `akml.khamis.work/docs/topics/team-mode` | `signin-help` |
+
+Enter submits. While waiting, the button reads "Signing in…" and is disabled.
+
+**Change password** (`Pages/ChangePassword.razor`):
+
+| Element | Test id |
+| --- | --- |
+| Current password | `password-current` |
+| New password | `password-new` |
+| Confirm new password | `password-confirm` |
+| Live policy hints (minimum length; not the username) | `password-rules` |
+| Change password | `password-submit` |
+| Problems list | `password-problems` |
+| Sign out | `password-signout` |
+
+**After a successful sign-in, sign-out or account switch** the app stores or clears the token and **reloads**
+(R19). There is no in-place swap.
+
+## 2. Status bar and account menu
+
+- **`status-account`**: the display name and an account menu.
+- **The menu** (`account-menu`) holds:
+
+  | Item | Test id |
+  | --- | --- |
+  | Account settings | `account-menu-settings` |
+  | Sign out | `account-menu-signout` |
+  | Sign out and remove this browser's data | `account-menu-signout-remove` (confirmation dialog) |
+
+- **`status-login`** (the Windows user, spec 047) stays.
+- The account segment shrinks after the message and before the versions, following the 2026-11-23 rule.
+
+## 3. Navigation
+
+| Place | Title | Address | Shown when |
+| --- | --- | --- | --- |
+| `saved` | Saved queries | `/saved-queries` | the engine advertises `library.v1` |
+| `admin` | Administration | `/admin` | Team mode on and the user holds any administrator permission |
+
+The navigation test ids `nav-saved` and `nav-admin` follow the existing `nav-{id}` pattern.
+
+## 4. Settings
+
+| Section id | Title | Shown when | Content |
+| --- | --- | --- | --- |
+| `account` | Account | Team mode on | Display name and username (read-only); Change password (`account-change-password`); "Your sessions" list (`account-sessions`, rows `account-session-{id}`, "This session" marked, `account-session-end-{id}`); Sign out everywhere else (`account-signout-others`) |
+| `team` | Team mode | Engine advertises `team.v1` and Team mode is off | State text. When `CanManageTeamHere`, the "Turn on Team mode" form: owner username, display name, password, confirm, backup passphrase, confirm passphrase; the warning "Browsers paired with this AKML server will be disconnected and must sign in."; button `team-enable` (`team-enable-form`). Otherwise `team-enable-unavailable`: "Turn on Team mode from a browser on the AKML server itself, or with the support tool." |
+
+The Connections section hides paired browsers in Team mode, because no pairings exist then.
+
+## 5. Saved queries (`Pages/SavedQueries.razor`, `/saved-queries`)
+
+**Layout.** A tree on the left: **My queries**, **Shared folders** and **Recently deleted** (`library-tree`). A list
+and preview on the right.
+
+**Search** (`library-search`) covers name, description and text, with highlighted excerpts.
+
+**For administrators with `activity.review`**: a "Review user" picker (`library-review-user`) switches the tree to
+that user's private library. The view is read-only, with the banner `library-review-banner`.
+
+**Row actions** (row `library-query-{id}`):
+
+| Action | Test id |
+| --- | --- |
+| Open in new tab | `library-open` |
+| Rename | — |
+| Move | — |
+| Duplicate | — |
+| Download `.sql` | — |
+| Versions | `library-versions` |
+| Delete | `library-delete` |
+
+**Folder actions**: new folder (`library-new-folder`), new shared folder (`library-new-shared`, needs
+`folders.share`), rename, move, delete, and "Who has access" (`folder-grants`, owner or administrator), which opens
+a grants editor over `Directory`.
+
+**Import `.sql` files** (`library-import`): a file picker, with results "Imported 12. Skipped 1: big.sql (over
+10 MB)."
+
+**Recently deleted**: restore (`library-restore`) and "Delete permanently" (confirmed). Text: "Items here are removed
+for good after 30 days."
+
+**Notice for non-administrators in Team mode** (`library-admin-notice`): "Administrators can view your private saved
+queries."
+
+**Versions dialog** (`library-versions-dialog`):
+- The version list.
+- "Compare" of two selected versions. The History page's version comparison is extracted into
+  `Shared/TextCompareView.razor`, so both pages use it.
+- "Restore this version", which saves it as the newest.
+
+**An empty state** for each tree node.
+
+## 6. Editor integration
+
+- **Saving to the library.** The new command `editor:save-to-library`, "Save to Saved queries…" (chord
+  Ctrl+K, Ctrl+Q; in the palette, toolbar overflow and File menu), opens `library-save-dialog`:
+
+  | Field | Test id | Default |
+  | --- | --- | --- |
+  | Name | `library-save-name` | the tab's document name |
+  | Folder | `library-save-folder` | — |
+  | Description | `library-save-description` | — |
+  | Link this connection | `library-save-link` | on when connected |
+
+- **A tab opened from or saved to the library** is linked:
+  - Its title is the query's name, with a library icon.
+  - Ctrl+S (`editor:save`) saves back to the query.
+  - Save as offers "To Saved queries…" and "Download .sql…".
+  - An unlinked tab keeps today's Save (download).
+- **Conflict** (FR-038): `library-conflict-dialog`, with three buttons:
+
+  | Button | Test id |
+  | --- | --- |
+  | Save mine as the newest version | `library-conflict-newest` |
+  | Save as a copy | `library-conflict-copy` |
+  | Cancel | `library-conflict-cancel`, the default and focused (FR-005 safety pattern) |
+
+- **Opening from the palette.** The command `library:open`, "Open saved query…" (chord Ctrl+K, Ctrl+O), opens a
+  palette list that searches the library.
+- **A linked connection that is no longer usable**: the tab opens unconnected, and the status bar notice says
+  "Opened without a connection: you no longer have access to {name}."
+
+## 7. Execution, grid and AI in Team mode
+
+- **Refusals** arrive as Error lines on the Messages tab, which the pane switches to, and as the status-bar outcome
+  "Not run: permission". The existing line jump works. Texts are in statement-classes.md §4.
+- **The grid** is read-only (no edit affordance; `results-readonly-reason` explains) when the user lacks `grid.edit`
+  or `run.data` on that connection.
+- **Without `ai.use`**:
+  - the AI dock, the AI commands and ghost text are hidden;
+  - Settings › AI assistance shows `ai-not-permitted`: "Your role does not include AI assistance.";
+  - no provider call is made from this browser (FR-025).
+- **Permission changes** (`AccountNotice{permissionsChanged}`) refresh all of the above without a reload.
+
+## 8. Connect dialog in Team mode
+
+- **Two groups**: "Shared with you" (`conn-shared-{id}`, showing level and allowed databases) and "My connections"
+  (`conn-personal-{id}`).
+- **Adding a personal connection.** "Add connection" is visible only with `connections.personal`. Windows
+  authentication is offered only when the browser is on the server: the handshake's `CanManageTeamHere` and the
+  `RunsAs` user. Otherwise it is disabled, with the FR-032 text.
+- **Choosing a shared connection** shows the database selector limited to its allowed databases. Test and Connect
+  send `SharedConnectionId`; there are no credential fields.
+
+## 9. History in Team mode
+
+- **For non-administrators**: a notice (`history-admin-notice`) at the top: "Administrators can view your query
+  history."
+- **For `activity.review`**: a "User" picker (`history-user`) in the search bar. Another user's history is
+  read-only: no favourite, rename or delete; open and compare work.
+
+## 10. Administration (`/admin/*`, `Pages/Admin/*.razor`)
+
+- **Layout.** A left list of pages: the topics of FR-006e, shown per permission. The first allowed page is the
+  default.
+- **What a non-administrator sees** at any `/admin` address: `admin-not-available`, "This page is for
+  administrators." No request is sent.
+
+| Page | Address | Permission | Content and main test ids |
+| --- | --- | --- | --- |
+| Users | `/admin/users` | `users.manage` | Table (`admin-users`, rows `admin-user-{id}`: name, username, roles, status, last sign-in, sessions). Add (`admin-user-add`), Edit, Disable/Enable, Unlock, Reset password (temporary password shown once with Copy), Require password change, Sign out everywhere, Delete (dialog with "Transfer private queries to…" or "Delete them"). Refusals for the last administrator are shown inline. |
+| Roles | `/admin/roles` | `roles.manage` | List (`admin-roles`), editor (`admin-role-editor`) with permission checkboxes in two groups using the spec's wording; built-in roles read-only with "Copy"; the FR-024 note (`admin-roles-note`). |
+| Connections | `/admin/connections` | `connections.manage` | List (`admin-connections`), editor (`admin-connection-editor`): name, kind, server, port, default database, allowed databases, authentication (SQL login and password; or "This server's Windows account"). The password field shows "Stored. Leave empty to keep it." Test (`admin-connection-test`) shows the result and the R12 warning (`admin-connection-canwrite`). Grants editor (`admin-connection-grants`): role or user, plus level. |
+| Shared folders | `/admin/folders` | any administrator permission | Every shared folder, its owner and its grants; open the grants editor. |
+| Activity | `/admin/activity` | `activity.review` | Tabs: **Audit log** (`admin-audit`: filters user, event, connection, dates, text; paged table; row detail; Export CSV `admin-audit-export`, labelled "Contains personal data"); **History** (opens `/history?user={id}`); **Saved queries** (opens `/saved-queries?review={id}`). |
+| Backups | `/admin/backups` | `team.manage` | Status (last success or failure, next due; `admin-backup-status`), passphrase set or change (`admin-backup-passphrase`), folder (`admin-backup-folder`), Back up now (`admin-backup-now`), list with Download (`admin-backup-download-{name}`). The "Restore" text names the support tool command. |
+| Security | `/admin/security` | `team.manage` | The policy form (data-model §1.2) with ranges, Save (`admin-policy-save`). |
+| Team mode | `/admin/team-mode` | `team.manage` | State, owner, "Turn off Team mode" (`admin-team-disable`; on the server only; typed confirmation `TURN OFF`; the consequences listed). |
+
+**A failed backup** shows a banner on every Administration page for `team.manage` holders (`admin-backup-failed`)
+until a backup succeeds (FR-006d).
+
+## 11. Browser storage (R19)
+
+- **The JS side.** `akml-indexeddb.js`:
+  - `DB_VERSION` 6 adds the store `teamAuth`;
+  - `selectUserDatabase(name)` must be called before the first store access;
+  - global stores are `connections`, `pairingTokens`, `keyMaterial` and `teamAuth`;
+  - `deleteUserDatabase(name)`.
+- **Node test.** `akml-indexeddb.userdb.test.mjs` checks routing, deletion and the version-change behaviour for two
+  databases.
+- **`IBrowserUserData`** (C#) picks the database at start-up from `teamAuth` and exposes `RemoveThisBrowsersDataAsync`.
+
+## 12. Settings that follow the user (R18)
+
+- **`IPreferencesSync`**: at start-up in Team mode, `get`; import when newer; then push changes after 2 s of quiet.
+  It covers only the General, Editor, Format, Queries and Code analysis sections.
+- **The one-time import offer** (`legacy-import-dialog`) lists counts (settings sections, styles, snippets, saved
+  connections), with Import (`legacy-import-accept`) and "Not now" (`legacy-import-decline`). Whatever is chosen is
+  recorded in `teamAuth/legacyImport` and never offered again on this browser.
+
+## 13. Snippets and Format styles pages in Team mode
+
+- Both list **Mine**, **Team** (read-only, badge "Team") and **Built-in**.
+- **For `team.publish` holders**: "Publish to team" and "Remove from team" (`snippet-publish`, `style-publish`,
+  `snippet-unpublish`, `style-unpublish`).

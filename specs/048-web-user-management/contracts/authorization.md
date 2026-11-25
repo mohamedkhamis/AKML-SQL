@@ -1,0 +1,186 @@
+# Contract: Authorization in Team mode
+
+**Feature**: [../spec.md](../spec.md) FR-019–FR-026, FR-029–FR-032, FR-040–FR-043 · **Research**: R9–R14
+
+This applies only to **bridge** requests while Team mode is **on**. With Team mode off (states `never` and `off`),
+every bridge request behaves as today, with three exceptions:
+- `TeamEnable` needs the caller to be on the server.
+- The account, session and administration messages answer "Team mode is off".
+- The library serves the owner.
+
+Named-pipe (SSMS) requests never pass through any of this (FR-053).
+
+## 1. Order of checks for one bridge request (Team mode on)
+
+1. **Transport gate** ([ipc-team.md](./ipc-team.md) §2.2): before authentication, only 200 and 231.
+2. **Access guard** (`RpcRouter.AccessGuard`, before `DialectGuard`):
+   1. The connection has a principal, and its sign-in session is still valid. Otherwise the error is "Your session
+      has ended. Sign in again." and the socket closes with 1008.
+   2. If a password change is due, only 235, 237 and 233 are allowed.
+   3. The message type's rule (§3) is checked against the principal's effective permissions. A type with no rule
+      is refused.
+3. **Session ownership** (§5): requests that name an engine session must name one of the principal's sessions.
+4. **Handler rules** where the rule depends on the data:
+   - the library and folder access (data-model §1.8);
+   - history ownership (§6);
+   - the connection grant and allowed databases (§7);
+   - statement classes ([statement-classes.md](./statement-classes.md)).
+
+**What a refusal looks like.**
+- A typed request gets the router's error envelope with a person-readable text: "You don't have permission to
+  {action}. Ask an administrator." A raw handler gets its usual failure shape with the same text.
+- Refusals change nothing.
+- They are logged at Information level. The audit log records refused statements, administration attempts
+  (`*.refused` outcomes) and failed sign-ins.
+
+## 2. Permissions and built-in roles
+
+Permission ids and the three built-in roles are in [data-model.md](../data-model.md) §1.4. Effective permissions are
+the union over a user's roles, read from an in-memory snapshot rebuilt on any change (FR-021).
+
+## 3. TeamAccessMap: the rule for every message type
+
+**The rules:**
+- **P**: public (pre-auth).
+- **S**: signed in.
+- **S+**: signed in, plus the handler rules of §1.4.
+- A permission id: that permission.
+- **✗**: refused over the bridge in Team mode. These touch the server's files or process, use the server's own AI
+  configuration, or have no meaning in Team mode.
+
+| # | Message | Rule | Note |
+| --- | --- | --- | --- |
+| 1 | ConnectionChanged | S+ | §7 decides the target; a refused target leaves the session disconnected |
+| 2 | DocumentChanged | S+ | own session |
+| 3 · 4 · 5 | Completion · SignatureHelp · QuickInfo | S+ | own session |
+| 6 | SchemaRefreshRequest | S+ | own session |
+| 7 | Ping | S | |
+| 8 | Shutdown | ✗ | |
+| 10–13 | FormatDocument · FormatSelection · FormatPreview · FormatAction | S | |
+| 14 · 28 · 34 | ProfileList · RequestStyleEditorSchema · ProfileGet | S | per-user + team + built-in styles (R18) |
+| 15 · 16 · 17 · 32 · 35 · 37 | ProfileSave · Delete · Import (content) · Duplicate · Rename · Reset | S | own styles only; team and built-in styles are read-only |
+| 18 · 19 | BulkFormat · BulkFormatCancel | ✗ | walks server folders |
+| 20 · 21 | SnippetExpand · SnippetList | S | own + team + built-in |
+| 22 · 23 · 24 | SnippetSave · Delete · Import (content) | S | own snippets only |
+| 25 · 33 | RequestAnalyze · ListAnalysisRules | S | |
+| 26 | AnalysisSettingsChanged | ✗ | reloads the server's config; the web does not send it |
+| 27 | WildcardExpansion | S+ | own session |
+| 29 | ProfileExportSqlPrompt | ✗ | writes to a server path |
+| 30 · 31 | RefactorPreview · RefactorApply | S+ | own session; returns text only (FR-023 is enforced at Execute) |
+| 36 | SessionSuppression | ✗ | process-wide store; the web keeps its suppressions in the browser |
+| 40 · 41 · 42 | HistoryRecord · HistorySearch · HistoryAction | S+ | §6 |
+| 55 | SafetyCheck | S | |
+| 60 · 61 · 62 | GetObjectDefinition · FindReferences · ObjectSearch | S+ | own session |
+| 64 · 65 | DocumentOutline · StatementBoundary | S | |
+| 66 · 67 | CrudGeneration · ScriptAs | S+ | own session; text only |
+| 68 | GridExport | ✗ | `OutputPath` on the server; the web downloads in the browser |
+| 70–76 | engine-side AI (TextToSql, Explain, Fix, Optimize, IndexAnalysis, Chat, GhostText) | ✗ | the web calls providers from the browser (amendment A1) |
+| 77 · 78 | AiProviderTest · AiStreamCancel | ✗ | engine-side AI configuration |
+| 80 | SchemaStatusRequest | S+ | own session |
+| 90 | FindInvalidObjects | S+ | own session; reads only |
+| 91 · 92 | FindUnusedVariables · EncryptedObjectDecryption | ✗ | stubs |
+| 93 | TestSqlConnection | S+ | §7 (shared: grant; personal: `connections.personal`) |
+| 94 | ListDatabases | S+ | §7; filtered to the allowed databases |
+| 200 | Handshake | P | |
+| 202 · 204 · 208 · 210 | SchemaIdentify · SchemaChecksum · SchemaPhaseA · SchemaPhaseB | S+ | own session |
+| 206 | EngineLogTail | `team.manage` | the log names every user's activity |
+| 212 | ExecuteQuery | S+ | own session; statement classes |
+| 214 | ExecuteCancel | S+ | own session |
+| 215 | ApplyChanges | `grid.edit` + S+ | own session, and `run.data` effective on it |
+| 217 | ChangeDatabase | S+ | own session; allowed databases |
+| 219 | ExecuteParse | S+ | own session; runs nothing |
+| 221 | CredentialRequest | S+ | the user's own remembered PostgreSQL passwords (Team vault) |
+| 223 | RedactRequest | `ai.use` | amendment A1 |
+| 225 | SessionDisconnect | S+ | own session |
+| 227 · 229 | PairingList · PairingRevoke | ✗ | no pairings exist in Team mode |
+| 231 | SignIn | P | |
+| 233 · 235 · 237 | SignOut · AccountGet · PasswordChange | S (allowed while a change is due) | |
+| 239 · 241 | SessionList · SessionEnd | S (another user's: `users.manage`) | |
+| 243 | TeamStatus | S | |
+| 245 | TeamEnable | — | not reachable while on |
+| 247 | TeamDisable | `team.manage` + on the server | |
+| 249 | UserAdmin | `users.manage` | |
+| 251 | RoleAdmin | `roles.manage` (`list`: §4.3 of ipc-team) | |
+| 253 | SharedConnectionAdmin | `connections.manage` | |
+| 255 | TeamPolicy | `team.manage` (`get`: any administrator permission) | |
+| 257 | Backup | `team.manage` | |
+| 259 | AuditSearch | `activity.review` | |
+| 261 | Library | S+ | `ForUserId`: `activity.review` (read-only) |
+| 263 · 265 | LibraryAction · FolderGrants | S+ | creating a shared root: `folders.share` |
+| 267 · 269 | ConnectionsList · PersonalConnection | S / `connections.personal` | |
+| 271 · 273 | Preferences · TeamContent | S / `team.publish` (`list`: S) | |
+| 275 | Directory | `folders.share` or any administrator permission | |
+
+**Ratchet test (Engine.Tests):** every message type registered by `EngineHandlerRegistry.RegisterAll` has a row in
+`TeamAccessMap`, and every ✗ row is refused end to end over a Team-mode bridge.
+
+## 4. Library and folder access
+
+Library and folder access follows the table in data-model §1.8.
+- **Private queries of another user**: a user without `activity.review` gets `notFound`. One with it gets
+  read-only access, and every opening is audited (`review.query`).
+- **Changing another user's private query**: refused for everyone.
+- **Creating a shared root**: needs `folders.share`.
+- **Grants on a shared folder**: changed by its owner and by administrators (`users.manage` or `team.manage`).
+
+## 5. Engine-session ownership (R10)
+
+- **Stamp.** `SessionState.OwnerUserId` is set when a Team principal first creates a session (`ConnectionChanged`,
+  `DocumentChanged`).
+- **What a foreign session id gets.** For every request that names an engine session, a session owned by someone
+  else is treated as **absent**:
+  - `GetSession` returns null;
+  - updates are ignored and logged;
+  - Execute answers `NoConnection`;
+  - schema requests answer empty.
+
+  The message implements Core `ISessionScoped`, or the raw handler calls `SessionAccess.Allows`. A foreign session
+  is never named or confirmed.
+- **Copying a password** (`CopyPasswordFromSessionId`, keys in `ConnectionInfo`, `TestSqlConnectionRequest` and
+  `ListDatabasesRequest`) also needs the same owner, besides the existing same-page rule.
+- **Ratchet test:** every request DTO in `AkmlSql.Core.Ipc.Messages` with a `SessionId` property implements
+  `ISessionScoped`.
+- **Cross-user matrix test (SC-003):** user B sends every S+ message type with user A's session id and is refused
+  or gets nothing each time.
+
+## 6. History (R16)
+
+| Action | Rule |
+| --- | --- |
+| Record | stamped with the principal; a browser-supplied user is ignored (none exists on the wire) |
+| Search | `user_id = principal`; `ForUserId` needs `activity.review` (read-only, audited `review.history`) |
+| GetFullSql · GetVersions · GetDiff | own entries; other users' with `activity.review` |
+| ToggleFavorite · Rename · Delete · RemoveOlderThan · session rename and close | own entries only, every id checked; one foreign id refuses the whole action |
+
+## 7. Connections (R13, R14)
+
+**Shared connection** (`SharedConnectionId`):
+1. The user must hold a grant on it, directly or through a role.
+2. The requested database must be in `allowed_databases`, unless that list is empty.
+3. The engine builds the connection string. With `engineWindows` it opens as the engine's own account, never as
+   the browser's Windows user.
+4. The session's statement classes are the user's permitted classes ∩ the grant level's classes.
+
+**Personal connection** (`PersonalConnectionId`, or a plain connection string):
+1. It needs `connections.personal`.
+2. **Ambient identity** (Integrated Security, Entra integrated, default or managed identity) is allowed only when
+   the browser is on the server and its Windows user was resolved (`BridgeCaller.Current`). It then signs in as that
+   user. Otherwise it is refused with: "Windows authentication from another computer is available only through a
+   connection your administrator shares." This applies to a SQL Server on the engine's own machine too.
+3. The classic `BridgeSqlTargetGuard` rules still apply (TCP only for remote servers).
+4. The session's statement classes are the user's permitted classes.
+
+**Revoking a grant or deleting a connection**:
+1. The engine sessions using it disconnect (`SessionManager.Disconnect` plus `SessionConnections.CloseAsync`).
+2. `AccountNotice{connectionRevoked}` is pushed (FR-030).
+
+**Read-only PostgreSQL sessions** open with `default_transaction_read_only=on` (R12).
+
+## 8. On the server (R23)
+
+- **How it is decided.** `IsOnServer` is fixed when the connection opens: is the TCP peer address loopback or one of
+  this computer's unicast addresses? It comes from an `ILocalAddresses` source that tests replace.
+- **Where it is required**:
+  - `TeamEnable` (both transitions);
+  - `TeamDisable`;
+  - a personal Windows-authentication connection (together with a resolved `BridgeCaller`).
