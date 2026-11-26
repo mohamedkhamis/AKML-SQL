@@ -210,6 +210,8 @@ public sealed class AccountStore
                 "UPDATE users SET status = 'deleted', password_hash = NULL, must_change_password = 0, failed_count = 0, " +
                 "locked_until_utc = NULL, row_version = row_version + 1 WHERE id = $id", tx, ("$id", id));
             TeamStore.Exec(conn, "DELETE FROM user_roles WHERE user_id = $id", tx, ("$id", id));
+            // Spec 048 (US5): its own shared-connection grants go with it.
+            TeamStore.Exec(conn, "DELETE FROM connection_grants WHERE principal_type = 'user' AND principal_id = $id", tx, ("$id", id));
             tx.Commit();
         }
 

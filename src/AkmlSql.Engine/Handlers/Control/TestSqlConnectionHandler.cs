@@ -8,6 +8,7 @@ using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.PostgreSql;
 using AkmlSql.Engine.Schema;
+using AkmlSql.Engine.Team.Connections;
 using AkmlSql.Engine.Transports;
 using Microsoft.Data.SqlClient;
 using Npgsql;
@@ -40,6 +41,23 @@ namespace AkmlSql.Engine.Handlers.Control
             TestSqlConnectionRequest request, RpcContext ctx, CancellationToken ct)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
+
+            // Spec 048 (T124, authorization.md §7): a signed-in Team user's test goes through the Team gate: a shared connection is
+            // tested with its stored sign-in (the refusal says why when it is not granted), a personal one needs
+            // connections.personal. An administrator's test of a shared connection also says whether its login can change data.
+            if (ctx?.Team?.Connections is { } connections && connections.SignedInUser() is { } teamUser)
+            {
+                var decision = connections.Decide(new TeamConnectRequest(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind),
+                    DatabaseIn(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind)), request.SharedConnectionId,
+                    request.PersonalConnectionId, request.CopyPasswordFromSessionId), ctx);
+                if (decision.Target is not { } target)
+                    return new TestSqlConnectionResponse { Ok = false, ErrorMessage = decision.Refusal, ErrorCode = decision.ErrorCode };
+                if (target.Kind == DatabaseKind.PostgreSql && ctx.PostgresSchemaMetadata == null)
+                    return new TestSqlConnectionResponse { Ok = false, ErrorMessage = DialectErrors.FeatureOffMessage };
+                var administrator = ctx.Team.Permissions.Get(teamUser)?.Permissions.Contains(AkmlSql.Core.Team.TeamPermissions.ConnectionsManage) == true;
+                return await TestTeamAsync(target, request.RememberPassword, connections, administrator, ct).ConfigureAwait(false);
+            }
+
             if (string.IsNullOrEmpty(request.ConnectionString))
                 return new TestSqlConnectionResponse { Ok = false, ErrorMessage = "No connection string supplied." };
 
@@ -146,6 +164,70 @@ namespace AkmlSql.Engine.Handlers.Control
                 Log.Warning("TestSqlConnection (PostgreSQL) failed ({Type}) — {ConnDesc}",
                     ex.GetType().Name, PgConnectionString.Describe(request.ConnectionString));
                 return new TestSqlConnectionResponse { Ok = false, ErrorMessage = failure.Message, ErrorCode = failure.ErrorCode };
+            }
+        }
+
+        /// <summary>
+        /// Spec 048 (T124): the test of a Team target. The string is the gate's (checked, with its password); a password the user
+        /// typed for a personal connection is kept once the server accepted it, when they asked, and only for them.
+        /// </summary>
+        private async Task<TestSqlConnectionResponse> TestTeamAsync(TeamConnectTarget target, bool remember, TeamConnections connections,
+            bool administrator, CancellationToken ct)
+        {
+            try
+            {
+                ConnectionProbe probe;
+                if (target.SharedConnectionId != null)
+                    probe = await connections.Resolver.Probe(target.ConnectionString, target.Kind, ct).ConfigureAwait(false);
+                else if (target.Kind == DatabaseKind.PostgreSql)
+                    probe = new ConnectionProbe("PostgreSQL " + (await PgConnectionFactory.ReadFactsAsync(target.ConnectionString, ct).ConfigureAwait(false)).ServerVersionText, null);
+                else
+                    probe = new ConnectionProbe("SQL Server " + await _openSqlServer(target.ConnectionString, ct).ConfigureAwait(false), null);
+
+                var remembered = connections.RememberIfRequested(target, remember);
+                Log.Information("TestSqlConnection (Team) ok — {Kind}, shared={Shared}", target.Kind, target.SharedConnectionId != null);
+                return new TestSqlConnectionResponse
+                {
+                    Ok = true, ServerVersion = probe.ServerVersion, Remembered = remembered,
+                    LoginCanWrite = administrator && target.SharedConnectionId != null ? probe.LoginCanWrite : null,
+                };
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (SqlException sqlEx)
+            {
+                Log.Warning("TestSqlConnection (Team) failed (err={Num} state={State})", sqlEx.Number, sqlEx.State);
+                return new TestSqlConnectionResponse
+                {
+                    Ok = false, ErrorMessage = sqlEx.Message, ErrorCode = sqlEx.Number == 18456 ? DialectErrors.LoginFailed : null,
+                };
+            }
+            catch (Exception ex)
+            {
+                Log.Warning("TestSqlConnection (Team) failed ({Type})", ex.GetType().Name);
+                if (target.Kind != DatabaseKind.PostgreSql) return new TestSqlConnectionResponse { Ok = false, ErrorMessage = ex.Message };
+                var builder = new NpgsqlConnectionStringBuilder(target.ConnectionString);
+                var failure = await PgConnectionFailure.DescribeAsync(ex, target.ConnectionString, builder.Host ?? string.Empty, builder.Port, ct).ConfigureAwait(false);
+                return new TestSqlConnectionResponse { Ok = false, ErrorMessage = failure.Message, ErrorCode = failure.ErrorCode };
+            }
+        }
+
+        /// <summary>The database a browser's string names (null when none or it does not parse).</summary>
+        internal static string? DatabaseIn(string? connectionString, DatabaseKind kind)
+        {
+            if (string.IsNullOrWhiteSpace(connectionString)) return null;
+            try
+            {
+                var name = kind == DatabaseKind.PostgreSql
+                    ? new NpgsqlConnectionStringBuilder(connectionString).Database
+                    : new SqlConnectionStringBuilder(connectionString).InitialCatalog;
+                return string.IsNullOrWhiteSpace(name) ? null : name;
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or System.Collections.Generic.KeyNotFoundException)
+            {
+                return null;
             }
         }
 

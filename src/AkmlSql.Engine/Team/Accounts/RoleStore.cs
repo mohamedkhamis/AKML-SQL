@@ -105,6 +105,8 @@ public sealed class RoleStore
         if (holders.Count > 0) return RoleResult.Refused(RoleTexts.InUse(holders.Count));
         // Tombstoned accounts keep their assignment rows for nothing: they go with the role.
         TeamStore.Exec(conn, "DELETE FROM user_roles WHERE role_id = $id", tx, ("$id", id));
+        // Spec 048 (US5): its shared-connection grants go with it.
+        TeamStore.Exec(conn, "DELETE FROM connection_grants WHERE principal_type = 'role' AND principal_id = $id", tx, ("$id", id));
         TeamStore.Exec(conn, "DELETE FROM role_permissions WHERE role_id = $id", tx, ("$id", id));
         TeamStore.Exec(conn, "DELETE FROM roles WHERE id = $id", tx, ("$id", id));
         tx.Commit();

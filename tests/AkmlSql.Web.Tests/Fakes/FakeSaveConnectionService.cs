@@ -52,10 +52,34 @@ internal sealed class FakeSaveConnectionService : ISqlConnectionService
         return Task.FromResult<bool?>(had);
     }
 
-    public Task<ConnectResult> TestAsync(ConnectionTarget target, CancellationToken ct) => Task.FromResult(new ConnectResult(true));
+    public Task<ConnectResult> TestAsync(ConnectionTarget target, CancellationToken ct)
+    {
+        Tested.Add(target);
+        return Task.FromResult(new ConnectResult(true));
+    }
 
-    public Task<(bool Ok, IReadOnlyList<string> Databases, string? Error)> ListDatabasesAsync(ConnectionTarget target, CancellationToken ct) =>
-        Task.FromResult<(bool, IReadOnlyList<string>, string?)>((true, new[] { "master", "Northwind" }, null));
+    /// <summary>Spec 048: every target listed, tested and connected, in order.</summary>
+    public List<ConnectionTarget> Listed { get; } = new();
+    public List<ConnectionTarget> Tested { get; } = new();
+    public List<ConnectionTarget> Connected { get; } = new();
+
+    /// <summary>Spec 048: the databases a shared connection lists (the filtered list the engine sends).</summary>
+    public string[] SharedDatabases { get; set; } = { "Sales", "SalesArchive" };
+
+    public Task<(bool Ok, IReadOnlyList<string> Databases, string? Error)> ListDatabasesAsync(ConnectionTarget target, CancellationToken ct)
+    {
+        Listed.Add(target);
+        return Task.FromResult<(bool, IReadOnlyList<string>, string?)>((true,
+            target.SharedConnectionId != null ? SharedDatabases : new[] { "master", "Northwind" }, null));
+    }
+
+    public Task<ConnectResult> ConnectAsync(ConnectionTarget target, CancellationToken ct)
+    {
+        Connected.Add(target);
+        return Task.FromResult(new ConnectResult(true));
+    }
+
+    public Task<ConnectResult> ConnectAsync(ConnectionTarget target, SqlSessionState session, CancellationToken ct) => ConnectAsync(target, ct);
 
     public Task<(bool Ok, string? Error)> ConnectAsync(string server, string database, bool windowsAuth, string? user, string? password, CancellationToken ct) =>
         Task.FromResult<(bool, string?)>((true, null));

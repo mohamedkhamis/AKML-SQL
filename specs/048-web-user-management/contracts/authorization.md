@@ -188,6 +188,25 @@ Library and folder access follows the table in data-model §1.8.
 
 **Read-only PostgreSQL sessions** open with `default_transaction_read_only=on` (R12).
 
+**As built (US5, 2026-11-26).**
+
+- **One gate.** `Team/Connections/TeamConnections.Decide` decides `ConnectionChanged`, `TestSqlConnection`, `ListDatabases`
+  and `ChangeDatabase` for a signed-in user; the classic guards and password helpers serve everyone else unchanged.
+- **Strings the engine builds.** A shared connection, and a personal one named by id, are built from the stored definition;
+  the browser's string gives only the database and, for a personal connection, a typed password. So a remembered password
+  only ever goes to its own server. A server on the engine's own computer is not certificate-validated, as for every web
+  connection.
+- **The engine's account.** An `engineWindows` string carries the application name
+  `AKML SQL (shared connection, engine account)` and is registered by its server; `SqlOpen` opens it without
+  impersonation. A browser string with that name is refused by `BridgeSqlTargetGuard`.
+- **"Resolved".** The browser's Windows user counts as resolved when `BridgeCaller` holds its token or the browser runs as
+  the engine's own user (a hand-started engine cannot read another session's token). A signed-in user's own Windows
+  connection opened from anywhere else is refused by `SqlOpen` too, never opened as the engine's account.
+- **No machine store for Team users.** Their passwords are never filled from, or remembered in, the engine's own
+  credential store; `CredentialRequest` answers from their personal connections.
+- **Revocation** (`TeamConnections.Recheck`) also runs when a user's roles change or a role's grants are recomputed, and a
+  changed level is taken at once (a PostgreSQL session switches its read-only option on its next run).
+
 ## 8. On the server (R23)
 
 - **How it is decided.** `IsOnServer` is fixed when the connection opens: is the TCP peer address loopback or one of

@@ -30,7 +30,16 @@ public sealed record ConnectionTarget(
     bool RememberPassword = false,
     bool TrustServerCertificate = false,
     string? SavedConnectionId = null,
-    string? CopyPasswordFrom = null);
+    string? CopyPasswordFrom = null,
+    string? SharedConnectionId = null,
+    string? PersonalConnectionId = null)
+{
+    /// <summary>
+    /// Spec 048 (US5): a connection of Team mode — a shared one (the engine signs in with what the administrator stored; the
+    /// browser sends no credentials) or a personal one of the account (the engine builds it from the stored definition).
+    /// </summary>
+    public bool IsTeamConnection => SharedConnectionId != null || PersonalConnectionId != null;
+}
 
 /// <summary>
 /// Review WEB-06: the outcome of a Disconnect. <see cref="Released"/> means the engine closed the session's connection;

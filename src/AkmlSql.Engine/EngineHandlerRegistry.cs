@@ -291,7 +291,7 @@ internal static class EngineHandlerRegistry
         // Spec 042 (FR-105, FR-106): whether a password is remembered for a server and login, and forgetting it. Registered
         // whatever postgreSql.enabled says (spec 043 follow-up, review): it also answers the SQL Server kind, which
         // credentials.sqlserver.v1 always advertises; with the feature off a PostgreSQL request gets the feature-off answer.
-        router.Register(new PostgreSql.CredentialHandler(new PostgreSql.PgCredentialResolver(), ctx.EnsureSettings().PostgreSql.Enabled));
+        router.Register(new PostgreSql.CredentialHandler(new PostgreSql.PgCredentialResolver(), ctx.EnsureSettings().PostgreSql.Enabled, ctx.Team));
         // Spec 042 (FR-081): literal redaction of PostgreSQL text for the web edition's cloud AI calls (223 -> 224).
         if (ctx.EnsureSettings().PostgreSql.Enabled)
             router.Register(new PostgreSql.RedactHandler());
@@ -374,6 +374,13 @@ internal static class EngineHandlerRegistry
         // Spec 048 (T105-T107): in Team mode, what a signed-in user may run and edit, checked before anything runs.
         Team.Statements.IStatementGate? statementGate = ctx.Team is { WebMode: true } guardTeam
             ? new Team.Statements.StatementGuard(guardTeam, sessionId => ctx.Sessions.GetSession(sessionId))
+            {
+                // Spec 048 (T126, statement-classes.md §5): a shared connection's name and allowed databases, read at each run.
+                ConnectionName = s => s.SharedConnectionId is { } id
+                    ? guardTeam.Connections.Shared.Get(id)?.Name ?? s.SharedConnectionName ?? "this connection" : "this connection",
+                AllowedDatabases = s => s.SharedConnectionId is { } id && guardTeam.Connections.Shared.Get(id) is { AllowedDatabases.Count: > 0 } c
+                    ? c.AllowedDatabases : null,
+            }
             : null;
         var executeQueryHandler = new Execution.ExecuteQueryHandler(sessionConnections, schemaCache, parser,
             (sessionId, database) => Handlers.Control.ChangeDatabaseHandler.MoveSession(ctx, sessionId, database),
@@ -427,5 +434,9 @@ internal static class EngineHandlerRegistry
         router.Register(new Handlers.Team.RoleAdminHandler(team));
         router.Register(new Handlers.Team.TeamPolicyHandler(team));
         router.Register(new Handlers.Team.DirectoryHandler(team));
+        // Spec 048 (US5): shared connections, and each account's connections.
+        router.Register(new Handlers.Team.SharedConnectionAdminHandler(team));
+        router.Register(new Handlers.Team.ConnectionsListHandler(team));
+        router.Register(new Handlers.Team.PersonalConnectionHandler(team));
     }
 }

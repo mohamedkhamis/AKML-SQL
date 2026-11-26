@@ -94,6 +94,29 @@ public sealed class SavedSqlConnection
 
     public const int DefaultPostgresPort = 5432;
 
+    // ── Spec 048 (US5): Team mode. These rows come from the AKML server and are never written to the browser. ──
+
+    /// <summary>A shared connection the administrator granted; the engine signs in for it (no credentials here).</summary>
+    public string? SharedConnectionId { get; set; }
+
+    /// <summary>The account's personal connection, stored on the AKML server.</summary>
+    public string? PersonalConnectionId { get; set; }
+
+    /// <summary>The account's level on the shared connection (<c>read</c> · <c>readWrite</c> · <c>full</c>).</summary>
+    public string? GrantLevel { get; set; }
+
+    /// <summary>The databases a shared connection is limited to; empty when it is not.</summary>
+    public string[] AllowedDatabases { get; set; } = Array.Empty<string>();
+
+    /// <summary>A shared connection that signs in with the AKML server's Windows account.</summary>
+    public bool UsesEngineWindowsAccount { get; set; }
+
+    /// <summary>The row version of a personal connection (an update sends it back).</summary>
+    public int RowVersion { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsShared => SharedConnectionId != null;
+
     /// <summary>The five TLS modes the connection dialog offers, in the order it lists them.</summary>
     public static readonly string[] SslModes = ["disable", "prefer", "require", "verify-ca", "verify-full"];
 

@@ -203,9 +203,11 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
     private readonly HashSet<string> _closedHere = new();
     private readonly HashSet<string> _addedHere = new();
 
+    /// <param name="team">Spec 048 (US5): tells which tabs lost a shared connection an administrator took away.</param>
     public QueryTabs(IEditorSessionStore store, ISqlConnectionService sql, IDialogService dialogs, INotificationService notifications, IFileDownloader downloader,
-        IWorkspaceStatus? status = null, ISessionLeases? leases = null)
+        IWorkspaceStatus? status = null, ISessionLeases? leases = null, ITeamConnections? team = null)
     {
+        if (team != null) team.Revoked += OnConnectionRevoked;
         _status = status;
         _leases = leases ?? NoSessionLeases.Instance;
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -216,6 +218,19 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
     }
 
     public IReadOnlyList<QueryTab> Tabs => _tabs.Where(t => !t.IsClosing).ToList();
+
+    /// <summary>
+    /// Spec 048 (T129, FR-030): an administrator removed a grant or a connection these tabs used. The engine has already closed
+    /// their sessions; each tab shows disconnected with the text and does not reconnect by itself.
+    /// </summary>
+    internal void OnConnectionRevoked(string text, IReadOnlyList<string> sessionIds)
+    {
+        var hit = _tabs.Where(t => sessionIds.Contains(t.Session.SessionId, StringComparer.Ordinal)).ToList();
+        if (hit.Count == 0) return;
+        foreach (var tab in hit) _sql.MarkConnectionRevoked(tab.Session, text);
+        _notifications.Notify(text, NotificationKind.Warning);
+        Changed?.Invoke();
+    }
 
     public QueryTab? Active { get; private set; }
 

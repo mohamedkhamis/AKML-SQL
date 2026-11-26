@@ -35,6 +35,9 @@ public interface ITeamAdminClient
     Task<TeamPolicyResponse> SetPolicyAsync(TeamPolicyDto policy);
 
     Task<DirectoryResponse> DirectoryAsync(bool includeDeleted = false);
+
+    /// <summary>Spec 048 (US5): list, read, create, change, test or delete a shared connection, or read or set its grants (connections.manage).</summary>
+    Task<SharedConnectionAdminResponse> ConnectionsAsync(SharedConnectionAdminRequest request);
 }
 
 internal sealed class TeamAdminClient(IEngineBridge bridge) : ITeamAdminClient
@@ -71,6 +74,9 @@ internal sealed class TeamAdminClient(IEngineBridge bridge) : ITeamAdminClient
 
     public Task<DirectoryResponse> DirectoryAsync(bool includeDeleted = false) =>
         Send(MessageTypes.DirectoryRequest, new DirectoryRequest { IncludeDeleted = includeDeleted }, _ => new DirectoryResponse());
+
+    public Task<SharedConnectionAdminResponse> ConnectionsAsync(SharedConnectionAdminRequest request) =>
+        Send(MessageTypes.SharedConnectionAdminRequest, request, m => new SharedConnectionAdminResponse { Ok = false, Message = m, Problems = new[] { m } });
 
     private async Task<TResponse> Send<TRequest, TResponse>(int type, TRequest request, Func<string, TResponse> refused)
         where TRequest : class

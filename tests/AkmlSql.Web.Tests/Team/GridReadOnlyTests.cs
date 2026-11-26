@@ -52,6 +52,25 @@ public sealed class GridReadOnlyTests : IDisposable
         Assert.NotNull(grid.Find("[data-testid=results-legend]"));
     }
 
+    [Theory]
+    [InlineData(GrantLevels.Read, true)]
+    [InlineData(GrantLevels.ReadWrite, false)]
+    [InlineData(GrantLevels.Full, false)]
+    public void On_a_shared_connection_a_read_only_grant_reads_the_result_read_only(string level, bool readOnly)
+    {
+        _team.As("dev", TeamPermissions.RunRead, TeamPermissions.RunData, TeamPermissions.GridEdit);
+        var session = new SqlSessionState("tab-1") { SharedConnectionId = "s1", GrantLevel = level };
+
+        var grid = _host.Context.Render<AkmlSql.Web.Shared.ResultSetGrid>(p => p
+            .Add(x => x.Set, Set()).Add(x => x.SetIndex, 0).Add(x => x.Session, session));
+
+        if (readOnly)
+            Assert.Equal("Read-only: your access to this shared connection is read only.",
+                grid.Find("[data-testid=results-readonly-reason]").TextContent.Trim());
+        else
+            Assert.Empty(grid.FindAll("[data-testid=results-readonly-reason]"));
+    }
+
     [Fact]
     public void Without_team_mode_an_editable_result_stays_editable()
     {

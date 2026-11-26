@@ -1,0 +1,170 @@
+using AkmlSql.Core;
+using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
+using AkmlSql.Engine.PostgreSql;
+using AkmlSql.Engine.Team.Connections;
+using Microsoft.Data.SqlClient;
+using Npgsql;
+using Xunit;
+
+namespace AkmlSql.Engine.Tests.Team.Connections;
+
+/// <summary>
+/// Spec 048 (T114, authorization.md §7, research R12, R13): a shared connection for a user. The grant may come through a role
+/// or the user, the most generous level wins, and no grant gives the refusal text (an unknown id reads the same). The
+/// allowed databases hold. The engine builds the string from the definition and ignores any browser string; the engine's
+/// Windows account gives Integrated Security and the engine-account flag; a read-only PostgreSQL session gets the server
+/// option.
+/// </summary>
+public sealed class SharedConnectionResolverTests : IDisposable
+{
+    private readonly TeamTestKit _kit = new();
+    private readonly string _ana;
+    private readonly string _dev;
+
+    public SharedConnectionResolverTests()
+    {
+        _ana = _kit.AddUser("ana", BuiltInRoles.Analyst);
+        _dev = _kit.AddUser("dev", BuiltInRoles.Developer);
+    }
+
+    public void Dispose() => _kit.Dispose();
+
+    private TeamConnections Connections => _kit.Services.Connections;
+
+    private string Create(SharedConnectionDto dto, string? password = "Shared-Password-7d1f")
+    {
+        var created = Connections.Shared.Create(dto, password);
+        Assert.True(created.Ok, created.Message);
+        return created.Connection!.Id;
+    }
+
+    private void Grant(string connectionId, params (string Type, string Id, string Level)[] grants) =>
+        Assert.True(Connections.Shared.SetGrants(connectionId,
+            grants.Select(g => new ConnectionGrantDto { PrincipalType = g.Type, PrincipalId = g.Id, Level = g.Level })).Ok);
+
+    private static SharedConnectionDto Postgres() => new()
+    {
+        Name = "Warehouse", Kind = ConnectionKinds.PostgreSql, Server = "pg01", Port = 5433, DefaultDatabase = "dw",
+        AuthMode = SharedConnectionAuthModes.Sql, Login = "dw_reader",
+    };
+
+    [Fact]
+    public void A_grant_through_a_role_resolves_with_its_level()
+    {
+        var id = Create(SharedConnectionStoreTests.Sales());
+        Grant(id, (PrincipalTypes.Role, BuiltInRoles.Analyst, GrantLevels.Read));
+
+        var target = Connections.Resolver.Resolve(_ana, id, null).Target!;
+
+        Assert.Equal(GrantLevels.Read, target.GrantLevel);
+        Assert.Equal(id, target.SharedConnectionId);
+        Assert.Equal("Sales", target.Database);
+        Assert.Equal("Sales (prod)", target.ConnectionName);
+    }
+
+    [Fact]
+    public void The_most_generous_of_a_role_grant_and_a_user_grant_wins()
+    {
+        var id = Create(SharedConnectionStoreTests.Sales());
+        Grant(id, (PrincipalTypes.Role, BuiltInRoles.Analyst, GrantLevels.Read), (PrincipalTypes.User, _ana, GrantLevels.Full));
+
+        Assert.Equal(GrantLevels.Full, Connections.Resolver.Resolve(_ana, id, null).Target!.GrantLevel);
+    }
+
+    [Fact]
+    public void No_grant_and_an_unknown_id_give_the_same_refusal()
+    {
+        var id = Create(SharedConnectionStoreTests.Sales());
+        Grant(id, (PrincipalTypes.Role, BuiltInRoles.Analyst, GrantLevels.Read));
+
+        Assert.Equal(ConnectionTexts.NotGranted, Connections.Resolver.Resolve(_dev, id, null).Refusal);
+        Assert.Equal(ConnectionTexts.NotGranted, Connections.Resolver.Resolve(_ana, "no-such-id", null).Refusal);
+    }
+
+    [Fact]
+    public void Only_an_allowed_database_is_opened()
+    {
+        var id = Create(SharedConnectionStoreTests.Sales());
+        Grant(id, (PrincipalTypes.User, _ana, GrantLevels.Read));
+
+        Assert.Equal("SalesArchive", Connections.Resolver.Resolve(_ana, id, "salesarchive").Target!.Database);
+        Assert.Equal("Sales (prod) is limited to Sales, SalesArchive; HR is not one of them.",
+            Connections.Resolver.Resolve(_ana, id, "HR").Refusal);
+    }
+
+    [Fact]
+    public void The_string_is_built_from_the_definition_and_a_browser_string_is_ignored()
+    {
+        var id = Create(SharedConnectionStoreTests.Sales());
+        Grant(id, (PrincipalTypes.User, _ana, GrantLevels.Read));
+        var request = new TeamConnectRequest("Server=evil.example;User ID=sa;Password=guess", DatabaseKind.SqlServer, null, id, null, null);
+
+        var target = Connections.Decide(_ana, request, null, onServer: false, callerResolved: false).Target!;
+
+        var b = new SqlConnectionStringBuilder(target.ConnectionString);
+        Assert.Equal("sql01", b.DataSource);
+        Assert.Equal("reporting", b.UserID);
+        Assert.Equal("Shared-Password-7d1f", b.Password);
+        Assert.Equal("Sales", b.InitialCatalog);
+        Assert.False(b.IntegratedSecurity);
+        Assert.False(target.EngineAccount);
+    }
+
+    [Fact]
+    public void The_engine_windows_account_gives_integrated_security_and_the_engine_account_flag()
+    {
+        var dto = SharedConnectionStoreTests.Sales();
+        dto.AuthMode = SharedConnectionAuthModes.EngineWindows;
+        var id = Create(dto, password: null);
+        Grant(id, (PrincipalTypes.User, _ana, GrantLevels.Read));
+
+        var target = Connections.Resolver.Resolve(_ana, id, "SalesArchive").Target!;
+
+        Assert.True(new SqlConnectionStringBuilder(target.ConnectionString).IntegratedSecurity);
+        Assert.True(target.EngineAccount);
+        Assert.True(EngineAccountConnections.IsEngineAccount(target.ConnectionString));
+        // A database switch keeps it the engine's.
+        var moved = new SqlConnectionStringBuilder(target.ConnectionString) { InitialCatalog = "Sales" }.ConnectionString;
+        Assert.True(EngineAccountConnections.IsEngineAccount(moved));
+        // The same server with Windows authentication typed by hand is not.
+        Assert.False(EngineAccountConnections.IsEngineAccount("Data Source=sql01;Initial Catalog=Sales;Integrated Security=True"));
+    }
+
+    [Theory]
+    [InlineData(GrantLevels.Read, "dev", true)]
+    [InlineData(GrantLevels.ReadWrite, "dev", false)]
+    [InlineData(GrantLevels.Full, "ana", true)]   // an analyst can only read, whatever the grant
+    public void A_read_only_postgres_session_opens_read_only(string level, string who, bool readOnly)
+    {
+        var id = Create(Postgres());
+        var userId = who == "dev" ? _dev : _ana;
+        Grant(id, (PrincipalTypes.User, userId, level));
+
+        var target = Connections.Resolver.Resolve(userId, id, null).Target!;
+
+        var b = new NpgsqlConnectionStringBuilder(target.ConnectionString);
+        Assert.Equal(("pg01", 5433, "dw", "dw_reader"), (b.Host, b.Port, b.Database, b.Username));
+        Assert.Equal(readOnly ? PgConnectionFactory.ReadOnlyOption : null, b.Options);
+        Assert.Equal(DatabaseKind.PostgreSql, target.Kind);
+    }
+
+    [Fact]
+    public async Task An_administrator_test_uses_the_stored_password_and_reports_whether_the_login_can_write()
+    {
+        var id = Create(SharedConnectionStoreTests.Sales());
+        string? opened = null;
+        Connections.Resolver.Probe = (cs, kind, _) => { opened = cs; return Task.FromResult(new ConnectionProbe("SQL Server 16.0", true)); };
+
+        var dto = Connections.Shared.Get(id)!.ToDto();
+        var test = await Connections.Resolver.TestAsync(dto, newPassword: null, CancellationToken.None);
+
+        Assert.True(test.Ok);
+        Assert.True(test.LoginCanWrite);
+        Assert.Equal("Shared-Password-7d1f", new SqlConnectionStringBuilder(opened).Password);
+
+        var replaced = await Connections.Resolver.TestAsync(dto, newPassword: "typed instead", CancellationToken.None);
+        Assert.True(replaced.Ok);
+        Assert.Equal("typed instead", new SqlConnectionStringBuilder(opened).Password);
+    }
+}

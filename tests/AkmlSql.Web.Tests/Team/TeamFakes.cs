@@ -227,6 +227,101 @@ internal sealed class FakeTeamAdminClient : ITeamAdminClient
     {
         Calls.Add("Directory");
         DirectoryIncludeDeleted.Add(includeDeleted);
-        return Task.FromResult(new DirectoryResponse { Users = includeDeleted ? DirectoryUsers : DirectoryUsers.Where(u => !u.IsDeleted).ToArray() });
+        return Task.FromResult(new DirectoryResponse
+        {
+            Users = includeDeleted ? DirectoryUsers : DirectoryUsers.Where(u => !u.IsDeleted).ToArray(),
+            Roles = Roles.Select(r => new RoleDto { Id = r.Id, Name = r.Name }).ToArray(),
+        });
     }
+
+    /// <summary>Spec 048 (US5): the shared connections the admin page lists, their grants, and every request, in order.</summary>
+    public List<SharedConnectionDto> SharedConnections { get; } = new();
+    public Dictionary<string, ConnectionGrantDto[]> SharedGrants { get; } = new();
+    public List<SharedConnectionAdminRequest> ConnectionRequests { get; } = new();
+    public ConnectionTestDto TestAnswer { get; set; } = new() { Ok = true, Message = "SQL Server 16.0", LoginCanWrite = false };
+
+    public Task<SharedConnectionAdminResponse> ConnectionsAsync(SharedConnectionAdminRequest request)
+    {
+        Calls.Add("SharedConnectionAdmin:" + request.Action);
+        ConnectionRequests.Add(request);
+        switch (request.Action)
+        {
+            case SharedConnectionAdminActions.List:
+                return Task.FromResult(new SharedConnectionAdminResponse { Ok = true, Connections = SharedConnections.ToArray() });
+            case SharedConnectionAdminActions.Test:
+                return Task.FromResult(new SharedConnectionAdminResponse { Ok = TestAnswer.Ok, Test = TestAnswer });
+            case SharedConnectionAdminActions.Create:
+            {
+                var c = request.Connection!;
+                c.Id = "c" + (SharedConnections.Count + 1);
+                c.HasPassword = !string.IsNullOrEmpty(request.NewPassword);
+                c.RowVersion = 1;
+                SharedConnections.Add(c);
+                return Task.FromResult(new SharedConnectionAdminResponse { Ok = true, Connections = new[] { c } });
+            }
+            case SharedConnectionAdminActions.Update:
+            {
+                var i = SharedConnections.FindIndex(x => x.Id == request.ConnectionId);
+                var c = request.Connection!;
+                c.HasPassword = SharedConnections[i].HasPassword || !string.IsNullOrEmpty(request.NewPassword);
+                SharedConnections[i] = c;
+                return Task.FromResult(new SharedConnectionAdminResponse { Ok = true, Connections = new[] { c } });
+            }
+            case SharedConnectionAdminActions.Delete:
+                SharedConnections.RemoveAll(x => x.Id == request.ConnectionId);
+                return Task.FromResult(new SharedConnectionAdminResponse { Ok = true });
+            case SharedConnectionAdminActions.GetGrants:
+                return Task.FromResult(new SharedConnectionAdminResponse { Ok = true, Grants = SharedGrants.GetValueOrDefault(request.ConnectionId!) ?? Array.Empty<ConnectionGrantDto>() });
+            case SharedConnectionAdminActions.SetGrants:
+                SharedGrants[request.ConnectionId!] = request.Grants;
+                return Task.FromResult(new SharedConnectionAdminResponse { Ok = true, Grants = request.Grants });
+        }
+        return Task.FromResult(new SharedConnectionAdminResponse { Ok = false, Message = "Unknown." });
+    }
+}
+
+/// <summary>Spec 048 (US5): an <see cref="ITeamConnections"/> whose lists each test sets, recording what was saved.</summary>
+internal sealed class FakeTeamConnections : ITeamConnections
+{
+    public List<SharedConnectionSummaryDto> SharedList { get; } = new();
+    public List<PersonalConnectionDto> PersonalList { get; } = new();
+    public bool CanAddPersonal { get; set; }
+    public List<(string Action, PersonalConnectionDto Connection, string? Password, bool Remember)> Saves { get; } = new();
+
+    public IReadOnlyList<SharedConnectionSummaryDto> Shared => SharedList;
+    public IReadOnlyList<PersonalConnectionDto> Personal => PersonalList;
+
+    public event Action<string, IReadOnlyList<string>>? Revoked;
+    public event Action? Changed;
+
+    public SharedConnectionSummaryDto? FindShared(string? id) => SharedList.FirstOrDefault(s => s.Id == id);
+
+    public Task<ConnectionsListResponse?> RefreshAsync() => Task.FromResult<ConnectionsListResponse?>(new ConnectionsListResponse
+    {
+        Shared = SharedList.ToArray(), Personal = PersonalList.ToArray(), CanAddPersonal = CanAddPersonal,
+    });
+
+    public Task<PersonalConnectionResponse> SavePersonalAsync(string action, PersonalConnectionDto connection, string? password = null, bool remember = false)
+    {
+        Saves.Add((action, connection, password, remember));
+        switch (action)
+        {
+            case PersonalConnectionActions.Add:
+                connection.Id = "p" + (PersonalList.Count + 1);
+                connection.RowVersion = 1;
+                PersonalList.Add(connection);
+                break;
+            case PersonalConnectionActions.Update:
+                PersonalList[PersonalList.FindIndex(p => p.Id == connection.Id)] = connection;
+                break;
+            case PersonalConnectionActions.Remove:
+                PersonalList.RemoveAll(p => p.Id == connection.Id);
+                break;
+        }
+        return Task.FromResult(new PersonalConnectionResponse { Ok = true, Connection = connection });
+    }
+
+    public void RaiseRevoked(string text, params string[] sessionIds) => Revoked?.Invoke(text, sessionIds);
+
+    public void RaiseChanged() => Changed?.Invoke();
 }

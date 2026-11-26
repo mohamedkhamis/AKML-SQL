@@ -1078,19 +1078,19 @@ role's member sees, connects to and is refused, and that no password ever reache
 
 ### Tests for User Story 5 ⚠️ (write first, see them fail)
 
-- [ ] T113 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/SharedConnectionStoreTests.cs` and
+- [X] T113 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/SharedConnectionStoreTests.cs` and
   `tests/AkmlSql.Engine.Tests/Team/Connections/PersonalConnectionStoreTests.cs`.
   - **Secrets:** the raw table holds no password; the AAD binds the secret to its row id; an edit with an empty
     password keeps the stored one; DTOs carry only `HasPassword`.
   - **Records:** unique names; the allowed-databases JSON; row-version conflicts.
   - **Personal rows:** only their owner sees or uses them, the remembered password included; `forgetPassword` works.
-- [ ] T114 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/SharedConnectionResolverTests.cs`.
+- [X] T114 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/SharedConnectionResolverTests.cs`.
   - **Grants:** through a role and through the user; the most generous level wins; no grant gives the refusal text.
   - **Allowed databases** are enforced.
   - **The connection string** is built from the definition; any browser string is ignored.
   - **`engineWindows`** gives Integrated Security and the `EngineAccount` flag.
   - **PostgreSQL** with read-only effective rights gets `Options=-c default_transaction_read_only=on`.
-- [ ] T115 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/TeamConnectionFlowTests.cs`.
+- [X] T115 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/TeamConnectionFlowTests.cs`.
   - **ConnectionChanged** with `SharedConnectionId`:
     - stamps `SharedConnectionId` and `GrantLevel` and ignores `ConnectionString`;
     - a refused target leaves the session disconnected.
@@ -1102,7 +1102,7 @@ role's member sees, connects to and is refused, and that no password ever reache
     - without `connections.personal`, refused;
     - `PersonalConnectionId` supplies the remembered password;
     - a cross-user `CopyPasswordFromSessionId` is refused.
-- [ ] T116 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/TeamWindowsAuthRulesTests.cs`. The matrix of
+- [X] T116 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/TeamWindowsAuthRulesTests.cs`. The matrix of
   authorization.md §7 for `BridgeSqlTargetGuard` in Team mode:
   - remote plus Integrated Security → refused with the FR-032 text, including a `localhost` target;
   - on the server with a resolved `BridgeCaller` → allowed;
@@ -1112,16 +1112,16 @@ role's member sees, connects to and is refused, and that no password ever reache
   - classic mode unchanged.
 
   Also: `SqlOpen` with the `EngineAccount` flag does not impersonate.
-- [ ] T117 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/GrantRevokeTests.cs`. Removing a grant, or
+- [X] T117 [P] [US5] Create `tests/AkmlSql.Engine.Tests/Team/Connections/GrantRevokeTests.cs`. Removing a grant, or
   deleting a connection:
   - disconnects the affected engine sessions (fake registry);
   - pushes `connectionRevoked` to those users within the call;
   - leaves others untouched.
-- [ ] T118 [P] [US5] Create `tests/AkmlSql.Engine.Tests/PostgreSql/PgReadOnlySessionTests.cs`
+- [X] T118 [P] [US5] Create `tests/AkmlSql.Engine.Tests/PostgreSql/PgReadOnlySessionTests.cs`
   (`[Trait("Category","LivePostgres")]`; skipped unless `AKML_PG_TEST_CONNECTION` is set).
   - A read-only session refuses, at the server, a `SELECT` of a volatile function that writes.
   - `SET default_transaction_read_only = off` is refused by the guard before it runs.
-- [ ] T119 [P] [US5] Create `tests/AkmlSql.Web.Tests/Team/ConnectDialogTeamTests.cs`,
+- [X] T119 [P] [US5] Create `tests/AkmlSql.Web.Tests/Team/ConnectDialogTeamTests.cs`,
   `tests/AkmlSql.Web.Tests/Team/AdminConnectionsPageTests.cs` and `tests/AkmlSql.Web.Tests/Team/TeamSavedConnectionStoreTests.cs`.
   - **Connect dialog:**
     - the two groups;
@@ -1132,7 +1132,7 @@ role's member sees, connects to and is refused, and that no password ever reache
   - **Administration editor:** "Stored. Leave empty to keep it."; the Test result and `admin-connection-canwrite`;
     the grants editor.
   - **`connectionRevoked`** marks the tabs disconnected, with the text.
-- [ ] T120 [US5] Create `tests/AkmlSql.Web.E2E.Tests/TeamConnectionsTests.cs`.
+- [X] T120 [US5] Create `tests/AkmlSql.Web.E2E.Tests/TeamConnectionsTests.cs`.
   - **V18:** a shared PostgreSQL connection with a SQL login, through `scripts/pg-test-server.ps1`, plus a SQL Server
     `engineWindows` connection when the local server answers. Capture every WebSocket frame with Playwright and dump
     IndexedDB; neither contains the password.
@@ -1141,22 +1141,22 @@ role's member sees, connects to and is refused, and that no password ever reache
 
 ### Implementation for User Story 5
 
-- [ ] T121 [US5] Implement `src/AkmlSql.Engine/Team/Connections/SharedConnectionStore.cs` and
+- [X] T121 [US5] Implement `src/AkmlSql.Engine/Team/Connections/SharedConnectionStore.cs` and
   `src/AkmlSql.Engine/Team/Connections/PersonalConnectionStore.cs` per data-model §1.6–§1.7. Secrets go through
   `TeamSecretVault`. Run T113.
-- [ ] T122 [US5] Implement `src/AkmlSql.Engine/Team/Connections/SharedConnectionResolver.cs`.
+- [X] T122 [US5] Implement `src/AkmlSql.Engine/Team/Connections/SharedConnectionResolver.cs`.
   - Grants, level, allowed databases and the connection string build.
   - The `LoginCanWrite` probe is one `HAS_PERMS_BY_NAME` query on the default database (research R12).
   - The read-only option for PostgreSQL goes through `src/AkmlSql.Engine/PostgreSql/PgConnectionFactory.cs`.
 
   Run T114.
-- [ ] T123 [US5] Create the connection handlers in `src/AkmlSql.Engine/Handlers/Team/`:
+- [X] T123 [US5] Create the connection handlers in `src/AkmlSql.Engine/Handlers/Team/`:
   - `src/AkmlSql.Engine/Handlers/Team/SharedConnectionAdminHandler.cs` (253), auditing `connection.*`;
   - `src/AkmlSql.Engine/Handlers/Team/ConnectionHandlers.cs`: `ConnectionsListHandler` (267) and
     `PersonalConnectionHandler` (269).
 
   Register them for web-mode engines.
-- [ ] T124 [US5] Add the Team paths to the connection handlers in `src/AkmlSql.Engine/Handlers/Control/`:
+- [X] T124 [US5] Add the Team paths to the connection handlers in `src/AkmlSql.Engine/Handlers/Control/`:
   `ConnectionChangedHandler.cs`, `TestSqlConnectionHandler.cs`, `ListDatabasesHandler.cs` and
   `ChangeDatabaseHandler.cs`.
   - A shared id goes through the resolver.
@@ -1165,7 +1165,7 @@ role's member sees, connects to and is refused, and that no password ever reache
   - The `SessionState` Team fields are stamped.
 
   Run T115.
-- [ ] T125 [US5] Apply the Windows-authentication rules and the engine account in `src/AkmlSql.Engine/Pairing/` and `src/AkmlSql.Engine/Execution/SqlOpen.cs`.
+- [X] T125 [US5] Apply the Windows-authentication rules and the engine account in `src/AkmlSql.Engine/Pairing/` and `src/AkmlSql.Engine/Execution/SqlOpen.cs`.
   - **`src/AkmlSql.Engine/Pairing/BridgeSqlTargetGuard.cs`:** the Team rules of authorization.md §7.
   - **`src/AkmlSql.Engine/Execution/SqlOpen.cs`:** no impersonation for `EngineAccount` sessions.
   - **`src/AkmlSql.Engine/Pairing/LoopbackCaller.cs` and `WebSocketTransport.ResolveCaller`:** in Team mode, also
@@ -1175,30 +1175,30 @@ role's member sees, connects to and is refused, and that no password ever reache
     use the Team vault for Team principals.
 
   Run T116.
-- [ ] T126 [US5] Extend `src/AkmlSql.Engine/Team/Statements/StatementGuard.cs` with the grant level and the allowed
+- [X] T126 [US5] Extend `src/AkmlSql.Engine/Team/Statements/StatementGuard.cs` with the grant level and the allowed
   databases (statement-classes.md §1, §5) for sessions with a `SharedConnectionId`.
-- [ ] T127 [US5] Implement revocation in `src/AkmlSql.Engine/Team/Connections/SharedConnectionResolver.cs`, or a small
+- [X] T127 [US5] Implement revocation in `src/AkmlSql.Engine/Team/Connections/SharedConnectionResolver.cs`, or a small
   `GrantChangeService.cs` beside it.
   - `setGrants` and `delete` disconnect the affected engine sessions and send `connectionRevoked` through
     `TeamNotifier`.
   - Add the deletion step "remove personal connections" in `src/AkmlSql.Engine/Team/TeamUserDeletion.cs`.
 
   Run T117.
-- [ ] T128 [P] [US5] Implement the browser side of connections in `src/AkmlSql.Web/Services/`:
+- [X] T128 [P] [US5] Implement the browser side of connections in `src/AkmlSql.Web/Services/`:
   - `src/AkmlSql.Web/Services/ITeamConnections.cs` (267, 269);
   - the Team path in `src/AkmlSql.Web/Services/ISavedSqlConnectionStore.cs`: in Team mode, list, add, update and
     remove go to `ITeamConnections`, and nothing is written to IndexedDB;
   - shared and personal ids in `src/AkmlSql.Web/Services/ISqlConnectionService.cs` (ConnectionChanged,
     TestSqlConnection, ListDatabases).
-- [ ] T129 [US5] Add the Team groups to `src/AkmlSql.Web/Shared/ConnectionManagerModal.razor` (web-ui.md §8). Limit
+- [X] T129 [US5] Add the Team groups to `src/AkmlSql.Web/Shared/ConnectionManagerModal.razor` (web-ui.md §8). Limit
   `src/AkmlSql.Web/Shared/DatabaseSelectorComponent.razor` to the allowed databases. Handle `connectionRevoked` with
   `MarkConnectionLost` and the text in `src/AkmlSql.Web/Services/QueryTabs.cs`.
-- [ ] T130 [US5] Create `src/AkmlSql.Web/Pages/Admin/AdminConnections.razor`,
+- [X] T130 [US5] Create `src/AkmlSql.Web/Pages/Admin/AdminConnections.razor`,
   `src/AkmlSql.Web/Shared/Admin/ConnectionEditor.razor` and `src/AkmlSql.Web/Shared/Admin/ConnectionGrantsEditor.razor`.
   Add the connection methods to `ITeamAdminClient`. Run T119.
-- [ ] T131 [US5] Use the session's grant level in the browser: from `ConnectionsList` in
+- [X] T131 [US5] Use the session's grant level in the browser: from `ConnectionsList` in
   `src/AkmlSql.Web/Services/ITeamAccount.cs` to the grid's read-only rule in `src/AkmlSql.Web/Shared/ResultSetGrid.razor`.
-- [ ] T132 [US5] Run T120 and T118. Record V18–V20 in `specs/048-web-user-management/baseline.md`.
+- [X] T132 [US5] Run T120 and T118. Record V18–V20 in `specs/048-web-user-management/baseline.md`.
 
 **Checkpoint**: US5 complete. Shared connections keep their secrets on the server; grants, levels and allowed
 databases hold; revocation is immediate.

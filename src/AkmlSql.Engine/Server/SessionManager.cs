@@ -37,6 +37,12 @@ public class SessionManager
     public IEnumerable<SessionState> SessionsOf(string userId) =>
         _sessions.Values.Where(s => string.Equals(s.OwnerUserId, userId, StringComparison.Ordinal)).ToList();
 
+    /// <summary>
+    /// Spec 048 (T127): every session, whoever owns it. For the engine's own housekeeping (a revoked grant disconnects the
+    /// sessions on it), never for a request's answer.
+    /// </summary>
+    public IReadOnlyList<SessionState> AllSessionsForEngine() => _sessions.Values.ToList();
+
     /// <summary>Spec 048: every session id, whoever owns it (Team mode transitions clear them all).</summary>
     public IReadOnlyList<string> AllSessionIds() => _sessions.Keys.ToList();
 
@@ -143,6 +149,7 @@ public class SessionManager
                 if (principal != null) existing.SignInSessionId = principal.SessionId;
                 // A new connection: the shared connection and grant it used are noted again by the caller.
                 existing.SharedConnectionId = null;
+                existing.SharedConnectionName = null;
                 existing.GrantLevel = null;
                 return existing;
             });
@@ -288,6 +295,9 @@ public class SessionState
 
     /// <summary>Spec 048 (authorization.md §7): the shared connection it is connected through, if any.</summary>
     public string? SharedConnectionId { get; set; }
+
+    /// <summary>Spec 048: the name of that shared connection when it was connected (what a refusal or a revocation names).</summary>
+    public string? SharedConnectionName { get; set; }
 
     /// <summary>Spec 048: the grant level (<c>read</c> · <c>readWrite</c> · <c>full</c>) that shared connection gives this user.</summary>
     public string? GrantLevel { get; set; }

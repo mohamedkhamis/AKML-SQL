@@ -1,0 +1,170 @@
+using AkmlSql.Core;
+using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
+using AkmlSql.Engine.Execution;
+using AkmlSql.Engine.PostgreSql;
+using AkmlSql.Engine.Team.Access;
+using Microsoft.Data.SqlClient;
+
+namespace AkmlSql.Engine.Team.Connections;
+
+/// <summary>What a connect, a test or a database list asks for, as the Team connection gate reads it.</summary>
+/// <param name="ConnectionString">The browser's string: ignored for a shared connection, and for a personal one but for its typed password.</param>
+/// <param name="Database">The database asked for; null or empty for the definition's default.</param>
+public sealed record TeamConnectRequest(
+    string? ConnectionString, DatabaseKind Kind, string? Database, string? SharedConnectionId, string? PersonalConnectionId, string? CopyFromSessionId);
+
+/// <summary>The connection the engine opens for a Team request: always a string the engine built or checked.</summary>
+/// <param name="EngineAccount">A shared connection that signs in as the engine's own Windows account.</param>
+/// <param name="PasswordTyped">The browser typed the password (a personal connection may remember it once the server accepts it).</param>
+public sealed record TeamConnectTarget(
+    string ConnectionString, DatabaseKind Kind, string Database, string? SharedConnectionId, string? GrantLevel, bool EngineAccount,
+    string? PersonalConnectionId, string? ConnectionName, IReadOnlyList<string> AllowedDatabases, bool PasswordTyped);
+
+/// <summary>
+/// The gate's answer. <see cref="Applies"/> false: not a Team request (the named pipe, or Team mode not on) — the classic path
+/// decides. Otherwise either a <see cref="Target"/> to open or a <see cref="Refusal"/> to show, never both.
+/// </summary>
+public sealed record TeamConnectDecision(bool Applies, TeamConnectTarget? Target, string? Refusal, string? ErrorCode)
+{
+    public static TeamConnectDecision Classic { get; } = new(false, null, null, null);
+
+    public static TeamConnectDecision Refuse(string text, string? errorCode = null) => new(true, null, text, errorCode);
+
+    public static TeamConnectDecision Allow(TeamConnectTarget target) => new(true, target, null, null);
+}
+
+/// <summary>What a test of a connection found: the server's version and, for SQL Server, whether the login can change data.</summary>
+public sealed record ConnectionProbe(string ServerVersion, bool? LoginCanWrite);
+
+/// <summary>
+/// Spec 048 (T122, authorization.md §7, research R12, R13): a shared connection for a user. The user must hold a grant on it
+/// (directly or through a role; the most generous level wins), the database must be one it allows, and the engine builds the
+/// connection string from the definition — a browser string is never used. A PostgreSQL session whose effective rights are
+/// read only opens with <c>default_transaction_read_only=on</c>.
+/// </summary>
+public sealed class SharedConnectionResolver
+{
+    private readonly SharedConnectionStore _store;
+    private readonly ITeamPermissionSource _permissions;
+
+    public SharedConnectionResolver(SharedConnectionStore store, ITeamPermissionSource permissions)
+    {
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _permissions = permissions ?? throw new ArgumentNullException(nameof(permissions));
+    }
+
+    /// <summary>How a test opens a connection (tests replace it).</summary>
+    public Func<string, DatabaseKind, CancellationToken, Task<ConnectionProbe>> Probe { get; set; } = ProbeAsync;
+
+    /// <summary>How a Team database list reads the server's databases (tests replace it).</summary>
+    public Func<string, DatabaseKind, CancellationToken, Task<List<string>>> ListDatabases { get; set; } = ListDatabasesAsync;
+
+    private static async Task<List<string>> ListDatabasesAsync(string connectionString, DatabaseKind kind, CancellationToken ct)
+    {
+        if (kind == DatabaseKind.PostgreSql)
+            return (await new PgSchemaMetadataService().ListDatabasesStrictAsync(connectionString, ct).ConfigureAwait(false)).ToList();
+        await using var conn = new SqlConnection(connectionString);
+        await SqlOpen.OpenAsync(conn, ct).ConfigureAwait(false);
+        return await Schema.SchemaMetadataService.QueryDatabaseNamesAsync(conn, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The classes a user may run on a connection: their permitted classes, narrowed by the grant level when there is one.</summary>
+    public static IReadOnlyCollection<string> EffectiveClasses(IEnumerable<string>? permissions, string? level)
+    {
+        var role = StatementClasses.AllowedBy(permissions ?? Array.Empty<string>());
+        return level == null ? role : role.Intersect(GrantLevels.ClassesOf(level), StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>Nothing but reading (research R12).</summary>
+    public static bool IsReadOnly(IReadOnlyCollection<string> classes) => classes.All(c => c == StatementClasses.Read);
+
+    /// <summary>Whether <paramref name="userId"/>'s sessions on a connection with <paramref name="level"/> are read only.</summary>
+    public bool ReadOnlyFor(string userId, string? level) => IsReadOnly(EffectiveClasses(_permissions.Get(userId)?.Permissions, level));
+
+    public TeamConnectDecision Resolve(string userId, string sharedConnectionId, string? database)
+    {
+        var record = _store.Get(sharedConnectionId);
+        // A connection that does not exist and one not granted read the same, so no one learns which ids exist.
+        if (record == null || !_store.LevelsFor(userId).TryGetValue(record.Id, out var level))
+            return TeamConnectDecision.Refuse(ConnectionTexts.NotGranted);
+
+        var db = string.IsNullOrWhiteSpace(database) ? record.DefaultDatabase : database!;
+        if (record.AllowedDatabases.Count > 0)
+        {
+            var listed = record.AllowedDatabases.FirstOrDefault(d => string.Equals(d, db, StringComparison.OrdinalIgnoreCase));
+            if (listed == null) return TeamConnectDecision.Refuse(ConnectionTexts.DatabaseNotAllowed(record.Name, db, record.AllowedDatabases));
+            db = listed;   // as the administrator wrote it
+        }
+
+        var kind = KindOf(record.Kind);
+        var connectionString = Build(record, db, record.UsesEngineWindowsAccount ? null : _store.Password(record.Id));
+        if (kind == DatabaseKind.PostgreSql) connectionString = PgConnectionFactory.WithReadOnly(connectionString, ReadOnlyFor(userId, level));
+        return TeamConnectDecision.Allow(new TeamConnectTarget(connectionString, kind, db, record.Id, level, record.UsesEngineWindowsAccount,
+            null, record.Name, record.AllowedDatabases, PasswordTyped: false));
+    }
+
+    /// <summary>The string of a stored definition, pointed at <paramref name="database"/>.</summary>
+    internal static string Build(SharedConnectionRecord r, string database, string? password) =>
+        TeamConnectionStrings.For(r.Kind, r.Server, r.Port, database, r.Login, password, r.Options, engineAccount: r.UsesEngineWindowsAccount);
+
+    /// <summary>
+    /// The administrator's Test: the definition as edited (not yet saved, perhaps), with the new password or else the stored
+    /// one. For SQL Server it also says whether the login can change data in the default database (R12).
+    /// </summary>
+    public async Task<ConnectionTestDto> TestAsync(SharedConnectionDto dto, string? newPassword, CancellationToken ct)
+    {
+        if (dto == null) return new ConnectionTestDto { Ok = false, Message = ConnectionTexts.NotFound };
+        if (string.IsNullOrWhiteSpace(dto.Server)) return new ConnectionTestDto { Ok = false, Message = ConnectionTexts.ServerRequired };
+        var engineAccount = dto.AuthMode == SharedConnectionAuthModes.EngineWindows;
+        if (engineAccount && dto.Kind != ConnectionKinds.SqlServer)
+            return new ConnectionTestDto { Ok = false, Message = ConnectionTexts.EngineWindowsSqlServerOnly };
+        var password = engineAccount ? null
+            : !string.IsNullOrEmpty(newPassword) ? newPassword
+            : string.IsNullOrEmpty(dto.Id) ? null : _store.Password(dto.Id);
+        if (!engineAccount && string.IsNullOrEmpty(password)) return new ConnectionTestDto { Ok = false, Message = ConnectionTexts.PasswordRequired };
+
+        var database = string.IsNullOrWhiteSpace(dto.DefaultDatabase)
+            ? (dto.Kind == ConnectionKinds.PostgreSql ? "postgres" : "master") : dto.DefaultDatabase.Trim();
+        var connectionString = TeamConnectionStrings.For(dto.Kind, dto.Server, dto.Port, database, dto.Login, password,
+            ConnectionOptions.Parse(dto.Options), engineAccount);
+        try
+        {
+            var probe = await Probe(connectionString, KindOf(dto.Kind), ct).ConfigureAwait(false);
+            return new ConnectionTestDto { Ok = true, Message = probe.ServerVersion, LoginCanWrite = probe.LoginCanWrite };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // The driver's words name the server and login, never the password.
+            return new ConnectionTestDto { Ok = false, Message = ex.Message };
+        }
+    }
+
+    internal static DatabaseKind KindOf(string kind) => kind == ConnectionKinds.PostgreSql ? DatabaseKind.PostgreSql : DatabaseKind.SqlServer;
+
+    /// <summary>One query on the default database (R12): can the login insert, update, delete or alter there?</summary>
+    internal const string LoginCanWriteQuery =
+        "SELECT CAST(CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'INSERT') = 1 OR HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'UPDATE') = 1 " +
+        "OR HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'DELETE') = 1 OR HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'ALTER') = 1 THEN 1 ELSE 0 END AS bit)";
+
+    private static async Task<ConnectionProbe> ProbeAsync(string connectionString, DatabaseKind kind, CancellationToken ct)
+    {
+        if (kind == DatabaseKind.PostgreSql)
+        {
+            var facts = await PgConnectionFactory.ReadFactsAsync(connectionString, ct).ConfigureAwait(false);
+            return new ConnectionProbe("PostgreSQL " + facts.ServerVersionText, null);
+        }
+
+        await using var conn = new SqlConnection(connectionString);
+        await SqlOpen.OpenAsync(conn, ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = LoginCanWriteQuery;
+        cmd.CommandTimeout = 15;
+        var canWrite = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is bool b ? b : (bool?)null;
+        return new ConnectionProbe("SQL Server " + conn.ServerVersion, canWrite);
+    }
+}

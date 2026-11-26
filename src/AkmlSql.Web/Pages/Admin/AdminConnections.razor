@@ -1,0 +1,143 @@
+@page "/admin/connections"
+@*
+    Spec 048 (T130, contracts/web-ui.md §10, FR-027–FR-030): Administration › Connections. The shared connections, with their
+    server, databases and sign-in; Add, Edit, Who can use it (the grants) and Delete. A stored password is never shown. Deleting
+    a connection, or taking it away from someone, disconnects the sessions on it at once.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAdminClient Admin
+@inject IDialogService Dialogs
+@inject INotificationService Notifications
+@inject IServiceProvider Services
+
+<AdminPage PageId="connections" Title="Connections">
+    <p class="akml-hint akml-connections-note" role="note">
+        Users see only the connections granted to them. Passwords stay on the AKML server and are never shown again.
+    </p>
+
+    <div class="akml-page-actions">
+        <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-connection-add" @onclick="() => Edit(null)">
+            <Icon Name="plus" /><span>Add connection</span>
+        </button>
+    </div>
+
+    @if (_message != null)
+    {
+        <p class="akml-field-error" role="alert" data-testid="admin-connections-message">@_message</p>
+    }
+
+    @if (_connections.Length == 0)
+    {
+        <p class="akml-hint" data-testid="admin-connections-empty">No shared connections yet. Add one, then choose who can use it.</p>
+    }
+    else
+    {
+        <table class="akml-table" data-testid="admin-connections">
+            <thead>
+                <tr><th scope="col">Name</th><th scope="col">Server</th><th scope="col">Databases</th><th scope="col">Sign-in</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var connection in _connections)
+                {
+                    var c = connection;
+                    <tr data-testid="@($"admin-connection-{c.Id}")">
+                        <td>@c.Name <span class="akml-pill akml-pill--neutral">@(c.Kind == ConnectionKinds.PostgreSql ? "PostgreSQL" : "SQL Server")</span></td>
+                        <td>@c.Server@(c.Port is { } port ? $", {port}" : string.Empty)</td>
+                        <td>@(c.AllowedDatabases.Length > 0 ? string.Join(", ", c.AllowedDatabases) : $"Any (default {c.DefaultDatabase})")</td>
+                        <td>@(c.AuthMode == SharedConnectionAuthModes.EngineWindows ? "This server's Windows account" : $"{c.Login}{(c.HasPassword ? " · password stored" : string.Empty)}")</td>
+                        <td class="akml-connections-actions">
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-edit" aria-label="@($"Edit {c.Name}")" @onclick="() => Edit(c)">Edit</button>
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-access" aria-label="@($"Who can use {c.Name}")" @onclick="() => Grants(c)">Who can use it</button>
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="admin-connection-delete" aria-label="@($"Delete {c.Name}")" @onclick="() => DeleteAsync(c)">Delete</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</AdminPage>
+
+@if (_editing)
+{
+    <ConnectionEditor Connection="_editConnection" OnSaved="OnSavedAsync" OnCancel="() => _editing = false" />
+}
+@if (_grantsFor is { } grantsFor)
+{
+    <ConnectionGrantsEditor Connection="grantsFor" LoginCanWrite="@LastCanWrite(grantsFor.Id)" OnSaved="OnGrantsSavedAsync" OnCancel="() => _grantsFor = null" />
+}
+
+<style>
+    .akml-connections-note { max-width: 72ch; }
+    .akml-connections-actions { display: flex; gap: var(--akml-scalar-spacing-xs); flex-wrap: wrap; }
+</style>
+
+@code {
+    private SharedConnectionDto[] _connections = Array.Empty<SharedConnectionDto>();
+    private string? _message;
+    private bool _editing;
+    private SharedConnectionDto? _editConnection;
+    private SharedConnectionDto? _grantsFor;
+
+    // The last test of each connection on this page: the grants editor warns when a read-only grant meets a login that writes.
+    private readonly Dictionary<string, bool?> _canWrite = new(StringComparer.Ordinal);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "connections")) return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.List });
+        if (!reply.Ok) { _message = reply.Message ?? "The connections could not be read."; return; }
+        _connections = reply.Connections;
+        _message = null;
+    }
+
+    private bool? LastCanWrite(string id) => _canWrite.TryGetValue(id, out var v) ? v : null;
+
+    private void Edit(SharedConnectionDto? connection)
+    {
+        _editConnection = connection;
+        _editing = true;
+    }
+
+    private async Task OnSavedAsync((SharedConnectionDto Connection, ConnectionTestDto? Test) saved)
+    {
+        _editing = false;
+        if (saved.Test is { Ok: true } test) _canWrite[saved.Connection.Id] = test.LoginCanWrite;
+        Notifications.Notify($"Saved the connection {saved.Connection.Name}.", NotificationKind.Success);
+        await LoadAsync();
+        // A new connection is used by no one yet: go straight to who can use it.
+        if (_editConnection == null && _connections.FirstOrDefault(c => c.Id == saved.Connection.Id) is { } created) _grantsFor = created;
+    }
+
+    private void Grants(SharedConnectionDto connection) => _grantsFor = connection;
+
+    private async Task OnGrantsSavedAsync()
+    {
+        var name = _grantsFor?.Name;
+        _grantsFor = null;
+        Notifications.Notify($"Saved who can use {name}. Anyone who lost it was disconnected.", NotificationKind.Success);
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync(SharedConnectionDto connection)
+    {
+        var sure = await Dialogs.ConfirmAsync(new DialogRequest
+        {
+            Title = "Delete shared connection",
+            Message = $"Delete the shared connection {connection.Name}? Everyone using it is disconnected now, and its stored password is removed.",
+            ConfirmLabel = "Delete connection",
+            Destructive = true,
+            DialogId = "admin-connection-delete",
+        });
+        if (!sure) return;
+        var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.Delete, ConnectionId = connection.Id });
+        if (!reply.Ok) { _message = reply.Message; return; }
+        await LoadAsync();
+    }
+}

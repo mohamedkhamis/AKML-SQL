@@ -199,7 +199,7 @@ public static class TeamAccessMap
             [MessageTypes.LibraryActionRequest] = scoped,
             [MessageTypes.FolderGrantsRequest] = scoped,
             [MessageTypes.ConnectionsListRequest] = s,
-            [MessageTypes.PersonalConnectionRequest] = TeamAccessRule.Needs("add your own connections", TeamPermissions.ConnectionsPersonal),
+            [MessageTypes.PersonalConnectionRequest] = s,   // add/update: connections.personal; remove/forgetPassword own rows always (handler)
             [MessageTypes.PreferencesRequest] = s,
             [MessageTypes.TeamContentRequest] = s,     // publish: team.publish, in the handler
             [MessageTypes.DirectoryRequest] = TeamAccessRule.Needs("see the list of users",

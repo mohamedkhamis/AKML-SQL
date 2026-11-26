@@ -62,6 +62,13 @@ public sealed class TeamTestClient : IAsyncDisposable
     public Task<TeamPolicyResponse> PolicyAsync(TeamPolicyRequest request) =>
         SendAsync<TeamPolicyRequest, TeamPolicyResponse>(MessageTypes.TeamPolicyRequest, request);
 
+    /// <summary>Spec 048 (US5): a notification (request id 0, no reply), such as <c>ConnectionChanged</c>.</summary>
+    public async Task NotifyAsync<TPayload>(int type, TPayload payload)
+    {
+        var frame = MessagePackSerializer.Serialize(new RpcMessage { MessageType = type, RequestId = 0, Payload = MessagePackSerializer.Serialize(payload) });
+        await _socket.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Binary, true, CancellationToken.None);
+    }
+
     /// <summary>Any request; the engine's error envelope becomes an exception with its text.</summary>
     public async Task<TResponse> SendAsync<TRequest, TResponse>(int type, TRequest request)
     {

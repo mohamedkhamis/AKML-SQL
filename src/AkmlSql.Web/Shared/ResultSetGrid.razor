@@ -290,11 +290,17 @@
 
     internal const string TeamReadOnlyText = "your role does not include editing data in the results grid.";
 
+    // Spec 048 (T131, statement-classes.md §1): on a shared connection the grant level narrows it too — read only has no data changes.
+    internal const string TeamReadOnlyLevelText = "your access to this shared connection is read only.";
+
     private string? TeamReadOnlyReason =>
-        TeamAccount is { IsTeamOn: true } team
-        && !(team.HasPermission(AkmlSql.Core.Team.TeamPermissions.GridEdit) && team.HasPermission(AkmlSql.Core.Team.TeamPermissions.RunData))
+        TeamAccount is not { IsTeamOn: true } team ? null
+        : !(team.HasPermission(AkmlSql.Core.Team.TeamPermissions.GridEdit) && team.HasPermission(AkmlSql.Core.Team.TeamPermissions.RunData))
             ? TeamReadOnlyText
-            : null;
+        : Session?.GrantLevel is { } level
+          && !AkmlSql.Core.Team.GrantLevels.ClassesOf(level).Contains(AkmlSql.Core.Team.StatementClasses.Data)
+            ? TeamReadOnlyLevelText
+        : null;
 
     /// <summary>The set can be edited here: the engine says so, and the user's role allows it.</summary>
     private bool Editable => Set.IsEditable && TeamReadOnlyReason == null;

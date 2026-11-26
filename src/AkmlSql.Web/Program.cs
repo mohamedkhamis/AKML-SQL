@@ -123,7 +123,11 @@ builder.Services.AddSingleton<IHistoryService, HistoryService>();
 
 // Phase 4 (web connection manager): saved SQL-Server connections (IndexedDB, no password) + the
 // modal-opener singleton that the command palette / Settings / StatusBar call to surface the modal.
-builder.Services.AddSingleton<ISavedSqlConnectionStore, SavedSqlConnectionStore>();
+// Spec 048 (US5): in Team mode the rows are the account's on the AKML server (shared + personal), never this browser's.
+builder.Services.AddSingleton<SavedSqlConnectionStore>();
+builder.Services.AddSingleton<ITeamConnections, TeamConnections>();
+builder.Services.AddSingleton<ISavedSqlConnectionStore>(sp => new TeamSavedSqlConnectionStore(
+    sp.GetRequiredService<SavedSqlConnectionStore>(), sp.GetRequiredService<ITeamAccount>(), sp.GetRequiredService<ITeamConnections>()));
 builder.Services.AddSingleton<IConnectionManagerController, ConnectionManagerController>();
 
 // M3.5 bridge-routed services (T072, T073, T074). Each routes through the bridge

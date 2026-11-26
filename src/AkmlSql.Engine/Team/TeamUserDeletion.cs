@@ -19,7 +19,7 @@ public interface ITeamUserDeletionStep
 public static class TeamUserDeletion
 {
     /// <summary>The steps of this story, in order.</summary>
-    public static IReadOnlyList<ITeamUserDeletionStep> DefaultSteps { get; } = new ITeamUserDeletionStep[] { new EndSessionsStep(), new PrivateLibraryStep() };
+    public static IReadOnlyList<ITeamUserDeletionStep> DefaultSteps { get; } = new ITeamUserDeletionStep[] { new EndSessionsStep(), new PrivateLibraryStep(), new PersonalConnectionsStep() };
 
     public static AccountResult Delete(TeamServices team, string userId, UserDeletionChoice choice, IEnumerable<ITeamUserDeletionStep>? steps = null)
     {
@@ -45,5 +45,11 @@ public static class TeamUserDeletion
         public void Run(TeamServices team, UserRecord user, UserDeletionChoice choice) =>
             team.Library.TransferOrDeletePrivate(user.Id,
                 choice.DeletePrivateQueries || string.IsNullOrEmpty(choice.TransferQueriesToUserId) ? null : choice.TransferQueriesToUserId);
+    }
+
+    /// <summary>Spec 048 (T127): the account's personal connections and their remembered passwords go with it.</summary>
+    private sealed class PersonalConnectionsStep : ITeamUserDeletionStep
+    {
+        public void Run(TeamServices team, UserRecord user, UserDeletionChoice choice) => team.Connections.Personal.RemoveAllOf(user.Id);
     }
 }

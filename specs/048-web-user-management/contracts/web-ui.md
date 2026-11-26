@@ -205,6 +205,14 @@ rows `library-version-{n}` with `library-version-pick-{n}`, `library-versions-co
   `RunsAs` user. Otherwise it is disabled, with the FR-032 text.
 - **Choosing a shared connection** shows the database selector limited to its allowed databases. Test and Connect
   send `SharedConnectionId`; there are no credential fields.
+- **As built (US5, 2026-11-26).** Rows `conn-shared-{id}` (name, server, level; `conn-shared-allowed`) and
+  `conn-personal-{id}`, empty notes `conn-shared-empty` / `conn-personal-empty`; the shared pane `conn-shared-pane` with
+  `conn-shared-database`, `conn-shared-level`; Test and Connect keep `conn-test-btn` / `conn-connect-btn`, Save and Delete
+  are not shown for a shared row. Off the server a new connection starts on a login, and `conn-auth-windows` is disabled
+  with `conn-auth-windows-refused`. In Team mode the saved connections are the account's on the server
+  (`TeamSavedSqlConnectionStore`): nothing is written to IndexedDB. A revoked tab shows the engine's text as a toast and
+  does not reconnect by itself; the grid is read-only on a read-only grant ("Read-only: your access to this shared
+  connection is read only.").
 
 ## 9. History in Team mode
 
@@ -229,7 +237,7 @@ rows `library-version-{n}` with `library-version-pick-{n}`, `library-versions-co
 | --- | --- | --- | --- |
 | Users | `/admin/users` | `users.manage` | Table (`admin-users`, rows `admin-user-{id}`: name, username, roles, status, last sign-in, sessions). Add (`admin-user-add`), Edit, Disable/Enable, Unlock, Reset password (temporary password shown once with Copy), Require password change, Sign out everywhere, Delete (dialog with "Transfer private queries to…" or "Delete them"). Refusals for the last administrator are shown inline. |
 | Roles | `/admin/roles` | `roles.manage` | List (`admin-roles`), editor (`admin-role-editor`) with permission checkboxes in two groups using the spec's wording; built-in roles read-only with "Copy"; the FR-024 note (`admin-roles-note`). |
-| Connections | `/admin/connections` | `connections.manage` | List (`admin-connections`), editor (`admin-connection-editor`): name, kind, server, port, default database, allowed databases, authentication (SQL login and password; or "This server's Windows account"). The password field shows "Stored. Leave empty to keep it." Test (`admin-connection-test`) shows the result and the R12 warning (`admin-connection-canwrite`). Grants editor (`admin-connection-grants`): role or user, plus level. |
+| Connections (as built: rows `admin-connection-{id}`, `admin-connection-add` / `-edit` / `-access` / `-delete`; editor fields `admin-connection-name`, `-kind`, `-server`, `-port`, `-database`, `-allowed`, `-auth-sql` / `-auth-engine`, `-login`, `-password` with `admin-connection-password-stored`, `-trust` or `-sslmode`, `-test-result`, `-save`; grants rows `admin-connection-grant-{type}-{id}` with `-grant-level`, `-grant-principal`, `-grant-add`, `-grants-save`, `-grants-canwrite`) | `/admin/connections` | `connections.manage` | List (`admin-connections`), editor (`admin-connection-editor`): name, kind, server, port, default database, allowed databases, authentication (SQL login and password; or "This server's Windows account"). The password field shows "Stored. Leave empty to keep it." Test (`admin-connection-test`) shows the result and the R12 warning (`admin-connection-canwrite`). Grants editor (`admin-connection-grants`): role or user, plus level. |
 | Shared folders | `/admin/folders` | any administrator permission | Every shared folder, its owner and its grants; open the grants editor. |
 | Activity | `/admin/activity` | `activity.review` | Tabs: **Audit log** (`admin-audit`: filters user, event, connection, dates, text; paged table, where a deleted account reads "{username} (deleted account)"; row detail; Export CSV `admin-audit-export`, labelled "Contains personal data"); **History** (opens `/history?user={id}`); **Saved queries** (opens `/saved-queries?review={id}`). |
 | Backups | `/admin/backups` | `team.manage` | Status (last success or failure, next due; `admin-backup-status`), passphrase set or change (`admin-backup-passphrase`), folder (`admin-backup-folder`), Back up now (`admin-backup-now`), list with Download (`admin-backup-download-{name}`). Beside the passphrase (`admin-backup-passphrase-note`): "Without the passphrase, a backup can't be read. Keep it somewhere safe." (FR-006b). The "Restore" text names the support tool command. |

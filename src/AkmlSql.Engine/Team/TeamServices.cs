@@ -51,10 +51,15 @@ public sealed class TeamServices : IDisposable
         Mode = new TeamModeService(store, this);
         SessionCheck = Sessions;
         History = new TeamHistory(this);
+        Connections = new Connections.TeamConnections(this);
         ActivationSteps.Add(new CopyClassicHistoryStep());
 
-        // Every account change is seen by the next request.
-        Accounts.Changed += userId => Permissions.Invalidate(userId);
+        // Every account change is seen by the next request; a change of roles or status may take away a shared connection (FR-030).
+        Accounts.Changed += userId =>
+        {
+            Permissions.Invalidate(userId);
+            Connections.Recheck(userIds: new[] { userId });
+        };
     }
 
     public TeamStoreLocation Location { get; }
@@ -102,6 +107,9 @@ public sealed class TeamServices : IDisposable
 
     /// <summary>Spec 048 (US3): the Team store's per-user history, used by browsers once Team mode has been turned on.</summary>
     public TeamHistory History { get; }
+
+    /// <summary>Spec 048 (US5): shared connections and their grants, personal connections, and the gate every Team connect goes through.</summary>
+    public Connections.TeamConnections Connections { get; }
 
     /// <summary>Spec 048 (T078): removes what has been in Recently deleted for more than 30 days, at start and then daily.</summary>
     public void StartLibraryPurge(TimeSpan every)

@@ -29,13 +29,20 @@ public sealed class ConnectionBinding
     [JsonPropertyName("RememberOnEngine")]
     public bool RememberPassword { get; set; }
 
+    /// <summary>Spec 048 (US5): the shared connection of Team mode this tab is on; the engine signs in for it.</summary>
+    public string? SharedConnectionId { get; set; }
+
+    /// <summary>Spec 048 (US5): the account's personal connection this tab is on.</summary>
+    public string? PersonalConnectionId { get; set; }
+
     /// <summary>
     /// Connecting needs nothing the browser does not hold: Windows authentication, or a password the engine remembers
     /// (PostgreSQL, and SQL Server authentication since the spec 043 follow-up). Such a tab reconnects when it is shown; any
     /// other asks for the password on its first run (FR-009).
     /// </summary>
     [JsonIgnore]
-    public bool NeedsNoPassword => Kind == DatabaseKind.SqlServer ? WindowsAuth || RememberPassword : RememberPassword;
+    public bool NeedsNoPassword =>
+        SharedConnectionId != null || (Kind == DatabaseKind.SqlServer ? WindowsAuth || RememberPassword : RememberPassword);
 
     /// <summary>The binding a successful connect to <paramref name="target"/> leaves on the tab (the password is dropped).</summary>
     public static ConnectionBinding FromTarget(ConnectionTarget target, string? savedConnectionId) => new()
@@ -51,6 +58,8 @@ public sealed class ConnectionBinding
         RootCertificatePath = target.RootCertificatePath,
         TrustServerCertificate = target.TrustServerCertificate,
         RememberPassword = target.RememberPassword,
+        SharedConnectionId = target.SharedConnectionId,
+        PersonalConnectionId = target.PersonalConnectionId,
     };
 
     /// <summary>
@@ -71,6 +80,8 @@ public sealed class ConnectionBinding
         RootCertificatePath = saved.Kind == DatabaseKind.PostgreSql ? saved.RootCertificatePath : null,
         TrustServerCertificate = saved.TrustServerCertificate,
         RememberPassword = saved.RememberPassword,
+        SharedConnectionId = saved.SharedConnectionId,
+        PersonalConnectionId = saved.PersonalConnectionId,
     };
 
     /// <summary>The target to connect this binding with; <paramref name="password"/> is the one the user just typed, if any.</summary>
@@ -84,7 +95,9 @@ public sealed class ConnectionBinding
         RootCertificatePath: RootCertificatePath,
         RememberPassword: RememberPassword,
         TrustServerCertificate: TrustServerCertificate,
-        SavedConnectionId: SavedConnectionId);
+        SavedConnectionId: SavedConnectionId,
+        SharedConnectionId: SharedConnectionId,
+        PersonalConnectionId: PersonalConnectionId);
 
     /// <summary>A copy, so a tab never shares its binding object with another (New query inherits a copy).</summary>
     public ConnectionBinding Clone() => (ConnectionBinding)MemberwiseClone();

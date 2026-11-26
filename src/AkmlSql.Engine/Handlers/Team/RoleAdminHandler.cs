@@ -68,6 +68,8 @@ public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team),
             Team.Permissions.Invalidate(userId);
             Team.Notifier.PermissionsChanged(userId);
         }
+        // A role's grants and permissions decide its holders' shared connections and their levels (FR-030).
+        if (result.AffectedUsers.Count > 0) Team.Connections.Recheck(userIds: result.AffectedUsers.ToArray());
         return Task.FromResult(new RoleAdminResponse
         {
             Ok = true,

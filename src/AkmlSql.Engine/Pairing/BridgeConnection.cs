@@ -107,6 +107,24 @@ namespace AkmlSql.Engine.Pairing
             if (Ambient.Value is { } holder) holder.IsAuthenticated = authenticated;
         }
 
+        /// <summary>
+        /// Spec 048 (T125, FR-032): the browser's process runs as the engine's own Windows user, so signing in as the engine's
+        /// account is signing in as the browser's user (a Debug or hand-started engine, which cannot read another session's token,
+        /// and its browser). Set by the transport at accept; false outside the bridge.
+        /// </summary>
+        public static bool IsBrowserTheEngineUser => Ambient.Value?.IsBrowserTheEngineUser ?? false;
+
+        public static void SetBrowserIsTheEngineUser(bool same)
+        {
+            if (Ambient.Value is { } holder) holder.IsBrowserTheEngineUser = same;
+        }
+
+        /// <summary>
+        /// Spec 048 (T125): the browser's Windows user is known — resolved to a token (<see cref="BridgeCaller"/>), or the
+        /// engine's own user.
+        /// </summary>
+        public static bool BrowserUserResolved => BridgeCaller.Current != null || IsBrowserTheEngineUser;
+
         /// <summary>Spec 048 (T025): records whether the browser runs on this computer. Ignored outside a connection's scope.</summary>
         public static void SetOnServer(bool onServer)
         {
@@ -284,6 +302,14 @@ namespace AkmlSql.Engine.Pairing
             {
                 get => Volatile.Read(ref _onServer) != 0;
                 set => Volatile.Write(ref _onServer, value ? 1 : 0);
+            }
+
+            private int _engineUser;
+
+            public bool IsBrowserTheEngineUser
+            {
+                get => Volatile.Read(ref _engineUser) != 0;
+                set => Volatile.Write(ref _engineUser, value ? 1 : 0);
             }
 
             public void Adopt(string pageId) => Interlocked.CompareExchange(ref _pageId, pageId, null);

@@ -18,6 +18,7 @@ public static class AdminPages
     {
         new AdminPageInfo("users", "Users", "admin/users", new[] { TeamPermissions.UsersManage }),
         new AdminPageInfo("roles", "Roles", "admin/roles", new[] { TeamPermissions.RolesManage }),
+        new AdminPageInfo("connections", "Connections", "admin/connections", new[] { TeamPermissions.ConnectionsManage }),
         new AdminPageInfo("security", "Security", "admin/security", new[] { TeamPermissions.TeamManage }),
         new AdminPageInfo("team-mode", "Team mode", "admin/team-mode", new[] { TeamPermissions.TeamManage }),
     };
