@@ -198,7 +198,7 @@ public sealed class TeamModeService : IDisposable
 
             var refusal = firstTime ? SetUpOwner(team, args) : CheckOwnerPassword(team, args.OwnerPassword);
             if (refusal != null) return refusal;
-            if (firstTime) TeamActivation.RunPending(team, team.ActivationSteps);
+            if (firstTime) await TeamActivation.RunPendingAsync(team, team.ActivationSteps).ConfigureAwait(false);
 
             WriteState(TeamStates.On);
             team.Audit.Write(new AuditEvent

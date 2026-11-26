@@ -43,7 +43,7 @@ passed, 0 failed. JS: 338 passed, 0 failed (321 + the 17 new user-database cases
 | V11 | — | 2026-11-26: after `SandboxEngine.RestartAsync` and a reload, ana is still signed in | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamModeTests.cs` `V11_*` |
 | V12 | No saved-queries library | 2026-11-26: ana saves from the editor with Ctrl+K, Ctrl+Q (the dialog starts at "SQLQuery1"); the tab takes the name "Daily orders" and the library icon (`doc-library`); after an edit Ctrl+S saves back (version 2, no download); Versions compares 1 and 2 side by side and restores 1 as version 3; Delete moves it to Recently deleted ("removed for good after 30 days") and Restore brings it back; three `.sql` files import ("Imported 3."); search finds one by its text and Open puts it in a linked tab. With Team mode never on, the owner saves, saves back, and after an engine restart finds both versions and opens the query again | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamLibraryTests.cs` `V12_*` (40 s); `SingleUserLibraryTests` (23 s); bUnit `tests/AkmlSql.Web.Tests/Library/*` (48) |
 | V13 | — | 2026-11-26: ben's Saved queries shows the notice "Administrators can view your private saved queries." and no review picker; his search for ana's word finds nothing; `Get` of ana's query id answers not found and `Delete` answers `notFound`. The owner picks ana in `library-review-user`, sees the read-only banner and her query with no Delete or New folder, and reads its text; the engine answers `notFound` to the owner's delete of it. The `review.query` audit entry is written by the store (`LibraryStoreTests`); it is stored and visible in the audit log from US7 (the audit seam is `NullAuditLog` until then) | Pass (audit part with US7) | `tests/AkmlSql.Web.E2E.Tests/TeamLibraryTests.cs` `V13_*` (1 m 36 s); `LibraryStoreTests`, `LibraryHandlersTests` |
-| V14 | One history shared by every paired browser | | | |
+| V14 | One history shared by every paired browser | 2026-11-26: ana and ben, signed in in two browser contexts, each run a statement on the local SQL Server (tempdb); each History page lists only its own run, and ben's shows "Administrators can view your query history." with no User picker. The owner picks ana in `history-user`, sees the read-only banner and her run with no favourite or Delete, reads its text and can Open it; the engine refuses ben's `ForUserId` search | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamHistoryTests.cs` `V14_*` (2 m 4 s); `tests/AkmlSql.Engine.Tests/History/TeamHistoryTests.cs` (15), `HistorySchemaV5Tests` (3); bUnit `HistoryTeamTests` (6) |
 | V15 | — | | | |
 | V16 | — | | | |
 | V17 | — | | | |
@@ -73,6 +73,11 @@ code has changed in this feature so far.
 
 **Working tree after US1's engine and web work (2026-11-26).** Engine 3102 passed, 2 failed (`PerformanceBaselineTests`, known;
 `HistoryScaleTests`, above), 132 skipped. Web 2417 passed, 0 failed. JS 339 passed, 0 failed.
+
+**Working tree after US2 and US3 (2026-11-26).** Engine 3153 passed, 3 failed, 132 skipped: `PerformanceBaselineTests` (known;
+it alone ran 44 minutes) and both `HistoryScaleTests` budgets. Rerun alone, the working tree measured 305–548 ms and the
+committed HEAD `2b26cc9b` (a separate worktree, before the US3 changes) 469–645 ms against the 250 ms budget, so the
+history scoping is not the cause. Web 2471 passed, 0 failed. JS 339 passed, 0 failed.
 
 ## Ratchets
 

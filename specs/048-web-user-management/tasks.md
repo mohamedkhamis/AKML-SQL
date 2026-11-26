@@ -897,12 +897,12 @@ by either user (quickstart V14).
 
 ### Tests for User Story 3 ⚠️ (write first, see them fail)
 
-- [ ] T086 [P] [US3] Create `tests/AkmlSql.Engine.Tests/History/HistorySchemaV5Tests.cs`, with the technique of
+- [X] T086 [P] [US3] Create `tests/AkmlSql.Engine.Tests/History/HistorySchemaV5Tests.cs`, with the technique of
   `HistorySchemaVersionTests`:
   - a v4 database upgrades to v5, adding `user_id` (null) to `history` and `query_sessions`, and
     `IX_history_user_executed`;
   - existing searches return the same rows.
-- [ ] T087 [P] [US3] Create `tests/AkmlSql.Engine.Tests/History/TeamHistoryTests.cs`.
+- [X] T087 [P] [US3] Create `tests/AkmlSql.Engine.Tests/History/TeamHistoryTests.cs`.
   - **Recording:** a Team principal's `HistoryRecord` is stamped with its user.
   - **Search:** returns only the principal's rows.
   - **Review:** `ForUserId` without `activity.review` is refused. With it, the review is read-only:
@@ -914,25 +914,25 @@ by either user (quickstart V14).
   - **Team mode off** (after an activation): requests act as the owner. Records are stamped `owner` in the Team
     `history.db`, and the owner's earlier rows stay visible.
   - **Never activated, or the named pipe:** the classic database, exactly as before.
-- [ ] T088 [P] [US3] Create `tests/AkmlSql.Web.Tests/History/HistoryTeamTests.cs`:
+- [X] T088 [P] [US3] Create `tests/AkmlSql.Web.Tests/History/HistoryTeamTests.cs`:
   - the `history-admin-notice` for non-administrators in Team mode;
   - the `history-user` picker only with `activity.review`, listing deleted accounts as "{username} (deleted
     account)" (Directory with `IncludeDeleted`);
   - another user's history read-only, with no favourite, rename or delete controls;
   - `ForUserId` is sent.
-- [ ] T089 [US3] Create `tests/AkmlSql.Web.E2E.Tests/TeamHistoryTests.cs` covering V14. It uses two browser contexts
+- [X] T089 [US3] Create `tests/AkmlSql.Web.E2E.Tests/TeamHistoryTests.cs` covering V14. It uses two browser contexts
   and a connection to the local SQL Server or the PostgreSQL test server, skipping when neither answers.
 
 ### Implementation for User Story 3
 
-- [ ] T090 [US3] Upgrade `src/AkmlSql.Engine/History/HistoryDatabase.cs` to schema v5:
+- [X] T090 [US3] Upgrade `src/AkmlSql.Engine/History/HistoryDatabase.cs` to schema v5:
   - `SchemaVersion = 5`;
   - `ALTER TABLE … ADD COLUMN user_id TEXT` when missing, and the index;
   - a public path constructor;
   - user-aware record, search and ownership methods.
 
   Scope `src/AkmlSql.Engine/History/QuerySessionStore.cs` by user. Run T086.
-- [ ] T091 [US3] Make `src/AkmlSql.Engine/History/HistoryRequestHandler.cs` principal-aware.
+- [X] T091 [US3] Make `src/AkmlSql.Engine/History/HistoryRequestHandler.cs` principal-aware.
   - **Database:** a resolver picks the Team `history.db` for bridge requests once the store has been activated, and
     the classic database otherwise.
   - **Principal:** `TeamPrincipal.Current`: the signed-in user in Team mode, the owner while Team mode is off (bound
@@ -941,14 +941,14 @@ by either user (quickstart V14).
   - **`src/AkmlSql.Engine/Team/TeamServices.cs`:** opens `team\history.db` and its `HistoryRetentionService` when
     activated.
   - **`src/AkmlSql.Engine/EngineHandlerRegistry.cs`:** passes the resolver.
-- [ ] T092 [US3] Add the activation step "copy classic web history" to `src/AkmlSql.Engine/Team/TeamActivation.cs`:
+- [X] T092 [US3] Add the activation step "copy classic web history" to `src/AkmlSql.Engine/Team/TeamActivation.cs`:
   `ATTACH` the classic `Constants.AppDataPath\history\sqlhistory.db`, then `INSERT … SELECT` with `user_id = 'owner'`.
   It is idempotent through a `metadata` marker. Run T087.
-- [ ] T093 [US3] Add `ForUserId` to `src/AkmlSql.Web/Services/IHistoryService.cs`. In
+- [X] T093 [US3] Add `ForUserId` to `src/AkmlSql.Web/Services/IHistoryService.cs`. In
   `src/AkmlSql.Web/Pages/History.razor` add the notice, the user picker (users from Directory with `IncludeDeleted`;
   a deleted account reads "{username} (deleted account)") and the read-only mode.
   Run T088.
-- [ ] T094 [US3] Run T089 and record V14 in `specs/048-web-user-management/baseline.md`.
+- [X] T094 [US3] Run T089 and record V14 in `specs/048-web-user-management/baseline.md`.
 
 **Checkpoint**: US3 complete. Each user's history is private, and administrators review it read-only and audited.
 

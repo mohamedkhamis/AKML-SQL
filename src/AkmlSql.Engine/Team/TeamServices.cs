@@ -50,6 +50,8 @@ public sealed class TeamServices : IDisposable
         Library = new Library.LibraryStore(store, audit);
         Mode = new TeamModeService(store, this);
         SessionCheck = Sessions;
+        History = new TeamHistory(this);
+        ActivationSteps.Add(new CopyClassicHistoryStep());
 
         // Every account change is seen by the next request.
         Accounts.Changed += userId => Permissions.Invalidate(userId);
@@ -97,6 +99,9 @@ public sealed class TeamServices : IDisposable
     public Library.LibraryStore Library { get; }
 
     private Timer? _libraryPurge;
+
+    /// <summary>Spec 048 (US3): the Team store's per-user history, used by browsers once Team mode has been turned on.</summary>
+    public TeamHistory History { get; }
 
     /// <summary>Spec 048 (T078): removes what has been in Recently deleted for more than 30 days, at start and then daily.</summary>
     public void StartLibraryPurge(TimeSpan every)
@@ -247,6 +252,7 @@ public sealed class TeamServices : IDisposable
     public void Dispose()
     {
         _libraryPurge?.Dispose();
+        History.Dispose();
         Mode.Dispose();
         Sessions.Dispose();
     }

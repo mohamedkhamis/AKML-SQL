@@ -1,0 +1,336 @@
+using AkmlSql.Core.Ipc;
+using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Models.History;
+using AkmlSql.Core.Team;
+using AkmlSql.Engine.History;
+using AkmlSql.Engine.Pairing;
+using AkmlSql.Engine.Team;
+using AkmlSql.Engine.Team.Audit;
+using AkmlSql.Engine.Team.Sessions;
+using AkmlSql.Engine.Tests.Pairing;
+using AkmlSql.Engine.Tests.Team;
+using AkmlSql.Engine.Tests.Team.Handlers;
+using MessagePack;
+using Microsoft.Data.Sqlite;
+using Xunit;
+
+namespace AkmlSql.Engine.Tests.History;
+
+/// <summary>
+/// Spec 048 (T087, research R16, FR-042–FR-045): history in Team mode. Once Team mode has been on, a browser's records go to
+/// the Team store's history database stamped with the signed-in user (the owner while Team mode is off), its searches list
+/// only that user's rows, and an action naming an entry that is not the caller's is refused whole. With activity.review a
+/// search may name another user (<c>ForUserId</c>): read-only, with full SQL, versions and diff, audited once per reviewer and
+/// user per 10 minutes. The first activation copies the classic web history in as the owner's, once. Before any activation,
+/// and over the named pipe, the classic database is used exactly as before.
+/// </summary>
+[Collection(BridgeConnectionCollection.Name)]
+public sealed class TeamHistoryTests : IAsyncLifetime
+{
+    private TeamTestKit _kit = null!;
+    private readonly TeamTestKit.CapturingAuditLog _audit = new();
+    private HistoryTestDb _classic = null!;
+    private HistoryRequestHandler _handler = null!;
+    private string _ana = null!;
+    private string _ben = null!;
+    private string _rae = null!;
+
+    public async Task InitializeAsync()
+    {
+        _kit = new TeamTestKit();
+        _kit.Services.Audit = _audit;
+        _classic = await HistoryTestDb.CreateAsync("akml-team-classic");
+        _handler = new HistoryRequestHandler(_classic.Database, _kit.Services.History);
+        _ana = _kit.AddUser("ana", BuiltInRoles.Developer);
+        _ben = _kit.AddUser("ben", BuiltInRoles.Developer);
+        _rae = _kit.AddUser("rae", BuiltInRoles.Administrator);
+        _kit.SetState(TeamStates.On);
+    }
+
+    public async Task DisposeAsync()
+    {
+        await _classic.DisposeAsync();
+        _kit.Dispose();
+    }
+
+    private string TeamDbPath => Path.Combine(_kit.Location.Root, "history.db");
+
+    // ── helpers: a request on a bridge connection acting for a user (null: the named pipe) ──────────────
+
+    private static async Task<RpcMessage?> AsAsync(string? userId, Func<Task<RpcMessage?>> send)
+    {
+        if (userId == null) return await send();
+        using (BridgeConnection.Set("sock-" + Guid.NewGuid().ToString("N")))
+        {
+            BridgeConnection.SetPrincipal(new TeamPrincipal(userId, userId == TeamStore.OwnerUserId ? null : "session-" + userId));
+            BridgeConnection.SetAuthenticated(true);
+            return await send();
+        }
+    }
+
+    private static RpcMessage Message<T>(int type, T payload) =>
+        new() { MessageType = type, RequestId = 7, Payload = MessagePackSerializer.Serialize(payload) };
+
+    private async Task<long> RecordAsync(string? userId, string sql, string sessionKey = "tab-1")
+    {
+        var reply = await AsAsync(userId, () => _handler.HandleRecordAsync(Message(MessageTypes.HistoryRecord, new HistoryRecordRequest
+        {
+            SqlText = sql, Server = "srv", Database = "Northwind", DurationMs = 3, RowCount = 1, Status = (int)ExecutionStatus.Success,
+            SessionKey = sessionKey,
+        })));
+        var response = MessagePackSerializer.Deserialize<HistoryRecordResponse>(reply!.Payload!);
+        Assert.True(response.Success, response.Error);
+        return response.EntryId;
+    }
+
+    private async Task<HistorySearchResponse> SearchAsync(string? userId, string? forUserId = null, bool group = false)
+    {
+        var reply = await AsAsync(userId, () => _handler.HandleSearchAsync(Message(MessageTypes.HistorySearch,
+            new HistorySearchRequest { Limit = 100, Deduplicate = group, ForUserId = forUserId })));
+        return MessagePackSerializer.Deserialize<HistorySearchResponse>(reply!.Payload!);
+    }
+
+    private async Task<HistoryActionResponse> ActAsync(string? userId, HistoryActionRequest request)
+    {
+        var reply = await AsAsync(userId, () => _handler.HandleActionAsync(Message(MessageTypes.HistoryAction, request)));
+        return MessagePackSerializer.Deserialize<HistoryActionResponse>(reply!.Payload!);
+    }
+
+    private async Task<long> CountAsync(string path, string sql)
+    {
+        await using var conn = new SqliteConnection($"Data Source={path}");
+        await conn.OpenAsync();
+        await using var cmd = new SqliteCommand(sql, conn);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+    }
+
+    private static string[] Texts(HistorySearchResponse r) => r.Entries.Select(e => e.SqlText).OrderBy(t => t).ToArray();
+
+    // ── recording and searching ─────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task A_record_is_stamped_with_the_signed_in_user_in_the_team_database()
+    {
+        var id = await RecordAsync(_ana, "SELECT 'ana 1'");
+
+        Assert.Equal(1, await CountAsync(TeamDbPath, $"SELECT COUNT(*) FROM history WHERE id = {id} AND user_id = '{_ana}'"));
+        Assert.Equal(0, await _classic.CountAsync("SELECT COUNT(*) FROM history"));
+    }
+
+    [Fact]
+    public async Task A_search_lists_only_the_callers_rows()
+    {
+        await RecordAsync(_ana, "SELECT 'ana 1'");
+        await RecordAsync(_ana, "SELECT 'ana 2'", "tab-2");
+        await RecordAsync(_ben, "SELECT 'ben 1'");
+
+        Assert.Equal(new[] { "SELECT 'ana 1'", "SELECT 'ana 2'" }, Texts(await SearchAsync(_ana)));
+        Assert.Equal(new[] { "SELECT 'ben 1'" }, Texts(await SearchAsync(_ben)));
+        Assert.Equal(2, (await SearchAsync(_ana, group: true)).TotalCount);
+    }
+
+    [Fact]
+    public async Task Query_sessions_are_per_user_even_for_the_same_tab_key()
+    {
+        await RecordAsync(_ana, "SELECT 'ana'", "shared-key");
+        await RecordAsync(_ben, "SELECT 'ben'", "shared-key");
+
+        Assert.Equal(2, await CountAsync(TeamDbPath, "SELECT COUNT(*) FROM query_sessions WHERE session_key = 'shared-key'"));
+        Assert.Equal(1, await CountAsync(TeamDbPath, $"SELECT COUNT(*) FROM query_sessions WHERE user_id = '{_ana}'"));
+        Assert.Single((await SearchAsync(_ana, group: true)).Entries);
+    }
+
+    // ── review ──────────────────────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Another_users_history_needs_activity_review()
+    {
+        await RecordAsync(_ana, "SELECT 'ana'");
+
+        var refused = await SearchAsync(_ben, forUserId: _ana);
+
+        Assert.False(refused.Success);
+        Assert.Equal(HistoryTeamTexts.ReviewNotAllowed, refused.Error);
+        Assert.Empty(refused.Entries);
+    }
+
+    [Fact]
+    public async Task A_reviewer_reads_another_users_history_and_each_browse_is_audited_once_per_10_minutes()
+    {
+        await RecordAsync(_ana, "SELECT 'ana'");
+        await RecordAsync(_rae, "SELECT 'rae'");
+
+        Assert.Equal(new[] { "SELECT 'ana'" }, Texts(await SearchAsync(_rae, forUserId: _ana)));
+        await SearchAsync(_rae, forUserId: _ana);
+        Assert.Single(_audit.Entries, e => e.Event == AuditEvents.ReviewHistory);
+        var entry = _audit.Entries.Single(e => e.Event == AuditEvents.ReviewHistory);
+        Assert.Equal(_rae, entry.UserId);
+        Assert.Equal("user:" + _ana, entry.Target);
+
+        _kit.Advance(TimeSpan.FromMinutes(11));
+        await SearchAsync(_rae, forUserId: _ana);
+        Assert.Equal(2, _audit.Entries.Count(e => e.Event == AuditEvents.ReviewHistory));
+        Assert.Equal(new[] { "SELECT 'rae'" }, Texts(await SearchAsync(_rae)));   // without ForUserId: the reviewer's own
+    }
+
+    [Fact]
+    public async Task A_review_is_read_only_full_sql_versions_and_diff_work()
+    {
+        var first = await RecordAsync(_ana, "SELECT 'ana one'");
+        var second = await RecordAsync(_ana, "SELECT 'ana two'", "tab-2");
+
+        Assert.Equal("SELECT 'ana one'", (await ActAsync(_rae, new HistoryActionRequest { Action = HistoryActions.GetFullSql, EntryIds = new[] { first } })).FullSqlText);
+        Assert.True((await ActAsync(_rae, new HistoryActionRequest { Action = HistoryActions.GetVersions, EntryIds = new[] { first } })).Success);
+        var diff = await ActAsync(_rae, new HistoryActionRequest { Action = HistoryActions.GetDiff, EntryIds = new[] { first, second } });
+        Assert.True(diff.Success, diff.Error);
+
+        foreach (var change in new[]
+                 {
+                     new HistoryActionRequest { Action = HistoryActions.ToggleFavorite, EntryIds = new[] { first } },
+                     new HistoryActionRequest { Action = HistoryActions.Rename, EntryIds = new[] { first }, NewName = "mine now" },
+                     new HistoryActionRequest { Action = HistoryActions.Delete, EntryIds = new[] { first } },
+                     new HistoryActionRequest { Action = HistoryActions.RemoveOlderThan, EntryIds = new[] { second }, KeepFavorites = false },
+                 })
+        {
+            var reply = await ActAsync(_rae, change);
+            Assert.False(reply.Success);
+            Assert.Equal(HistoryTeamTexts.ReviewReadOnly, reply.Error);
+        }
+        Assert.Equal(2, await CountAsync(TeamDbPath, $"SELECT COUNT(*) FROM history WHERE user_id = '{_ana}' AND is_favorite = 0"));
+    }
+
+    [Fact]
+    public async Task Without_activity_review_another_users_entry_does_not_exist()
+    {
+        var anas = await RecordAsync(_ana, "SELECT 'ana'");
+
+        var read = await ActAsync(_ben, new HistoryActionRequest { Action = HistoryActions.GetFullSql, EntryIds = new[] { anas } });
+
+        Assert.False(read.Success);
+        Assert.Equal(HistoryTeamTexts.NotFound, read.Error);
+        Assert.Null(read.FullSqlText);
+    }
+
+    [Fact]
+    public async Task One_foreign_id_refuses_the_whole_action()
+    {
+        var mine = await RecordAsync(_ana, "SELECT 'ana'");
+        var bens = await RecordAsync(_ben, "SELECT 'ben'");
+
+        var reply = await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.Delete, EntryIds = new[] { mine, bens } });
+
+        Assert.False(reply.Success);
+        Assert.Equal(2, await CountAsync(TeamDbPath, "SELECT COUNT(*) FROM history"));
+        Assert.True((await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.Delete, EntryIds = new[] { mine } })).Success);
+        Assert.Equal(1, await CountAsync(TeamDbPath, "SELECT COUNT(*) FROM history"));
+    }
+
+    [Fact]
+    public async Task Clearing_history_and_removing_older_entries_touch_only_the_callers_rows()
+    {
+        await RecordAsync(_ben, "SELECT 'ben old'");
+        await RecordAsync(_ana, "SELECT 'ana old'");
+        var anchor = await RecordAsync(_ana, "SELECT 'ana new'", "tab-2");
+
+        Assert.True((await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.RemoveOlderThan, EntryIds = new[] { anchor }, KeepFavorites = false })).Success);
+        Assert.True((await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.DeleteAll })).Success);
+
+        Assert.Empty((await SearchAsync(_ana)).Entries);
+        Assert.Equal(new[] { "SELECT 'ben old'" }, Texts(await SearchAsync(_ben)));
+    }
+
+    [Fact]
+    public async Task Export_to_a_file_and_open_state_reconciliation_are_not_for_browsers()
+    {
+        foreach (var action in new[]
+                 {
+                     new HistoryActionRequest { Action = HistoryActions.Export, ExportPath = Path.Combine(_kit.Folder, "out.csv"), ExportFormat = 0 },
+                     new HistoryActionRequest { Action = HistoryActions.ReconcileOpen, OwnerPid = Environment.ProcessId },
+                 })
+        {
+            var reply = await ActAsync(_ana, action);
+            Assert.False(reply.Success);
+            Assert.Equal(HistoryTeamTexts.NotFromBrowser, reply.Error);
+        }
+        Assert.False(File.Exists(Path.Combine(_kit.Folder, "out.csv")));
+    }
+
+    // ── activation, Team mode off, never on, the pipe ───────────────────────────────────────────────────
+
+    [Fact]
+    public async Task The_first_activation_copies_the_classic_web_history_as_the_owners_once()
+    {
+        using var h = new TeamEngineHarness(on: false);
+        var classic = new HistoryDatabase(h.Kit.ClassicHistoryPath);
+        await classic.InitializeAsync();
+        var copied = await classic.InsertEntryAsync("SELECT 'from before team mode'", false, "srv", "db", null, 1, 1, 0, null, null, null, sessionKey: "old-tab");
+        await classic.SaveVersionBySourceAsync(string.Empty, "SELECT 'edited before team mode'", "old-tab");
+
+        var on = await h.Team.Mode.EnableAsync(new TeamEnableArgs("khamis", "Owner", TeamEngineHarness.OwnerPassword, "backup passphrase long", true));
+        Assert.True(on.Ok, on.Message);
+        await h.Team.Mode.LastClearing;
+
+        var teamDb = Path.Combine(h.Kit.Location.Root, "history.db");
+        Assert.Equal(1, await CountAsync(teamDb, "SELECT COUNT(*) FROM history WHERE user_id = 'owner'"));
+        Assert.Equal(1, await CountAsync(teamDb, "SELECT COUNT(*) FROM query_sessions WHERE user_id = 'owner' AND session_key = 'old-tab'"));
+        Assert.Equal(1, await CountAsync(teamDb, "SELECT COUNT(*) FROM history_versions"));
+        Assert.Equal(1, await CountAsync(teamDb, "SELECT COUNT(*) FROM history_fts WHERE history_fts MATCH 'edited'"));
+        Assert.Equal(1, await CountAsync(h.Kit.ClassicHistoryPath, "SELECT COUNT(*) FROM history"));   // the classic database is kept
+
+        Assert.Equal(0, await h.Team.History.CopyClassicAsync(h.Kit.ClassicHistoryPath));   // a re-run adds nothing
+        Assert.Equal(1, await CountAsync(teamDb, "SELECT COUNT(*) FROM history"));
+        Assert.True(copied > 0);
+    }
+
+    [Fact]
+    public async Task With_team_mode_off_after_an_activation_requests_act_as_the_owner_in_the_team_database()
+    {
+        var before = await RecordAsync(TeamStore.OwnerUserId, "SELECT 'owner while on'");
+        _kit.SetState(TeamStates.Off);
+
+        await RecordAsync(TeamStore.OwnerUserId, "SELECT 'owner while off'", "tab-2");
+
+        Assert.Equal(new[] { "SELECT 'owner while off'", "SELECT 'owner while on'" }, Texts(await SearchAsync(TeamStore.OwnerUserId)));
+        Assert.Equal(2, await CountAsync(TeamDbPath, "SELECT COUNT(*) FROM history WHERE user_id = 'owner'"));
+        Assert.True(before > 0);
+        Assert.Equal(0, await _classic.CountAsync("SELECT COUNT(*) FROM history"));
+    }
+
+    [Fact]
+    public async Task Before_any_activation_a_browser_uses_the_classic_database_as_before()
+    {
+        _kit.SetState(TeamStates.Never);
+
+        var id = await RecordAsync(TeamStore.OwnerUserId, "SELECT 'single user'");
+
+        Assert.Equal(1, await _classic.CountAsync($"SELECT COUNT(*) FROM history WHERE id = {id} AND user_id IS NULL"));
+        Assert.Equal(new[] { "SELECT 'single user'" }, Texts(await SearchAsync(TeamStore.OwnerUserId)));
+        Assert.False(File.Exists(TeamDbPath) && await CountAsync(TeamDbPath, "SELECT COUNT(*) FROM history") > 0);
+    }
+
+    [Fact]
+    public async Task The_named_pipe_keeps_the_classic_database_with_team_mode_on()
+    {
+        await RecordAsync(_ana, "SELECT 'ana in the browser'");
+
+        var id = await RecordAsync(null, "SELECT 'from SSMS'");
+
+        Assert.Equal(1, await _classic.CountAsync($"SELECT COUNT(*) FROM history WHERE id = {id} AND user_id IS NULL"));
+        Assert.Equal(new[] { "SELECT 'from SSMS'" }, Texts(await SearchAsync(null)));
+    }
+
+    [Fact]
+    public async Task The_engine_composition_serves_team_history_over_the_bridge()
+    {
+        using var h = new TeamEngineHarness();
+        var (_, ana, _) = h.SignedInUser("ana", BuiltInRoles.Developer);
+        var (_, ben, _) = h.SignedInUser("ben", BuiltInRoles.Developer);
+
+        h.SendRaw(ana, MessageTypes.HistoryRecord, new HistoryRecordRequest { SqlText = "SELECT 'routed ana'", Status = 0, SessionKey = "t" });
+        h.SendRaw(ben, MessageTypes.HistoryRecord, new HistoryRecordRequest { SqlText = "SELECT 'routed ben'", Status = 0, SessionKey = "t" });
+
+        var reply = h.SendRaw(ana, MessageTypes.HistorySearch, new HistorySearchRequest { Limit = 50 });
+        var found = MessagePackSerializer.Deserialize<HistorySearchResponse>(reply!.Payload!);
+        Assert.Equal(new[] { "SELECT 'routed ana'" }, found.Entries.Select(e => e.SqlText));
+    }
+}

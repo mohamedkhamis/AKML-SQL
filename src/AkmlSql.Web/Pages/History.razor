@@ -9,6 +9,7 @@
 @using System.Text
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Models.History
+@using AkmlSql.Core.Team
 @using AkmlSql.Web.Services
 @using Microsoft.AspNetCore.Components.Web
 @using Microsoft.JSInterop
@@ -43,11 +44,35 @@
             </select>
         </div>
     </div>
+    @* Spec 048 (US3, web-ui.md §9): in Team mode everyone but an administrator is told who can see their history; a
+       reviewer sees whose history this is, read-only. *@
+    @if (ShowAdminNotice)
+    {
+        <p class="akml-hint akml-hist-notice" data-testid="history-admin-notice"><Icon Name="info" Size="14" /> Administrators can view your query history.</p>
+    }
+    @if (ReadOnly)
+    {
+        <p class="akml-hint akml-hist-notice akml-hist-review" role="status" data-testid="history-review-banner">
+            <Icon Name="eye" Size="14" /> You are reviewing the history of @ReviewedName. It is read-only.
+        </p>
+    }
     <!-- Top bar: search + filters -->
     <div class="akml-hist-top">
         <input class="akml-hist-search" placeholder="@(ShowKinds ? "Search SQL history…  (server: db: name: kind: starred:)" : "Search SQL history…  (server: db: name: starred:)")"
                value="@_search" @oninput="OnSearchInput"
                @onkeydown="OnSearchKey" data-testid="history-search" />
+        @if (CanReview)
+        {
+            <label class="akml-visually-hidden" for="akml-hist-user">User</label>
+            <select id="akml-hist-user" class="akml-hist-select" data-testid="history-user" value="@(_reviewUserId ?? "")"
+                    title="Whose history" @onchange="OnReviewUserChanged">
+                <option value="">My history</option>
+                @foreach (var user in _users)
+                {
+                    <option value="@user.Id">@UserLabel(user)</option>
+                }
+            </select>
+        }
         <button class="akml-btn akml-hist-fav @(_favoritesOnly ? "is-active" : null)" title="Favorites only"
                 aria-pressed="@(_favoritesOnly ? "true" : "false")"
                 @onclick="ToggleFavoritesFilter" data-testid="history-fav-filter" aria-label="Favorites only"><Icon Name="star" /></button>
@@ -123,11 +148,14 @@
                             var current = stopKey == rowKey;
                             <div class="akml-list-row akml-hist-row @(_selected?.Id == e.Id ? "is-selected" : null)" data-testid="history-row"
                                  @onclick="@(() => SelectAsync(entry))">
-                                <button type="button" class="akml-hist-star @(e.IsFavorite ? "on" : "")" title="Toggle favorite" data-testid="history-row-favorite"
-                                        aria-pressed="@(e.IsFavorite ? "true" : "false")" aria-label="Favorite" tabindex="@(current ? 0 : -1)"
-                                        @onclick="@(() => ToggleFavoriteAsync(entry))" @onclick:stopPropagation="true">
-                                    <Icon Name="star" Size="14" />
-                                </button>
+                                @if (!ReadOnly)
+                                {
+                                    <button type="button" class="akml-hist-star @(e.IsFavorite ? "on" : "")" title="Toggle favorite" data-testid="history-row-favorite"
+                                            aria-pressed="@(e.IsFavorite ? "true" : "false")" aria-label="Favorite" tabindex="@(current ? 0 : -1)"
+                                            @onclick="@(() => ToggleFavoriteAsync(entry))" @onclick:stopPropagation="true">
+                                        <Icon Name="star" Size="14" />
+                                    </button>
+                                }
                                 <button type="button" class="akml-hist-rowmain" id="@StopId(rowKey)" data-testid="history-row-select"
                                         aria-current="@(_selected?.Id == e.Id ? "true" : null)" tabindex="@(current ? 0 : -1)"
                                         @onfocus="@(() => _focusStop = rowKey)">
@@ -240,10 +268,13 @@ else if (_selected == null)
                     @if (_selected != null)
                     {
                         <button class="akml-btn" @onclick="CopySqlAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-copy">Copy</button>
-                        <button class="akml-btn" @onclick="@(() => RenameAsync(_selected))" data-testid="history-rename">Rename</button>
-                        <button class="akml-btn" @onclick="@(() => DeleteAsync(_selected))" data-testid="history-delete">Delete</button>
-                        <button class="akml-btn" @onclick="@(() => RemoveOlderAsync(_selected))" data-testid="history-remove-older">Remove older</button>
-                        <button class="akml-btn" @onclick="ReExecuteAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-reexecute">Re-execute</button>
+                        @if (!ReadOnly)
+                        {
+                            <button class="akml-btn" @onclick="@(() => RenameAsync(_selected))" data-testid="history-rename">Rename</button>
+                            <button class="akml-btn" @onclick="@(() => DeleteAsync(_selected))" data-testid="history-delete">Delete</button>
+                            <button class="akml-btn" @onclick="@(() => RemoveOlderAsync(_selected))" data-testid="history-remove-older">Remove older</button>
+                            <button class="akml-btn" @onclick="ReExecuteAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-reexecute">Re-execute</button>
+                        }
                         <button class="akml-btn akml-btn--primary" @onclick="OpenInEditorAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-open">Open</button>
                     }
                 </div>
@@ -374,6 +405,8 @@ else if (_selected == null)
     .akml-hist-compare-body { flex: 1 1 auto; display: grid; grid-template-columns: 1fr 1fr; gap: var(--akml-scalar-spacing-s); min-height: 0; }
     .akml-hist-compare-body .akml-hist-preview { margin: 0; overflow: auto; }
     .akml-hist-fav.is-active { color: var(--akml-status-warning); }
+    .akml-hist-notice { display: flex; align-items: center; gap: var(--akml-scalar-spacing-xs); margin: 0; padding: 0 var(--akml-scalar-spacing-m); }
+    .akml-hist-review { color: var(--akml-text-primary); }
 </style>
 
 @code {
@@ -526,6 +559,48 @@ else if (_selected == null)
         await Theme.InitializeAsync();
         SqlConn.StateChanged += OnConnChanged;
         Bridge.StateChanged += OnBridgeStateChanged;
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        await LoadAsync(true);
+        if (CanReview) await LoadUsersAsync();
+    }
+
+    // ── Spec 048 (US3, web-ui.md §9): Team mode ───────────────────────────────────────────────────────────
+
+    private ITeamAccount? _team;
+    private string? _reviewUserId;
+    private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
+
+    /// <summary>activity.review in Team mode: the User picker, and another user's history read-only.</summary>
+    private bool CanReview => _team is { IsTeamOn: true } team && team.HasPermission(TeamPermissions.ActivityReview);
+
+    private bool ShowAdminNotice => _team is { IsTeamOn: true, IsAdministrator: false };
+
+    /// <summary>Another user's history: no favourite, rename, delete, remove older or re-execute; open, copy and compare work.</summary>
+    private bool ReadOnly => _reviewUserId != null;
+
+    private string ReviewedName => _users.FirstOrDefault(u => u.Id == _reviewUserId) is { } user ? UserLabel(user) : "another user";
+
+    /// <summary>"Ana (ana)", or "{username} (deleted account)" for an account that was deleted (its history stays until retention).</summary>
+    internal static string UserLabel(DirectoryUserDto user) =>
+        user.IsDeleted ? $"{user.Username} (deleted account)" : $"{user.DisplayName} ({user.Username})";
+
+    private async Task LoadUsersAsync()
+    {
+        if (Services.GetService(typeof(ITeamAdminClient)) is not ITeamAdminClient admin) return;
+        var directory = await admin.DirectoryAsync(includeDeleted: true);
+        var me = _team?.Account?.UserId;
+        _users = directory.Users.Where(u => u.Id != me)
+            .OrderBy(u => u.IsDeleted)
+            .ThenBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+            .ToArray();
+    }
+
+    private async Task OnReviewUserChanged(ChangeEventArgs e)
+    {
+        var id = e.Value?.ToString();
+        _reviewUserId = string.IsNullOrEmpty(id) ? null : id;
+        _compare.Clear();
+        ClearDetail();
         await LoadAsync(true);
     }
 
@@ -563,6 +638,8 @@ else if (_selected == null)
                 Deduplicate = true,
                 Offset = reset ? 0 : _entries.Count,
                 Limit = PageSize,
+                // Spec 048 (FR-043): a reviewer reads another user's history; the engine refuses it without activity.review.
+                ForUserId = _reviewUserId,
             };
             var resp = await HistorySvc.SearchAsync(request, CancellationToken.None);
             if (generation != _loadGeneration) return;   // superseded: a later search owns the list

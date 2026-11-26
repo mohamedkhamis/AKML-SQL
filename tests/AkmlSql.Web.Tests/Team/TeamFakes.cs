@@ -108,6 +108,9 @@ internal sealed class FakeTeamAdminClient : ITeamAdminClient
     /// <summary>Spec 048 (US2): the accounts the directory lists (the library's review picker).</summary>
     public DirectoryUserDto[] DirectoryUsers { get; set; } = Array.Empty<DirectoryUserDto>();
 
+    /// <summary>Each Directory call's IncludeDeleted, in order.</summary>
+    public List<bool> DirectoryIncludeDeleted { get; } = new();
+
     public Task<SessionListResponse> ListSessionsAsync(string? userId = null)
     {
         Calls.Add("SessionList");
@@ -183,6 +186,7 @@ internal sealed class FakeTeamAdminClient : ITeamAdminClient
     public Task<DirectoryResponse> DirectoryAsync(bool includeDeleted = false)
     {
         Calls.Add("Directory");
-        return Task.FromResult(new DirectoryResponse { Users = DirectoryUsers });
+        DirectoryIncludeDeleted.Add(includeDeleted);
+        return Task.FromResult(new DirectoryResponse { Users = includeDeleted ? DirectoryUsers : DirectoryUsers.Where(u => !u.IsDeleted).ToArray() });
     }
 }

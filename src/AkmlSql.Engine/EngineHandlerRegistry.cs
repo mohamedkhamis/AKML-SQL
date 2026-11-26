@@ -99,8 +99,11 @@ internal static class EngineHandlerRegistry
         // History setup (per advisor guidance: build before registering handlers; closures
         // capture historyHandler directly, no lazy field-dereference indirection).
         var historyDb = new HistoryDatabase();
-        var historyHandler = new HistoryRequestHandler(historyDb);
+        // Spec 048 (T091): once Team mode has been on, browsers use the Team store's per-user history (ctx.Team.History);
+        // the named pipe keeps this classic database.
+        var historyHandler = new HistoryRequestHandler(historyDb, ctx.Team?.History);
         var settings = ctx.EnsureSettings();
+        if (ctx.Team is { } teamForHistory) teamForHistory.History.RetentionSettings = () => ctx.EnsureSettings().History;
         var historyRetention = new HistoryRetentionService(historyDb, settings.History);
         if (settings.History.Enabled)
         {

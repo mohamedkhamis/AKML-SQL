@@ -13,13 +13,20 @@ public interface ITeamActivationStep
     string Name { get; }
 
     void Run(TeamServices team);
+
+    /// <summary>What <see cref="TeamActivation"/> calls: <see cref="Run"/> unless a step works asynchronously (US3's history copy).</summary>
+    Task RunAsync(TeamServices team)
+    {
+        Run(team);
+        return Task.CompletedTask;
+    }
 }
 
 /// <summary>Runs the activation steps that have not run yet, in order.</summary>
 public static class TeamActivation
 {
     /// <summary>Runs each step not yet recorded and returns the names of those that ran now.</summary>
-    public static IReadOnlyList<string> RunPending(TeamServices team, IEnumerable<ITeamActivationStep> steps)
+    public static async Task<IReadOnlyList<string>> RunPendingAsync(TeamServices team, IEnumerable<ITeamActivationStep> steps)
     {
         ArgumentNullException.ThrowIfNull(team);
         var ran = new List<string>();
@@ -27,7 +34,7 @@ public static class TeamActivation
         {
             var key = "activation:" + step.Name;
             if (ReadMetadata(team.Store, key) != null) continue;
-            step.Run(team);
+            await step.RunAsync(team).ConfigureAwait(false);
             using (var conn = team.Store.Open())
                 TeamStore.Exec(conn, "INSERT OR REPLACE INTO metadata (key, value) VALUES ($k, $v)", null,
                     ("$k", key), ("$v", TeamStore.Iso(team.Store.Now())));

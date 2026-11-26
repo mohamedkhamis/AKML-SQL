@@ -25,8 +25,16 @@ public sealed class TeamTestKit : IDisposable
         }
         Services = TeamServices.Create(Location, webMode, PairingTokens, Pairing, keyProtector: new TestKeyProtector(), clock: () => _now,
             kdfIterations: 1_000);
+        // Spec 048 (US3): the first activation copies the classic history from this kit's own file (none until a test makes it),
+        // never the shared test AppData one other tests write to.
+        ClassicHistoryPath = Path.Combine(Folder, "classic-history.db");
+        Services.ActivationSteps.RemoveAll(s => s is CopyClassicHistoryStep);
+        Services.ActivationSteps.Add(new CopyClassicHistoryStep(() => ClassicHistoryPath));
         if (create) Services.Store.EnsureCreated();
     }
+
+    /// <summary>The classic history database the first activation copies (absent unless a test creates it).</summary>
+    public string ClassicHistoryPath { get; }
 
     public AkmlSql.Engine.Pairing.BearerTokenStore? PairingTokens { get; }
 

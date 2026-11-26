@@ -205,6 +205,10 @@ rows `library-version-{n}` with `library-version-pick-{n}`, `library-versions-co
 - **For `activity.review`**: a "User" picker (`history-user`) in the search bar, filled from `Directory` with
   `IncludeDeleted`. A deleted account reads "{username} (deleted account)". Another user's history is read-only: no
   favourite, rename or delete; open and compare work.
+- **As built (US3, 2026-11-26).** The picker's first option is "My history". While reviewing, a banner
+  (`history-review-banner`) says "You are reviewing the history of {user}. It is read-only.", and Remove older and
+  Re-execute are hidden too (Copy, Open and Compare stay). An administrator without `activity.review` sees neither the
+  notice nor the picker.
 
 ## 10. Administration (`/admin/*`, `Pages/Admin/*.razor`)
 

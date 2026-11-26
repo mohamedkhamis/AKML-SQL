@@ -297,7 +297,14 @@ Whether a passphrase is set is not stored here; it is read from `keys\backup.key
   - every write sets `user_id`;
   - every read filters on it (or on `ForUserId` for `activity.review`);
   - every mutation checks it (R16).
-- **The first activation** copies classic web history in, with `user_id = 'owner'`.
+  - query sessions are unique per user: `IX_qs_user_session_key (user_id, session_key)` and
+    `IX_qs_user_date_ordinal (user_id, local_date, ordinal)` replace the classic single-column indexes in this database
+    only, so two users' tabs never share a session and each user's day is numbered from 1. Legacy regrouping does not
+    run here.
+- **The first activation** copies classic web history in, with `user_id = 'owner'`: sessions, runs and versions, with
+  their ids moved past any already there; a `copied_classic_history` marker keeps a re-run from adding anything.
+- **Who uses which database**: a browser request once Team mode has been on uses this one (the signed-in user; the owner
+  while Team mode is off); the named pipe (SSMS) and a browser before the first activation use the classic one.
 
 ## 4. Key files
 
