@@ -141,6 +141,11 @@
 @code {
     public const string ResultsTab = "results";
     public const string MessagesTab = "messages";
+
+    /// <summary>The tab a finished run opens: Results when it returned sets and succeeded, else Messages — a refused script
+    /// (spec 048, web-ui.md §7) included, so its refusals are what the user sees.</summary>
+    public static string TabFor(ExecuteQueryResult result) =>
+        result.ResultSets.Length > 0 && result.Status == ExecuteStatus.Ok ? ResultsTab : MessagesTab;
     public const string ProblemsTab = "problems";
 
     private const string DefaultIdPrefix = "akml-results";

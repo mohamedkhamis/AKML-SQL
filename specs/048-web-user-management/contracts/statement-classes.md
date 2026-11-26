@@ -93,6 +93,23 @@ When the shared connection lists allowed databases:
 - A three-part name naming an unlisted database (`otherdb.dbo.t`) is **administration**, because it reaches
   outside the list.
 
+## 5a. As built (US4, 2026-11-26)
+
+- **T-SQL.** A statement keeps its own class and adds what it reaches: `SELECT … FROM OPENQUERY(…)` is read and
+  administration, `SELECT NEXT VALUE FOR` read and data change, `INSERT … EXEC p` data change and run procedures. `IF` and
+  `WHILE` are listed as read statements (with what their condition reaches) and their bodies are classed statement by
+  statement; `BEGIN…END` and `TRY…CATCH` are not listed themselves. A procedure named in a variable (`EXEC @p`) is
+  administration. `SELEC 1;` is not unparseable in T-SQL: it calls a procedure named `SELEC`.
+- **PostgreSQL.** `EXPLAIN ANALYZE` is classed by the statement it runs; `COPY … TO STDOUT` is read; `DISCARD` and
+  `LOCK` are administration; `PREPARE` is classed by its query and `EXECUTE` by what the script prepared (run procedures
+  when the script did not prepare it). Temp tables are scratch when created by the script or named in `pg_temp`.
+- **Several missing classes.** The refusal names the first missing class in the order read, data, schema, procedures,
+  administration.
+- **Where the check runs.** Execute (T-SQL after the GO split, PostgreSQL before the runner) for a signed-in user with
+  Team mode on; a refusal opens no connection. The reply is recognised in the browser by its texts
+  (`StatementRefusalTexts.IsRefusal`), so there is no wire change; a PostgreSQL refusal line carries SQLSTATE `42501`
+  so the browser reads its line as a script line.
+
 ## 6. Corpus (SC-004 gate)
 
 - **Files.** `tests/fixtures/statement-classes/tsql/*.sql` and `tests/fixtures/statement-classes/postgresql/*.sql`.

@@ -187,6 +187,14 @@ rows `library-version-{n}` with `library-version-pick-{n}`, `library-versions-co
   - Settings › AI assistance shows `ai-not-permitted`: "Your role does not include AI assistance.";
   - no provider call is made from this browser (FR-025).
 - **Permission changes** (`AccountNotice{permissionsChanged}`) refresh all of the above without a reload.
+- **As built (US4, 2026-11-26).** The read-only grid says "Read-only: your role does not include editing data in the
+  results grid." (until US5 the role's permissions only; the engine refuses the Apply with the ipc-team.md §5 text). Without
+  `ai.use` the AI button, the AI edge strip, the View menu's AI panel item and the AI dock are not shown, the
+  `view:toggle-ai` command is off with the reason, ghost text asks nothing, and the AI client itself refuses every
+  provider call and connection test. Roles page test ids: rows `admin-role-{id}` with `admin-role-builtin`,
+  `admin-role-view` (built in) or `admin-role-edit` / `admin-role-delete` (custom), and `admin-role-copy`; Add
+  `admin-role-add`; editor fields `admin-role-name`, groups `admin-role-group-administration` / `-work`, boxes
+  `admin-role-permission-{id}`, `admin-role-save`, `admin-role-cancel`, `admin-role-problems`.
 
 ## 8. Connect dialog in Team mode
 

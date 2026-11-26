@@ -141,9 +141,13 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     private readonly IAiKeyVault _vault;
     private readonly HttpClient _http;
     private readonly IDiagnosticsRingBuffer _diagnostics;
+    private readonly ITeamAccount? _team;
 
-    public AiClientFactory(IAiKeyVault vault, HttpClient http, IDiagnosticsRingBuffer diagnostics)
+    /// <param name="team">Spec 048 (FR-025): in Team mode a user without ai.use sends nothing to any provider; every call is
+    /// refused here (<see cref="AiNotPermittedException"/>), whatever asked for it.</param>
+    public AiClientFactory(IAiKeyVault vault, HttpClient http, IDiagnosticsRingBuffer diagnostics, ITeamAccount? team = null)
     {
+        _team = team;
         _vault = vault ?? throw new ArgumentNullException(nameof(vault));
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
@@ -248,6 +252,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     /// </summary>
     private async Task<(AiProviderConfig Config, string EndpointUrl)> GateAsync(string agentId)
     {
+        AiPermission.Demand(_team);
         var config = await _vault.GetConfigAsync(agentId).ConfigureAwait(false);
         var providerId = config?.ProviderId ?? agentId;
         if (!IsBrowserDirectCapable(providerId))
@@ -319,6 +324,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     public async Task<AiConnectionTestResult> TestAsync(AiProviderConfig config, string? apiKeyPlain, CancellationToken ct)
     {
         if (config == null) throw new ArgumentNullException(nameof(config));
+        if (!AiPermission.Allows(_team)) return new AiConnectionTestResult(false, AiPermission.NotPermittedText, 0);
         var providerId = config.ProviderId ?? string.Empty;
         if (providerId.Length == 0) return new AiConnectionTestResult(false, "Choose a provider first.", 0);
         if (string.IsNullOrWhiteSpace(config.Model)) return new AiConnectionTestResult(false, "Enter a model first.", 0);

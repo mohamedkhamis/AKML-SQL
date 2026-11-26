@@ -44,9 +44,9 @@ passed, 0 failed. JS: 338 passed, 0 failed (321 + the 17 new user-database cases
 | V12 | No saved-queries library | 2026-11-26: ana saves from the editor with Ctrl+K, Ctrl+Q (the dialog starts at "SQLQuery1"); the tab takes the name "Daily orders" and the library icon (`doc-library`); after an edit Ctrl+S saves back (version 2, no download); Versions compares 1 and 2 side by side and restores 1 as version 3; Delete moves it to Recently deleted ("removed for good after 30 days") and Restore brings it back; three `.sql` files import ("Imported 3."); search finds one by its text and Open puts it in a linked tab. With Team mode never on, the owner saves, saves back, and after an engine restart finds both versions and opens the query again | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamLibraryTests.cs` `V12_*` (40 s); `SingleUserLibraryTests` (23 s); bUnit `tests/AkmlSql.Web.Tests/Library/*` (48) |
 | V13 | — | 2026-11-26: ben's Saved queries shows the notice "Administrators can view your private saved queries." and no review picker; his search for ana's word finds nothing; `Get` of ana's query id answers not found and `Delete` answers `notFound`. The owner picks ana in `library-review-user`, sees the read-only banner and her query with no Delete or New folder, and reads its text; the engine answers `notFound` to the owner's delete of it. The `review.query` audit entry is written by the store (`LibraryStoreTests`); it is stored and visible in the audit log from US7 (the audit seam is `NullAuditLog` until then) | Pass (audit part with US7) | `tests/AkmlSql.Web.E2E.Tests/TeamLibraryTests.cs` `V13_*` (1 m 36 s); `LibraryStoreTests`, `LibraryHandlersTests` |
 | V14 | One history shared by every paired browser | 2026-11-26: ana and ben, signed in in two browser contexts, each run a statement on the local SQL Server (tempdb); each History page lists only its own run, and ben's shows "Administrators can view your query history." with no User picker. The owner picks ana in `history-user`, sees the read-only banner and her run with no favourite or Delete, reads its text and can Open it; the engine refuses ben's `ForUserId` search | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamHistoryTests.cs` `V14_*` (2 m 4 s); `tests/AkmlSql.Engine.Tests/History/TeamHistoryTests.cs` (15), `HistorySchemaV5Tests` (3); bUnit `HistoryTeamTests` (6) |
-| V15 | — | | | |
-| V16 | — | | | |
-| V17 | — | | | |
+| V15 | — | 2026-11-26: ana (Analyst) runs `SELECT 1; SELECT 2; UPDATE …;` on the local SQL Server: no result set appears, the Messages tab opens with "Line 3: UPDATE needs the \"Run data-change statements\" permission. Nothing in the script was run." and the status bar says "Not run: permission" | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamPermissionsTests.cs` (1 m 25 s, V15–V17 in one run); `StatementGuardTests` (handler: no connection opened) |
+| V16 | — | 2026-11-26: `EXEC dbo.MonthlyReport` is refused for "Run procedures"; after a custom role with run.read and run.procedures is added to her account, `EXEC sp_who` runs and shows its result; `GRANT … TO public` is refused for "Run administration statements" | Pass | `TeamPermissionsTests`; `RoleAdminHandlerTests`, `StatementGuardTests` |
+| V17 | — | 2026-11-26: while ana is signed in, her roles are changed to one without ai.use and run.procedures: the AI button disappears without a reload and her next `EXEC` is refused; back to Analyst, the AI button returns | Pass | `TeamPermissionsTests`; `PermissionChangeTests`, bUnit `AiPermissionGatingTests`, `GridReadOnlyTests` |
 | V18 | — | | | |
 | V19 | — | | | |
 | V20 | A remote paired browser signs in to a local SQL Server as the engine's account | | | |
@@ -79,14 +79,17 @@ it alone ran 44 minutes) and both `HistoryScaleTests` budgets. Rerun alone, the 
 committed HEAD `2b26cc9b` (a separate worktree, before the US3 changes) 469–645 ms against the 250 ms budget, so the
 history scoping is not the cause. Web 2471 passed, 0 failed. JS 339 passed, 0 failed.
 
+**Working tree after US4 (2026-11-26).** Engine 3203 passed, 2 failed (both `HistoryScaleTests` budgets, as above), 132
+skipped, run without `PerformanceBaselineTests`. PostgreSQL 2282 passed. Web 2491 passed, 0 failed.
+
 ## Ratchets
 
 | Ratchet | Before | After |
 | --- | --- | --- |
 | `TeamAccessMap` covers every registered message type | n/a | Pass (2026-11-26): desktop and web-mode compositions, `TeamAccessMapRatchetTests`; every ✗ row refused over a real bridge, `TeamHandshakeEndToEndTests` |
 | Every session-carrying DTO implements `ISessionScoped` | n/a | Pass (2026-11-26): `SessionScopedRatchetTests`; another user's session refused for every scoped typed request, `SessionOwnershipTests` (data-driven) |
-| Statement-class corpus, T-SQL | n/a | |
-| Statement-class corpus, PostgreSQL | n/a | |
+| Statement-class corpus, T-SQL | n/a | 100% (2026-11-26): 18 scripts, every statement line and class as expected (`TsqlStatementClassCorpusTests`) |
+| Statement-class corpus, PostgreSQL | n/a | 100% (2026-11-26): 11 scripts (`PgStatementClassCorpusTests`, `Category=StatementClasses`) |
 | `FormatParityTests` pass count | | |
 | `CorpusGateTests` score | | |
 | PostgreSQL completion and format corpus gates | | |

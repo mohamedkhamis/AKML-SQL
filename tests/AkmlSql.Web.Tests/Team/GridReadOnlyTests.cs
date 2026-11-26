@@ -1,0 +1,63 @@
+using AkmlSql.Core.Team;
+using AkmlSql.Web.Services;
+using AkmlSql.Web.Tests.Grid;
+using Bunit;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace AkmlSql.Web.Tests.Team;
+
+/// <summary>
+/// Spec 048 (T101, T111, web-ui.md §7): in Team mode a role without grid.edit or run.data reads every result read-only — no
+/// edit affordance, and <c>results-readonly-reason</c> says why. A permissions change makes it editable without a reload.
+/// Without Team mode the grid is as before.
+/// </summary>
+public sealed class GridReadOnlyTests : IDisposable
+{
+    private readonly GridTestHost _host = new();
+    private readonly FakeTeamAccount _team = new();
+
+    public GridReadOnlyTests() => _host.Context.Services.AddSingleton<ITeamAccount>(_ => _team);
+
+    public void Dispose() => _host.Dispose();
+
+    private static AkmlSql.Core.Ipc.Messages.ExecuteResultSet Set() => GridTestHost.EditableSet(new[] { "1", "Ana" }, new[] { "2", "Ben" });
+
+    [Theory]
+    [InlineData(TeamPermissions.RunData)]
+    [InlineData(TeamPermissions.GridEdit)]
+    public void A_role_missing_either_permission_reads_the_result_read_only_and_says_why(string onlyOne)
+    {
+        _team.As("ana", TeamPermissions.RunRead, onlyOne);
+
+        var grid = _host.Render(Set());
+
+        Assert.Equal("Read-only: your role does not include editing data in the results grid.",
+            grid.Find("[data-testid=results-readonly-reason]").TextContent.Trim());
+        Assert.Empty(grid.FindAll("[data-testid=results-legend]"));
+        Assert.Equal("true", grid.Find("[role=grid]").GetAttribute("aria-readonly"));
+    }
+
+    [Fact]
+    public void A_permissions_change_makes_it_editable_without_a_reload()
+    {
+        _team.As("ana", TeamPermissions.RunRead);
+        var grid = _host.Render(Set());
+        Assert.NotNull(grid.Find("[data-testid=results-readonly-reason]"));
+
+        _team.Account!.Permissions = new[] { TeamPermissions.RunRead, TeamPermissions.RunData, TeamPermissions.GridEdit };
+        _team.RaiseChanged();
+
+        grid.WaitForAssertion(() => Assert.Empty(grid.FindAll("[data-testid=results-readonly-reason]")));
+        Assert.NotNull(grid.Find("[data-testid=results-legend]"));
+    }
+
+    [Fact]
+    public void Without_team_mode_an_editable_result_stays_editable()
+    {
+        var grid = _host.Render(Set());
+
+        Assert.Empty(grid.FindAll("[data-testid=results-readonly-reason]"));
+        Assert.NotNull(grid.Find("[data-testid=results-legend]"));
+    }
+}

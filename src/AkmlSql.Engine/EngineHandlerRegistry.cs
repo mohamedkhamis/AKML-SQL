@@ -371,12 +371,17 @@ internal static class EngineHandlerRegistry
             ?? new Execution.SessionConnectionRegistry();
         // Spec 041 (R16, R17): the handler splits scripts on GO with the same parser as everything else.
         // Spec 041 (R27): a script's USE re-keys the session the way the database selector does.
+        // Spec 048 (T105-T107): in Team mode, what a signed-in user may run and edit, checked before anything runs.
+        Team.Statements.IStatementGate? statementGate = ctx.Team is { WebMode: true } guardTeam
+            ? new Team.Statements.StatementGuard(guardTeam, sessionId => ctx.Sessions.GetSession(sessionId))
+            : null;
         var executeQueryHandler = new Execution.ExecuteQueryHandler(sessionConnections, schemaCache, parser,
             (sessionId, database) => Handlers.Control.ChangeDatabaseHandler.MoveSession(ctx, sessionId, database),
             sessionId => ctx.Sessions.KindOf(sessionId),
             // Spec 042 (FR-043): a PostgreSQL run that changed the catalog reloads that session's schema.
-            sessionId => schemaRefreshService.Refresh(new RefreshRequest { SessionId = sessionId }));
-        var applyChangesHandler = new Execution.ApplyChangesHandler(sessionConnections, sessionId => ctx.Sessions.KindOf(sessionId));
+            sessionId => schemaRefreshService.Refresh(new RefreshRequest { SessionId = sessionId }),
+            statementGate);
+        var applyChangesHandler = new Execution.ApplyChangesHandler(sessionConnections, sessionId => ctx.Sessions.KindOf(sessionId), statementGate);
         // Spec 048 (authorization.md §5): the cancel reaches the connection registry directly, so it checks the owner itself.
         var executeCancelHandler = new Execution.ExecuteCancelHandler(sessionConnections,
             sessionId => Team.Access.SessionAccess.Allows(ctx.Sessions, sessionId));

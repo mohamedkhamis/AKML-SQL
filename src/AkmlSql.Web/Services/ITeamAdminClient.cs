@@ -27,6 +27,9 @@ public interface ITeamAdminClient
 
     Task<RoleAdminResponse> RolesAsync();
 
+    /// <summary>Spec 048 (US4): create, update, copy or delete a custom role (roles.manage).</summary>
+    Task<RoleAdminResponse> RoleActionAsync(RoleAdminRequest request);
+
     Task<TeamPolicyResponse> GetPolicyAsync();
 
     Task<TeamPolicyResponse> SetPolicyAsync(TeamPolicyDto policy);
@@ -56,6 +59,9 @@ internal sealed class TeamAdminClient(IEngineBridge bridge) : ITeamAdminClient
 
     public Task<RoleAdminResponse> RolesAsync() =>
         Send(MessageTypes.RoleAdminRequest, new RoleAdminRequest { Action = RoleAdminActions.List }, m => new RoleAdminResponse { Ok = false, Message = m });
+
+    public Task<RoleAdminResponse> RoleActionAsync(RoleAdminRequest request) =>
+        Send(MessageTypes.RoleAdminRequest, request, m => new RoleAdminResponse { Ok = false, Message = m, Problems = new[] { m } });
 
     public Task<TeamPolicyResponse> GetPolicyAsync() =>
         Send(MessageTypes.TeamPolicyRequest, new TeamPolicyRequest { Action = "get" }, m => new TeamPolicyResponse { Ok = false, Problems = new[] { m } });

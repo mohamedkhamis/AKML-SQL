@@ -1,0 +1,17 @@
+{
+  "statements": [
+    {
+      "line": 2,
+      "classes": [
+        "admin"
+      ]
+    },
+    {
+      "line": 3,
+      "classes": [
+        "admin"
+      ]
+    }
+  ],
+  "parseable": true
+}

@@ -10,8 +10,10 @@ using AkmlSql.Engine.Transports;
 namespace AkmlSql.Engine.Handlers.Team;
 
 /// <summary>
-/// Spec 048 (T061): <c>RoleAdmin</c> (251). This story lists the roles (for the user form; the guard admits <c>roles.manage</c>,
-/// <c>users.manage</c>, <c>connections.manage</c> and <c>folders.share</c>). Custom roles are created and changed in US4.
+/// Spec 048 (T061, T108): <c>RoleAdmin</c> (251). <c>list</c> serves the user form too (the guard admits <c>roles.manage</c>,
+/// <c>users.manage</c>, <c>connections.manage</c> and <c>folders.share</c>); <c>create</c>, <c>update</c>, <c>copy</c> and
+/// <c>delete</c> need <c>roles.manage</c>. A change reloads the permissions of everyone holding the role, tells them
+/// (<c>permissionsChanged</c>, FR-021) and is audited (<c>role.created</c>, <c>role.updated</c>, <c>role.deleted</c>).
 /// </summary>
 public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team), IRpcRequestHandler<RoleAdminRequest, RoleAdminResponse>
 {
@@ -21,13 +23,56 @@ public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team),
     public Task<RoleAdminResponse> HandleAsync(RoleAdminRequest request, RpcContext ctx, CancellationToken ct)
     {
         if (SignedIn is not { } me) return Task.FromResult(new RoleAdminResponse { Ok = false, Message = NotSignedInText });
-        if (request.Action != RoleAdminActions.List)
+        if (request.Action == RoleAdminActions.List)
+            return Task.FromResult(new RoleAdminResponse { Ok = true, Roles = Team.Roles.List().Select(Role).ToArray() });
+        if (!Holds(me.UserId, TeamPermissions.RolesManage))
+            return Task.FromResult(new RoleAdminResponse { Ok = false, Message = NoPermissionText("manage roles") });
+
+        var before = request.RoleId is { Length: > 0 } id ? Team.Roles.Get(id) : null;
+        var result = request.Action switch
         {
-            return Task.FromResult(!Holds(me.UserId, TeamPermissions.RolesManage)
-                ? new RoleAdminResponse { Ok = false, Message = NoPermissionText("manage roles") }
-                : new RoleAdminResponse { Ok = false, Message = "Custom roles are not available in this version." });
+            RoleAdminActions.Create => Team.Roles.Create(request.Role?.Name, request.Role?.Permissions),
+            RoleAdminActions.Update => Team.Roles.Update(request.RoleId ?? request.Role?.Id ?? string.Empty, request.Role?.Name,
+                request.Role?.Permissions, request.Role?.RowVersion ?? 0),
+            RoleAdminActions.Copy => Team.Roles.Copy(request.CopyFromRoleId ?? request.RoleId ?? string.Empty, request.Role?.Name),
+            RoleAdminActions.Delete => Team.Roles.Delete(request.RoleId ?? string.Empty),
+            _ => RoleResult.Refused("Unknown action."),
+        };
+        var auditEvent = request.Action switch
+        {
+            RoleAdminActions.Update => AuditEvents.RoleUpdated,
+            RoleAdminActions.Delete => AuditEvents.RoleDeleted,
+            _ => AuditEvents.RoleCreated,
+        };
+        Team.Audit.Write(new AuditEvent
+        {
+            Event = auditEvent,
+            Outcome = result.Ok ? AuditOutcomes.Succeeded : AuditOutcomes.Refused,
+            UserId = me.UserId,
+            Target = "role:" + (result.Role?.Id ?? request.RoleId ?? request.Role?.Name),
+            Details = JsonSerializer.Serialize(new
+            {
+                before = before == null ? null : new { before.Name, before.Permissions },
+                after = result.Role == null ? null : new { result.Role.Name, result.Role.Permissions },
+                copiedFrom = request.Action == RoleAdminActions.Copy ? request.CopyFromRoleId ?? request.RoleId : null,
+                reason = result.Ok ? null : result.Message,
+            }),
+        });
+
+        if (!result.Ok)
+            return Task.FromResult(new RoleAdminResponse { Ok = false, Message = result.Message, Problems = result.Problems.ToArray(), Conflict = result.Conflict });
+
+        // FR-021: the next request of everyone holding the role follows the new permissions, and their browsers are told.
+        foreach (var userId in result.AffectedUsers)
+        {
+            Team.Permissions.Invalidate(userId);
+            Team.Notifier.PermissionsChanged(userId);
         }
-        return Task.FromResult(new RoleAdminResponse { Ok = true, Roles = Team.Roles.List().Select(Role).ToArray() });
+        return Task.FromResult(new RoleAdminResponse
+        {
+            Ok = true,
+            Roles = result.Role == null ? Array.Empty<RoleDto>() : new[] { Role(result.Role) },
+        });
     }
 
     internal static RoleDto Role(RoleRecord r) => new()

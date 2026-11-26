@@ -1,0 +1,146 @@
+@page "/admin/roles"
+@*
+    Spec 048 (T109, contracts/web-ui.md §10, FR-019–FR-021, FR-024): Administration › Roles. The built-in roles are listed
+    first, read-only, with Copy; custom roles can be edited, copied and deleted. A change applies to the holders' next action.
+    The note says the statement check is a safeguard and the real data permissions belong to each connection's SQL login.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAdminClient Admin
+@inject IDialogService Dialogs
+@inject INotificationService Notifications
+@inject IServiceProvider Services
+
+<AdminPage PageId="roles" Title="Roles">
+    <p class="akml-hint akml-roles-note" role="note" data-testid="admin-roles-note">
+        <Icon Name="info" Size="14" />
+        <span>The statement check is a safeguard, not a security boundary. Real data permissions belong to the SQL login of each connection: pair a read-only role with read-only SQL logins on its connections.</span>
+    </p>
+
+    <div class="akml-page-actions">
+        <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-role-add" @onclick="() => Open(null)">
+            <Icon Name="plus" /><span>Add role</span>
+        </button>
+    </div>
+
+    @if (_message != null)
+    {
+        <p class="akml-field-error" role="alert" data-testid="admin-roles-message">@_message</p>
+    }
+
+    <table class="akml-table" data-testid="admin-roles">
+        <thead>
+            <tr><th scope="col">Role</th><th scope="col">Permissions</th><th scope="col">Users</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
+        </thead>
+        <tbody>
+            @foreach (var role in _roles)
+            {
+                var r = role;
+                <tr data-testid="@($"admin-role-{r.Id}")">
+                    <td>
+                        @r.Name
+                        @if (r.IsBuiltIn) { <span class="akml-pill akml-pill--neutral" data-testid="admin-role-builtin">Built in</span> }
+                    </td>
+                    <td class="akml-roles-permissions">@PermissionsText(r)</td>
+                    <td>@r.MemberCount</td>
+                    <td class="akml-roles-actions">
+                        @if (r.IsBuiltIn)
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-view" @onclick="() => Open(r)"
+                                    aria-label="@($"View {r.Name}")">View</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-edit" @onclick="() => Open(r)"
+                                    aria-label="@($"Edit {r.Name}")">Edit</button>
+                        }
+                        <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-copy" @onclick="() => CopyAsync(r)"
+                                aria-label="@($"Copy {r.Name}")">Copy</button>
+                        @if (!r.IsBuiltIn)
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="admin-role-delete"
+                                    @onclick="() => DeleteAsync(r)" aria-label="@($"Delete {r.Name}")">Delete</button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</AdminPage>
+
+@if (_editing)
+{
+    <RoleEditor Role="_editRole" OnSaved="OnSavedAsync" OnCancel="() => _editing = false" />
+}
+
+<style>
+    .akml-roles-note { display: flex; gap: var(--akml-scalar-spacing-xs); align-items: flex-start; max-width: 72ch; }
+    .akml-roles-permissions { color: var(--akml-text-secondary); max-width: 48ch; }
+    .akml-roles-actions { display: flex; gap: var(--akml-scalar-spacing-xs); flex-wrap: wrap; }
+</style>
+
+@code {
+    private RoleDto[] _roles = Array.Empty<RoleDto>();
+    private string? _message;
+    private bool _editing;
+    private RoleDto? _editRole;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "roles")) return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var reply = await Admin.RolesAsync();
+        if (!reply.Ok) { _message = reply.Message ?? "The roles could not be read."; return; }
+        _roles = reply.Roles;
+        _message = null;
+    }
+
+    /// <summary>"All 15 permissions", or the labels of the ones held.</summary>
+    internal static string PermissionsText(RoleDto role) =>
+        role.Permissions.Length == TeamPermissions.All.Count ? $"All {TeamPermissions.All.Count} permissions"
+        : role.Permissions.Length == 0 ? "No permissions"
+        : string.Join(", ", role.Permissions.Select(TeamPermissions.Label));
+
+    private void Open(RoleDto? role)
+    {
+        _editRole = role;
+        _editing = true;
+    }
+
+    private async Task OnSavedAsync(RoleDto saved)
+    {
+        _editing = false;
+        Notifications.Notify($"Saved the role {saved.Name}. It applies to its users' next action.", NotificationKind.Success);
+        await LoadAsync();
+    }
+
+    private async Task CopyAsync(RoleDto role)
+    {
+        var reply = await Admin.RoleActionAsync(new RoleAdminRequest { Action = RoleAdminActions.Copy, CopyFromRoleId = role.Id });
+        if (!reply.Ok) { _message = reply.Message; return; }
+        await LoadAsync();
+        if (reply.Roles.FirstOrDefault() is { } copy) Open(_roles.FirstOrDefault(r => r.Id == copy.Id) ?? copy);
+    }
+
+    private async Task DeleteAsync(RoleDto role)
+    {
+        var sure = await Dialogs.ConfirmAsync(new DialogRequest
+        {
+            Title = "Delete role",
+            Message = $"Delete the role {role.Name}?",
+            ConfirmLabel = "Delete role",
+            Destructive = true,
+            DialogId = "admin-role-delete",
+        });
+        if (!sure) return;
+        var reply = await Admin.RoleActionAsync(new RoleAdminRequest { Action = RoleAdminActions.Delete, RoleId = role.Id });
+        if (!reply.Ok) { _message = reply.Message; return; }
+        await LoadAsync();
+    }
+}

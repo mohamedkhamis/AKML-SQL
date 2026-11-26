@@ -15,131 +15,140 @@
 @inject IDialogService Dialogs
 @inject INotificationService Notifications
 @inject IServiceProvider ServiceProvider
+@implements IDisposable
 
-<p class="akml-hint">
-    AKML SQL never sees your API keys. They live encrypted in your browser via Web Crypto (AES-GCM 256). When you
-    invoke an AI action the key is unwrapped for the duration of one fetch to the provider's own endpoint, then
-    dropped.
-</p>
+@if (!AiAllowed)
+{
+    @* Spec 048 (T110, FR-025): a role without ai.use gets the reason and nothing else; no provider is called. *@
+    <p class="akml-hint akml-ai-not-permitted" role="status" data-testid="ai-not-permitted">Your role does not include AI assistance.</p>
+}
+else
+{
+    <p class="akml-hint">
+        AKML SQL never sees your API keys. They live encrypted in your browser via Web Crypto (AES-GCM 256). When you
+        invoke an AI action the key is unwrapped for the duration of one fetch to the provider's own endpoint, then
+        dropped.
+    </p>
 
-<SettingRow Id="ai-providers" Kind="block">
-    @if (_configs == null)
-    {
-        <p class="akml-settings-status">Loading…</p>
-    }
-    else
-    {
-        <div class="akml-agents" data-testid="ai-agents">
-            <section class="akml-agents__master" aria-label="AI agents">
-                <div class="akml-agents__toolbar">
-                    <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-add"
-                            disabled="@(_configs.Count >= MaxAgents || _mode == EditMode.Edit)" title="@(_configs.Count >= MaxAgents ? $"The list holds the maximum of {MaxAgents} agents" : "Add an AI agent")"
-                            @onclick="StartAdd">+ Add agent</button>
-                    <span class="akml-agents__count" data-testid="ai-agent-count">@_configs.Count of @MaxAgents</span>
-                </div>
-                @if (_configs.Count == 0)
-                {
-                    <p class="akml-agents__empty">No AI agents yet. Add one to use Explain, Fix, Optimize, chat and ghost text.</p>
-                }
-                else
-                {
-                    <ul class="akml-agents__list" aria-label="AI agents">
-                        @foreach (var c in _configs)
-                        {
-                            var agent = c;
-                            var selected = agent.Id == _selectedId;
-                            <li>
-                                <button type="button" class="@($"akml-agents__item{(agent.Enabled ? "" : " is-off")}")"
-                                        aria-current="@(selected ? "true" : null)" data-testid="@($"ai-agent-item-{agent.Id}")"
-                                        @onclick="@(() => Select(agent.Id))" @ondblclick="@(() => StartEdit(agent.Id))"
-                                        @onkeydown="@(e => OnItemKeyDownAsync(e, agent.Id))">
-                                    <span class="akml-agents__name">@agent.DisplayName</span>
-                                    <span class="akml-agents__meta">@ProviderLabel(agent.ProviderId) · <span class="akml-mono">@agent.Model</span></span>
-                                    <span class="akml-agents__pills">
-                                        @if (agent.Id == _activeId)
-                                        {
-                                            <span class="akml-pill akml-pill--active" data-testid="@($"ai-agent-active-{agent.Id}")">Active</span>
-                                        }
-                                        @StatusPill(agent)
-                                    </span>
-                                </button>
-                            </li>
-                        }
-                    </ul>
-                }
-            </section>
-
-            <section class="akml-agents__detail" data-testid="ai-agent-detail">
-                @if (_mode != EditMode.None)
-                {
-                    @RenderForm()
-                }
-                else if (Selected is { } a)
-                {
-                    @RenderDetails(a)
-                }
-                else
-                {
-                    <p class="akml-hint">Add an agent to connect an AI provider: Anthropic, Gemini, Ollama and LM Studio work straight from the browser.</p>
-                }
-            </section>
-        </div>
-    }
-</SettingRow>
-
-<SettingRow Id="ai-privacy" Kind="block">
-    @if (_aiSettings != null)
-    {
-        @if (_aiSettings.GlobalDefaultMode == AiPrivacyMode.FullyLocal)
+    <SettingRow Id="ai-providers" Kind="block">
+        @if (_configs == null)
         {
-            <p class="akml-hint">Fully local is on — only Ollama or LM Studio can be the active provider.</p>
+            <p class="akml-settings-status">Loading…</p>
         }
-        <label class="akml-field">Global default
-            <select class="akml-select" @onchange="OnGlobalModeChanged">
-                @foreach (var m in AllModes)
-                {
-                    <option value="@m" selected="@(_aiSettings.GlobalDefaultMode == m)">@ModeLabel(m)</option>
-                }
-            </select>
-        </label>
-        <table class="akml-table">
-            <thead><tr><th>Feature</th><th>Mode</th></tr></thead>
-            <tbody>
-                @foreach (var (id, label) in Features)
-                {
-                    <tr>
-                        <td>@label</td>
-                        <td>
-                            <select class="akml-select" aria-label="@($"{label} privacy mode")" @onchange="@(e => OnFeatureModeChanged(id, e))">
-                                <option value="" selected="@(!_aiSettings.FeatureModeOverrides.ContainsKey(id))">Use the default</option>
-                                @foreach (var m in AllModes)
-                                {
-                                    <option value="@m" selected="@(_aiSettings.FeatureModeOverrides.TryGetValue(id, out var fm) && fm == m)">@ModeLabel(m)</option>
-                                }
-                            </select>
-                        </td>
-                    </tr>
-                }
-            </tbody>
-        </table>
-    }
-</SettingRow>
+        else
+        {
+            <div class="akml-agents" data-testid="ai-agents">
+                <section class="akml-agents__master" aria-label="AI agents">
+                    <div class="akml-agents__toolbar">
+                        <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-add"
+                                disabled="@(_configs.Count >= MaxAgents || _mode == EditMode.Edit)" title="@(_configs.Count >= MaxAgents ? $"The list holds the maximum of {MaxAgents} agents" : "Add an AI agent")"
+                                @onclick="StartAdd">+ Add agent</button>
+                        <span class="akml-agents__count" data-testid="ai-agent-count">@_configs.Count of @MaxAgents</span>
+                    </div>
+                    @if (_configs.Count == 0)
+                    {
+                        <p class="akml-agents__empty">No AI agents yet. Add one to use Explain, Fix, Optimize, chat and ghost text.</p>
+                    }
+                    else
+                    {
+                        <ul class="akml-agents__list" aria-label="AI agents">
+                            @foreach (var c in _configs)
+                            {
+                                var agent = c;
+                                var selected = agent.Id == _selectedId;
+                                <li>
+                                    <button type="button" class="@($"akml-agents__item{(agent.Enabled ? "" : " is-off")}")"
+                                            aria-current="@(selected ? "true" : null)" data-testid="@($"ai-agent-item-{agent.Id}")"
+                                            @onclick="@(() => Select(agent.Id))" @ondblclick="@(() => StartEdit(agent.Id))"
+                                            @onkeydown="@(e => OnItemKeyDownAsync(e, agent.Id))">
+                                        <span class="akml-agents__name">@agent.DisplayName</span>
+                                        <span class="akml-agents__meta">@ProviderLabel(agent.ProviderId) · <span class="akml-mono">@agent.Model</span></span>
+                                        <span class="akml-agents__pills">
+                                            @if (agent.Id == _activeId)
+                                            {
+                                                <span class="akml-pill akml-pill--active" data-testid="@($"ai-agent-active-{agent.Id}")">Active</span>
+                                            }
+                                            @StatusPill(agent)
+                                        </span>
+                                    </button>
+                                </li>
+                            }
+                        </ul>
+                    }
+                </section>
 
-<SettingRow Id="ai-ghost-text" Kind="block">
-    @if (_aiSettings != null)
-    {
-        <label class="akml-field-inline">
-            <input type="checkbox" checked="@_aiSettings.GhostTextEnabled" @onchange="OnGhostEnabledChanged" />
-            Enable ghost text
-        </label>
-        <label class="akml-field">Wait after typing (ms)
-            <input class="akml-input" type="number" min="100" step="50" value="@_aiSettings.GhostTextDelayMs" @onchange="OnGhostDelayChanged" />
-        </label>
-        <label class="akml-field">Most requests per 3 seconds
-            <input class="akml-input" type="number" min="1" value="@_aiSettings.GhostTextMaxRequestsPer3s" @onchange="OnGhostRateChanged" />
-        </label>
-    }
-</SettingRow>
+                <section class="akml-agents__detail" data-testid="ai-agent-detail">
+                    @if (_mode != EditMode.None)
+                    {
+                        @RenderForm()
+                    }
+                    else if (Selected is { } a)
+                    {
+                        @RenderDetails(a)
+                    }
+                    else
+                    {
+                        <p class="akml-hint">Add an agent to connect an AI provider: Anthropic, Gemini, Ollama and LM Studio work straight from the browser.</p>
+                    }
+                </section>
+            </div>
+        }
+    </SettingRow>
+
+    <SettingRow Id="ai-privacy" Kind="block">
+        @if (_aiSettings != null)
+        {
+            @if (_aiSettings.GlobalDefaultMode == AiPrivacyMode.FullyLocal)
+            {
+                <p class="akml-hint">Fully local is on — only Ollama or LM Studio can be the active provider.</p>
+            }
+            <label class="akml-field">Global default
+                <select class="akml-select" @onchange="OnGlobalModeChanged">
+                    @foreach (var m in AllModes)
+                    {
+                        <option value="@m" selected="@(_aiSettings.GlobalDefaultMode == m)">@ModeLabel(m)</option>
+                    }
+                </select>
+            </label>
+            <table class="akml-table">
+                <thead><tr><th>Feature</th><th>Mode</th></tr></thead>
+                <tbody>
+                    @foreach (var (id, label) in Features)
+                    {
+                        <tr>
+                            <td>@label</td>
+                            <td>
+                                <select class="akml-select" aria-label="@($"{label} privacy mode")" @onchange="@(e => OnFeatureModeChanged(id, e))">
+                                    <option value="" selected="@(!_aiSettings.FeatureModeOverrides.ContainsKey(id))">Use the default</option>
+                                    @foreach (var m in AllModes)
+                                    {
+                                        <option value="@m" selected="@(_aiSettings.FeatureModeOverrides.TryGetValue(id, out var fm) && fm == m)">@ModeLabel(m)</option>
+                                    }
+                                </select>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </SettingRow>
+
+    <SettingRow Id="ai-ghost-text" Kind="block">
+        @if (_aiSettings != null)
+        {
+            <label class="akml-field-inline">
+                <input type="checkbox" checked="@_aiSettings.GhostTextEnabled" @onchange="OnGhostEnabledChanged" />
+                Enable ghost text
+            </label>
+            <label class="akml-field">Wait after typing (ms)
+                <input class="akml-input" type="number" min="100" step="50" value="@_aiSettings.GhostTextDelayMs" @onchange="OnGhostDelayChanged" />
+            </label>
+            <label class="akml-field">Most requests per 3 seconds
+                <input class="akml-input" type="number" min="1" value="@_aiSettings.GhostTextMaxRequestsPer3s" @onchange="OnGhostRateChanged" />
+            </label>
+        }
+    </SettingRow>
+}
 
 @code {
     /// <summary>The most agents one browser keeps (the desktop edition's limit).</summary>
@@ -221,8 +230,23 @@
 
     private AiProviderConfig? Selected => _configs?.FirstOrDefault(c => c.Id == _selectedId);
 
+    // Spec 048 (FR-025): the section needs ai.use in Team mode; a permissions change shows or hides it without a reload.
+    private ITeamAccount? _team;
+
+    private bool AiAllowed => AiPermission.Allows(_team);
+
+    private void OnTeamChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        if (_team != null) _team.Changed -= OnTeamChanged;
+    }
+
     protected override async Task OnInitializedAsync()
     {
+        _team = ServiceProvider.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        if (_team != null) _team.Changed += OnTeamChanged;
+        if (!AiAllowed) return;   // nothing is read or tested for a role without AI
         _tester = ServiceProvider.GetService(typeof(IAiConnectionTester)) as IAiConnectionTester;
         try { _secureStorage = ServiceProvider.GetService(typeof(IWebCryptoWrapper)) is not IWebCryptoWrapper crypto || await crypto.IsSecureStorageAvailableAsync(); }
         catch (JSException) { _secureStorage = false; }

@@ -128,8 +128,13 @@ public sealed record RunSnapshot(ExecutionPhase Phase, DateTimeOffset? StartedAt
             ExecuteStatus.Cancelled => ExecutionPhase.Cancelled,
             _ => ExecutionPhase.Failed,
         };
-        return new(phase, startedAt, result.ElapsedMs, rows, phase == ExecutionPhase.Succeeded ? null : result.ErrorMessage);
+        // Spec 048 (T111, web-ui.md §7): a script refused before anything ran says so in the status bar.
+        var outcome = AkmlSql.Core.Team.StatementRefusalTexts.IsRefusal(result) ? NotRunPermission : null;
+        return new(phase, startedAt, result.ElapsedMs, rows, phase == ExecutionPhase.Succeeded ? null : result.ErrorMessage, outcome);
     }
+
+    /// <summary>Spec 048: the status bar's outcome for a script the user's role may not run.</summary>
+    public const string NotRunPermission = "Not run: permission";
 }
 
 /// <summary>A result as the editor page showed it: the reply, the connection generation it was read under, where the executed text
@@ -230,7 +235,7 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         _elapsedMs = run.ElapsedMs;
         Phase = run.Phase;
         ErrorMessage = run.ErrorMessage;
-        _outcome = null;
+        _outcome = run.Outcome;
         Changed?.Invoke();
     }
 

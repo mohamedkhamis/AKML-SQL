@@ -965,23 +965,23 @@ feature. Exactly the granted ones work, and each refusal names the statement, it
 
 ### Tests for User Story 4 ⚠️ (write first, see them fail)
 
-- [ ] T095 [P] [US4] Create the T-SQL corpus in `tests/fixtures/statement-classes/tsql/`. Each file has a
+- [X] T095 [P] [US4] Create the T-SQL corpus in `tests/fixtures/statement-classes/tsql/`. Each file has a
   `.expected.json` (`{ "statements": [ { "line": n, "classes": [...] } ], "parseable": bool }`). Together they cover
   every row of statement-classes.md §2:
   - `001-read.sql`, `002-temp-objects.sql`, `003-dml.sql`, `004-select-into.sql`, `005-ddl.sql`;
   - `006-exec-proc.sql`, `007-dynamic-sql.sql`, `008-openrowset.sql`, `009-security.sql`, `010-server-admin.sql`;
   - `011-use.sql`, `012-three-part-names.sql`, `013-nested-blocks.sql`, `014-keywords-in-strings-and-comments.sql`;
   - `015-unparseable.sql`, `016-insert-exec.sql`, `017-create-procedure-body.sql`, `018-go-batches.sql`.
-- [ ] T096 [P] [US4] Create the PostgreSQL corpus in `tests/fixtures/statement-classes/postgresql/` in the same
+- [X] T096 [P] [US4] Create the PostgreSQL corpus in `tests/fixtures/statement-classes/postgresql/` in the same
   format, covering every row of statement-classes.md §3:
   - `001-read.sql`, `002-data-modifying-cte.sql`, `003-dml-copy.sql`, `004-ddl.sql`, `005-temp-tables.sql`;
   - `006-call-execute.sql`, `007-do-block.sql`, `008-admin.sql`, `009-read-only-lifting.sql`;
   - `010-dollar-quoted.sql`, `011-unparseable.sql`.
-- [ ] T097 [P] [US4] Create `tests/AkmlSql.Engine.Tests/Team/Statements/TsqlStatementClassCorpusTests.cs`. It
+- [X] T097 [P] [US4] Create `tests/AkmlSql.Engine.Tests/Team/Statements/TsqlStatementClassCorpusTests.cs`. It
   classifies every T-SQL fixture and asserts the lines, classes and parseable flag match 100% (SC-004).
-- [ ] T098 [P] [US4] Create `tests/AkmlSql.PostgreSql.Tests/Language/PgStatementClassCorpusTests.cs`
+- [X] T098 [P] [US4] Create `tests/AkmlSql.PostgreSql.Tests/Language/PgStatementClassCorpusTests.cs`
   (`[Trait("Category","StatementClasses")]`), the same for the PostgreSQL fixtures.
-- [ ] T099 [P] [US4] Create `tests/AkmlSql.Engine.Tests/Team/Statements/StatementGuardTests.cs`.
+- [X] T099 [P] [US4] Create `tests/AkmlSql.Engine.Tests/Team/Statements/StatementGuardTests.cs`.
   - **Effective classes:** the role alone; the role ∩ grant level when `SessionState.GrantLevel` is set.
   - **Texts** exactly as statement-classes.md §4: a missing permission, the connection level, unclassifiable, and an
     unlisted database.
@@ -991,7 +991,7 @@ feature. Exactly the granted ones work, and each refusal names the statement, it
   - **Parse** is not checked.
   - **ApplyChanges** without `grid.edit` or effective `run.data` gets the contract text.
   - **`RedactRequest`** without `ai.use` is refused.
-- [ ] T100 [P] [US4] Create `tests/AkmlSql.Engine.Tests/Team/Handlers/RoleAdminHandlerTests.cs` and
+- [X] T100 [P] [US4] Create `tests/AkmlSql.Engine.Tests/Team/Handlers/RoleAdminHandlerTests.cs` and
   `tests/AkmlSql.Engine.Tests/Team/PermissionChangeTests.cs`.
   - **RoleAdmin:**
     - create, update, copy and delete;
@@ -1001,7 +1001,7 @@ feature. Exactly the granted ones work, and each refusal names the statement, it
     - audit `role.*`.
   - **Permission changes:** a change applies to the next request on an already open connection, and pushes
     `permissionsChanged` to the affected users.
-- [ ] T101 [P] [US4] Create these bUnit tests in `tests/AkmlSql.Web.Tests/Team/`:
+- [X] T101 [P] [US4] Create these bUnit tests in `tests/AkmlSql.Web.Tests/Team/`:
   - `tests/AkmlSql.Web.Tests/Team/AdminRolesPageTests.cs`: the Roles page groups and labels; built-in roles read-only
     with Copy; `admin-roles-note`.
   - `tests/AkmlSql.Web.Tests/Team/AiPermissionGatingTests.cs`: without `ai.use`, the AI dock, commands and ghost text
@@ -1010,12 +1010,12 @@ feature. Exactly the granted ones work, and each refusal names the statement, it
   - `tests/AkmlSql.Web.Tests/Team/RefusalStatusTests.cs`: the status outcome "Not run: permission" and the switch to
     the Messages tab.
   - In each, `permissionsChanged` updates the UI without a reload.
-- [ ] T102 [US4] Create `tests/AkmlSql.Web.E2E.Tests/TeamPermissionsTests.cs` covering V15–V17. The test users get the
+- [X] T102 [US4] Create `tests/AkmlSql.Web.E2E.Tests/TeamPermissionsTests.cs` covering V15–V17. The test users get the
   roles `analyst` plus a custom role holding `connections.personal`, so they connect personally now and after US5.
 
 ### Implementation for User Story 4
 
-- [ ] T103 [US4] Implement `src/AkmlSql.Engine/Team/Statements/TsqlStatementClassifier.cs` per statement-classes.md §2.
+- [X] T103 [US4] Implement `src/AkmlSql.Engine/Team/Statements/TsqlStatementClassifier.cs` per statement-classes.md §2.
   - A `TSqlFragmentVisitor` over each batch of `TsqlParserService.SplitBatches`
     (`src/AkmlSql.IntelliSense/Parser/TsqlParserService.cs`), parsed with `TSql170Parser`.
   - The result per statement: `BatchIndex`, script `Line`, `Verb`, `Classes`, and the databases named (`USE`,
@@ -1023,14 +1023,14 @@ feature. Exactly the granted ones work, and each refusal names the statement, it
   - An unparseable batch is flagged.
 
   Run T097.
-- [ ] T104 [P] [US4] Implement `src/AkmlSql.PostgreSql/Language/PgStatementClassifier.cs` per statement-classes.md §3,
+- [X] T104 [P] [US4] Implement `src/AkmlSql.PostgreSql/Language/PgStatementClassifier.cs` per statement-classes.md §3,
   over `PgParser.Parse`. Lines come from the parse tree's UTF-8 byte offsets through the existing `PgPositions`
   helpers. Run T098.
-- [ ] T105 [US4] Implement `src/AkmlSql.Engine/Team/Statements/StatementGuard.cs`.
+- [X] T105 [US4] Implement `src/AkmlSql.Engine/Team/Statements/StatementGuard.cs`.
   - **Effective classes:** `TeamPermissionCache` plus `SessionState.GrantLevel`.
   - **Texts:** statement-classes.md §4, with labels from `TeamPermissions` / `GrantLevels`.
   - **Allowed databases:** a hook for US5, a no-op while `SharedConnectionId` is null.
-- [ ] T106 [US4] Integrate the guard into `src/AkmlSql.Engine/Execution/ExecuteQueryHandler.cs`.
+- [X] T106 [US4] Integrate the guard into `src/AkmlSql.Engine/Execution/ExecuteQueryHandler.cs`.
   - **T-SQL:** after the GO split and before `RunExclusiveAsync`.
   - **PostgreSQL:** before the PostgreSQL runner.
   - **A refusal** builds an `ExecuteOutcome` with one Error message per refusal (`BatchIndex`, `Line`, text) and
@@ -1038,29 +1038,29 @@ feature. Exactly the granted ones work, and each refusal names the statement, it
   - **No principal:** nothing changes.
 
   Run T099.
-- [ ] T107 [US4] Gate grid edits in `src/AkmlSql.Engine/Execution/ApplyChangesHandler.cs`: `grid.edit` plus effective
+- [X] T107 [US4] Gate grid edits in `src/AkmlSql.Engine/Execution/ApplyChangesHandler.cs`: `grid.edit` plus effective
   `run.data` on the session, with the ipc-team.md §5 text. Confirm in `TeamAccessMap` that `RedactRequest` needs
   `ai.use`.
-- [ ] T108 [US4] Complete `src/AkmlSql.Engine/Handlers/Team/RoleAdminHandler.cs`: create, update, copy and delete.
+- [X] T108 [US4] Complete `src/AkmlSql.Engine/Handlers/Team/RoleAdminHandler.cs`: create, update, copy and delete.
   Wire `TeamPermissionCache` invalidation and the `permissionsChanged` push through `TeamNotifier`, and audit
   `role.*`. Run T100.
-- [ ] T109 [P] [US4] Create `src/AkmlSql.Web/Pages/Admin/AdminRoles.razor` and
+- [X] T109 [P] [US4] Create `src/AkmlSql.Web/Pages/Admin/AdminRoles.razor` and
   `src/AkmlSql.Web/Shared/Admin/RoleEditor.razor`. Add the role methods to `ITeamAdminClient`, and the Roles entry to
   `AdminNav`.
-- [ ] T110 [US4] Gate AI in the browser (`src/AkmlSql.Web/Shared/AiPanel.razor` and the files below):
+- [X] T110 [US4] Gate AI in the browser (`src/AkmlSql.Web/Shared/AiPanel.razor` and the files below):
   - `src/AkmlSql.Web/Shared/AiPanel.razor` and `src/AkmlSql.Web/Shared/AiChatPanel.razor`;
   - ghost text in `src/AkmlSql.Web/Services/IAiGhostTextService.cs`;
   - a client-side refusal in `src/AkmlSql.Web/Services/IAiClientFactory.cs` when Team mode is on without `ai.use`;
   - the AI commands in `src/AkmlSql.Web/Pages/Editor.razor`;
   - the `ai-not-permitted` notice in `src/AkmlSql.Web/Shared/Settings/AiAssistanceSection.razor`.
-- [ ] T111 [US4] Show refusals and the read-only grid (`src/AkmlSql.Web/Shared/ResultSetGrid.razor`, `ResultsPaneComponent.razor`, `StatusBar.razor`):
+- [X] T111 [US4] Show refusals and the read-only grid (`src/AkmlSql.Web/Shared/ResultSetGrid.razor`, `ResultsPaneComponent.razor`, `StatusBar.razor`):
   - **`src/AkmlSql.Web/Shared/ResultSetGrid.razor`:** read-only with `results-readonly-reason` when the user lacks
     `grid.edit` or `run.data`. Until US5, that is role permissions only.
   - **`src/AkmlSql.Web/Shared/ResultsPaneComponent.razor` and `src/AkmlSql.Web/Shared/StatusBar.razor`:** on a refused
     run, switch to Messages and show "Not run: permission".
 
   Run T101.
-- [ ] T112 [US4] Run T102. In `specs/048-web-user-management/baseline.md`, record V15–V17 and the corpus results
+- [X] T112 [US4] Run T102. In `specs/048-web-user-management/baseline.md`, record V15–V17 and the corpus results
   (T-SQL and PostgreSQL, 100%).
 
 **Checkpoint**: US4 complete. Roles decide what runs, and nothing in a refused script runs.

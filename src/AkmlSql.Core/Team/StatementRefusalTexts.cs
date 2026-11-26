@@ -1,0 +1,53 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using AkmlSql.Core.Ipc.Messages;
+
+namespace AkmlSql.Core.Team
+{
+    /// <summary>
+    /// Spec 048 (contracts/statement-classes.md §4, ipc-team.md §5): the words a refused script and a refused Apply are answered
+    /// with, built in one place so the engine writes them and the browser recognises them (a refusal changes nothing on the
+    /// wire: <c>Status = Error</c>, one Error message per refused statement).
+    /// </summary>
+    public static class StatementRefusalTexts
+    {
+        /// <summary>The end of every refusal of one statement.</summary>
+        public const string NothingRunSuffix = "Nothing in the script was run.";
+
+        /// <summary>The script could not be read and the role cannot run administration statements.</summary>
+        public const string Unclassifiable =
+            "AKML could not read this script, so it cannot check it, and your role cannot run administration statements. Nothing was run.";
+
+        /// <summary>A grid Apply without both permissions (ipc-team.md §5).</summary>
+        public const string ApplyNotPermitted =
+            "Editing data needs the Edit data in the results grid and Run data-change statements permissions on this connection.";
+
+        /// <summary>The role does not hold the permission a class needs.</summary>
+        public static string MissingPermission(int line, string verb, string statementClass) =>
+            $"Line {line}: {verb} needs the \"{TeamPermissions.Label(StatementClasses.PermissionFor(statementClass))}\" permission. {NothingRunSuffix}";
+
+        /// <summary>The role allows it, the connection's grant level does not.</summary>
+        public static string NotOnConnection(int line, string verb, string connectionName, string level) =>
+            $"Line {line}: {verb} is not allowed on {connectionName}, which is shared with you as {GrantLevels.Label(level)}. {NothingRunSuffix}";
+
+        /// <summary><c>USE</c> of a database the shared connection does not list.</summary>
+        public static string DatabaseNotAllowed(int line, string database, string connectionName, IEnumerable<string> allowed) =>
+            $"Line {line}: USE {database} — {connectionName} is limited to {string.Join(", ", allowed)}. {NothingRunSuffix}";
+
+        /// <summary>
+        /// Whether a reply is a refusal before anything ran: an error status, no result sets, and every error line one of the
+        /// refusal texts. The browser then shows "Not run: permission" and the Messages tab.
+        /// </summary>
+        public static bool IsRefusal(ExecuteQueryResult? result)
+        {
+            if (result == null || result.Status != ExecuteStatus.Error) return false;
+            if (result.ResultSets != null && result.ResultSets.Length > 0) return false;
+            var errors = (result.MessageDetails ?? Array.Empty<ExecuteMessageDto>()).Where(m => m.Kind == ExecuteMessageKind.Error).ToList();
+            return errors.Count > 0 && errors.All(m => IsRefusalText(m.Text));
+        }
+
+        public static bool IsRefusalText(string? text) =>
+            text != null && (text.EndsWith(NothingRunSuffix, StringComparison.Ordinal) || string.Equals(text, Unclassifiable, StringComparison.Ordinal));
+    }
+}

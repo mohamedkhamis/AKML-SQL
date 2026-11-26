@@ -31,15 +31,16 @@
     _pointerRender = false;
 }
 @* Why the result cannot be edited (spec 042, FR-130): shown when the engine gave a reason; SQL Server results carry none. *@
-@if (!set.IsEditable && !string.IsNullOrEmpty(set.ReadOnlyReason))
+@* Spec 048 (T111): in Team mode a role without grid.edit or run.data reads every result read-only, and says so. *@
+@if (!Editable && !string.IsNullOrEmpty(ReadOnlyText))
 {
     <div class="akml-results-readonly" role="note" data-testid="results-readonly-reason">
-        <Icon Name="info" Size="12" /> <span>Read-only: @set.ReadOnlyReason</span>
+        <Icon Name="info" Size="12" /> <span>Read-only: @ReadOnlyText</span>
     </div>
 }
 @* Why an editable result can't be changed right now (review WEB-01/WEB-08): a run in flight, or rows read through an
    earlier connection. Pending edits stay visible and can be discarded, never applied. *@
-@if (set.IsEditable && FrozenReason != null)
+@if (Editable && FrozenReason != null)
 {
     <div class="akml-results-readonly" role="note" data-testid="results-frozen-reason">
         <Icon Name="info" Size="12" /> <span>@FrozenReason</span>
@@ -48,7 +49,7 @@
 @* CRUD bar — only when the set is editable. Until something is changed it says how to edit (a red struck-through "deleted"
    on every editable result read like an error); once there are changes, the legend explains their marks, each a glyph with
    the colour. *@
-@if (set.IsEditable)
+@if (Editable)
 {
     <div class="akml-results-legend" data-testid="results-legend">
         @if (HasPendingEdits)
@@ -69,7 +70,7 @@
 
 <div class="akml-results-grid" role="grid" data-testid="results-grid" tabindex="0"
      aria-label="@($"Result {SetIndex + 1}")" aria-multiselectable="true"
-     aria-readonly="@(set.IsEditable && CanMutate ? null : "true")"
+     aria-readonly="@(Editable && CanMutate ? null : "true")"
      aria-rowcount="@(set.Rows.Length + 1 + _inserts.Count)" aria-colcount="@(colCount + 1)"
      aria-activedescendant="@ActiveDescendantId"
      style="@($"--akml-grid-cols:{_layout.ToCssTracks()}")"
@@ -175,7 +176,7 @@
 
 @* Apply bar — only when there are pending edits. RUN-IMMEDIATELY (no confirm); blocked while a cell is
    invalid (FR-014), and the bar says why. *@
-@if (set.IsEditable && HasPendingEdits)
+@if (Editable && HasPendingEdits)
 {
     var invalid = InvalidCellCount;
     <div class="akml-results-applybar" data-testid="results-applybar">
@@ -282,6 +283,24 @@
     private sealed record CellValueView(string Column, string? Type, bool? AllowsNull, string Value, bool IsEngineCut, bool IsBinary);
 
     private INotificationService? Notifications => Services.GetService<INotificationService>();
+
+    // Spec 048 (T111, web-ui.md §7): editing needs grid.edit and run.data in Team mode (until US5, the role's permissions; the
+    // engine refuses the Apply too). A permissions change re-renders the grid (the pane re-renders on ITeamAccount.Changed).
+    private ITeamAccount? TeamAccount => Services.GetService<ITeamAccount>();
+
+    internal const string TeamReadOnlyText = "your role does not include editing data in the results grid.";
+
+    private string? TeamReadOnlyReason =>
+        TeamAccount is { IsTeamOn: true } team
+        && !(team.HasPermission(AkmlSql.Core.Team.TeamPermissions.GridEdit) && team.HasPermission(AkmlSql.Core.Team.TeamPermissions.RunData))
+            ? TeamReadOnlyText
+            : null;
+
+    /// <summary>The set can be edited here: the engine says so, and the user's role allows it.</summary>
+    private bool Editable => Set.IsEditable && TeamReadOnlyReason == null;
+
+    /// <summary>Why the set is read-only: the role first, else the engine's reason.</summary>
+    private string? ReadOnlyText => Set.IsEditable ? TeamReadOnlyReason : Set.ReadOnlyReason;
     private IDialogService? Dialogs => Services.GetService<IDialogService>();
 
     // ── Per-set state ──────────────────────────────────────────────────────────────────────────────
@@ -414,6 +433,17 @@
     private int RowCount => _rowIndexes.Length;
     private bool IsEditing => _editCol >= 0;
     private IReadOnlyList<int> AllColumns => Enumerable.Range(0, ColumnCount).ToArray();
+
+    // Spec 048 (T111): a permissions change re-renders the grid, read-only or editable, without a reload.
+    private ITeamAccount? _teamWatched;
+
+    private void OnTeamChanged() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
+
+    protected override void OnInitialized()
+    {
+        _teamWatched = TeamAccount;
+        if (_teamWatched != null) _teamWatched.Changed += OnTeamChanged;
+    }
 
     protected override void OnParametersSet()
     {
@@ -666,7 +696,7 @@
     private bool IsAutoIncrement(int col) => Provenance(col)?.IsAutoIncrement == true;
 
     private bool IsCellEditable(int row, int col) =>
-        Set.IsEditable && CanMutate && IsColumnEditable(col) && !_deletes.Contains(row) && !IsUnconfirmed(row);
+        Editable && CanMutate && IsColumnEditable(col) && !_deletes.Contains(row) && !IsUnconfirmed(row);
 
     // ── Rendering helpers ──────────────────────────────────────────────────────────────────────────
 
@@ -770,7 +800,7 @@
                     <span title="@UnconfirmedTitle" data-testid="@($"results-unconfirmed-{r}")"><Icon Name="circle-alert" Size="12" Class="akml-row-glyph" Label="@UnconfirmedTitle" /></span>
                 }
                 <span class="akml-rownum">@(d + 1)</span>
-                @if (Set.IsEditable)
+                @if (Editable)
                 {
                     <button type="button" class="akml-rowmarker-btn" tabindex="-1" disabled="@(!CanMutate || knownCols != null)"
                             title="@(LockReason ?? (knownCols != null ? UnconfirmedTitle : deleted ? "Restore row" : "Delete row"))" aria-label="@(deleted ? "Restore row" : "Delete row")"
@@ -1165,7 +1195,7 @@
                 _selection.ClickRowHeader(row, shift, false);
                 break;
             case "Delete":
-                if (Set.IsEditable) ToggleDelete(_rowIndexes[row]);
+                if (Editable) ToggleDelete(_rowIndexes[row]);
                 break;
         }
     }
@@ -1473,10 +1503,10 @@
             new() { Label = "Select all", Shortcut = "Ctrl+A", TestId = "results-menu-select-all", OnSelect = Command(SelectAll) },
             ViewValueItem(),
         };
-        if (Set.IsEditable) items.Add(SetNullItem());
+        if (Editable) items.Add(SetNullItem());
         items.Add(new MenuItem { Label = "Save results as CSV…", TestId = "results-save-csv", OnSelect = Command(() => SaveResultsAsync(',')) });
         items.Add(new MenuItem { Label = "Save results as tab-delimited…", TestId = "results-save-tsv", OnSelect = Command(() => SaveResultsAsync('\t')) });
-        if (Set.IsEditable)
+        if (Editable)
         {
             items.Add(MenuItem.Separator());
             items.Add(DeleteRowsItem());
@@ -1581,7 +1611,7 @@
     /// given only for a column that comes from a table, so exotic sources show no false reason (R14).</summary>
     private string? SetNullBlockedReason(int row, int col)
     {
-        if (!Set.IsEditable) return Set.ReadOnlyReason ?? "This result can't be edited.";
+        if (!Editable) return ReadOnlyText ?? "This result can't be edited.";
         if (LockReason != null) return LockReason;
         if (_deletes.Contains(row)) return "The row is marked for deletion.";
         if (IsUnconfirmed(row)) return UnconfirmedTitle;
@@ -1599,7 +1629,7 @@
         if (reason != null)
         {
             // A read-only result stays quiet unless the engine said why (spec 042): then the key press gets its answer.
-            if (Set.IsEditable || !string.IsNullOrEmpty(Set.ReadOnlyReason)) Notify(reason, NotificationKind.Info);
+            if (Editable || !string.IsNullOrEmpty(ReadOnlyText)) Notify(reason, NotificationKind.Info);
             return;
         }
         CommitEdit(row, f.Col, null);
@@ -1618,7 +1648,7 @@
     {
         int row = _rowIndexes[displayRow];
         if (_editInsert < 0 && _editRow == row && _editCol == col) return;   // already editing it
-        if (Set.IsEditable && RefuseWhileLocked()) return;
+        if (Editable && RefuseWhileLocked()) return;
         if (!IsCellEditable(row, col)) return;
         _editSession++;
         _editRow = row;
@@ -1902,7 +1932,7 @@
     private async Task ApplyEditsAsync()
     {
         var set = Set;
-        if (set == null || !set.IsEditable || _applying || FrozenReason != null || InvalidCellCount > 0) return;
+        if (set == null || !Editable || _applying || FrozenReason != null || InvalidCellCount > 0) return;
 
         _applying = true;
         _applyMessage = null;
@@ -2208,6 +2238,7 @@
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
+        if (_teamWatched != null) _teamWatched.Changed -= OnTeamChanged;
         if (_module != null)
         {
             try

@@ -56,6 +56,7 @@ namespace AkmlSql.Engine.Execution
         private readonly Func<string, DatabaseKind> _kindOf;
         private readonly Action<string>? _schemaChanged;
         private readonly PgExecuteRunner _postgresRunner = new();
+        private readonly AkmlSql.Engine.Team.Statements.IStatementGate? _gate;
 
         /// <param name="databaseMoved">Spec 041 (R27): called with (sessionId, database) when a script's <c>USE</c> left
         /// the session in another database, so the session is re-keyed (its schema cache follows).</param>
@@ -63,9 +64,13 @@ namespace AkmlSql.Engine.Execution
         /// <see cref="PgExecuteRunner"/> and <see cref="PgParseRunner"/>. Null means every session is SQL Server.</param>
         /// <param name="schemaChanged">Spec 042 (FR-043): called with the session id after a PostgreSQL run that changed the catalog,
         /// so the engine reloads that session's schema.</param>
+        /// <param name="gate">Spec 048 (T106): in Team mode, what the signed-in user may run — checked before anything runs; a
+        /// refusal runs nothing. Null (or no signed-in user) checks nothing. Parse is never checked.</param>
         public ExecuteQueryHandler(SessionConnectionRegistry registry, SchemaCacheManager schemaCache, TsqlParserService? parser = null,
-            Action<string, string>? databaseMoved = null, Func<string, DatabaseKind>? kindOf = null, Action<string>? schemaChanged = null)
+            Action<string, string>? databaseMoved = null, Func<string, DatabaseKind>? kindOf = null, Action<string>? schemaChanged = null,
+            AkmlSql.Engine.Team.Statements.IStatementGate? gate = null)
         {
+            _gate = gate;
             _schemaChanged = schemaChanged;
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             _schemaCache = schemaCache ?? throw new ArgumentNullException(nameof(schemaCache));
@@ -122,6 +127,10 @@ namespace AkmlSql.Engine.Execution
                     reply.QueryId = queryId;
                     return Respond(request.RequestId, replyType, reply);
                 }
+
+                // Spec 048 (T106): every statement of every batch is checked before the first one runs.
+                if (!parseOnly && _gate?.Check(req.SessionId, req.Sql, DatabaseKind.SqlServer) is { Count: > 0 } notAllowed)
+                    return Respond(request.RequestId, replyType, Refused(queryId, split.Batches, notAllowed, postgres: false));
 
                 // Engine is the authority — clamp caps regardless of the request.
                 int maxRows = Clamp(req.MaxRows, 1, MaxRowsCeiling, MaxRowsDefault);
@@ -226,6 +235,10 @@ namespace AkmlSql.Engine.Execution
                 return Respond(requestId, replyType, parsed);
             }
 
+            // Spec 048 (T106): checked before the runner sends the first statement.
+            if (_gate?.Check(req.SessionId, req.Sql, DatabaseKind.PostgreSql) is { Count: > 0 } notAllowed)
+                return Respond(requestId, replyType, Refused(queryId, null, notAllowed, postgres: true));
+
             int maxRows = Clamp(req.MaxRows, 1, MaxRowsCeiling, MaxRowsDefault);
             int timeoutSec = Clamp(req.CommandTimeoutSeconds, 1, CommandTimeoutCeilingSeconds, CommandTimeoutDefaultSeconds);
             _registry.EvictIdle();
@@ -273,6 +286,17 @@ namespace AkmlSql.Engine.Execution
             {
                 sessionConn.CompleteQuery(queryId);
             }
+        }
+
+        /// <summary>Spec 048: the reply to a refused script — Error, no sets, one Error line per refused statement (ipc-team.md §5).</summary>
+        private static ExecuteQueryResult Refused(string queryId, IReadOnlyList<SqlBatchSpan>? batches,
+            IReadOnlyList<AkmlSql.Engine.Team.Statements.StatementRefusal> refusals, bool postgres)
+        {
+            var outcome = new ExecuteOutcome();
+            outcome.RefuseStatements(batches, refusals, postgres);
+            var reply = outcome.Build(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            reply.QueryId = queryId;
+            return reply;
         }
 
         private static ExecuteQueryResult WithDatabase(ExecuteQueryResult result, string? database)

@@ -119,10 +119,14 @@
                 @onclick="OpenRefactorMenuAsync" title="@Surfaces.Tooltip(WorkspaceSurface.Refactor, WorkspaceKeyMap.TitleFor("Refactor", "editor:refactor"))">
             <Icon Name="replace" /><span class="akml-tool-label akml-tool-label--s3">Refactor</span><Icon Name="chevron-down" Size="12" />
         </button>
-        <button type="button" class="akml-btn @(AiShown ? "is-active" : null)" data-testid="ai-button" aria-label="AI"
-                aria-pressed="@(AiShown ? "true" : "false")" @onclick="ToggleAiAsync" title="AI assistance">
-            <Icon Name="bot" /><span class="akml-tool-label akml-tool-label--s3">AI</span><Icon Name="chevron-down" Size="12" />
-        </button>
+        @if (AiAllowed)
+        {
+            @* Spec 048 (FR-025): no AI button for a role without ai.use. *@
+            <button type="button" class="akml-btn @(AiShown ? "is-active" : null)" data-testid="ai-button" aria-label="AI"
+                    aria-pressed="@(AiShown ? "true" : "false")" @onclick="ToggleAiAsync" title="AI assistance">
+                <Icon Name="bot" /><span class="akml-tool-label akml-tool-label--s3">AI</span><Icon Name="chevron-down" Size="12" />
+            </button>
+        }
         @* Spec 041 (R64, FR-072): documents as SSMS has them. Ctrl+N / Ctrl+O are the browser's: the keys gain Alt. *@
         <span class="akml-toolbar-sep" aria-hidden="true"></span>
 
@@ -272,7 +276,7 @@
                                    OnCollapseToggled="@(() => CollapseFromSplitterAsync(WorkspacePanel.Ai))" />
             </div>
         }
-        else
+        else if (AiAllowed)
         {
             <button type="button" class="akml-ws-edge akml-ws-edge--right" data-testid="workspace-edge-right"
                     title="Show AI panel" @onclick="@(() => RestoreFromStripAsync(WorkspacePanel.Ai))">AI</button>
@@ -838,7 +842,19 @@
         return HidePanelAsync(WorkspacePanel.Schema);
     }
 
-    private bool AiShown => Fitted.AiVisible && (!Fold.AiFolded || _forced == WorkspacePanel.Ai);
+    private bool AiShown => AiAllowed && Fitted.AiVisible && (!Fold.AiFolded || _forced == WorkspacePanel.Ai);
+
+    // Spec 048 (T110, FR-025): in Team mode the AI dock, its button and its command need ai.use; a permissions change shows or
+    // hides them without a reload (ITeamAccount.Changed).
+    private ITeamAccount? TeamAccount => Services is { } services ? services.GetService(typeof(ITeamAccount)) as ITeamAccount : null;
+
+    private bool AiAllowed => AiPermission.Allows(TeamAccount);
+
+    string? IWorkspaceViewHost.AiUnavailableReason => AiAllowed ? null : AiPermission.NotPermittedText;
+
+    private ITeamAccount? _teamWatched;
+
+    private void OnTeamChanged() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
 
     private int SchemaMax => Math.Max(Limits.SchemaMinWidth,
         (_wsWidth > 0 ? _wsWidth : 1600) - Limits.EditorMinWidth - Limits.SplitterTrack - (AiShown ? Fitted.AiWidth + Limits.SplitterTrack : Limits.EdgeStrip));
@@ -960,6 +976,8 @@
         // pressed while the stores below still load — F5 above all, which would reload the page — never reaches the browser.
         // Their closures read the page when they run; the ⌘P palette gets them at the end, once the page is ready.
         _contextActions = BuildContextActions().Concat(WorkspaceViewActions.Build(this)).ToList();
+        _teamWatched = TeamAccount;
+        if (_teamWatched != null) _teamWatched.Changed += OnTeamChanged;
 
         // T034: apply the persisted theme as soon as we have services. The shim is wired
         // for "system" already (index.html runs apply('system') inline), so this is an
@@ -1264,9 +1282,7 @@
         // The results tab is the layout's: only the tab on screen moves it.
         if (chooseTab && active)
         {
-            _resultsTab = result.ResultSets.Length > 0 && result.Status == ExecuteStatus.Ok
-                ? ResultsPaneComponent.ResultsTab
-                : ResultsPaneComponent.MessagesTab;
+            _resultsTab = ResultsPaneComponent.TabFor(result);
         }
         tab.Run = RunSnapshot.Of(result, tab.RunStartedAt);
         if (active) Workspace.Show(tab.Run);
@@ -2740,6 +2756,8 @@
             MenuItem.Separator(),
             Item("editor:saveas", "Save as…", "view-saveas", null, SaveAsAsync),
         };
+        // Spec 048 (FR-025): no AI panel item for a role without ai.use.
+        if (!AiAllowed) items.RemoveAll(i => i.TestId == "view-toggle-ai");
         // Spec 048 (US2): the library's commands, when the engine keeps saved queries.
         if (LibraryAvailable)
         {
@@ -3019,6 +3037,7 @@
         // Its continuation must not attach handlers or register commands for this dead page.
         if (_disposed) return;
         _disposed = true;
+        if (_teamWatched != null) _teamWatched.Changed -= OnTeamChanged;
         // Spec 030 — drop our ⌘P palette actions FIRST so a late palette open can't run a closure
         // over the editor we're tearing down.
         _commandRegistration?.Dispose();

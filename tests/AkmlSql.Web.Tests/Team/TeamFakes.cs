@@ -170,6 +170,46 @@ internal sealed class FakeTeamAdminClient : ITeamAdminClient
         return Task.FromResult(new RoleAdminResponse { Ok = true, Roles = Roles });
     }
 
+    /// <summary>Spec 048 (US4): role changes, recorded; answered by <see cref="RoleAnswer"/> or as the engine would for simple cases.</summary>
+    public List<RoleAdminRequest> RoleRequests { get; } = new();
+
+    public Func<RoleAdminRequest, RoleAdminResponse?>? RoleAnswer { get; set; }
+
+    public Task<RoleAdminResponse> RoleActionAsync(RoleAdminRequest request)
+    {
+        Calls.Add("RoleAdmin:" + request.Action);
+        RoleRequests.Add(request);
+        if (RoleAnswer?.Invoke(request) is { } answer) return Task.FromResult(answer);
+        switch (request.Action)
+        {
+            case RoleAdminActions.Create:
+            {
+                var role = new RoleDto { Id = "r" + RoleRequests.Count, Name = request.Role!.Name, Permissions = request.Role.Permissions, RowVersion = 1 };
+                Roles = Roles.Append(role).ToArray();
+                return Task.FromResult(new RoleAdminResponse { Ok = true, Roles = new[] { role } });
+            }
+            case RoleAdminActions.Update:
+            {
+                var role = Roles.Single(r => r.Id == request.RoleId);
+                role.Name = request.Role!.Name;
+                role.Permissions = request.Role.Permissions;
+                role.RowVersion++;
+                return Task.FromResult(new RoleAdminResponse { Ok = true, Roles = new[] { role } });
+            }
+            case RoleAdminActions.Copy:
+            {
+                var from = Roles.Single(r => r.Id == (request.CopyFromRoleId ?? request.RoleId));
+                var copy = new RoleDto { Id = "copy-" + from.Id, Name = "Copy of " + from.Name, Permissions = from.Permissions, RowVersion = 1 };
+                Roles = Roles.Append(copy).ToArray();
+                return Task.FromResult(new RoleAdminResponse { Ok = true, Roles = new[] { copy } });
+            }
+            case RoleAdminActions.Delete:
+                Roles = Roles.Where(r => r.Id != request.RoleId).ToArray();
+                return Task.FromResult(new RoleAdminResponse { Ok = true });
+        }
+        return Task.FromResult(new RoleAdminResponse { Ok = false, Message = "Unknown." });
+    }
+
     public Task<TeamPolicyResponse> GetPolicyAsync()
     {
         Calls.Add("TeamPolicy:get");

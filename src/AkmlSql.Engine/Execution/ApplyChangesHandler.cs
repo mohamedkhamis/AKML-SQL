@@ -23,11 +23,15 @@ namespace AkmlSql.Engine.Execution
         private readonly SessionConnectionRegistry _registry;
         private readonly Func<string, DatabaseKind> _kindOf;
         private readonly PgApplyRunner _postgresRunner = new();
+        private readonly AkmlSql.Engine.Team.Statements.IStatementGate? _gate;
 
         /// <param name="kindOf">Spec 042: the kind of server a session is connected to; a PostgreSQL session's edits are written by
         /// <see cref="PgApplyRunner"/>. Null means every session is SQL Server.</param>
-        public ApplyChangesHandler(SessionConnectionRegistry registry, Func<string, DatabaseKind>? kindOf = null)
+        /// <param name="gate">Spec 048 (T107): in Team mode, editing needs grid.edit and run.data on the session's connection.</param>
+        public ApplyChangesHandler(SessionConnectionRegistry registry, Func<string, DatabaseKind>? kindOf = null,
+            AkmlSql.Engine.Team.Statements.IStatementGate? gate = null)
         {
+            _gate = gate;
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             _kindOf = kindOf ?? (_ => DatabaseKind.SqlServer);
         }
@@ -53,6 +57,9 @@ namespace AkmlSql.Engine.Execution
                 var kind = _kindOf(req.SessionId);
                 if (!ConnectionStamp.Allows(req.ConnectionStamp, kind, connStr))
                     return Respond(request.RequestId, Err(ExecuteStatus.Error, ConnectionStamp.StaleMessage));
+
+                if (_gate?.CheckApply(req.SessionId) is { } notPermitted)
+                    return Respond(request.RequestId, Err(ExecuteStatus.Error, notPermitted));
 
                 if (req.Edits.Length == 0)
                     return Respond(request.RequestId, new ApplyChangesResult { Status = ExecuteStatus.Ok, Results = Array.Empty<CrudEditResult>() });
