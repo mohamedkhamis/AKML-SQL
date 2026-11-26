@@ -78,7 +78,7 @@ The browser reads the reason and shows it on the sign-in page.
 | 4 | `string[] Permissions` | permission ids (data-model §1.4) |
 | 5 | `bool MustChangePassword` | |
 | 6 | `bool IsOwner` | |
-| 7 | `string SessionId` | the current sign-in session |
+| 7 | `string SignInSessionId` | the current sign-in session (named apart from the engine-session `SessionId` that `ISessionScoped` checks) |
 | 8 | `bool IsFirstSignIn` | shows the FR-044 notice once |
 | 9 | `int PasswordMinLength` | for the change-password form |
 
@@ -110,8 +110,8 @@ Requests are odd; each response is the request number plus one.
 | 233/234 | `SignOut` | 0 `bool Everywhere` | 0 `Ok`, 1 `int SessionsEnded` | signed in |
 | 235/236 | `AccountGet` | (empty) | 0 `Ok`, 1 `AccountDto Account`, 2 `TeamMode` | signed in, including while a password change is due |
 | 237/238 | `PasswordChange` | 0 `CurrentPassword`, 1 `NewPassword` | 0 `Ok`, 1 `Problems`, 2 `Message` | signed in, including while a password change is due |
-| 239/240 | `SessionList` | 0 `string? UserId` (another user: `users.manage`) | 0 `Ok`, 1 `SessionDto[] Sessions` | signed in |
-| 241/242 | `SessionEnd` | 0 `string[] SessionIds`, 1 `string? UserId` (all of a user's sessions: `users.manage`) | 0 `Ok`, 1 `int Ended` | own sessions; others with `users.manage` |
+| 239/240 | `SessionList` | 0 `string? UserId` (another user: `users.manage`) | 0 `Ok`, 1 `SessionDto[] Sessions`, 2 `Message` | signed in |
+| 241/242 | `SessionEnd` | 0 `string[] SessionIds`, 1 `string? UserId` (all of a user's sessions: `users.manage`) | 0 `Ok`, 1 `int Ended`, 2 `Message` | own sessions; others with `users.manage` |
 
 **Sign-in rules.**
 

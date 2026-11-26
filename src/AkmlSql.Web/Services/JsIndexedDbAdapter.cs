@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.JSInterop;
@@ -75,6 +76,25 @@ internal sealed class JsIndexedDbAdapter : IIndexedDbAdapter
         return await mod.InvokeAsync<bool>("add", store, key, valueJson).ConfigureAwait(false);
     }
 
+    public string? SelectedUserDatabase { get; private set; }
+
+    public async Task SelectUserDatabaseAsync(string? name)
+    {
+        if (!string.IsNullOrEmpty(name) && !StoreNames.IsUserDatabaseName(name))
+            throw new ArgumentException("Not a user database name.", nameof(name));
+        var mod = await _moduleLoader.Value.ConfigureAwait(false);
+        await mod.InvokeVoidAsync("selectUserDatabase", string.IsNullOrEmpty(name) ? null : name).ConfigureAwait(false);
+        SelectedUserDatabase = string.IsNullOrEmpty(name) ? null : name;
+    }
+
+    public async Task DeleteUserDatabaseAsync(string name)
+    {
+        if (!StoreNames.IsUserDatabaseName(name)) throw new ArgumentException("Not a user database name.", nameof(name));
+        var mod = await _moduleLoader.Value.ConfigureAwait(false);
+        await mod.InvokeVoidAsync("deleteUserDatabase", name).ConfigureAwait(false);
+        if (SelectedUserDatabase == name) SelectedUserDatabase = null;
+    }
+
     private sealed class JsRecord
     {
         [System.Text.Json.Serialization.JsonPropertyName("key")] public string Key { get; set; } = string.Empty;
@@ -124,4 +144,31 @@ public static class StoreNames
     // Spec 043 (R8) -- query tabs: "tab:{id}" per tab and "set" for their order, the active one and the default-name
     // counter (IndexedDB version 5). Never a password: a tab's connection binding holds no secret.
     public const string EditorTabs = "editorTabs";
+
+    // Spec 048 (R19) -- the Team sign-in per engine ("engine:{id}": user, wrapped session token, Team mode) and the
+    // legacy-import choice (IndexedDB version 6). Global: it decides which user database to open.
+    public const string TeamAuth = "teamAuth";
+
+    /// <summary>
+    /// Spec 048: the stores that belong to the browser, not to a user — they stay in <c>AkmlSqlWeb</c> whichever user
+    /// database is selected. Matches <c>GLOBAL_STORES</c> in <c>akml-indexeddb.js</c>.
+    /// </summary>
+    public static readonly IReadOnlyList<string> GlobalStores = new[] { Connections, PairingTokens, KeyMaterial, TeamAuth };
+
+    /// <summary>The shared database every global store, and every store while no user database is selected, lives in.</summary>
+    public const string SharedDatabase = "AkmlSqlWeb";
+
+    /// <summary>Spec 048: a user database name is <c>AkmlSqlWeb.u.</c> followed by 16 lower-case hex digits.</summary>
+    public static bool IsUserDatabaseName(string? name)
+    {
+        const string prefix = "AkmlSqlWeb.u.";
+        if (name is null || name.Length != prefix.Length + 16 || !name.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        for (var i = prefix.Length; i < name.Length; i++)
+        {
+            if (!(name[i] is >= '0' and <= '9' or >= 'a' and <= 'f')) return false;
+        }
+        return true;
+    }
+
+    public static bool IsGlobal(string store) => GlobalStores.Contains(store, StringComparer.Ordinal);
 }

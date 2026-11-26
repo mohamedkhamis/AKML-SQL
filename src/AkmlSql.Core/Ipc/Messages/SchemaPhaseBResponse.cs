@@ -8,7 +8,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// but the payload contains the Phase B view (columns + foreign keys).
     /// </summary>
     [MessagePackObject]
-    public sealed class SchemaPhaseBResponse
+    public sealed class SchemaPhaseBResponse : ISessionScoped
     {
         [Key(0)] public string SessionId { get; set; } = string.Empty;
         [Key(1)] public string DatabaseName { get; set; } = string.Empty;

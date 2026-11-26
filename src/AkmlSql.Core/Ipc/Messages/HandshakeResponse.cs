@@ -60,6 +60,15 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>Spec 041 (R29): the account the engine runs as (shown on hover and in Diagnostics).</summary>
         [Key(9)] public string? RunsAs { get; set; }
+
+        /// <summary>Spec 048: <c>never</c>, <c>on</c> or <c>off</c> (<see cref="TeamStates"/>); null from engines without <c>team.v1</c>.</summary>
+        [Key(10)] public string? TeamMode { get; set; }
+
+        /// <summary>Spec 048: the signed-in account, on an accepted Team-mode handshake.</summary>
+        [Key(11)] public AccountDto? Account { get; set; }
+
+        /// <summary>Spec 048 (research R23): the caller's peer address is one of this computer's, so it may turn Team mode on or off.</summary>
+        [Key(12)] public bool CanManageTeamHere { get; set; }
     }
 
     /// <summary>
@@ -73,5 +82,11 @@ namespace AkmlSql.Core.Ipc.Messages
         public const string PinRequired = "pin_required";
         public const string ProtocolMismatch = "protocol_mismatch";
         public const string ServerBusy = "server_busy";
+
+        /// <summary>
+        /// Spec 048: Team mode is on and the connection has no valid session. It stays open, but may send only a
+        /// <c>SignInRequest</c> until it signs in; <see cref="HandshakeResponse.ErrorMessage"/> says why, in words for the sign-in page.
+        /// </summary>
+        public const string SignInRequired = "sign_in_required";
     }
 }

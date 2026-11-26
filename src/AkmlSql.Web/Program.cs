@@ -77,6 +77,11 @@ builder.Services.AddSingleton<IPairingTokenVault, PairingTokenVault>();
 // Spec 047 (WEB-003): asked once to keep the browser's data, when the first connection or engine is saved.
 builder.Services.AddSingleton<IBrowserStorageState, BrowserStorageState>();
 builder.Services.AddSingleton<IConnectionStore, ConnectionStore>();
+// Spec 048 (R19): picks this page's browser database (shared, or the signed-in Team user's) before anything reads a store.
+builder.Services.AddSingleton<IBrowserUserData, BrowserUserData>();
+// Spec 048 (T064, T065): the signed-in Team account, and the account and administration calls.
+builder.Services.AddSingleton<ITeamAccount, TeamAccount>();
+builder.Services.AddSingleton<ITeamAdminClient, TeamAdminClient>();
 builder.Services.AddTransient<IBridgeWebSocket, JsBridgeWebSocket>();
 builder.Services.AddSingleton<Func<IBridgeWebSocket>>(sp => () => sp.GetRequiredService<IBridgeWebSocket>());
 builder.Services.AddSingleton<IEngineBridge, EngineBridge>();
@@ -180,4 +185,8 @@ builder.Services.AddSingleton<ISettingsPortability, SettingsPortabilityService>(
 // Spec 028 (M6) T031 (US5): direct-to-provider inline ghost-text completion.
 builder.Services.AddSingleton<IAiGhostTextService, AiGhostTextService>();
 
-await builder.Build().RunAsync();
+// Spec 048 (T037): the browser database is chosen before the first component reads a store.
+var host = builder.Build();
+await host.Services.GetRequiredService<IBrowserUserData>().InitializeAsync();
+_ = host.Services.GetRequiredService<ITeamAccount>().InitializeAsync();
+await host.RunAsync();

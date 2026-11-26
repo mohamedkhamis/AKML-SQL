@@ -8,7 +8,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// bottom-right progress indicator margin is visible.
     /// </summary>
     [MessagePackObject]
-    public class SchemaStatusRequest
+    public class SchemaStatusRequest : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;

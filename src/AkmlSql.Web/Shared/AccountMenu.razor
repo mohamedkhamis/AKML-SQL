@@ -1,0 +1,122 @@
+@*
+    Spec 048 (T067, contracts/web-ui.md §2): the signed-in account in the status bar, and its menu. Shown only with Team mode
+    on. "Sign out and remove this browser's data" asks first. The segment gives way after the passing message and before the
+    versions when the bar runs out of room (the 2026-11-23 rule).
+*@
+@using AkmlSql.Web.Services
+@implements IDisposable
+@inject IServiceProvider Services
+@inject NavigationManager Nav
+
+@if (Team?.IsTeamOn == true && Team.Account is { } account)
+{
+    <span class="akml-status-text akml-status-account">
+        <button type="button" class="akml-status-account-button" data-testid="status-account"
+                aria-haspopup="menu" aria-expanded="@(_open ? "true" : "false")" title="@($"Signed in as {account.Username}")"
+                @onclick="Toggle">
+            <span class="akml-status-account-name">@account.DisplayName</span>
+        </button>
+        @if (_open)
+        {
+            <span class="akml-account-menu" role="menu" data-testid="account-menu" @onkeydown="OnMenuKey">
+                <button type="button" role="menuitem" class="akml-account-menu-item" data-testid="account-menu-settings" @onclick="OpenSettings">Account settings</button>
+                <button type="button" role="menuitem" class="akml-account-menu-item" data-testid="account-menu-signout" @onclick="SignOutAsync">Sign out</button>
+                <button type="button" role="menuitem" class="akml-account-menu-item" data-testid="account-menu-signout-remove" @onclick="SignOutAndRemoveAsync">Sign out and remove this browser's data</button>
+            </span>
+        }
+    </span>
+}
+
+<style>
+    .akml-status .akml-status-account { flex-shrink: 7; position: relative; overflow: visible; }
+    .akml-status-account-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 24ch;
+        padding: 0 var(--akml-scalar-spacing-xs);
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+    }
+    .akml-status-account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .akml-account-menu {
+        position: absolute;
+        bottom: 100%;
+        right: 0;
+        display: grid;
+        min-width: 240px;
+        padding: var(--akml-scalar-spacing-xs) 0;
+        background-color: var(--akml-surface-panel);
+        border: 1px solid var(--akml-border-default);
+        border-radius: var(--akml-scalar-radius-xs);
+        z-index: 50;
+    }
+    .akml-account-menu-item {
+        padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m);
+        border: 0;
+        background: transparent;
+        color: var(--akml-text-primary);
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+    }
+    .akml-account-menu-item:hover, .akml-account-menu-item:focus { background-color: var(--akml-surface-hover); }
+</style>
+
+@code {
+    private ITeamAccount? Team;
+    private IDialogService? _dialogs;
+    private bool _open;
+
+    protected override void OnInitialized()
+    {
+        // Optional: pages and tests built without Team mode have no account service.
+        Team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        _dialogs = Services.GetService(typeof(IDialogService)) as IDialogService;
+        if (Team != null) Team.Changed += OnChanged;
+    }
+
+    private void Toggle() => _open = !_open;
+
+    private void OnMenuKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") _open = false;
+    }
+
+    private void OpenSettings()
+    {
+        _open = false;
+        Nav.NavigateTo("settings/account");
+    }
+
+    private async Task SignOutAsync()
+    {
+        _open = false;
+        if (Team != null) await Team.SignOutAsync();
+    }
+
+    private async Task SignOutAndRemoveAsync()
+    {
+        _open = false;
+        if (Team == null) return;
+        var confirmed = _dialogs == null || await _dialogs.ConfirmAsync(new DialogRequest
+        {
+            Title = "Remove this browser's data",
+            Message = "Sign out and remove your tabs, layout, settings and cached schema from this browser? Your saved queries and history stay on the AKML server.",
+            ConfirmLabel = "Sign out and remove",
+            Destructive = true,
+            ConfirmTestId = "account-remove-confirm",
+        });
+        if (confirmed) await Team.SignOutAsync(removeData: true);
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        if (Team != null) Team.Changed -= OnChanged;
+    }
+}

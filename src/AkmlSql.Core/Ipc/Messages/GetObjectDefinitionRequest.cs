@@ -7,7 +7,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell -> Engine as MessageType 60 (GetObjectDefinition).
     /// </summary>
     [MessagePackObject]
-    public class GetObjectDefinitionRequest
+    public class GetObjectDefinitionRequest : ISessionScoped
     {
         /// <summary>Session identifier to look up the active connection.</summary>
         [Key(0)]

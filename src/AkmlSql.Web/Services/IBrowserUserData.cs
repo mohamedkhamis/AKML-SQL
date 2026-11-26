@@ -1,0 +1,281 @@
+using System;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading.Tasks;
+
+namespace AkmlSql.Web.Services;
+
+/// <summary>
+/// Spec 048 (T037, research R19, data-model §6): which browser database this page uses, and the Team sign-in it remembers
+/// per engine. Chosen once at start-up (<see cref="InitializeAsync"/>, before anything else reads a store): with a Team
+/// sign-in for the active engine the user stores live in <c>AkmlSqlWeb.u.{h}</c>; otherwise — always while Team mode was
+/// never on — in <c>AkmlSqlWeb</c>, as before. A change of account reloads the page, so the choice never changes while it runs.
+/// The session token is stored wrapped by the browser's non-extractable key, never as text.
+/// </summary>
+public interface IBrowserUserData
+{
+    /// <summary>The engine record that was active at start-up; null when none was.</summary>
+    string? ActiveEngineId { get; }
+
+    /// <summary>The active engine's Team record at start-up (or as since changed by this page); null when it has none.</summary>
+    TeamAuthRecord? Current { get; }
+
+    /// <summary>The selected user database, or null for <c>AkmlSqlWeb</c>.</summary>
+    string? UserDatabase { get; }
+
+    Task InitializeAsync();
+
+    Task<TeamAuthRecord?> GetRecordAsync(string engineId);
+
+    /// <summary>The raw session token for <paramref name="engineId"/> (the active engine when null), or null.</summary>
+    Task<string?> GetSessionTokenAsync(string? engineId = null);
+
+    /// <summary>Remembers a successful sign-in; the page reloads afterwards, which selects the user's database.</summary>
+    Task SaveSignInAsync(string engineId, string userId, string username, string token);
+
+    /// <summary>Forgets the token (sign-out, or a session the engine ended); the user name is kept to prefill the next sign-in.</summary>
+    Task ClearSignInAsync(string? engineId = null);
+
+    /// <summary>"Remove this browser's data": deletes the signed-in user's database and the user fields of the record.</summary>
+    Task RemoveThisBrowsersDataAsync();
+
+    /// <summary>Remembers whether <paramref name="engineId"/> runs Team mode (from each handshake).</summary>
+    Task RememberTeamModeAsync(string engineId, bool teamMode);
+
+    Task<LegacyImportRecord?> GetLegacyImportAsync();
+
+    Task SaveLegacyImportAsync(LegacyImportRecord record);
+
+    /// <summary>Spec 048 (web-ui.md §1): whether the first-sign-in notice is still to be shown for the active engine.</summary>
+    Task SetFirstSignInNoticeAsync(string engineId, bool show) => Task.CompletedTask;
+}
+
+/// <summary>Spec 048 (data-model §6): <c>teamAuth/engine:{engineId}</c>.</summary>
+public sealed class TeamAuthRecord
+{
+    [JsonPropertyName("teamMode")] public bool TeamMode { get; set; }
+
+    /// <summary>The session token, wrapped with aad <c>akmlsql.teamtoken.{engineId}</c>; null when signed out.</summary>
+    [JsonPropertyName("wrappedToken")] public WrappedSecret? WrappedToken { get; set; }
+
+    [JsonPropertyName("userId")] public string? UserId { get; set; }
+
+    [JsonPropertyName("username")] public string? Username { get; set; }
+
+    [JsonPropertyName("userDb")] public string? UserDb { get; set; }
+
+    [JsonPropertyName("lastSeenUtc")] public DateTimeOffset? LastSeenUtc { get; set; }
+
+    /// <summary>The first sign-in's notice ("Administrators can view …") is still to be shown once.</summary>
+    [JsonPropertyName("firstSignInNotice")] public bool FirstSignInNotice { get; set; }
+}
+
+/// <summary>Spec 048 (data-model §6): <c>teamAuth/legacyImport</c> — whether this browser's single-user data was imported.</summary>
+public sealed class LegacyImportRecord
+{
+    public const string Imported = "imported";
+    public const string Declined = "declined";
+
+    [JsonPropertyName("decision")] public string Decision { get; set; } = Declined;
+
+    [JsonPropertyName("userId")] public string? UserId { get; set; }
+
+    [JsonPropertyName("atUtc")] public DateTimeOffset? AtUtc { get; set; }
+}
+
+public sealed class BrowserUserData : IBrowserUserData
+{
+    private const string LegacyImportKey = "legacyImport";
+
+    private readonly IIndexedDbAdapter _db;
+    private readonly IConnectionStore _connections;
+    private readonly IWebCryptoWrapper _crypto;
+    private readonly Func<DateTimeOffset> _clock;
+
+    // A token that could not be stored wrapped (no secure context) lives for this page only.
+    private readonly ConcurrentDictionary<string, string> _memoryTokens = new(StringComparer.Ordinal);
+
+    public BrowserUserData(IIndexedDbAdapter db, IConnectionStore connections, IWebCryptoWrapper crypto, Func<DateTimeOffset>? clock = null)
+    {
+        _db = db ?? throw new ArgumentNullException(nameof(db));
+        _connections = connections ?? throw new ArgumentNullException(nameof(connections));
+        _crypto = crypto ?? throw new ArgumentNullException(nameof(crypto));
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+    }
+
+    public string? ActiveEngineId { get; private set; }
+
+    public TeamAuthRecord? Current { get; private set; }
+
+    public string? UserDatabase => _db.SelectedUserDatabase;
+
+    /// <summary><c>AkmlSqlWeb.u.</c> and the first 16 hex digits of SHA-256(engine record id + "/" + user id).</summary>
+    public static string UserDatabaseFor(string engineId, string userId)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(engineId + "/" + userId));
+        return "AkmlSqlWeb.u." + Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
+    }
+
+    private static string KeyOf(string engineId) => "engine:" + engineId;
+
+    private static string AadOf(string engineId) => "akmlsql.teamtoken." + engineId;
+
+    public async Task InitializeAsync()
+    {
+        try
+        {
+            ActiveEngineId = await _connections.GetActiveIdAsync().ConfigureAwait(false);
+            Current = string.IsNullOrEmpty(ActiveEngineId) ? null : await GetRecordAsync(ActiveEngineId!).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Storage that cannot be read leaves the page on the shared database: the sign-in page still works.
+            Console.Error.WriteLine("[BrowserUserData] could not read the Team record: " + ex.Message);
+            Current = null;
+        }
+
+        var userDb = Current is { TeamMode: true, UserId: { Length: > 0 } userId } && ActiveEngineId != null
+            ? UserDatabaseFor(ActiveEngineId, userId)
+            : null;
+        await _db.SelectUserDatabaseAsync(userDb).ConfigureAwait(false);
+    }
+
+    public async Task<TeamAuthRecord?> GetRecordAsync(string engineId)
+    {
+        if (string.IsNullOrEmpty(engineId)) return null;
+        var raw = await _db.GetAsync(StoreNames.TeamAuth, KeyOf(engineId)).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(raw)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<TeamAuthRecord>(raw!);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<string?> GetSessionTokenAsync(string? engineId = null)
+    {
+        engineId ??= ActiveEngineId;
+        if (string.IsNullOrEmpty(engineId)) return null;
+        if (_memoryTokens.TryGetValue(engineId!, out var inMemory)) return inMemory;
+
+        var record = await GetRecordAsync(engineId!).ConfigureAwait(false);
+        if (record?.WrappedToken is not { } wrapped) return null;
+        try
+        {
+            return await _crypto.UnwrapAsync(wrapped).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The browser's key changed (site data partly cleared) or the record was tampered with: sign in again.
+            return null;
+        }
+    }
+
+    public async Task SaveSignInAsync(string engineId, string userId, string username, string token)
+    {
+        if (string.IsNullOrEmpty(engineId)) throw new ArgumentException("An engine id is required.", nameof(engineId));
+        if (string.IsNullOrEmpty(userId)) throw new ArgumentException("A user id is required.", nameof(userId));
+        if (string.IsNullOrEmpty(token)) throw new ArgumentException("A token is required.", nameof(token));
+
+        WrappedSecret? wrapped = null;
+        if (await _crypto.IsSecureStorageAvailableAsync().ConfigureAwait(false))
+        {
+            wrapped = await _crypto.WrapAsync(token, AadOf(engineId)).ConfigureAwait(false);
+            _memoryTokens.TryRemove(engineId, out _);
+        }
+        else
+        {
+            _memoryTokens[engineId] = token;
+        }
+
+        var record = await GetRecordAsync(engineId).ConfigureAwait(false) ?? new TeamAuthRecord();
+        record.TeamMode = true;
+        record.WrappedToken = wrapped;
+        record.UserId = userId;
+        record.Username = username;
+        record.UserDb = UserDatabaseFor(engineId, userId);
+        record.LastSeenUtc = _clock();
+        await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+    }
+
+    public async Task ClearSignInAsync(string? engineId = null)
+    {
+        engineId ??= ActiveEngineId;
+        if (string.IsNullOrEmpty(engineId)) return;
+        _memoryTokens.TryRemove(engineId!, out _);
+        var record = await GetRecordAsync(engineId!).ConfigureAwait(false);
+        if (record == null) return;
+        record.WrappedToken = null;
+        await SaveRecordAsync(engineId!, record).ConfigureAwait(false);
+    }
+
+    public async Task RemoveThisBrowsersDataAsync()
+    {
+        var engineId = ActiveEngineId;
+        var record = string.IsNullOrEmpty(engineId) ? null : await GetRecordAsync(engineId!).ConfigureAwait(false);
+
+        var userDb = record?.UserDb ?? _db.SelectedUserDatabase;
+        if (StoreNames.IsUserDatabaseName(userDb)) await _db.DeleteUserDatabaseAsync(userDb!).ConfigureAwait(false);
+
+        if (record != null && engineId != null)
+        {
+            _memoryTokens.TryRemove(engineId, out _);
+            record.WrappedToken = null;
+            record.UserId = null;
+            record.Username = null;
+            record.UserDb = null;
+            await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+        }
+    }
+
+    public async Task RememberTeamModeAsync(string engineId, bool teamMode)
+    {
+        if (string.IsNullOrEmpty(engineId)) return;
+        var record = await GetRecordAsync(engineId).ConfigureAwait(false) ?? new TeamAuthRecord();
+        record.TeamMode = teamMode;
+        record.LastSeenUtc = _clock();
+        await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+    }
+
+    public async Task SetFirstSignInNoticeAsync(string engineId, bool show)
+    {
+        if (string.IsNullOrEmpty(engineId)) return;
+        var record = await GetRecordAsync(engineId).ConfigureAwait(false);
+        if (record == null || record.FirstSignInNotice == show) return;
+        record.FirstSignInNotice = show;
+        await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+    }
+
+    public async Task<LegacyImportRecord?> GetLegacyImportAsync()
+    {
+        var raw = await _db.GetAsync(StoreNames.TeamAuth, LegacyImportKey).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(raw)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<LegacyImportRecord>(raw!);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public Task SaveLegacyImportAsync(LegacyImportRecord record)
+    {
+        if (record == null) throw new ArgumentNullException(nameof(record));
+        record.AtUtc ??= _clock();
+        return _db.SetAsync(StoreNames.TeamAuth, LegacyImportKey, JsonSerializer.Serialize(record));
+    }
+
+    private async Task SaveRecordAsync(string engineId, TeamAuthRecord record)
+    {
+        await _db.SetAsync(StoreNames.TeamAuth, KeyOf(engineId), JsonSerializer.Serialize(record)).ConfigureAwait(false);
+        if (string.Equals(engineId, ActiveEngineId, StringComparison.Ordinal)) Current = record;
+    }
+}

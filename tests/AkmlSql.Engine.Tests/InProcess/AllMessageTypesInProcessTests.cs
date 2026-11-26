@@ -53,6 +53,8 @@ public sealed class AllMessageTypesInProcessTests
     {
         "Pong",
         "Error",
+        // Spec 048: an engine -> web notification (request id 0), never a request.
+        "AccountNotice",
     };
 
     /// <summary>
@@ -66,7 +68,38 @@ public sealed class AllMessageTypesInProcessTests
         // WebSocketTransport bootstrap, not by NamedPipeTransport (IDE shells do not send
         // it). Coverage stays in HandshakeHandlerTests.
         [MessageTypes.HandshakeRequest] = "M3 WebSocket bridge only -- not dispatched over named pipe.",
+
+        // Spec 048 (team.v1): served only by a web-mode engine (EngineHost.RunWebAsync), whose composition has web-mode
+        // TeamServices. This desktop composition never registers them; TeamAccessMapRatchetTests checks the web-mode one.
+        [MessageTypes.SignInRequest] = TeamOnly,
+        [MessageTypes.SignOutRequest] = TeamOnly,
+        [MessageTypes.AccountGetRequest] = TeamOnly,
+        [MessageTypes.PasswordChangeRequest] = TeamOnly,
+        [MessageTypes.SessionListRequest] = TeamOnly,
+        [MessageTypes.SessionEndRequest] = TeamOnly,
+        [MessageTypes.TeamStatusRequest] = TeamOnly,
+        [MessageTypes.TeamEnableRequest] = TeamOnly,
+        [MessageTypes.TeamDisableRequest] = TeamOnly,
+        [MessageTypes.UserAdminRequest] = TeamOnly,
+        [MessageTypes.RoleAdminRequest] = TeamOnly,
+        [MessageTypes.SharedConnectionAdminRequest] = TeamOnly,
+        [MessageTypes.TeamPolicyRequest] = TeamOnly,
+        [MessageTypes.BackupRequest] = TeamOnly,
+        [MessageTypes.AuditSearchRequest] = TeamOnly,
+        [MessageTypes.FolderGrantsRequest] = TeamOnly,
+        [MessageTypes.ConnectionsListRequest] = TeamOnly,
+        [MessageTypes.PersonalConnectionRequest] = TeamOnly,
+        [MessageTypes.PreferencesRequest] = TeamOnly,
+        [MessageTypes.TeamContentRequest] = TeamOnly,
+        [MessageTypes.DirectoryRequest] = TeamOnly,
+
+        // Spec 048 (library.v1): registered in every composition by US2 (T079), which removes these two lines.
+        [MessageTypes.LibraryRequest] = "Spec 048 -- registered by US2 (library.v1).",
+        [MessageTypes.LibraryActionRequest] = "Spec 048 -- registered by US2 (library.v1).",
     };
+
+    private const string TeamOnly =
+        "Spec 048 -- web-mode engine only (team.v1); registered when the composition has web-mode TeamServices; covered by the Team suites.";
 
     [Fact]
     public void Every_shell_to_engine_message_type_has_a_registered_handler()

@@ -1,0 +1,34 @@
+@*
+    Spec 048 (T069): the Administration pages this user may open.
+*@
+@using AkmlSql.Web.Services
+@inject IServiceProvider Services
+
+<nav class="akml-admin-nav" aria-label="Administration">
+    <ul>
+        @foreach (var item in AdminPages.AllowedFor(Services.GetService(typeof(ITeamAccount)) as ITeamAccount))
+        {
+            <li>
+                <a class="akml-admin-nav-link" href="@item.Href" data-testid="@($"admin-nav-{item.Id}")"
+                   aria-current="@(item.Id == Current ? "page" : null)">@item.Title</a>
+            </li>
+        }
+    </ul>
+</nav>
+
+<style>
+    .akml-admin-nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+    .akml-admin-nav-link {
+        display: block;
+        padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
+        border-radius: var(--akml-scalar-radius-xs);
+        color: var(--akml-text-primary);
+        text-decoration: none;
+    }
+    .akml-admin-nav-link:hover { background-color: var(--akml-surface-hover); }
+    .akml-admin-nav-link[aria-current="page"] { background-color: var(--akml-surface-selection); font-weight: var(--akml-type-chrometitle-weight); }
+</style>
+
+@code {
+    [Parameter] public string? Current { get; set; }
+}

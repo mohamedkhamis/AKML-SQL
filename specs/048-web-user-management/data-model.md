@@ -144,7 +144,9 @@ assignments or grants change.
 | `source_address`, `browser_label` | for the sessions list (FR-014) |
 | `ended_utc`, `end_reason` | `signed_out` · `idle` · `max_age` · `ended_by_admin` · `password_changed` · `disabled` · `deleted` · `team_off` · `restored` |
 
-A session is valid when `ended_utc` is null, both expiries are in the future and the user is active and not locked.
+A session is valid when `ended_utc` is null, both expiries are in the future and the user is active. A lockout refuses
+new sign-ins only: it does not end or suspend a session already signed in, or anyone guessing a password could sign the
+real user out (the denial-of-service lever R7 rejects).
 A running statement on an engine session bound to the sign-in session counts as activity (R8).
 
 ### 1.6 shared_connections · connection_grants

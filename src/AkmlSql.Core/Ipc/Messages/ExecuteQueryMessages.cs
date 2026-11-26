@@ -23,7 +23,7 @@ namespace AkmlSql.Core.Ipc.Messages
 
     /// <summary>Browser → Engine: run a SQL batch on the persistent per-session connection.</summary>
     [MessagePackObject]
-    public sealed class ExecuteQueryRequest
+    public sealed class ExecuteQueryRequest : ISessionScoped
     {
         /// <summary>The canonical web session id (ISqlConnectionService.SessionId).</summary>
         [Key(0)]
@@ -370,7 +370,7 @@ namespace AkmlSql.Core.Ipc.Messages
 
     /// <summary>Browser → Engine: cancel a (possibly queued) execute by QueryId. NOTIFICATION — no reply.</summary>
     [MessagePackObject]
-    public sealed class ExecuteCancelRequest
+    public sealed class ExecuteCancelRequest : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;
@@ -427,7 +427,7 @@ namespace AkmlSql.Core.Ipc.Messages
 
     /// <summary>Browser → Engine: apply a batch of grid edits against one base table, one transaction.</summary>
     [MessagePackObject]
-    public sealed class ApplyChangesRequest
+    public sealed class ApplyChangesRequest : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;

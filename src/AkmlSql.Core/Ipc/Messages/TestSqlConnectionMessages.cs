@@ -27,6 +27,14 @@ namespace AkmlSql.Core.Ipc.Messages
         /// </summary>
         [Key(3)]
         public bool RememberPassword { get; set; }
+
+        /// <summary>Spec 048: test this shared connection with its stored credentials; a refusal says why (no grant, not allowed).</summary>
+        [Key(4)]
+        public string? SharedConnectionId { get; set; }
+
+        /// <summary>Spec 048: test this personal connection of the signed-in account.</summary>
+        [Key(5)]
+        public string? PersonalConnectionId { get; set; }
     }
 
     /// <summary>Engine → Shell (spec 029): result of <see cref="TestSqlConnectionRequest"/>.</summary>
@@ -57,5 +65,12 @@ namespace AkmlSql.Core.Ipc.Messages
         /// </summary>
         [Key(4)]
         public bool Remembered { get; set; }
+
+        /// <summary>
+        /// Spec 048 (research R12): for a shared-connection test by an administrator, whether the login can change data on the
+        /// default database; null when not checked. The grants editor warns when such a login is granted "read only".
+        /// </summary>
+        [Key(5)]
+        public bool? LoginCanWrite { get; set; }
     }
 }

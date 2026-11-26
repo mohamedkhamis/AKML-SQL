@@ -1,0 +1,32 @@
+using System.Collections.Generic;
+using System.Linq;
+using AkmlSql.Core.Team;
+using AkmlSql.Web.Services;
+
+namespace AkmlSql.Web.Shared.Admin;
+
+/// <summary>One page of Administration (contracts/web-ui.md §10) and the permissions that open it (any one is enough).</summary>
+public sealed record AdminPageInfo(string Id, string Title, string Href, IReadOnlyList<string> Permissions);
+
+/// <summary>
+/// Spec 048 (T069): the Administration pages, in their order. A page is listed for a user who holds one of its permissions;
+/// the pages of later stories join this list as they are built.
+/// </summary>
+public static class AdminPages
+{
+    public static IReadOnlyList<AdminPageInfo> All { get; } = new[]
+    {
+        new AdminPageInfo("users", "Users", "admin/users", new[] { TeamPermissions.UsersManage }),
+        new AdminPageInfo("security", "Security", "admin/security", new[] { TeamPermissions.TeamManage }),
+        new AdminPageInfo("team-mode", "Team mode", "admin/team-mode", new[] { TeamPermissions.TeamManage }),
+    };
+
+    public static IEnumerable<AdminPageInfo> AllowedFor(ITeamAccount? team) =>
+        team is { IsTeamOn: true } ? All.Where(p => p.Permissions.Any(team.HasPermission)) : Enumerable.Empty<AdminPageInfo>();
+
+    /// <summary>
+    /// The user may open <paramref name="pageId"/>. A page checks this before it loads anything, so someone without the
+    /// permission sends no request at all (web-ui.md §10).
+    /// </summary>
+    public static bool Allows(ITeamAccount? team, string pageId) => AllowedFor(team).Any(p => p.Id == pageId);
+}

@@ -50,4 +50,19 @@ public interface IIndexedDbAdapter
         await SetAsync(store, key, valueJson).ConfigureAwait(false);
         return true;
     }
+
+    /// <summary>
+    /// Spec 048 (research R19): the signed-in user's database (<c>AkmlSqlWeb.u.{16 hex}</c>) that the user stores are routed
+    /// to, or null when every store is in <c>AkmlSqlWeb</c> (always while Team mode was never on).
+    /// </summary>
+    string? SelectedUserDatabase => null;
+
+    /// <summary>
+    /// Spec 048: routes every store except <see cref="StoreNames.GlobalStores"/> to <paramref name="name"/>; null or empty
+    /// routes them back to <c>AkmlSqlWeb</c>. Called at start-up, before the first store access.
+    /// </summary>
+    Task SelectUserDatabaseAsync(string? name) => throw new NotSupportedException("This adapter has no user databases.");
+
+    /// <summary>Spec 048: deletes a user's database ("Remove this browser's data"); a deleted selected database is deselected.</summary>
+    Task DeleteUserDatabaseAsync(string name) => throw new NotSupportedException("This adapter has no user databases.");
 }

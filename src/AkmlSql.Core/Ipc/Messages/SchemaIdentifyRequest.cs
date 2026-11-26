@@ -9,7 +9,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// edition's IndexedDB schema cache (clarification 3 in spec.md).
     /// </summary>
     [MessagePackObject]
-    public class SchemaIdentifyRequest
+    public class SchemaIdentifyRequest : ISessionScoped
     {
         /// <summary>The session whose connection we're identifying.</summary>
         [Key(0)] public string SessionId { get; set; } = string.Empty;

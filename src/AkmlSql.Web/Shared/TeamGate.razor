@@ -1,0 +1,107 @@
+@*
+    Spec 048 (T066, contracts/web-ui.md §1): what a page shows before its user is known. With Team mode on and no valid
+    session it is the sign-in page only — no navigation, editor or status bar; with a password change due, the
+    change-password page only; otherwise the workspace as before. While the engine has not answered and Team mode is likely
+    (the page manifest, or remembered for this engine), a "Connecting…" panel for up to two seconds, then the sign-in page
+    saying the server is out of reach. Without Team mode nothing changes.
+*@
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Pages
+@implements IDisposable
+@inject ITeamAccount Team
+@inject IEngineBridge Bridge
+@inject IPageEngine PageEngine
+
+@switch (View)
+{
+    case GateView.Connecting:
+        <main class="akml-team-connecting" data-testid="team-connecting" role="status">Connecting to the AKML server…</main>
+        break;
+    case GateView.SignIn:
+        <main><SignIn /></main>
+        break;
+    case GateView.Unreachable:
+        <main><SignIn Unreachable="true" /></main>
+        break;
+    case GateView.ChangePassword:
+        <main><ChangePassword /></main>
+        break;
+    default:
+        @ChildContent
+        @if (Team.ShowFirstSignInNotice)
+        {
+            <FirstSignInNotice />
+        }
+        break;
+}
+
+<style>
+    .akml-team-connecting {
+        display: grid;
+        place-items: center;
+        height: 100vh;
+        color: var(--akml-text-secondary);
+        background-color: var(--akml-surface-canvas);
+    }
+</style>
+
+@code {
+    internal enum GateView { Workspace, Connecting, SignIn, Unreachable, ChangePassword }
+
+    /// <summary>The workspace: header, page and status bar.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>How long "Connecting…" may show before the server counts as out of reach (2 s; tests shorten it).</summary>
+    [Parameter] public TimeSpan ConnectingWindow { get; set; } = TimeSpan.FromSeconds(2);
+
+    private DateTimeOffset _started;
+    private bool _pageEngineKnown;
+    private Timer? _timer;
+
+    internal GateView View
+    {
+        get
+        {
+            var state = Bridge.State;
+            if (state == BridgeState.SignInRequired) return GateView.SignIn;
+            if (state == BridgeState.Open)
+            {
+                if (Team.IsTeamOn && Team.Account?.MustChangePassword == true) return GateView.ChangePassword;
+                return GateView.Workspace;
+            }
+
+            var waiting = DateTimeOffset.UtcNow - _started < ConnectingWindow;
+            if (Team.IsTeamKnown) return waiting ? GateView.Connecting : GateView.Unreachable;
+            return waiting && _pageEngineKnown ? GateView.Connecting : GateView.Workspace;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _started = DateTimeOffset.UtcNow;
+        Team.Changed += OnChanged;
+        Bridge.StateChanged += OnBridgeChanged;
+        if (ConnectingWindow > TimeSpan.Zero)
+            _timer = new Timer(_ => OnChanged(), null, ConnectingWindow + TimeSpan.FromMilliseconds(50), Timeout.InfiniteTimeSpan);
+        try
+        {
+            var page = await PageEngine.GetAsync();
+            _pageEngineKnown = page.Kind == PageEngineKind.Engine;
+        }
+        catch (Exception)
+        {
+            _pageEngineKnown = false;
+        }
+    }
+
+    private void OnBridgeChanged(BridgeState _) => OnChanged();
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Team.Changed -= OnChanged;
+        Bridge.StateChanged -= OnBridgeChanged;
+        _timer?.Dispose();
+    }
+}

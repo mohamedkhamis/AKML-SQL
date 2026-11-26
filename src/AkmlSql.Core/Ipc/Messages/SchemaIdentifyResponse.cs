@@ -9,7 +9,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// <c>specs/021-web-edition/contracts/schema-cache-shape.md</c>).
     /// </summary>
     [MessagePackObject]
-    public sealed class SchemaIdentifyResponse
+    public sealed class SchemaIdentifyResponse : ISessionScoped
     {
         /// <summary>
         /// Echoed from the request so the browser can correlate the response when several

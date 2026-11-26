@@ -6,12 +6,20 @@
 // Versioning: the database version bumps when StoreNames.cs adds a new bucket. Adding
 // a new store does NOT delete existing data -- IndexedDB upgrade transactions create
 // new object-stores in place.
+//
+// Spec 048 (research R19, contracts/web-ui.md §11): in Team mode each signed-in user's data lives in a database of its own,
+// AkmlSqlWeb.u.{16 hex}, chosen at start-up (selectUserDatabase) before the first store access. The stores that belong to
+// the browser rather than the user (GLOBAL_STORES) always stay in AkmlSqlWeb. With no user database selected — always while
+// Team mode was never turned on — every store is in AkmlSqlWeb, as before.
 
 const DB_NAME = 'AkmlSqlWeb';
 // Phase 4 (web connection manager) added the 'savedSqlConnections' bucket: 2 -> 3.
 // Spec 041 (R36) added the 'workspaceLayout' bucket: 3 -> 4.
 // Spec 043 (R8) added the 'editorTabs' bucket (query tabs): 4 -> 5.
-export const DB_VERSION = 5;
+// Spec 048 (R19) added the 'teamAuth' bucket (the Team sign-in per engine): 5 -> 6.
+export const DB_VERSION = 6;
+
+const USER_DB_PATTERN = /^AkmlSqlWeb\.u\.[0-9a-f]{16}$/;
 
 export const STORES = [
     'profiles',
@@ -39,19 +47,76 @@ export const STORES = [
     // Spec 043 (R8) -- query tabs: one record per tab ('tab:{id}') and the tab set ('set') (DB_VERSION 4->5).
     // 'editorSession' above stays: its single-document record is moved into tab 1 once, on the first load.
     'editorTabs',
+    // Spec 048 (R19) -- the Team sign-in per engine ('engine:{id}') and the legacy-import choice (DB_VERSION 5->6).
+    'teamAuth',
 ];
 
-let _dbPromise = null;
-// Set when another tab upgraded the database under this one (N26).
-let _reopenWithoutVersion = false;
+/** Spec 048: the stores that belong to the browser, not to a user; they always live in AkmlSqlWeb. */
+export const GLOBAL_STORES = ['connections', 'pairingTokens', 'keyMaterial', 'teamAuth'];
 
-/** Open (once) the app's database. Exported for the node tests. */
-export function openDb() {
-    if (_dbPromise) return _dbPromise;
-    _dbPromise = new Promise((resolve, reject) => {
+// One open connection per database, and per database whether another tab upgraded it under this one (N26).
+const _dbs = new Map();
+// Spec 048: the signed-in user's database, or null for none.
+let _userDb = null;
+
+function checkUserDbName(name) {
+    if (typeof name !== 'string' || !USER_DB_PATTERN.test(name)) {
+        throw new Error('Not a user database name: ' + String(name));
+    }
+}
+
+/**
+ * Spec 048: route the user stores to the signed-in user's database (AkmlSqlWeb.u.{16 hex}); null or '' routes them back to
+ * AkmlSqlWeb. Called once at start-up, before the first store access; an account change reloads the page.
+ */
+export function selectUserDatabase(name) {
+    if (name === null || name === undefined || name === '') {
+        _userDb = null;
+        return;
+    }
+    checkUserDbName(name);
+    _userDb = name;
+}
+
+/** Spec 048: the selected user database, or null. */
+export function selectedUserDatabase() {
+    return _userDb;
+}
+
+/** Spec 048: deletes a user's database ("Remove this browser's data"). A deleted selected database is deselected. */
+export async function deleteUserDatabase(name) {
+    checkUserDbName(name);
+    const entry = _dbs.get(name);
+    if (entry?.promise) {
+        try { (await entry.promise).close(); } catch { /* it never opened */ }
+    }
+    _dbs.delete(name);
+    if (_userDb === name) _userDb = null;
+    await new Promise((resolve, reject) => {
+        const req = indexedDB.deleteDatabase(name);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+        // Another window still has it open: the browser deletes it once that window closes it.
+        req.onblocked = () => resolve();
+    });
+}
+
+function databaseFor(storeName) {
+    return _userDb && !GLOBAL_STORES.includes(storeName) ? _userDb : DB_NAME;
+}
+
+/** Open (once) a database of the app: AkmlSqlWeb by default. Exported for the node tests. */
+export function openDb(name = DB_NAME) {
+    let entry = _dbs.get(name);
+    if (!entry) {
+        entry = { promise: null, reopenWithoutVersion: false };
+        _dbs.set(name, entry);
+    }
+    if (entry.promise) return entry.promise;
+    const opened = new Promise((resolve, reject) => {
         // After another tab upgraded the database, reopen at the version it now has: asking for this
         // tab's lower DB_VERSION would fail with a VersionError (spec 041 N26).
-        const req = _reopenWithoutVersion ? indexedDB.open(DB_NAME) : indexedDB.open(DB_NAME, DB_VERSION);
+        const req = entry.reopenWithoutVersion ? indexedDB.open(name) : indexedDB.open(name, DB_VERSION);
         req.onupgradeneeded = (event) => {
             const db = event.target.result;
             for (const name of STORES) {
@@ -67,12 +132,15 @@ export function openDb() {
             // connection: the next operation reopens instead of using a closed database.
             db.onversionchange = () => {
                 db.close();
-                _dbPromise = null;
-                _reopenWithoutVersion = true;
+                if (entry.promise === opened) entry.promise = null;
+                entry.reopenWithoutVersion = true;
             };
             resolve(db);
         };
-        req.onerror = () => reject(req.error);
+        req.onerror = () => {
+            if (entry.promise === opened) entry.promise = null;
+            reject(req.error);
+        };
         // Spec 028 (M6): the v1->2 bump can be blocked by another tab still holding the old
         // connection. Without this the promise never settles and every IndexedDB-backed
         // operation hangs with no diagnostic. Surface it instead.
@@ -80,11 +148,12 @@ export function openDb() {
             'AkmlSqlWeb IndexedDB upgrade is blocked by another open AKML SQL tab. ' +
             'Close other tabs of this app and reload.'));
     });
-    return _dbPromise;
+    entry.promise = opened;
+    return opened;
 }
 
 function tx(storeName, mode) {
-    return openDb().then((db) => {
+    return openDb(databaseFor(storeName)).then((db) => {
         const transaction = db.transaction(storeName, mode);
         return transaction.objectStore(storeName);
     });
@@ -200,8 +269,8 @@ export async function persisted() {
     }
 }
 
-/** Node tests only: forget the open connection and the reopen state. */
+/** Node tests only: forget the open connections, the reopen state and the selected user database. */
 export function _resetForTests() {
-    _dbPromise = null;
-    _reopenWithoutVersion = false;
+    _dbs.clear();
+    _userDb = null;
 }

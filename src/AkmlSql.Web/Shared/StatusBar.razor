@@ -145,6 +145,8 @@
     {
         <span class="akml-status-text akml-status-login" data-testid="status-login" title="@LoginTitle">@login</span>
     }
+    @* Spec 048 (T067, web-ui.md §2): the signed-in Team account and its menu; nothing without Team mode. *@
+    <AccountMenu />
     @* Spec 042 (FR-016): an open transaction, or one an error has aborted, with a one-click rollback. *@
     @if (SqlConn.IsConnected && SqlConn.TransactionState != TransactionState.None)
     {
@@ -232,6 +234,8 @@
     .akml-status-pill-connecting { background-color: var(--akml-accent-primary); }
     .akml-status-pill-reconnecting { background-color: var(--akml-badge-warning); }
     .akml-status-pill-failed { background-color: var(--akml-badge-error); }
+    /* Spec 048: waiting for a sign-in is not a failure. */
+    .akml-status-pill-signinrequired { background-color: var(--akml-accent-primary); }
     /* Shrinks with an ellipsis when the bar runs out of room (a phone): a fixed-width status
        line used to make every page wider than the screen. The full text is its tooltip. */
     .akml-status-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -291,7 +295,7 @@
     /// Spec 032 (FR-032, campaign finding 5): BridgeOnly = engine bridge up but NO SQL session —
     /// after an F5 reload the bridge auto-reconnects while the SQL session is gone, and the old
     /// binary state showed a full-green "Live" while completions silently degraded.</summary>
-    private enum Availability { Live, BridgeOnly, Cached, Offline, Disconnected, Connecting, Reconnecting, Failed }
+    private enum Availability { Live, BridgeOnly, Cached, Offline, Disconnected, Connecting, Reconnecting, Failed, SignInRequired }
 
     // Spec 041 (R41) — the execute outcome. Resolved optionally so a host without it keeps working.
     private IWorkspaceStatus? Workspace => _workspace ??= Services.GetService<IWorkspaceStatus>();
@@ -569,6 +573,8 @@
             BridgeState.Connecting => _cachePresent ? Availability.Cached : Availability.Connecting,
             BridgeState.Reconnecting => _cachePresent ? Availability.Cached : Availability.Reconnecting,
             BridgeState.Failed => _cachePresent ? Availability.Cached : Availability.Failed,
+            // Spec 048: Team mode is on and this browser must sign in — its own state, never a failure.
+            BridgeState.SignInRequired => Availability.SignInRequired,
             _ /* Disconnected */ => _cachePresent ? Availability.Cached : Availability.Offline,
         };
     }
@@ -726,6 +732,7 @@
         Availability.Offline => "Offline",
         Availability.Connecting => "Connecting",
         Availability.Reconnecting => "Reconnecting",
+        Availability.SignInRequired => "Sign in required",
         // "Failed" said nothing about what failed: the pill names the kind of failure the issue strip beside it explains.
         Availability.Failed => AutoConnect.LastFailure?.Kind switch
         {
@@ -767,6 +774,7 @@
         Availability.Offline => "Keywords only; Format and Analyse still work.",
         Availability.Connecting => "Handshaking with engine…",
         Availability.Reconnecting => ReconnectingText(),
+        Availability.SignInRequired => "Sign in required: this engine has Team mode on.",
         Availability.Failed => FailedText(),
         _ => "Disconnected.",
     };

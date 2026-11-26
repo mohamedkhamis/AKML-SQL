@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using AkmlSql.Core.Ipc;
+using AkmlSql.Engine.Team.Sessions;
 using Serilog;
 
 namespace AkmlSql.Engine.Pairing
@@ -43,6 +46,27 @@ namespace AkmlSql.Engine.Pairing
         /// </summary>
         public static string? CurrentTokenHash => Ambient.Value?.TokenHash;
 
+        /// <summary>The close reason of a revoked pairing (spec 047; contracts/ipc-team.md §2.3).</summary>
+        public const string PairingRevokedReason = "pairing revoked";
+
+        /// <summary>
+        /// Spec 048 (T025): who this connection's requests act for: the owner with Team mode never or off (bound at the
+        /// handshake), the signed-in user with Team mode on; null outside the bridge and before it is bound.
+        /// </summary>
+        public static TeamPrincipal? CurrentPrincipal => Ambient.Value?.Principal;
+
+        /// <summary>
+        /// Spec 048 (T025, contracts/ipc-team.md §2.2): the connection has passed the Team gate (an accepted handshake or
+        /// sign-in). False outside the bridge.
+        /// </summary>
+        public static bool IsAuthenticated => Ambient.Value?.IsAuthenticated ?? false;
+
+        /// <summary>
+        /// Spec 048 (T025, research R23): the browser runs on this computer (its peer address is one of this computer's),
+        /// so the owner may manage Team mode from it. Set by the transport at accept; false outside the bridge.
+        /// </summary>
+        public static bool IsOnServer => Ambient.Value?.IsOnServer ?? false;
+
         /// <summary>Starts a connection's scope with its socket id; disposing it restores the previous value.</summary>
         public static IDisposable Set(string? socketId)
         {
@@ -62,10 +86,121 @@ namespace AkmlSql.Engine.Pairing
             if (Ambient.Value is { } holder) holder.TokenHash = tokenHash;
         }
 
-        /// <summary>Spec 047 (ENG-001): how the transport closes this connection when its pairing is revoked.</summary>
-        public static void SetCloser(Func<Task>? close)
+        /// <summary>
+        /// Spec 047 (ENG-001), spec 048: how the transport closes this connection; the argument is the close reason the
+        /// browser reads (contracts/ipc-team.md §2.3).
+        /// </summary>
+        public static void SetCloser(Func<string, Task>? close)
         {
             if (Ambient.Value is { } holder) holder.Close = close;
+        }
+
+        /// <summary>Spec 048 (T025): binds (or, with null, clears) the principal. Ignored outside a connection's scope.</summary>
+        public static void SetPrincipal(TeamPrincipal? principal)
+        {
+            if (Ambient.Value is { } holder) holder.Principal = principal;
+        }
+
+        /// <summary>Spec 048 (T025): marks the connection as past the Team gate. Ignored outside a connection's scope.</summary>
+        public static void SetAuthenticated(bool authenticated)
+        {
+            if (Ambient.Value is { } holder) holder.IsAuthenticated = authenticated;
+        }
+
+        /// <summary>Spec 048 (T025): records whether the browser runs on this computer. Ignored outside a connection's scope.</summary>
+        public static void SetOnServer(bool onServer)
+        {
+            if (Ambient.Value is { } holder) holder.IsOnServer = onServer;
+        }
+
+        /// <summary>
+        /// Spec 048 (T025): how the transport sends this connection a notification (request id 0) under its send lock.
+        /// Ignored outside a connection's scope.
+        /// </summary>
+        public static void SetNotifier(Func<RpcMessage, Task>? notify)
+        {
+            if (Ambient.Value is { } holder) holder.Notify = notify;
+        }
+
+        /// <summary>
+        /// Spec 048 (T025): closes every open connection whose principal's sign-in session is one of
+        /// <paramref name="signInSessionIds"/>, with <paramref name="reason"/>, and returns how many were asked to close.
+        /// </summary>
+        public static int CloseConnectionsForSignInSessions(IReadOnlyCollection<string> signInSessionIds, string reason)
+        {
+            if (signInSessionIds == null || signInSessionIds.Count == 0) return 0;
+            var ids = new HashSet<string>(signInSessionIds, StringComparer.Ordinal);
+            return CloseWhere(h => h.Principal?.SessionId is { } sid && ids.Contains(sid), reason);
+        }
+
+        /// <summary>
+        /// Spec 048 (T030): closes the caller's own connection with <paramref name="reason"/> (the access guard found its
+        /// session ended). False outside a connection's scope.
+        /// </summary>
+        public static bool CloseCurrent(string reason)
+        {
+            var current = Ambient.Value;
+            return current != null && CloseWhere(h => ReferenceEquals(h, current), reason) > 0;
+        }
+
+        /// <summary>
+        /// Spec 048 (T025): closes every open connection with <paramref name="reason"/> (Team mode turned on or off); with
+        /// <paramref name="exceptCurrent"/> the caller's own connection stays open. Returns how many were asked to close.
+        /// </summary>
+        public static int CloseAll(string reason, bool exceptCurrent)
+        {
+            var current = exceptCurrent ? Ambient.Value : null;
+            return CloseWhere(h => !ReferenceEquals(h, current), reason);
+        }
+
+        /// <summary>
+        /// Spec 048 (T025): sends <paramref name="message"/> to every open connection that acts for <paramref name="userId"/>
+        /// and returns how many were sent to. A notifier that fails is logged and still counted.
+        /// </summary>
+        public static int NotifyUser(string userId, RpcMessage message)
+        {
+            if (string.IsNullOrEmpty(userId) || message == null) return 0;
+            var sent = 0;
+            foreach (var holder in Live.Keys)
+            {
+                if (!string.Equals(holder.Principal?.UserId, userId, StringComparison.Ordinal)) continue;
+                var notify = holder.Notify;
+                if (notify == null) continue;
+                sent++;
+                try
+                {
+                    notify(message).ContinueWith(t => Log.Warning(t.Exception, "BridgeConnection: a notification could not be sent"),
+                        TaskContinuationOptions.OnlyOnFaulted);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "BridgeConnection: a notification could not be sent");
+                }
+            }
+            return sent;
+        }
+
+        private static int CloseWhere(Func<Holder, bool> match, string reason)
+        {
+            var closed = 0;
+            foreach (var holder in Live.Keys)
+            {
+                if (!match(holder)) continue;
+                closed++;
+                var close = holder.Close;
+                if (close == null) continue;
+                try
+                {
+                    var task = close(reason);
+                    task.ContinueWith(t => Log.Warning(t.Exception, "BridgeConnection: closing a connection ({Reason}) failed", reason),
+                        TaskContinuationOptions.OnlyOnFaulted);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "BridgeConnection: closing a connection ({Reason}) failed", reason);
+                }
+            }
+            return closed;
         }
 
         /// <summary>
@@ -75,25 +210,7 @@ namespace AkmlSql.Engine.Pairing
         public static int CloseConnectionsWithToken(string tokenHash)
         {
             if (string.IsNullOrEmpty(tokenHash)) return 0;
-            var closed = 0;
-            foreach (var holder in Live.Keys)
-            {
-                if (!string.Equals(holder.TokenHash, tokenHash, StringComparison.Ordinal)) continue;
-                closed++;
-                var close = holder.Close;
-                if (close == null) continue;
-                try
-                {
-                    var task = close();
-                    task.ContinueWith(t => Log.Warning(t.Exception, "BridgeConnection: closing a revoked pairing's connection failed"),
-                        TaskContinuationOptions.OnlyOnFaulted);
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning(ex, "BridgeConnection: closing a revoked pairing's connection failed");
-                }
-            }
-            return closed;
+            return CloseWhere(h => string.Equals(h.TokenHash, tokenHash, StringComparison.Ordinal), PairingRevokedReason);
         }
 
         /// <summary>
@@ -121,7 +238,11 @@ namespace AkmlSql.Engine.Pairing
         {
             private string? _pageId;    // written once, read from any thread-pool thread answering a request
             private string? _tokenHash;
-            private Func<Task>? _close;
+            private Func<string, Task>? _close;
+            private TeamPrincipal? _principal;
+            private Func<RpcMessage, Task>? _notify;
+            private int _authenticated;
+            private int _onServer;
 
             public Holder(string socketId) => SocketId = socketId;
 
@@ -135,10 +256,34 @@ namespace AkmlSql.Engine.Pairing
                 set => Volatile.Write(ref _tokenHash, value);
             }
 
-            public Func<Task>? Close
+            public Func<string, Task>? Close
             {
                 get => Volatile.Read(ref _close);
                 set => Volatile.Write(ref _close, value);
+            }
+
+            public TeamPrincipal? Principal
+            {
+                get => Volatile.Read(ref _principal);
+                set => Volatile.Write(ref _principal, value);
+            }
+
+            public Func<RpcMessage, Task>? Notify
+            {
+                get => Volatile.Read(ref _notify);
+                set => Volatile.Write(ref _notify, value);
+            }
+
+            public bool IsAuthenticated
+            {
+                get => Volatile.Read(ref _authenticated) != 0;
+                set => Volatile.Write(ref _authenticated, value ? 1 : 0);
+            }
+
+            public bool IsOnServer
+            {
+                get => Volatile.Read(ref _onServer) != 0;
+                set => Volatile.Write(ref _onServer, value ? 1 : 0);
             }
 
             public void Adopt(string pageId) => Interlocked.CompareExchange(ref _pageId, pageId, null);

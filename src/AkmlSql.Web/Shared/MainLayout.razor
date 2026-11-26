@@ -20,6 +20,9 @@
 @inject IEditorSettingsStore EditorPrefs
 
 <div class="akml-app">
+    @* Spec 048 (T066, web-ui.md §1): with Team mode on and no valid session, the gate shows the sign-in page in place of the
+       header, page and status bar; otherwise it renders them as before. *@
+    <TeamGate>
     @* Spec 047 (WEB-009): the chrome is in landmarks (header / nav / main / footer), so nothing on screen is outside one
        (axe region). Each wrapper is one row of the app's three-row grid, as its content was. *@
     <header class="akml-app-header">
@@ -46,6 +49,7 @@
     <footer class="akml-app-footer">
         <StatusBar />
     </footer>
+    </TeamGate>
     @* Spec 030 — ⌘P command palette. Hosted at the layout level so it overlays every page and its
        global Ctrl/Cmd+P capture-phase listener is alive regardless of which route is mounted. *@
     <CommandPalette />

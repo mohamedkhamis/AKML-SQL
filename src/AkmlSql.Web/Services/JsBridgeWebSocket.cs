@@ -133,4 +133,11 @@ public sealed class FakeBridgeWebSocket : IBridgeWebSocket
         _signal.Release();    // unblock any pending Receive
         return default;
     }
+
+    /// <summary>Spec 048 (tests): the engine sends a frame on its own (a notice with request id 0).</summary>
+    public void Push(byte[] frame)
+    {
+        _inbox.Enqueue(frame);
+        _signal.Release();
+    }
 }

@@ -1,0 +1,21 @@
+@*
+    Spec 048 (T066, contracts/web-ui.md §1, FR-044): shown once, after a user's first sign-in, over the workspace.
+*@
+@using AkmlSql.Web.Services
+@inject ITeamAccount Team
+
+<div class="akml-scrim">
+    <div class="akml-dialog akml-dialog-body" role="dialog" aria-modal="true" aria-labelledby="first-signin-title" data-testid="first-signin-notice">
+        <h2 id="first-signin-title" class="akml-first-signin-title">Welcome to AKML SQL</h2>
+        <p>Administrators can view your query history and your private saved queries.</p>
+        <button type="button" class="akml-btn akml-btn--primary" data-testid="first-signin-ok" @onclick="DismissAsync">OK</button>
+    </div>
+</div>
+
+<style>
+    .akml-first-signin-title { margin-top: 0; }
+</style>
+
+@code {
+    private Task DismissAsync() => Team.DismissFirstSignInNoticeAsync();
+}

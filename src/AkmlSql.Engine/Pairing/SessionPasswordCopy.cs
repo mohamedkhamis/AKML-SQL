@@ -31,11 +31,19 @@ namespace AkmlSql.Engine.Pairing
             if (session != null) session.BridgeOrigin = BridgeConnection.Current;
         }
 
-        /// <summary>Whether a request from the current bridge page may take the password of <paramref name="source"/>.</summary>
+        /// <summary>
+        /// Whether a request from the current bridge page may take the password of <paramref name="source"/>. Spec 048
+        /// (authorization.md §5): with a principal on the connection, the source must also be that user's session.
+        /// </summary>
         public static bool MayCopyFrom(SessionState? source) =>
             source is { IsConnected: true, BridgeOrigin: { } origin }
             && BridgeConnection.Current is { } current
-            && string.Equals(origin, current, StringComparison.Ordinal);
+            && string.Equals(origin, current, StringComparison.Ordinal)
+            && SameOwner(source);
+
+        private static bool SameOwner(SessionState source) =>
+            BridgeConnection.CurrentPrincipal is not { } principal
+            || string.Equals(source.OwnerUserId, principal.UserId, StringComparison.Ordinal);
 
         /// <summary>
         /// <paramref name="connectionString"/> with the password of <paramref name="sourceConnectionString"/> when both name the

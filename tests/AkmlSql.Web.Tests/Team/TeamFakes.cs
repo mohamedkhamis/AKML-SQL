@@ -1,0 +1,185 @@
+using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
+using AkmlSql.Web.Services;
+
+namespace AkmlSql.Web.Tests.Team;
+
+/// <summary>Spec 048: an <see cref="ITeamAccount"/> whose state each test sets, recording what the page asked of it.</summary>
+internal sealed class FakeTeamAccount : ITeamAccount
+{
+    public bool IsTeamOn { get; set; }
+    public bool IsTeamKnown { get; set; }
+    public bool IsSupported { get; set; } = true;
+    public AccountDto? Account { get; set; }
+    public bool CanManageTeamHere { get; set; }
+    public string? SignInReason { get; set; }
+    public bool ShowFirstSignInNotice { get; set; }
+
+    public event Action? Changed;
+
+    public List<(string User, string Password)> SignIns { get; } = new();
+    public Func<string, string, Task<SignInAttempt>> SignInAnswer { get; set; } = (_, _) => Task.FromResult(new SignInAttempt(true, null));
+    public List<(bool Everywhere, bool RemoveData)> SignOuts { get; } = new();
+    public Func<PasswordChangeResponse> PasswordAnswer { get; set; } = () => new PasswordChangeResponse { Ok = true };
+    public List<(string Current, string New)> PasswordChanges { get; } = new();
+    public List<TeamEnableRequest> Enables { get; } = new();
+    public Func<TeamEnableResponse> EnableAnswer { get; set; } = () => new TeamEnableResponse { Ok = true };
+    public int NoticeDismissed { get; private set; }
+
+    /// <summary>Signs in a user holding <paramref name="permissions"/>.</summary>
+    public FakeTeamAccount As(string username, params string[] permissions)
+    {
+        IsTeamOn = true;
+        IsTeamKnown = true;
+        Account = new AccountDto
+        {
+            UserId = "id-" + username, Username = username, DisplayName = username.ToUpperInvariant(),
+            Permissions = permissions, SignInSessionId = "session-1", PasswordMinLength = 12,
+        };
+        return this;
+    }
+
+    public bool HasPermission(string permission) => Account?.Permissions.Contains(permission) == true;
+
+    public bool IsAdministrator => IsTeamOn && TeamPermissions.Administration.Any(HasPermission);
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public Task<SignInAttempt> SignInAsync(string username, string password)
+    {
+        SignIns.Add((username, password));
+        return SignInAnswer(username, password);
+    }
+
+    public Task<PasswordChangeResponse> ChangePasswordAsync(string currentPassword, string newPassword)
+    {
+        PasswordChanges.Add((currentPassword, newPassword));
+        return Task.FromResult(PasswordAnswer());
+    }
+
+    public Task SignOutAsync(bool everywhere = false, bool removeData = false)
+    {
+        SignOuts.Add((everywhere, removeData));
+        return Task.CompletedTask;
+    }
+
+    public Task DismissFirstSignInNoticeAsync()
+    {
+        NoticeDismissed++;
+        ShowFirstSignInNotice = false;
+        Changed?.Invoke();
+        return Task.CompletedTask;
+    }
+
+    public Task<TeamEnableResponse> EnableTeamModeAsync(TeamEnableRequest request)
+    {
+        Enables.Add(request);
+        return Task.FromResult(EnableAnswer());
+    }
+
+    public Task RefreshAsync() => Task.CompletedTask;
+
+    public void RaiseChanged() => Changed?.Invoke();
+}
+
+/// <summary>Spec 048: an <see cref="ITeamAdminClient"/> with canned answers, recording every call.</summary>
+internal sealed class FakeTeamAdminClient : ITeamAdminClient
+{
+    public List<string> Calls { get; } = new();
+    public List<UserAdminRequest> UserRequests { get; } = new();
+    public List<(string[] Ids, string? UserId)> EndedSessions { get; } = new();
+    public List<TeamPolicyDto> PolicySets { get; } = new();
+    public List<string> Disables { get; } = new();
+
+    public SessionDto[] Sessions { get; set; } = Array.Empty<SessionDto>();
+    public TeamStatusResponse Status { get; set; } = new() { Ok = true, State = TeamStates.Never, Supported = true };
+    public List<UserDto> Users { get; } = new();
+    public RoleDto[] Roles { get; set; } =
+    {
+        new() { Id = BuiltInRoles.Administrator, Name = "Administrator", IsBuiltIn = true },
+        new() { Id = BuiltInRoles.Developer, Name = "Developer", IsBuiltIn = true },
+        new() { Id = BuiltInRoles.Analyst, Name = "Analyst", IsBuiltIn = true },
+    };
+    public TeamPolicyDto Policy { get; set; } = new() { RowVersion = 1 };
+    public Func<UserAdminRequest, UserAdminResponse?>? UserAnswer { get; set; }
+    public Func<TeamPolicyDto, TeamPolicyResponse>? PolicyAnswer { get; set; }
+    public TeamDisableResponse DisableAnswer { get; set; } = new() { Ok = true };
+
+    public Task<SessionListResponse> ListSessionsAsync(string? userId = null)
+    {
+        Calls.Add("SessionList");
+        return Task.FromResult(new SessionListResponse { Ok = true, Sessions = Sessions });
+    }
+
+    public Task<SessionEndResponse> EndSessionsAsync(string[] sessionIds, string? userId = null)
+    {
+        Calls.Add("SessionEnd");
+        EndedSessions.Add((sessionIds, userId));
+        Sessions = Sessions.Where(s => !sessionIds.Contains(s.Id)).ToArray();
+        return Task.FromResult(new SessionEndResponse { Ok = true, Ended = sessionIds.Length });
+    }
+
+    public Task<TeamStatusResponse> TeamStatusAsync()
+    {
+        Calls.Add("TeamStatus");
+        return Task.FromResult(Status);
+    }
+
+    public Task<TeamEnableResponse> EnableTeamAsync(TeamEnableRequest request)
+    {
+        Calls.Add("TeamEnable");
+        return Task.FromResult(new TeamEnableResponse { Ok = true });
+    }
+
+    public Task<TeamDisableResponse> DisableTeamAsync(string confirm)
+    {
+        Calls.Add("TeamDisable");
+        Disables.Add(confirm);
+        return Task.FromResult(DisableAnswer);
+    }
+
+    public Task<UserAdminResponse> UsersAsync(UserAdminRequest request)
+    {
+        Calls.Add("UserAdmin:" + request.Action);
+        UserRequests.Add(request);
+        if (UserAnswer?.Invoke(request) is { } answer) return Task.FromResult(answer);
+        if (request.Action == UserAdminActions.List) return Task.FromResult(new UserAdminResponse { Ok = true, Users = Users.ToArray() });
+        if (request.Action == UserAdminActions.Create)
+        {
+            var created = new UserDto
+            {
+                Id = "new-" + request.User!.Username, Username = request.User.Username, DisplayName = request.User.DisplayName,
+                RoleIds = request.User.RoleIds, MustChangePassword = true, Status = UserStatuses.Active,
+            };
+            Users.Add(created);
+            return Task.FromResult(new UserAdminResponse { Ok = true, Users = new[] { created } });
+        }
+        var user = Users.FirstOrDefault(u => u.Id == request.UserId);
+        return Task.FromResult(new UserAdminResponse { Ok = user != null, Users = user == null ? Array.Empty<UserDto>() : new[] { user } });
+    }
+
+    public Task<RoleAdminResponse> RolesAsync()
+    {
+        Calls.Add("RoleAdmin:list");
+        return Task.FromResult(new RoleAdminResponse { Ok = true, Roles = Roles });
+    }
+
+    public Task<TeamPolicyResponse> GetPolicyAsync()
+    {
+        Calls.Add("TeamPolicy:get");
+        return Task.FromResult(new TeamPolicyResponse { Ok = true, Policy = Policy });
+    }
+
+    public Task<TeamPolicyResponse> SetPolicyAsync(TeamPolicyDto policy)
+    {
+        Calls.Add("TeamPolicy:set");
+        PolicySets.Add(policy);
+        return Task.FromResult(PolicyAnswer?.Invoke(policy) ?? new TeamPolicyResponse { Ok = true, Policy = policy });
+    }
+
+    public Task<DirectoryResponse> DirectoryAsync(bool includeDeleted = false)
+    {
+        Calls.Add("Directory");
+        return Task.FromResult(new DirectoryResponse());
+    }
+}

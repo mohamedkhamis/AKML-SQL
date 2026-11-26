@@ -140,15 +140,15 @@ public sealed class PairingManageHandlerTests : IDisposable
 
         // Two live connections authenticated with the same pairing (one page, two windows), one with another.
         using var a = BridgeConnection.Set("socket-a");
-        BridgeConnection.SetCloser(() => { Interlocked.Increment(ref closed); return Task.CompletedTask; });
+        BridgeConnection.SetCloser(_ => { Interlocked.Increment(ref closed); return Task.CompletedTask; });
         BridgeConnection.SetTokenHash(hash);
         using (BridgeConnection.Set("socket-b"))
         {
-            BridgeConnection.SetCloser(() => { Interlocked.Increment(ref closed); return Task.CompletedTask; });
+            BridgeConnection.SetCloser(_ => { Interlocked.Increment(ref closed); return Task.CompletedTask; });
             BridgeConnection.SetTokenHash(hash);
             using (BridgeConnection.Set("socket-c"))
             {
-                BridgeConnection.SetCloser(() => throw new InvalidOperationException("another pairing must stay open"));
+                BridgeConnection.SetCloser(_ => throw new InvalidOperationException("another pairing must stay open"));
                 BridgeConnection.SetTokenHash(new string('1', 64));
 
                 Assert.Equal(2, BridgeConnection.CloseConnectionsWithToken(hash));

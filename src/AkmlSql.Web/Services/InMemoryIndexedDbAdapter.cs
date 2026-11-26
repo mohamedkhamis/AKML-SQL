@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -8,13 +9,47 @@ namespace AkmlSql.Web.Services;
 /// Spec 021 (web edition) -- M2 foundation. In-memory <see cref="IIndexedDbAdapter"/> used
 /// by tests that exercise store logic without a real browser. Safe for parallel use by xUnit
 /// (the test classes do not share instances).
+///
+/// <para>Spec 048 (R19): it routes stores the way <c>akml-indexeddb.js</c> does — with a user database selected, every store
+/// except <see cref="StoreNames.GlobalStores"/> lives in that user's database — so bUnit tests see the same partitioning.</para>
 /// </summary>
 public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
 {
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, string>> _stores = new();
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, ConcurrentDictionary<string, string>>> _databases = new();
+
+    private ConcurrentDictionary<string, ConcurrentDictionary<string, string>> Database(string name) =>
+        _databases.GetOrAdd(name, _ => new ConcurrentDictionary<string, ConcurrentDictionary<string, string>>());
 
     private ConcurrentDictionary<string, string> Bucket(string store) =>
-        _stores.GetOrAdd(store, _ => new ConcurrentDictionary<string, string>());
+        Database(DatabaseFor(store)).GetOrAdd(store, _ => new ConcurrentDictionary<string, string>());
+
+    private string DatabaseFor(string store) =>
+        SelectedUserDatabase is { } user && !StoreNames.IsGlobal(store) ? user : StoreNames.SharedDatabase;
+
+    public string? SelectedUserDatabase { get; private set; }
+
+    public Task SelectUserDatabaseAsync(string? name)
+    {
+        if (!string.IsNullOrEmpty(name) && !StoreNames.IsUserDatabaseName(name))
+            throw new ArgumentException("Not a user database name.", nameof(name));
+        SelectedUserDatabase = string.IsNullOrEmpty(name) ? null : name;
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteUserDatabaseAsync(string name)
+    {
+        if (!StoreNames.IsUserDatabaseName(name)) throw new ArgumentException("Not a user database name.", nameof(name));
+        _databases.TryRemove(name, out _);
+        if (SelectedUserDatabase == name) SelectedUserDatabase = null;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Test helper: whether a database holds anything.</summary>
+    public bool HasDatabase(string name) => _databases.ContainsKey(name);
+
+    /// <summary>Test helper: the record count of <paramref name="store"/> in <paramref name="database"/>, whatever is selected.</summary>
+    public int Count(string database, string store) =>
+        _databases.TryGetValue(database, out var db) && db.TryGetValue(store, out var bucket) ? bucket.Count : 0;
 
     public Task<string?> GetAsync(string store, string key)
     {

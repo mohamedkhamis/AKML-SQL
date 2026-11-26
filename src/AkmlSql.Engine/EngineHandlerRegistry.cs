@@ -374,7 +374,9 @@ internal static class EngineHandlerRegistry
             // Spec 042 (FR-043): a PostgreSQL run that changed the catalog reloads that session's schema.
             sessionId => schemaRefreshService.Refresh(new RefreshRequest { SessionId = sessionId }));
         var applyChangesHandler = new Execution.ApplyChangesHandler(sessionConnections, sessionId => ctx.Sessions.KindOf(sessionId));
-        var executeCancelHandler = new Execution.ExecuteCancelHandler(sessionConnections);
+        // Spec 048 (authorization.md §5): the cancel reaches the connection registry directly, so it checks the owner itself.
+        var executeCancelHandler = new Execution.ExecuteCancelHandler(sessionConnections,
+            sessionId => Team.Access.SessionAccess.Allows(ctx.Sessions, sessionId));
         router.RegisterRaw(MessageTypes.ExecuteQuery,
             (msg, ct) => executeQueryHandler.HandleAsync(msg, lookupSession, ct));
         // Spec 041 (R21): Parse is its own request type (an older engine never sees it — the web sends it
@@ -389,6 +391,26 @@ internal static class EngineHandlerRegistry
             return Task.FromResult<RpcMessage?>(null);
         });
 
+        // Spec 048 (T059-T061): Team mode — accounts, sessions, the switch and administration — on web-mode engines only.
+        if (ctx.Team is { WebMode: true } team) RegisterTeamHandlers(router, team);
+
         return historyRetention;
+    }
+
+    private static void RegisterTeamHandlers(RpcRouter router, Team.TeamServices team)
+    {
+        router.Register(new Handlers.Team.SignInHandler(team));
+        router.Register(new Handlers.Team.SignOutHandler(team));
+        router.Register(new Handlers.Team.AccountGetHandler(team));
+        router.Register(new Handlers.Team.PasswordChangeHandler(team));
+        router.Register(new Handlers.Team.SessionListHandler(team));
+        router.Register(new Handlers.Team.SessionEndHandler(team));
+        router.Register(new Handlers.Team.TeamStatusHandler(team));
+        router.Register(new Handlers.Team.TeamEnableHandler(team));
+        router.Register(new Handlers.Team.TeamDisableHandler(team));
+        router.Register(new Handlers.Team.UserAdminHandler(team));
+        router.Register(new Handlers.Team.RoleAdminHandler(team));
+        router.Register(new Handlers.Team.TeamPolicyHandler(team));
+        router.Register(new Handlers.Team.DirectoryHandler(team));
     }
 }

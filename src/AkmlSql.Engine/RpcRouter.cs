@@ -6,8 +6,10 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using AkmlSql.Core.Ipc;
+using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Engine.Transports;
 using MessagePack;
+using Serilog;
 
 namespace AkmlSql.Engine
 {
@@ -53,6 +55,13 @@ namespace AkmlSql.Engine
         public Func<RpcMessage, RpcContext, RpcMessage?>? DialectGuard { get; set; }
 
         /// <summary>
+        /// Spec 048 (contracts/authorization.md §1): who may make this request with Team mode on. Asked before
+        /// <see cref="DialectGuard"/> and the handler; returns the refusal to send, or <see langword="null"/> to go on. Null by
+        /// default (and inert while Team mode is not on), so a router built without it behaves exactly as before.
+        /// </summary>
+        public Func<RpcMessage, RpcContext, RpcMessage?>? AccessGuard { get; set; }
+
+        /// <summary>
         /// Spec 022 (M0 closure) -- P2 / US2. Register a raw-envelope handler that processes the
         /// inbound <see cref="RpcMessage"/> directly and produces the full response envelope. Used
         /// for delegating handlers (session save/restore/delete, history, productivity, navigation,
@@ -76,6 +85,10 @@ namespace AkmlSql.Engine
 
         /// <summary>The set of message-type codes currently registered with this router.</summary>
         public IReadOnlyCollection<int> RegisteredMessageTypes => (IReadOnlyCollection<int>)_adapters.Keys;
+
+        /// <summary>Spec 048: the request DTO a typed handler takes for <paramref name="messageType"/>; null for raw and unregistered types.</summary>
+        public Type? RequestTypeOf(int messageType) =>
+            _adapters.TryGetValue(messageType, out var adapter) ? adapter.RequestType : null;
 
         /// <summary>
         /// Spec 021 (web edition) -- M0 task T021. Reflectively discover and register every
@@ -142,6 +155,13 @@ namespace AkmlSql.Engine
             if (msg == null) throw new ArgumentNullException(nameof(msg));
             if (ctx == null) throw new ArgumentNullException(nameof(ctx));
 
+            // Spec 048 (authorization.md §1): with Team mode on, a type no handler serves is refused too, not left unanswered.
+            var denied = AccessGuard?.Invoke(msg, ctx);
+            if (denied != null)
+            {
+                return denied;
+            }
+
             if (!_adapters.TryGetValue(msg.MessageType, out var adapter))
             {
                 return null;
@@ -163,6 +183,9 @@ namespace AkmlSql.Engine
         private interface IHandlerAdapter
         {
             Task<RpcMessage?> RouteAsync(RpcMessage msg, RpcContext ctx, CancellationToken ct);
+
+            /// <summary>The request DTO a typed handler deserialises; null for a raw handler.</summary>
+            Type? RequestType { get; }
         }
 
         /// <summary>
@@ -178,12 +201,16 @@ namespace AkmlSql.Engine
                 => _handler = handler;
             public Task<RpcMessage?> RouteAsync(RpcMessage msg, RpcContext ctx, CancellationToken ct)
                 => _handler(msg, ct);
+
+            public Type? RequestType => null;
         }
 
         private sealed class TypedHandlerAdapter<TReq, TResp> : IHandlerAdapter
         {
             private readonly IRpcRequestHandler<TReq, TResp> _handler;
             public TypedHandlerAdapter(IRpcRequestHandler<TReq, TResp> handler) => _handler = handler;
+
+            public Type? RequestType => typeof(TReq);
 
             public async Task<RpcMessage?> RouteAsync(RpcMessage msg, RpcContext ctx, CancellationToken ct)
             {
@@ -204,6 +231,16 @@ namespace AkmlSql.Engine
                 else
                 {
                     request = MessagePackSerializer.Deserialize<TReq>(payload, cancellationToken: ct);
+                }
+
+                // Spec 048 (authorization.md §5): another user's engine session is absent to this caller. The refusal is the
+                // same whether it exists or not; a notification (request id 0) is dropped.
+                if (request is ISessionScoped scoped && !Team.Access.SessionAccess.Allows(ctx.Sessions, scoped.SessionId))
+                {
+                    Log.Information("RpcRouter: refused MessageType={Type}: the session it names is not the caller's", msg.MessageType);
+                    return msg.RequestId == 0
+                        ? null
+                        : RpcResponseFactory.CreateErrorResponse(Team.Access.SessionAccess.NotAvailableText, msg.RequestId);
                 }
 
                 TResp response;

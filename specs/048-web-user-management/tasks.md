@@ -63,7 +63,7 @@ time), SC-006 (no secrets), SC-009 (audit completeness) and SC-010 (no regressio
 
 **Purpose**: the place results are recorded, the green reference point, and the one data file the feature ships.
 
-- [ ] T001 Create `specs/048-web-user-management/baseline.md` with these tables:
+- [X] T001 Create `specs/048-web-user-management/baseline.md` with these tables:
   - **Validation:** rows V1–V26, copied from quickstart.md §4, with the columns *Before*, *After (date, observed)*,
     *Result (Pass/Fail/Not Run + reason)* and *Evidence*.
   - **Ratchets:**
@@ -75,13 +75,13 @@ time), SC-006 (no secrets), SC-009 (audit completeness) and SC-010 (no regressio
   - **Timings:** SC-001, SC-002, SC-005, SC-007, SC-008 and SC-011, each with its target.
   - **Fails-before log:** the columns *Test*, *Story*, *Failure seen before the change*.
   - **Manual checks:** V24 (two computers) and SC-012 (hallway study).
-- [ ] T002 Build the branch as it is and record the result in `specs/048-web-user-management/baseline.md`.
+- [X] T002 Build the branch as it is and record the result in `specs/048-web-user-management/baseline.md`.
   - Run `"$MSBUILD" AKML-SQL.slnx -t:Restore -v:quiet`, then
     `"$MSBUILD" AKML-SQL.slnx -t:Build -p:Configuration=Release -m -v:minimal`, then
     `powershell -ExecutionPolicy Bypass -File scripts/generate-theme-css.ps1 -CheckOnly`.
   - Then the two Debug builds listed under "Rules".
   - Record "green" or the exact errors.
-- [ ] T003 Run the regression suites and record, in `specs/048-web-user-management/baseline.md`, the pass and fail
+- [X] T003 Run the regression suites and record, in `specs/048-web-user-management/baseline.md`, the pass and fail
   counts per suite.
   - **Suites:** `tests/AkmlSql.Core.Tests`, `tests/AkmlSql.Engine.Tests`, `tests/AkmlSql.PostgreSql.Tests`,
     `tests/AkmlSql.Web.Tests` (plus `node --test "tests/AkmlSql.Web.Tests/js/*.test.mjs"`), and
@@ -92,7 +92,7 @@ time), SC-006 (no secrets), SC-009 (audit completeness) and SC-010 (no regressio
     - `QuerySessionStoreTests.Concurrent_creation_with_same_key_returns_one_session`.
 
     Record them, so later runs can tell a regression from an existing red.
-- [ ] T004 [P] Add the common-password list (research R6) to `src/AkmlSql.Engine/Team/Accounts/common-passwords.txt.gz`.
+- [X] T004 [P] Add the common-password list (research R6) to `src/AkmlSql.Engine/Team/Accounts/common-passwords.txt.gz`.
   1. Download `https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10k-most-common.txt`
      with `curl -L`. If the machine has no internet access, stop and ask the owner to place the file.
   2. Normalise: trim, lower-invariant, drop empty lines, keep distinct, one per line, UTF-8 without BOM.
@@ -116,13 +116,13 @@ on them.
 
 ### Contracts (Core)
 
-- [ ] T005 Add the message-type constants 231–277 to `src/AkmlSql.Core/Ipc/RpcMessage.cs` (class `MessageTypes`).
+- [X] T005 Add the message-type constants 231–277 to `src/AkmlSql.Core/Ipc/RpcMessage.cs` (class `MessageTypes`).
   - **Placement:** after `PairingRevokeResponse = 230`, as a commented block headed "Spec 048 (team.v1,
     library.v1)", with one doc line per pair taken from contracts/ipc-team.md §4.
   - **Names:** follow the newest convention, `XxxRequest` / `XxxResponse`: `SignInRequest = 231`,
     `SignInResponse = 232`, `SignOutRequest = 233` … `DirectoryRequest = 275`, `DirectoryResponse = 276`, and
     `AccountNotice = 277` (engine → web, request id 0).
-- [ ] T006 [P] Create `src/AkmlSql.Core/Team/TeamPermissions.cs` (netstandard2.0-safe):
+- [X] T006 [P] Create `src/AkmlSql.Core/Team/TeamPermissions.cs` (netstandard2.0-safe):
   - `TeamPermissions`: the 15 permission ids of data-model §1.4 as constants, plus `All`, `Administration`, `Work`,
     `IsAdministration(id)` and `Label(id)` (the wording of data-model §1.4 and statement-classes.md §4).
   - `BuiltInRoles`: `Administrator = "administrator"`, `Developer = "developer"`, `Analyst = "analyst"` and
@@ -131,12 +131,12 @@ on them.
     `Admin = "admin"` and `PermissionFor(cls)`.
   - `GrantLevels`: `Read = "read"`, `ReadWrite = "readWrite"`, `Full = "full"`, `ClassesOf(level)` (statement-classes
     §1), `Label(level)` and `MostGenerous(IEnumerable<string>)`.
-- [ ] T007 [P] Create `src/AkmlSql.Core/Ipc/Messages/TeamAccountMessages.cs`.
+- [X] T007 [P] Create `src/AkmlSql.Core/Ipc/Messages/TeamAccountMessages.cs`.
   - **Types** (`[MessagePackObject]`, keys exactly as contracts/ipc-team.md §3, §4.1 and §4.7): the request and
     response DTOs for SignIn, SignOut, AccountGet, PasswordChange, SessionList and SessionEnd, plus `AccountDto`,
     `SessionDto` and `AccountNoticeMessage`.
   - **Constants:** `SignInStatus { Ok, Failed, Throttled }` and `AccountNoticeKinds`.
-- [ ] T008 [P] Create `src/AkmlSql.Core/Ipc/Messages/TeamAdminMessages.cs` with the DTOs of ipc-team.md §4.2–§4.3:
+- [X] T008 [P] Create `src/AkmlSql.Core/Ipc/Messages/TeamAdminMessages.cs` with the DTOs of ipc-team.md §4.2–§4.3:
   - TeamStatus, TeamEnable, TeamDisable;
   - UserAdmin (`UserDto`, `UserEditDto`);
   - RoleAdmin (`RoleDto`);
@@ -146,15 +146,15 @@ on them.
   - AuditSearch (`AuditEntryDto`);
   - Directory (`DirectoryUserDto`);
   - string constants classes for the `Action` values of each request.
-- [ ] T009 [P] Create `src/AkmlSql.Core/Ipc/Messages/LibraryMessages.cs` with the DTOs of ipc-team.md §4.4: Library,
+- [X] T009 [P] Create `src/AkmlSql.Core/Ipc/Messages/LibraryMessages.cs` with the DTOs of ipc-team.md §4.4: Library,
   LibraryAction, FolderGrants, `FolderDto`, `QueryHeaderDto`, `QueryDto`, `VersionDto`, `ImportFileDto`,
   `FolderGrantDto`, plus the action and status constants.
-- [ ] T010 [P] Create `src/AkmlSql.Core/Ipc/Messages/TeamConnectionMessages.cs` and
+- [X] T010 [P] Create `src/AkmlSql.Core/Ipc/Messages/TeamConnectionMessages.cs` and
   `src/AkmlSql.Core/Ipc/Messages/PreferencesMessages.cs`:
   - `TeamConnectionMessages.cs`: ConnectionsList, PersonalConnection, `SharedConnectionSummaryDto`,
     `PersonalConnectionDto` (§4.5);
   - `PreferencesMessages.cs`: Preferences and TeamContent (§4.6).
-- [ ] T011 Append the new keys to the existing DTOs (ipc-team.md §2.1 and §4.5). Keep every existing key as it is.
+- [X] T011 Append the new keys to the existing DTOs (ipc-team.md §2.1 and §4.5). Keep every existing key as it is.
   - `src/AkmlSql.Core/Ipc/Messages/HandshakeRequest.cs`: key 7 `SessionToken`.
   - `src/AkmlSql.Core/Ipc/Messages/HandshakeResponse.cs`: keys 10 `TeamMode`, 11 `Account` (`AccountDto?`),
     12 `CanManageTeamHere`, and `HandshakeStatus.SignInRequired = "sign_in_required"`.
@@ -162,11 +162,11 @@ on them.
   - `src/AkmlSql.Core/Ipc/Messages/TestSqlConnectionMessages.cs`: request keys 4–5, response key 5 `LoginCanWrite`.
   - `src/AkmlSql.Core/Ipc/Messages/ListDatabasesMessages.cs`: request key 4 `SharedConnectionId`.
   - `src/AkmlSql.Core/Ipc/Messages/HistorySearchRequest.cs`: key 16 `ForUserId`.
-- [ ] T012 Create `src/AkmlSql.Core/Ipc/Messages/ISessionScoped.cs` (`public interface ISessionScoped { string SessionId { get; } }`).
+- [X] T012 Create `src/AkmlSql.Core/Ipc/Messages/ISessionScoped.cs` (`public interface ISessionScoped { string SessionId { get; } }`).
   Implement it on every request DTO under `src/AkmlSql.Core/Ipc/Messages/` that has a public `SessionId` property;
   find them with `grep -rn "public string SessionId" src/AkmlSql.Core/Ipc/Messages`. Implementing it changes no
   MessagePack key.
-- [ ] T013 Keep the desktop-composition matrix green in
+- [X] T013 Keep the desktop-composition matrix green in
   `tests/AkmlSql.Engine.Tests/InProcess/AllMessageTypesInProcessTests.cs`. Without this, the new constants break CI
   until each story registers its handler, and the Team handlers are registered only in web-mode compositions.
   - Put `AccountNotice` in `EngineToShellExplicit`, because it is an engine → web notification.
@@ -178,16 +178,16 @@ on them.
 
 ### Tests for the contracts ⚠️ (write first)
 
-- [ ] T014 [P] Create `tests/AkmlSql.Core.Tests/Ipc/TeamMessagesRoundTripTests.cs`:
+- [X] T014 [P] Create `tests/AkmlSql.Core.Tests/Ipc/TeamMessagesRoundTripTests.cs`:
   - every new DTO round-trips through MessagePack with all fields set;
   - payloads serialised from private copies of the *old* shapes of `HandshakeRequest`, `HandshakeResponse`,
     `ConnectionInfo`, `TestSqlConnectionRequest/Response`, `ListDatabasesRequest` and `HistorySearchRequest` (without
     the new keys) deserialise with the new fields at their defaults;
   - a new-shape payload deserialises into the old copy, so an older peer ignores the new keys.
-- [ ] T015 [P] Create `tests/AkmlSql.Core.Tests/Ipc/SessionScopedRatchetTests.cs`. It reflects over every type in
+- [X] T015 [P] Create `tests/AkmlSql.Core.Tests/Ipc/SessionScopedRatchetTests.cs`. It reflects over every type in
   namespace `AkmlSql.Core.Ipc.Messages` with a public string `SessionId` property and asserts it implements
   `ISessionScoped` (authorization.md §5 ratchet).
-- [ ] T016 [P] Create `tests/AkmlSql.Core.Tests/Team/TeamPermissionsTests.cs`:
+- [X] T016 [P] Create `tests/AkmlSql.Core.Tests/Team/TeamPermissionsTests.cs`:
   - the 15 ids are unique and split 6 administration / 9 work;
   - the built-in sets match data-model §1.4;
   - `ClassesOf` matches statement-classes.md §1;
@@ -196,7 +196,7 @@ on them.
 
 ### Team store, secrets and audit seam (Engine)
 
-- [ ] T017 Create `tests/AkmlSql.Engine.Tests/Team/TeamStoreTests.cs` (write first). It covers:
+- [X] T017 Create `tests/AkmlSql.Engine.Tests/Team/TeamStoreTests.cs` (write first). It covers:
   - **Locator rules:** a `--config` path gives `<config dir>\team`; null gives `Constants.AppDataPath\team` under
     `TestAppDataRoot`.
   - **Laziness:** nothing is created by reading the state of a store that does not exist (state `never`).
@@ -206,19 +206,19 @@ on them.
     permissions; the `owner` user with no password.
   - **Idempotence:** re-opening changes nothing.
   - **Corruption:** a corrupt file is renamed and recreated, as `HistoryDatabase` does.
-- [ ] T018 [P] Create `tests/AkmlSql.Engine.Tests/Team/TeamSecretVaultTests.cs` (write first):
+- [X] T018 [P] Create `tests/AkmlSql.Engine.Tests/Team/TeamSecretVaultTests.cs` (write first):
   - the master key is created once and reused across vault instances;
   - protect and unprotect round-trip;
   - an AAD mismatch, a flipped byte and a truncated blob all fail;
   - an injected `IKeyProtector` test double is used for the key file;
   - with the DPAPI protector the key file never contains the raw 32 bytes.
-- [ ] T019 Implement `src/AkmlSql.Engine/Team/TeamStoreLocator.cs`. `TeamStoreLocation Resolve(string? configPath)`
+- [X] T019 Implement `src/AkmlSql.Engine/Team/TeamStoreLocator.cs`. `TeamStoreLocation Resolve(string? configPath)`
   returns `Root`, `ConfigPath` and `IsServiceDefault` (the config resolves canonically to
   `%ProgramData%\AKML SQL Web\config.json`).
   - The root inherits its parent's ACL.
   - When the parent is that default folder and missing, the parent is first created with
     `Pairing.SecureDirectory.EnsureSecured` (research R2, storage-and-backup.md §1).
-- [ ] T020 Implement `src/AkmlSql.Engine/Team/TeamStore.cs` (schema v1, data-model §1).
+- [X] T020 Implement `src/AkmlSql.Engine/Team/TeamStore.cs` (schema v1, data-model §1).
   - It follows `HistoryDatabase`: integrity check, pragmas, `metadata(schema_version)` upsert, corruption rename,
     one connection per operation, `OpenConnection()`.
   - Create every table now (the stories fill them):
@@ -227,14 +227,14 @@ on them.
     - `folders`, `folder_grants`, `queries`, `query_versions`, `queries_fts` + triggers;
     - `preferences`, `backup_status`.
   - The file is created on the first write only. Run T017.
-- [ ] T021 [P] Implement `src/AkmlSql.Engine/Team/Secrets/TeamSecretVault.cs` per storage-and-backup.md §2:
+- [X] T021 [P] Implement `src/AkmlSql.Engine/Team/Secrets/TeamSecretVault.cs` per storage-and-backup.md §2:
   - `IKeyProtector`, and `DpapiMachineKeyProtector` (DPAPI `LocalMachine`, entropy `"AKML SQL Team master key v1"`);
   - `byte[] Protect(byte[] plain, string aad)` / `byte[] Unprotect(byte[] blob, string aad)` with AES-256-GCM and the
     layout `nonce(12) ‖ ciphertext ‖ tag(16)`;
   - `ExportMasterKey()` / `ImportMasterKey()` for the backups phase.
 
   Run T018.
-- [ ] T022 [P] Create `src/AkmlSql.Engine/Team/Audit/IAuditLog.cs` with:
+- [X] T022 [P] Create `src/AkmlSql.Engine/Team/Audit/IAuditLog.cs` with:
   - `IAuditLog { long Write(AuditEvent e); void Complete(long id, string outcome, long? rows, long? durationMs, string? details); }`;
   - `AuditEvent`, a record with the fields of data-model §2;
   - `NullAuditLog`, which returns 0 and does nothing.
@@ -243,7 +243,7 @@ on them.
 
 ### Principal, mode and composition (Engine)
 
-- [ ] T023 Implement `src/AkmlSql.Engine/Team/TeamModeService.cs` and `src/AkmlSql.Engine/Team/TeamServices.cs` (skeletons).
+- [X] T023 Implement `src/AkmlSql.Engine/Team/TeamModeService.cs` and `src/AkmlSql.Engine/Team/TeamServices.cs` (skeletons).
   - **`TeamModeService`** reads `team_state` (`TeamState { Never, On, Off }`, `IsOn`). It polls `store_epoch` every 5 s
     and raises `Reloaded` when it changes. The transitions come in US1.
   - **`TeamServices`** is the composition holder: `Location`, `WebMode`, `Store`, `Secrets`, `Mode`, `Audit`
@@ -253,7 +253,7 @@ on them.
   - In `src/AkmlSql.Engine/EngineHost.cs`:
     - `RunWebAsync` creates `TeamServices` with `webMode: true` from `--config`;
     - `RunAsync` creates it with `webMode: false` (library only, created lazily).
-- [ ] T024 Create `tests/AkmlSql.Engine.Tests/Pairing/BridgeConnectionPrincipalTests.cs` (write first):
+- [X] T024 Create `tests/AkmlSql.Engine.Tests/Pairing/BridgeConnectionPrincipalTests.cs` (write first):
   - a principal set inside a child async context (as a handler runs) is visible to the next request on the same
     connection;
   - `IsAuthenticated` and `IsOnServer` are per connection;
@@ -261,7 +261,7 @@ on them.
   - `CloseAll(reason, exceptCurrent: true)` spares the caller;
   - `NotifyUser` invokes only that user's notifiers;
   - scopes restore the previous value.
-- [ ] T025 Extend `src/AkmlSql.Engine/Pairing/BridgeConnection.cs` and create `src/AkmlSql.Engine/Team/Sessions/TeamPrincipal.cs`.
+- [X] T025 Extend `src/AkmlSql.Engine/Pairing/BridgeConnection.cs` and create `src/AkmlSql.Engine/Team/Sessions/TeamPrincipal.cs`.
   - `TeamPrincipal(string UserId, string SessionId)`, a record, with static `Current` and `Owner` (user id `owner`,
     no sign-in session; data-model §1.1).
   - Holder fields `Principal`, `IsAuthenticated`, `IsOnServer` and `Notifier`, with setters that follow the existing
@@ -271,7 +271,7 @@ on them.
   - The closer delegate takes the reason text. The spec 047 path keeps sending "pairing revoked".
 
   Run T024 and the existing `tests/AkmlSql.Engine.Tests/Pairing/BridgeConnectionTests.cs`.
-- [ ] T026 [P] Implement `src/AkmlSql.Engine/Team/Access/LocalAddresses.cs` and test it in
+- [X] T026 [P] Implement `src/AkmlSql.Engine/Team/Access/LocalAddresses.cs` and test it in
   `tests/AkmlSql.Engine.Tests/Team/LocalAddressesTests.cs` (research R23).
   - `ILocalAddresses.IsLocal(IPAddress)` is true for loopback and every unicast address of this computer's
     interfaces, and false otherwise.
@@ -280,7 +280,7 @@ on them.
 
 ### Transport gate and access guard (Engine)
 
-- [ ] T027 Create `tests/AkmlSql.Engine.Tests/Transports/TeamGateTests.cs` (write first), with the real-listener
+- [X] T027 Create `tests/AkmlSql.Engine.Tests/Transports/TeamGateTests.cs` (write first), with the real-listener
   pattern of `WebSocketTransportTests`. With `RequireSignIn = () => true`:
   - a pre-auth `Ping` gets "Authentication required" and is never routed;
   - `HandshakeRequest` and `SignInRequest` are routed inline;
@@ -290,7 +290,7 @@ on them.
 
   With `RequireSignIn = () => false`, the loopback and LAN (PIN) behaviour is byte-for-byte unchanged. A non-loopback
   binding without a certificate still refuses to start when `RequireSignIn` is set (FR-017; the spec 021 TLS guard).
-- [ ] T028 Change `src/AkmlSql.Engine/Transports/WebSocketTransport.cs` and
+- [X] T028 Change `src/AkmlSql.Engine/Transports/WebSocketTransport.cs` and
   `src/AkmlSql.Engine/Transports/WebSocketTransportOptions.cs` per contracts/ipc-team.md §2.2.
   - **Options:** `Func<bool>? RequireSignIn` and `ILocalAddresses? LocalAddresses`.
   - **At accept:** set the holder's `IsOnServer`.
@@ -304,7 +304,7 @@ on them.
 
   Run T027, `WebSocketTransportTests`, `WebSocketTransportLanTests`, `WebSocketTransportConcurrencyTests` and
   `BridgeAccessTests`, all unchanged.
-- [ ] T029 Create `tests/AkmlSql.Engine.Tests/Team/TeamAccessMapRatchetTests.cs` and
+- [X] T029 Create `tests/AkmlSql.Engine.Tests/Team/TeamAccessMapRatchetTests.cs` and
   `tests/AkmlSql.Engine.Tests/Team/AccessGuardTests.cs` (write first).
   - **Ratchet:**
     - every type registered by `EngineComposition.Build(...)` has a `TeamAccessMap` row, in both the desktop and a
@@ -319,7 +319,7 @@ on them.
     - a missing permission → the refusal text;
     - ✗ → refused;
     - an unmapped type → refused.
-- [ ] T030 Implement `src/AkmlSql.Engine/Team/Access/TeamAccessMap.cs`, `src/AkmlSql.Engine/Team/Access/AccessGuard.cs`
+- [X] T030 Implement `src/AkmlSql.Engine/Team/Access/TeamAccessMap.cs`, `src/AkmlSql.Engine/Team/Access/AccessGuard.cs`
   and `src/AkmlSql.Engine/Team/Access/TeamPermissionCache.cs`.
   - **The map** is every row of authorization.md §3 (`TeamAccessRule`: Public, SignedIn, SignedInScoped,
     Permission(id), NotOverBridge).
@@ -334,7 +334,7 @@ on them.
 
 ### Engine-session ownership
 
-- [ ] T031 Create `tests/AkmlSql.Engine.Tests/Team/SessionOwnershipTests.cs` (write first), with ambient principals A
+- [X] T031 Create `tests/AkmlSql.Engine.Tests/Team/SessionOwnershipTests.cs` (write first), with ambient principals A
   and B over a Team-mode-on fake:
   - `ConnectionChanged` from A creates a session stamped with A's user and sign-in session.
   - For B:
@@ -348,7 +348,7 @@ on them.
   - **Data-driven matrix:** for every S+ row of `TeamAccessMap` whose request DTO implements `ISessionScoped`, B sends
     a minimal request naming A's session and gets a refusal or nothing (authorization.md §5). The raw paths above are
     listed explicitly because they have no typed DTO check.
-- [ ] T032 Implement engine-session ownership in `src/AkmlSql.Engine/Server/SessionManager.cs`, `src/AkmlSql.Engine/Team/Access/SessionAccess.cs` and the paths below.
+- [X] T032 Implement engine-session ownership in `src/AkmlSql.Engine/Server/SessionManager.cs`, `src/AkmlSql.Engine/Team/Access/SessionAccess.cs` and the paths below.
   - **`src/AkmlSql.Engine/Server/SessionManager.cs`:**
     - add `OwnerUserId`, `SignInSessionId`, `SharedConnectionId` and `GrantLevel` to `SessionState`;
     - take an owner provider (`Func<TeamPrincipal?>`);
@@ -370,7 +370,7 @@ on them.
 
 ### Browser storage and handshake plumbing (Web)
 
-- [ ] T033 Create `tests/AkmlSql.Web.Tests/js/akml-indexeddb.userdb.test.mjs` (write first), with the same IndexedDB
+- [X] T033 Create `tests/AkmlSql.Web.Tests/js/akml-indexeddb.userdb.test.mjs` (write first), with the same IndexedDB
   stand-in `akml-indexeddb.versionchange.test.mjs` uses:
   - `DB_VERSION` is 6 and `teamAuth` is in `STORES`;
   - with no user database selected, every store is in `AkmlSqlWeb`;
@@ -381,7 +381,7 @@ on them.
   - a version change on one database reopens only that one;
   - a database created at version 5 with records in every store opens at version 6 with every record intact and
     `teamAuth` added (the upgrade half of SC-010).
-- [ ] T034 Change `src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js` per contracts/web-ui.md §11:
+- [X] T034 Change `src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js` per contracts/web-ui.md §11:
   - `DB_VERSION = 6` and `'teamAuth'` added to `STORES`;
   - `GLOBAL_STORES`;
   - a per-database open-promise cache, reusing the N26 reopen logic per database;
@@ -390,21 +390,21 @@ on them.
   - routing of get/set/del/list/clear by store.
 
   Run T033 and all `node --test "tests/AkmlSql.Web.Tests/js/*.test.mjs"`.
-- [ ] T035 Extend `src/AkmlSql.Web/Services/IIndexedDbAdapter.cs`, `src/AkmlSql.Web/Services/JsIndexedDbAdapter.cs`
+- [X] T035 Extend `src/AkmlSql.Web/Services/IIndexedDbAdapter.cs`, `src/AkmlSql.Web/Services/JsIndexedDbAdapter.cs`
   (including `StoreNames.TeamAuth = "teamAuth"`) and `src/AkmlSql.Web/Services/InMemoryIndexedDbAdapter.cs` with:
   - `string? SelectedUserDatabase { get; }`;
   - `Task SelectUserDatabaseAsync(string name)`;
   - `Task DeleteUserDatabaseAsync(string name)`.
 
   The in-memory adapter mirrors the global and user routing, so bUnit tests see the same partitioning.
-- [ ] T036 Create `tests/AkmlSql.Web.Tests/Team/BrowserUserDataTests.cs` (write first):
+- [X] T036 Create `tests/AkmlSql.Web.Tests/Team/BrowserUserDataTests.cs` (write first):
   - with no `teamAuth` record for the active engine, no user database is selected;
   - with a record, the selected name is `AkmlSqlWeb.u.` plus the first 16 hex digits of
     SHA-256(engine record id + "/" + user id);
   - the token is wrapped and unwrapped through a fake `IWebCryptoWrapper`;
   - `RemoveThisBrowsersDataAsync` deletes the user database and clears the user fields of the record;
   - the `legacyImport` record can be read and written.
-- [ ] T037 Implement `src/AkmlSql.Web/Services/IBrowserUserData.cs`: `IBrowserUserData`, `BrowserUserData` and
+- [X] T037 Implement `src/AkmlSql.Web/Services/IBrowserUserData.cs`: `IBrowserUserData`, `BrowserUserData` and
   `TeamAuthRecord` (data-model §6).
   - `InitializeAsync()` reads the active engine record id from `IConnectionStore`, then its `teamAuth/engine:{id}`
     record, and selects the user database.
@@ -415,14 +415,14 @@ on them.
     `await host.Services.GetRequiredService<IBrowserUserData>().InitializeAsync()`, then `await host.RunAsync()`.
 
   Run T036.
-- [ ] T038 Create `tests/AkmlSql.Web.Tests/Bridge/TeamHandshakeBridgeTests.cs` (write first), with the existing
+- [X] T038 Create `tests/AkmlSql.Web.Tests/Bridge/TeamHandshakeBridgeTests.cs` (write first), with the existing
   bridge fakes:
   - `ConnectAsync` sends `SessionToken` (key 7);
   - `sign_in_required` gives `BridgeState.SignInRequired`, with the socket kept and no reconnect loop or backoff;
   - `TeamMode`, `Account` and `CanManageTeamHere` from the handshake are exposed;
   - a frame of type 277 raises `NotificationReceived`;
   - `EngineAutoConnect` reports `SignInRequired` as its own non-failure state, with no "Failed" pill.
-- [ ] T039 Change `src/AkmlSql.Web/Services/IEngineBridge.cs` (EngineBridge) and
+- [X] T039 Change `src/AkmlSql.Web/Services/IEngineBridge.cs` (EngineBridge) and
   `src/AkmlSql.Web/Services/IEngineAutoConnect.cs`.
   - **Bridge:**
     - `BridgeState.SignInRequired`;
@@ -452,7 +452,7 @@ allows (quickstart V1–V11).
 
 ### Tests for User Story 1 ⚠️ (write first, see them fail)
 
-- [ ] T040 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Accounts/PasswordHasherTests.cs` and
+- [X] T040 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Accounts/PasswordHasherTests.cs` and
   `tests/AkmlSql.Engine.Tests/Team/Accounts/PasswordPolicyTests.cs`.
   - **Hasher:** the format is `pbkdf2-sha256$600000$<salt>$<hash>`; verify succeeds and fails as expected; a hash with
     fewer iterations reports `NeedsRehash`; the dummy verification takes the same path.
@@ -460,9 +460,9 @@ allows (quickstart V1–V11).
     - the default minimum is 12 and the configured minimum cannot go below 8;
     - at most 128 characters;
     - "contains the username" is case-insensitive;
-    - entries of the embedded list (for example `password123456`) are refused;
+    - entries of the embedded list (for example `unbelievable`, and `password` with a minimum of 8) are refused;
     - the problem texts equal T052's.
-- [ ] T041 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Accounts/AccountStoreTests.cs` and
+- [X] T041 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Accounts/AccountStoreTests.cs` and
   `tests/AkmlSql.Engine.Tests/Team/Accounts/SignInServiceTests.cs`. They use a fake clock and a capturing
   `IAuditLog`.
   - **Usernames:** 3–64 characters from `[A-Za-z0-9._@-]`, unique case-insensitively among non-deleted users; a
@@ -474,7 +474,7 @@ allows (quickstart V1–V11).
   - **Timing:** an unknown username still runs one PBKDF2 (hasher call count).
   - **Throttle:** 10 failures from one address within 5 minutes give `throttled` for 5 minutes.
   - **First sign-in:** `IsFirstSignIn` is true only on the first success.
-- [ ] T042 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Sessions/TeamSessionsTests.cs`, with a fake clock, a fake
+- [X] T042 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Sessions/TeamSessionsTests.cs`, with a fake clock, a fake
   closer and a fake connection registry. It covers:
   - **Tokens:** a session stores only the SHA-256 of its token; validate by token.
   - **Expiry:** idle and absolute expiry from the policy; activity is bumped in memory and flushed every 60 s.
@@ -484,7 +484,7 @@ allows (quickstart V1–V11).
   - **Running queries:** a query running on a bound engine session prevents idle expiry.
   - **Policy changes:** a shorter timeout ends sessions at the next sweep.
   - **Password change:** it ends the user's other sessions and keeps the current one.
-- [ ] T043 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/TeamModeServiceTests.cs`.
+- [X] T043 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/TeamModeServiceTests.cs`.
   - **`never → on`:**
     - it requires `IsOnServer`, an owner password that meets the policy, and a passphrase of 12 or more characters
       (stored by `BackupKeyStore`);
@@ -509,7 +509,7 @@ allows (quickstart V1–V11).
     - sessions ended in the store are refused, and their connections close within one poll (≤ 5 s);
     - the engine writes no extra audit entry;
     - a start-up in state `on` publishes the Team text in `pairing-pin.txt`, never a PIN.
-- [ ] T044 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Handlers/AccountHandlersTests.cs`,
+- [X] T044 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Handlers/AccountHandlersTests.cs`,
   `tests/AkmlSql.Engine.Tests/Team/Handlers/UserAdminHandlerTests.cs` and
   `tests/AkmlSql.Engine.Tests/Team/Handlers/TeamPolicyHandlerTests.cs`.
   - **Account handlers:**
@@ -530,14 +530,14 @@ allows (quickstart V1–V11).
   - **Handshake principal:** in states `never` and `off` an accepted handshake binds `TeamPrincipal.Owner` to the
     holder; in `on`, only a valid token or a sign-in binds a principal (data-model §1.1).
   - **TeamPolicy:** get, set, the ranges of data-model §1.2, and conflicts.
-- [ ] T045 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/TeamHandshakeEndToEndTests.cs`. It uses a real
+- [X] T045 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/TeamHandshakeEndToEndTests.cs`. It uses a real
   `WebSocketTransport`, the router and `TeamServices` over a temporary store with Team mode on.
   - A handshake without a token gets `sign_in_required` (`TeamMode = "on"`, `CanManageTeamHere = true` on loopback).
   - SignIn gives `ok` and a token; a reconnect with that token gives `Ok` and the account.
   - Every ✗ row of authorization.md §3 is refused over the bridge.
   - Disabling the user closes its socket with 1008 "session ended: disabled" within 5 s.
   - The must-change-password restriction holds end to end.
-- [ ] T046 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Support/TeamSupportCommandTests.cs`, with an injected
+- [X] T046 [P] [US1] Create `tests/AkmlSql.Engine.Tests/Team/Support/TeamSupportCommandTests.cs`, with an injected
   store opener and a fake `IServiceControl`.
   - **`on`** reads the password and the passphrase from standard input.
   - **`status`** prints state, owner, users, administrators and store path.
@@ -547,7 +547,7 @@ allows (quickstart V1–V11).
   - **Service control:** `restore` stops and starts the service, only when `IsServiceDefault`. `on`, `off`,
     `reset-password` and `unlock` never restart it.
   - **Audit:** `support.{verb}` is written, plus `team.enabled` / `team.disabled` (by `support`) for `on` / `off`.
-- [ ] T047 [P] [US1] Create `tests/AkmlSql.Web.Tests/Team/TeamGateTests.cs`, `tests/AkmlSql.Web.Tests/Team/SignInPageTests.cs`,
+- [X] T047 [P] [US1] Create `tests/AkmlSql.Web.Tests/Team/TeamGateTests.cs`, `tests/AkmlSql.Web.Tests/Team/SignInPageTests.cs`,
   `tests/AkmlSql.Web.Tests/Team/ChangePasswordPageTests.cs` and `tests/AkmlSql.Web.Tests/Team/AccountUiTests.cs` (bUnit).
   - **Gate:** each row of web-ui.md §1, with its test ids; the workspace components are not rendered while signed
     out.
@@ -563,7 +563,7 @@ allows (quickstart V1–V11).
     - the Team mode section's form versus `team-enable-unavailable`;
     - the `admin` navigation place shown only with an administrator permission;
     - the Connections section hides paired browsers in Team mode.
-- [ ] T048 [P] [US1] Create `tests/AkmlSql.Web.Tests/Team/AdminUsersPageTests.cs`,
+- [X] T048 [P] [US1] Create `tests/AkmlSql.Web.Tests/Team/AdminUsersPageTests.cs`,
   `tests/AkmlSql.Web.Tests/Team/AdminSecurityPageTests.cs`, `tests/AkmlSql.Web.Tests/Team/AdminTeamModePageTests.cs`
   and `tests/AkmlSql.Web.Tests/Team/AdminPageGuardTests.cs`.
   - **Users:** the table and its actions; the temporary password shown once with Copy; the delete dialog's choices;
@@ -571,7 +571,7 @@ allows (quickstart V1–V11).
   - **Security:** the ranges.
   - **Team mode:** turning off needs the typed `TURN OFF` and is disabled when not on the server.
   - **Guard:** a non-administrator at any `/admin/*` address sees `admin-not-available`, and no IPC is sent.
-- [ ] T049 [US1] Extend `tests/AkmlSql.Web.E2E.Tests/Harness/SandboxEngine.cs` and create
+- [X] T049 [US1] Extend `tests/AkmlSql.Web.E2E.Tests/Harness/SandboxEngine.cs` and create
   `tests/AkmlSql.Web.E2E.Tests/Harness/TeamTestClient.cs`.
   - **`SandboxEngine.StartTeamAsync(owner, password, passphrase, bool remote = false)`** writes the sandbox config as
     `StartAsync` does, then runs `AkmlSql.Engine.exe team on --owner <owner> --config <config>` with the password and
@@ -581,21 +581,21 @@ allows (quickstart V1–V11).
   - **`TeamTestClient`** is a MessagePack `RpcMessage` WebSocket client that runs the handshake and SignIn and wraps
     the admin calls (UserAdmin, RoleAdmin, SharedConnectionAdmin, TeamPolicy, Library, FolderGrants), so tests seed
     data without the UI.
-- [ ] T050 [US1] Create `tests/AkmlSql.Web.E2E.Tests/TeamModeTests.cs` covering quickstart V1–V11.
+- [X] T050 [US1] Create `tests/AkmlSql.Web.E2E.Tests/TeamModeTests.cs` covering quickstart V1–V11.
   - **V7:** instead of waiting for idle expiry (covered by T042), end the session with the administrator's "Sign out
     everywhere". Then check that the tabs and unsaved text come back after signing in again.
   - **V10:** uses the CLI against the sandbox config.
 
 ### Implementation for User Story 1
 
-- [ ] T051 [P] [US1] Implement `src/AkmlSql.Engine/Team/Accounts/PasswordHasher.cs` per research R6:
+- [X] T051 [P] [US1] Implement `src/AkmlSql.Engine/Team/Accounts/PasswordHasher.cs` per research R6:
   - PBKDF2-HMAC-SHA256, 600,000 iterations, 16-byte salt, 32-byte hash;
   - the versioned format;
   - `FixedTimeEquals`;
   - `NeedsRehash`;
   - a static dummy hash;
   - a `SemaphoreSlim(Environment.ProcessorCount)` around the derivation.
-- [ ] T052 [P] [US1] Implement `src/AkmlSql.Engine/Team/Accounts/PasswordPolicy.cs` and
+- [X] T052 [P] [US1] Implement `src/AkmlSql.Engine/Team/Accounts/PasswordPolicy.cs` and
   `src/AkmlSql.Engine/Team/Accounts/CommonPasswords.cs`.
   - **Common passwords:** a lazy `HashSet<string>` (OrdinalIgnoreCase) from the embedded resource of T004.
   - **Problem texts**, exactly:
@@ -606,20 +606,20 @@ allows (quickstart V1–V11).
     - "Choose a password different from the current one."
 
   Run T040.
-- [ ] T053 [US1] Implement `src/AkmlSql.Engine/Team/Accounts/AccountStore.cs` and
+- [X] T053 [US1] Implement `src/AkmlSql.Engine/Team/Accounts/AccountStore.cs` and
   `src/AkmlSql.Engine/Team/Accounts/RoleStore.cs`.
   - **AccountStore** (data-model §1.3): users, role assignments, tombstones, row versions, the last-administrator
     rule.
   - **RoleStore** (data-model §1.4): list and assignments only in this story. The built-in roles are immutable.
 
   Write audit events through `IAuditLog`: `user.*` and `password.*`.
-- [ ] T054 [US1] Implement `src/AkmlSql.Engine/Team/Accounts/SignInThrottle.cs` and
+- [X] T054 [US1] Implement `src/AkmlSql.Engine/Team/Accounts/SignInThrottle.cs` and
   `src/AkmlSql.Engine/Team/Accounts/SignInService.cs` per research R7.
   - Per-account lockout; a per-address window of 10 failures in 5 minutes; the generic failure text.
   - Audit `sign_in` with the reason, and `account.locked`.
 
   Run T041.
-- [ ] T055 [US1] Implement sessions: `src/AkmlSql.Engine/Team/Sessions/TeamSessions.cs` and
+- [X] T055 [US1] Implement sessions: `src/AkmlSql.Engine/Team/Sessions/TeamSessions.cs` and
   `src/AkmlSql.Engine/Team/Sessions/TeamNotifier.cs`, plus `bool IsRunning` in
   `src/AkmlSql.Engine/Execution/SessionConnection.cs` (true between `RegisterQuery` and `CompleteQuery`).
   - **Creating:** `Create(user, sourceAddress, browserLabel)` returns `(SessionId, Token)`. Then `Validate(token)` and
@@ -634,12 +634,12 @@ allows (quickstart V1–V11).
   - **`TeamNotifier`** pushes `AccountNotice` (277) to a user through `BridgeConnection.NotifyUser`.
 
   Run T042.
-- [ ] T056 [US1] Implement `src/AkmlSql.Engine/Team/Backup/BackupKeyStore.cs` per storage-and-backup.md §2:
+- [X] T056 [US1] Implement `src/AkmlSql.Engine/Team/Backup/BackupKeyStore.cs` per storage-and-backup.md §2:
   - `SetPassphrase` (at least 12 characters; PBKDF2 at 600k with a fresh salt; DPAPI `LocalMachine` with entropy
     `"AKML SQL Team backup key v1"`; `keys\backup.key` written atomically);
   - `HasPassphrase`;
   - `TryGetKey(out key, out salt, out iterations)`, used by the Backups phase.
-- [ ] T057 [US1] Implement the transitions in `src/AkmlSql.Engine/Team/TeamModeService.cs`, plus
+- [X] T057 [US1] Implement the transitions in `src/AkmlSql.Engine/Team/TeamModeService.cs`, plus
   `src/AkmlSql.Engine/Team/TeamActivation.cs` and `src/AkmlSql.Engine/Team/TeamUserDeletion.cs` (research R23,
   data-model §1.1).
   - **`EnableAsync` and `DisableAsync`.**
@@ -669,7 +669,7 @@ allows (quickstart V1–V11).
   - **Audit:** `team.enabled` and `team.disabled`.
 
   Run T043.
-- [ ] T058 [US1] Add the Team path to `src/AkmlSql.Engine/Handlers/Handshake/HandshakeHandler.cs`, and change
+- [X] T058 [US1] Add the Team path to `src/AkmlSql.Engine/Handlers/Handshake/HandshakeHandler.cs`, and change
   `src/AkmlSql.Engine/Capabilities.cs`.
   - **Every response** carries `TeamMode` (null without `TeamServices`) and `CanManageTeamHere` (the holder's
     `IsOnServer`).
@@ -683,15 +683,15 @@ allows (quickstart V1–V11).
   - **Capabilities:** add `TeamV1 = "team.v1"` and `LibraryV1 = "library.v1"`, and change `Capabilities.For` to
     `For(AppSettings?, bool team, bool library)`. `team.v1` is advertised when `TeamServices.WebMode`; library comes
     in US2.
-- [ ] T059 [US1] Create `src/AkmlSql.Engine/Handlers/Team/AccountHandlers.cs` with SignIn, SignOut, AccountGet,
+- [X] T059 [US1] Create `src/AkmlSql.Engine/Handlers/Team/AccountHandlers.cs` with SignIn, SignOut, AccountGet,
   PasswordChange, SessionList and SessionEnd, per ipc-team.md §4.1 and authorization.md.
   - SignIn binds the holder principal and marks it authenticated.
   - Register them in `src/AkmlSql.Engine/EngineHandlerRegistry.cs` when `ctx.Team?.WebMode == true`.
-- [ ] T060 [US1] Create `src/AkmlSql.Engine/Handlers/Team/TeamModeHandlers.cs` with TeamStatus, TeamEnable and
+- [X] T060 [US1] Create `src/AkmlSql.Engine/Handlers/Team/TeamModeHandlers.cs` with TeamStatus, TeamEnable and
   TeamDisable, per ipc-team.md §4.2.
   - TeamEnable returns the owner's session token and rebinds the caller's holder to the owner.
   - Register them for web-mode engines.
-- [ ] T061 [US1] Create the administration handlers in `src/AkmlSql.Engine/Handlers/Team/`, per ipc-team.md §4.3:
+- [X] T061 [US1] Create the administration handlers in `src/AkmlSql.Engine/Handlers/Team/`, per ipc-team.md §4.3:
   - `UserAdminHandler.cs`, every action;
   - `RoleAdminHandler.cs`, `list` only;
   - `TeamPolicyHandler.cs`;
@@ -699,7 +699,7 @@ allows (quickstart V1–V11).
 
   A change of role assignment invalidates `TeamPermissionCache` and pushes `permissionsChanged`. Register them for
   web-mode engines. Run T044.
-- [ ] T062 [US1] Complete the composition in `src/AkmlSql.Engine/EngineHost.cs` and
+- [X] T062 [US1] Complete the composition in `src/AkmlSql.Engine/EngineHost.cs` and
   `src/AkmlSql.Engine/EngineComposition.cs`.
   - **`RunWebAsync`:**
     - pass `bridgeAuth.Tokens` and the pairing service to `TeamServices`;
@@ -712,7 +712,7 @@ allows (quickstart V1–V11).
   - **`RunAsync`:** keeps library-only Team services and no sign-in.
 
   Run T045.
-- [ ] T063 [US1] Implement the support tool: `src/AkmlSql.Engine/Team/Support/TeamSupportCommand.cs`, and change
+- [X] T063 [US1] Implement the support tool: `src/AkmlSql.Engine/Team/Support/TeamSupportCommand.cs`, and change
   `src/AkmlSql.Engine/Program.cs` to dispatch `team <verb>` before the web and pipe modes.
   - **Verbs:** `status`, `on`, `off`, `reset-password` and `unlock`, per storage-and-backup.md §4. `restore` comes in
     the Backups phase.
@@ -725,7 +725,7 @@ allows (quickstart V1–V11).
   - **Usage text** is added to `Program.Main`'s message.
 
   Run T046.
-- [ ] T064 [P] [US1] Implement `src/AkmlSql.Web/Services/ITeamAccount.cs` (`TeamAccount`) and register it in
+- [X] T064 [P] [US1] Implement `src/AkmlSql.Web/Services/ITeamAccount.cs` (`TeamAccount`) and register it in
   `src/AkmlSql.Web/Program.cs`.
   - **State** from the bridge handshake: Team mode, account, `CanManageTeamHere`, the sign-in-required reason.
   - **`SignInAsync`:**
@@ -737,10 +737,10 @@ allows (quickstart V1–V11).
   - **Notices:**
     - `permissionsChanged` → refresh with AccountGet and raise `Changed`;
     - `sessionEnding` → keep the reason for the sign-in page.
-- [ ] T065 [P] [US1] Implement `src/AkmlSql.Web/Services/ITeamAdminClient.cs` (`TeamAdminClient`), with typed calls
+- [X] T065 [P] [US1] Implement `src/AkmlSql.Web/Services/ITeamAdminClient.cs` (`TeamAdminClient`), with typed calls
   for 239, 241, 243, 245, 247, 249, 251 (`list`), 255 and 275. Engine refusals come back as `Message` texts. Register
   it.
-- [ ] T066 [US1] Create the gate and sign-in screens in `src/AkmlSql.Web/Shared/` and `src/AkmlSql.Web/Pages/`:
+- [X] T066 [US1] Create the gate and sign-in screens in `src/AkmlSql.Web/Shared/` and `src/AkmlSql.Web/Pages/`:
   - `src/AkmlSql.Web/Shared/TeamGate.razor`;
   - `src/AkmlSql.Web/Pages/SignIn.razor` (also routed at `/signin`);
   - `src/AkmlSql.Web/Pages/ChangePassword.razor`;
@@ -750,31 +750,31 @@ allows (quickstart V1–V11).
   2-second connecting panel, test ids, page title "AKML SQL — Sign in". The gate reads the page manifest's `teamMode`
   through `src/AkmlSql.Web/Services/PageEngine.cs`, and `readManifest` in `src/AkmlSql.Web/wwwroot/js/akml-page-engine.js`
   fetches with `cache: 'no-store'` (ipc-team.md §2.4). Run the gate, sign-in and change-password tests of T047.
-- [ ] T067 [US1] Create `src/AkmlSql.Web/Shared/AccountMenu.razor` and add the account segment to
+- [X] T067 [US1] Create `src/AkmlSql.Web/Shared/AccountMenu.razor` and add the account segment to
   `src/AkmlSql.Web/Shared/StatusBar.razor`, per web-ui.md §2.
   - It shrinks after the message and before the versions.
   - "Sign out and remove this browser's data" asks first, through `IDialogService`.
-- [ ] T068 [US1] Create the two Settings sections in `src/AkmlSql.Web/Shared/Settings/`:
+- [X] T068 [US1] Create the two Settings sections in `src/AkmlSql.Web/Shared/Settings/`:
   - `src/AkmlSql.Web/Shared/Settings/AccountSection.razor`;
   - `src/AkmlSql.Web/Shared/Settings/TeamModeSection.razor` (the turn-on form, or `team-enable-unavailable`).
 
   Add the section ids `account` and `team` to `src/AkmlSql.Web/Services/Settings/SettingsCatalog.cs` with the
   visibility rules of web-ui.md §4, and route them in `src/AkmlSql.Web/Pages/Settings.razor`. Hide
   `PairedBrowsersList` in Team mode in `src/AkmlSql.Web/Shared/Settings/ConnectionsSection.razor`.
-- [ ] T069 [US1] Create the Administration shell in `src/AkmlSql.Web/Shared/Admin/` and `src/AkmlSql.Web/Pages/Admin/`:
+- [X] T069 [US1] Create the Administration shell in `src/AkmlSql.Web/Shared/Admin/` and `src/AkmlSql.Web/Pages/Admin/`:
   - add the `admin` place to `src/AkmlSql.Web/Shared/NavMenu.razor` (`PlaceOf` handles `admin`);
   - `src/AkmlSql.Web/Shared/Admin/AdminPage.razor`: the permission wrapper that shows `admin-not-available` and sends
     no request;
   - `src/AkmlSql.Web/Shared/Admin/AdminNav.razor`: the pages allowed by the permissions;
   - `src/AkmlSql.Web/Pages/Admin/AdminHome.razor`: `/admin` redirects to the first allowed page.
-- [ ] T070 [US1] Create `src/AkmlSql.Web/Pages/Admin/AdminUsers.razor` and
+- [X] T070 [US1] Create `src/AkmlSql.Web/Pages/Admin/AdminUsers.razor` and
   `src/AkmlSql.Web/Shared/Admin/UserEditorDialog.razor`, per the Users row of web-ui.md §10.
   - Roles come from RoleAdmin `list`.
   - The temporary password is shown once, with Copy through `akml-ui.js` `copyText`.
   - The delete dialog offers "Transfer private queries to…" only when the engine advertises `library.v1`.
-- [ ] T071 [US1] Create `src/AkmlSql.Web/Pages/Admin/AdminSecurity.razor` and
+- [X] T071 [US1] Create `src/AkmlSql.Web/Pages/Admin/AdminSecurity.razor` and
   `src/AkmlSql.Web/Pages/Admin/AdminTeamMode.razor`, per web-ui.md §10. Run T047 and T048.
-- [ ] T072 [US1] Run `tests/AkmlSql.Web.E2E.Tests/TeamModeTests.cs` (T050) serially after both Debug builds and fix
+- [X] T072 [US1] Run `tests/AkmlSql.Web.E2E.Tests/TeamModeTests.cs` (T050) serially after both Debug builds and fix
   what fails. In `specs/048-web-user-management/baseline.md`, record:
   - V1–V11 in the *After* column;
   - the measured close time for SC-005;
@@ -1554,7 +1554,9 @@ back.
     1. `"$MSBUILD" AKML-SQL.slnx -t:Restore -v:quiet`;
     2. one pass of `"$MSBUILD" AKML-SQL.slnx -t:Build -p:Configuration=Release -m -v:minimal`, which also compiles
        the SSMS extension against the changed Core DTOs (FR-053);
-    3. `powershell -ExecutionPolicy Bypass -File scripts/generate-theme-css.ps1 -CheckOnly`.
+    3. `powershell -ExecutionPolicy Bypass -File scripts/generate-theme-css.ps1 -CheckOnly -RepoRoot <repo>` (the script's
+       `$PSScriptRoot` default is empty when it is run this way; see baseline.md T002), and the same with
+       `-OutputFolder src/AkmlSql.Site/wwwroot/css/themes` for the site.
   - **Suites:**
     - the Core, Engine, PostgreSQL and Web suites;
     - `tests/AkmlSql.Shell.Shared.Tests` (the SSMS shell);

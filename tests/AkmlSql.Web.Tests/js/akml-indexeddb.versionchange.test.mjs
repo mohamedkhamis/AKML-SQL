@@ -38,15 +38,16 @@ beforeEach(() => {
     };
 });
 
-// Spec 043 (T004, research R8): version 5 adds the editorTabs store (one record per query tab plus the tab set).
-test('version 5 creates the editorTabs store and keeps every earlier one', async () => {
-    assert.equal(DB_VERSION, 5);
+// Spec 043 (T004, research R8): version 5 added the editorTabs store (one record per query tab plus the tab set); spec 048
+// (R19) version 6 adds teamAuth. Its own routing and upgrade checks are in akml-indexeddb.userdb.test.mjs.
+test('the current version creates the editorTabs store and keeps every earlier one', async () => {
+    assert.equal(DB_VERSION, 6);
     assert.ok(STORES.includes('editorTabs'));
     assert.ok(STORES.includes('workspaceLayout'));
 
     await openDb();
 
-    assert.deepEqual(opens[0].args, ['AkmlSqlWeb', 5]);
+    assert.deepEqual(opens[0].args, ['AkmlSqlWeb', 6]);
     assert.ok(created.includes('editorTabs'));
     assert.ok(created.includes('workspaceLayout'));
     assert.ok(created.includes('editorSession'), 'the legacy single-document store stays for the one-time migration');

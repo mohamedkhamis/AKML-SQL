@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,6 +27,10 @@ public class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        // Spec 048 (T063): the Team support tool, before the web and pipe modes.
+        if (args.Length > 0 && string.Equals(args[0], "team", StringComparison.OrdinalIgnoreCase))
+            return await Team.Support.TeamSupportCommand.ForConsole().RunAsync(args.Skip(1).ToArray()).ConfigureAwait(false);
+
         string? pipeName = null;
         int parentPid = 0;
         string? configPath = null;
@@ -63,7 +68,8 @@ public class Program
             await Console.Error.WriteLineAsync(
                 "Usage:\n" +
                 "  AkmlSql.Engine --pipe <name> --parent-pid <pid>   (IDE-plugin mode)\n" +
-                "  AkmlSql.Engine --web --config <path>              (web-edition service mode)");
+                "  AkmlSql.Engine --web --config <path>              (web-edition service mode)\n" +
+                "  AkmlSql.Engine team <status|on|off|reset-password|unlock> ...   (Team mode support tool; 'team' alone for help)");
             return 1;
         }
 

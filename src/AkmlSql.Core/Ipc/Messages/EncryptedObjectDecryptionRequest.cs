@@ -10,7 +10,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell → Engine as <see cref="MessageTypes.EncryptedObjectDecryption"/> (92).
     /// </summary>
     [MessagePackObject]
-    public class EncryptedObjectDecryptionRequest
+    public class EncryptedObjectDecryptionRequest : ISessionScoped
     {
         /// <summary>Session id used to look up the active connection.</summary>
         [Key(0)]

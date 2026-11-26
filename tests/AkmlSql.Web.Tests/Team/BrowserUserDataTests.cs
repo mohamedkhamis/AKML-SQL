@@ -1,0 +1,255 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using AkmlSql.Web.Services;
+using AkmlSql.Web.Tests.Bridge;
+using Xunit;
+
+namespace AkmlSql.Web.Tests.Team;
+
+/// <summary>
+/// Spec 048 (T036, research R19, data-model §6): which browser database the app uses. Without a Team sign-in for the
+/// active engine everything stays in <c>AkmlSqlWeb</c>; with one, the user stores live in <c>AkmlSqlWeb.u.{h}</c>, where h is
+/// the first 16 hex digits of SHA-256(engine record id + "/" + user id). The session token is stored wrapped only.
+/// </summary>
+public sealed class BrowserUserDataTests
+{
+    private const string EngineId = "engine-record-1";
+    private const string UserId = "3f2b8c1e7d4a4c5b9e6f0a1b2c3d4e5f";
+    private const string Token = "raw-session-token-never-stored-plain";
+
+    private readonly InMemoryIndexedDbAdapter _db = new();
+    private readonly FakeConnectionStore _connections = new();
+    private readonly RecordingCrypto _crypto = new();
+
+    private BrowserUserData NewData() => new(_db, _connections, _crypto);
+
+    private static string ExpectedDatabase(string engineId, string userId)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(engineId + "/" + userId));
+        return "AkmlSqlWeb.u." + Convert.ToHexString(hash).ToLowerInvariant()[..16];
+    }
+
+    private async Task WithActiveEngineAsync()
+    {
+        await _connections.AddAsync(new EngineConnection { Id = EngineId, Name = "Server" });
+        await _connections.SetActiveIdAsync(EngineId);
+    }
+
+    [Fact]
+    public async Task With_no_team_record_for_the_active_engine_no_user_database_is_selected()
+    {
+        await WithActiveEngineAsync();
+        var data = NewData();
+
+        await data.InitializeAsync();
+
+        Assert.Null(data.UserDatabase);
+        Assert.Null(_db.SelectedUserDatabase);
+        Assert.Null(await data.GetSessionTokenAsync());
+    }
+
+    [Fact]
+    public async Task With_no_active_engine_no_user_database_is_selected()
+    {
+        var data = NewData();
+
+        await data.InitializeAsync();
+
+        Assert.Null(_db.SelectedUserDatabase);
+    }
+
+    [Fact]
+    public void The_database_name_is_the_first_16_hex_digits_of_the_hash_of_engine_and_user()
+    {
+        var name = BrowserUserData.UserDatabaseFor(EngineId, UserId);
+
+        Assert.Equal(ExpectedDatabase(EngineId, UserId), name);
+        Assert.True(StoreNames.IsUserDatabaseName(name));
+        Assert.NotEqual(name, BrowserUserData.UserDatabaseFor("engine-record-2", UserId));
+        Assert.NotEqual(name, BrowserUserData.UserDatabaseFor(EngineId, "another-user"));
+    }
+
+    [Fact]
+    public async Task A_signed_in_record_selects_the_users_database_at_start_up()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+
+        var data = NewData();
+        await data.InitializeAsync();
+
+        Assert.Equal(ExpectedDatabase(EngineId, UserId), data.UserDatabase);
+        Assert.Equal(ExpectedDatabase(EngineId, UserId), _db.SelectedUserDatabase);
+        Assert.Equal("alice", data.Current!.Username);
+        Assert.True(data.Current.TeamMode);
+    }
+
+    [Fact]
+    public async Task A_record_for_an_engine_whose_team_mode_is_off_keeps_the_shared_database()
+    {
+        await WithActiveEngineAsync();
+        var first = NewData();
+        await first.SaveSignInAsync(EngineId, UserId, "alice", Token);
+        await first.RememberTeamModeAsync(EngineId, teamMode: false);
+
+        var data = NewData();
+        await data.InitializeAsync();
+
+        Assert.Null(_db.SelectedUserDatabase);
+    }
+
+    [Fact]
+    public async Task The_token_is_stored_wrapped_and_read_back_unwrapped()
+    {
+        await WithActiveEngineAsync();
+        var data = NewData();
+
+        await data.SaveSignInAsync(EngineId, UserId, "alice", Token);
+
+        var raw = await _db.GetAsync(StoreNames.TeamAuth, "engine:" + EngineId);
+        Assert.NotNull(raw);
+        Assert.DoesNotContain(Token, raw!, StringComparison.Ordinal);
+        Assert.Equal(new[] { "akmlsql.teamtoken." + EngineId }, _crypto.WrappedAads);
+        Assert.Equal(Token, await data.GetSessionTokenAsync(EngineId));
+
+        var restarted = NewData();
+        await restarted.InitializeAsync();
+        Assert.Equal(Token, await restarted.GetSessionTokenAsync());
+    }
+
+    [Fact]
+    public async Task Without_secure_storage_the_token_is_kept_in_memory_only()
+    {
+        await WithActiveEngineAsync();
+        _crypto.SecureStorage = false;
+        var data = NewData();
+
+        await data.SaveSignInAsync(EngineId, UserId, "alice", Token);
+
+        Assert.Equal(Token, await data.GetSessionTokenAsync(EngineId));
+        var record = JsonSerializer.Deserialize<TeamAuthRecord>((await _db.GetAsync(StoreNames.TeamAuth, "engine:" + EngineId))!);
+        Assert.Null(record!.WrappedToken);
+        Assert.Null(await NewData().GetSessionTokenAsync(EngineId));
+    }
+
+    [Fact]
+    public async Task A_token_that_no_longer_unwraps_reads_as_none()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        _crypto.FailUnwrap = true;
+
+        var data = NewData();
+        await data.InitializeAsync();
+
+        Assert.Null(await data.GetSessionTokenAsync());
+    }
+
+    [Fact]
+    public async Task Clearing_the_sign_in_drops_the_token_and_keeps_the_user_for_the_next_sign_in()
+    {
+        await WithActiveEngineAsync();
+        var data = NewData();
+        await data.SaveSignInAsync(EngineId, UserId, "alice", Token);
+
+        await data.ClearSignInAsync(EngineId);
+
+        Assert.Null(await data.GetSessionTokenAsync(EngineId));
+        var record = await data.GetRecordAsync(EngineId);
+        Assert.Null(record!.WrappedToken);
+        Assert.Equal("alice", record.Username);
+    }
+
+    [Fact]
+    public async Task Removing_this_browsers_data_deletes_the_user_database_and_clears_the_user_fields()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var data = NewData();
+        await data.InitializeAsync();
+        await _db.SetAsync(StoreNames.EditorTabs, "set", "{}");
+        await _db.SetAsync(StoreNames.Connections, "keep", "{}");
+        var userDb = ExpectedDatabase(EngineId, UserId);
+        Assert.Equal(1, _db.Count(userDb, StoreNames.EditorTabs));
+
+        await data.RemoveThisBrowsersDataAsync();
+
+        Assert.False(_db.HasDatabase(userDb));
+        Assert.Null(_db.SelectedUserDatabase);
+        var record = await data.GetRecordAsync(EngineId);
+        Assert.NotNull(record);
+        Assert.True(record!.TeamMode);
+        Assert.Null(record.UserId);
+        Assert.Null(record.Username);
+        Assert.Null(record.UserDb);
+        Assert.Null(record.WrappedToken);
+        Assert.Equal(1, _db.Count(StoreNames.SharedDatabase, StoreNames.Connections));
+    }
+
+    [Fact]
+    public async Task Team_mode_is_remembered_per_engine()
+    {
+        var data = NewData();
+
+        await data.RememberTeamModeAsync(EngineId, teamMode: true);
+        await data.RememberTeamModeAsync("engine-record-2", teamMode: false);
+
+        Assert.True((await data.GetRecordAsync(EngineId))!.TeamMode);
+        Assert.False((await data.GetRecordAsync("engine-record-2"))!.TeamMode);
+        Assert.NotNull((await data.GetRecordAsync(EngineId))!.LastSeenUtc);
+    }
+
+    [Fact]
+    public async Task The_legacy_import_choice_can_be_read_and_written()
+    {
+        var data = NewData();
+        Assert.Null(await data.GetLegacyImportAsync());
+
+        await data.SaveLegacyImportAsync(new LegacyImportRecord { Decision = LegacyImportRecord.Declined, UserId = UserId });
+
+        var record = await NewData().GetLegacyImportAsync();
+        Assert.Equal(LegacyImportRecord.Declined, record!.Decision);
+        Assert.Equal(UserId, record.UserId);
+        Assert.NotNull(record.AtUtc);
+    }
+
+    [Fact]
+    public async Task Team_records_live_in_the_shared_database_whichever_user_is_selected()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var data = NewData();
+        await data.InitializeAsync();
+
+        await data.RememberTeamModeAsync(EngineId, teamMode: true);
+
+        Assert.Equal(1, _db.Count(StoreNames.SharedDatabase, StoreNames.TeamAuth));
+        Assert.Equal(0, _db.Count(ExpectedDatabase(EngineId, UserId), StoreNames.TeamAuth));
+    }
+
+    /// <summary>The in-memory wrapper, recording each aad it wrapped for.</summary>
+    private sealed class RecordingCrypto : IWebCryptoWrapper
+    {
+        private readonly InMemoryWebCryptoWrapper _inner = new();
+
+        public List<string> WrappedAads { get; } = new();
+
+        public bool SecureStorage { get; set; } = true;
+
+        public bool FailUnwrap { get; set; }
+
+        public Task<WrappedSecret> WrapAsync(string plaintext, string aadString)
+        {
+            WrappedAads.Add(aadString);
+            return _inner.WrapAsync(plaintext, aadString);
+        }
+
+        public Task<string> UnwrapAsync(WrappedSecret wrapped) =>
+            FailUnwrap ? throw new InvalidOperationException("OperationError") : _inner.UnwrapAsync(wrapped);
+
+        public Task<string> Sha256HexAsync(string text) => _inner.Sha256HexAsync(text);
+
+        public Task<bool> IsSecureStorageAvailableAsync() => Task.FromResult(SecureStorage);
+    }
+}

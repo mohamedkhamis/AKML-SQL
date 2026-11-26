@@ -32,8 +32,10 @@ public sealed class EngineComposition
     /// <param name="handshakeHandler">The bridge's handshake (LAN mode wires it to the PIN and the token store); null auto-accepts.</param>
     /// <param name="pairingTokens">Spec 047 (ENG-001): the bridge's paired browsers, for the list/revoke handlers; null when the
     /// engine needs no pairing (loopback, named pipe), which those handlers report as "no pairing in use".</param>
+    /// <param name="team">Spec 048: the engine's Team services (Team mode and the library); null serves neither.</param>
     public static EngineComposition Build(
-        Handlers.Handshake.HandshakeHandler? handshakeHandler = null, Pairing.BearerTokenStore? pairingTokens = null)
+        Handlers.Handshake.HandshakeHandler? handshakeHandler = null, Pairing.BearerTokenStore? pairingTokens = null,
+        Team.TeamServices? team = null)
     {
         var sessions = new SessionManager();
         var ctx = new RpcContext
@@ -49,6 +51,7 @@ public sealed class EngineComposition
             // Spec 030 — Phase 5: one registry shared by every transport so #temp/SET/USE state
             // persists across executes on the SAME per-session SqlConnection.
             SessionConnections = new Execution.SessionConnectionRegistry(),
+            Team = team,
         };
 
         // Spec 042 (FR-093): PostgreSQL's catalog reader exists only when the feature is switched on at start-up. The same loaded
@@ -58,11 +61,15 @@ public sealed class EngineComposition
 
         ctx.SchemaCache.ReloadMissing = (sessionId, database) => ReloadSessionCacheAsync(ctx, sessionId, database);
 
+        team?.Attach(ctx);
+
         var router = new RpcRouter
         {
             // Spec 042 (FR-092): surfaces with no PostgreSQL implementation answer a PostgreSQL session
             // themselves, before any handler runs. Inert for SQL Server sessions.
             DialectGuard = PostgreSql.DialectGuard.Create(),
+            // Spec 048 (authorization.md §1): with Team mode on, who may make each bridge request. Inert otherwise.
+            AccessGuard = team == null ? null : Team.Access.AccessGuard.For(team).Check,
         };
         var retention = EngineHandlerRegistry.RegisterAllHandlers(router, ctx, handshakeHandler, pairingTokens);
 

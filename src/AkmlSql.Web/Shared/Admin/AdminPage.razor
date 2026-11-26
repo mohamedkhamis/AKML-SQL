@@ -1,0 +1,63 @@
+@*
+    Spec 048 (T069, contracts/web-ui.md §10): the frame of every Administration page — the list of pages the user may open
+    on the left, the page on the right. Someone without the page's permission sees "This page is for administrators." and
+    the page itself is never rendered, so it sends no request.
+*@
+@using AkmlSql.Web.Services
+@implements IDisposable
+@inject IServiceProvider Services
+
+<PageTitle>@(Title is null ? "Administration" : $"{Title} — Administration") — AKML SQL</PageTitle>
+
+@if (!Allowed)
+{
+    <div class="akml-page akml-admin" data-testid="admin-not-available">
+        <h1 class="akml-page-title">Administration</h1>
+        <p>This page is for administrators.</p>
+    </div>
+}
+else
+{
+    <div class="akml-page akml-admin" data-testid="@($"admin-page-{PageId}")">
+        <AdminNav Current="@PageId" />
+        <section class="akml-admin-main" aria-labelledby="admin-title">
+            <h1 class="akml-page-title" id="admin-title">@Title</h1>
+            @ChildContent
+        </section>
+    </div>
+}
+
+<style>
+    .akml-admin { display: grid; grid-template-columns: minmax(160px, 200px) minmax(0, 1fr); gap: var(--akml-scalar-spacing-l); }
+    .akml-admin-main { min-width: 0; }
+    @@media (max-width: 640px) { .akml-admin { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+@code {
+    /// <summary>The page's id in <see cref="Admin.AdminPages"/>; null for the bare /admin address.</summary>
+    [Parameter] public string? PageId { get; set; }
+
+    [Parameter] public string? Title { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private ITeamAccount? _team;
+
+    private bool Allowed =>
+        _team is { IsTeamOn: true } && (PageId is null
+            ? _team.IsAdministrator
+            : Admin.AdminPages.AllowedFor(_team).Any(p => p.Id == PageId));
+
+    protected override void OnInitialized()
+    {
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        if (_team != null) _team.Changed += OnChanged;
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        if (_team != null) _team.Changed -= OnChanged;
+    }
+}

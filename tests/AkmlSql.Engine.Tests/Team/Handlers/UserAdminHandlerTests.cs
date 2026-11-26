@@ -1,0 +1,258 @@
+using AkmlSql.Core.Ipc;
+using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
+using AkmlSql.Engine.Pairing;
+using AkmlSql.Engine.Team;
+using AkmlSql.Engine.Team.Accounts;
+using AkmlSql.Engine.Team.Audit;
+using AkmlSql.Engine.Tests.Pairing;
+using Xunit;
+
+namespace AkmlSql.Engine.Tests.Team.Handlers;
+
+/// <summary>
+/// Spec 048 (T044, ipc-team.md §4.3, FR-006–FR-015): <c>UserAdmin</c>, every action, through the router and guard. Also
+/// <c>RoleAdmin list</c> and <c>Directory</c>.
+/// </summary>
+[Collection(BridgeConnectionCollection.Name)]
+public sealed class UserAdminHandlerTests : IDisposable
+{
+    private const string Temporary = "temporary violet harbor";
+    private const string ConnStr = "Server=127.0.0.1,1;Database=Northwind;User ID=u;Password=p;Encrypt=True;TrustServerCertificate=True;Connect Timeout=1";
+    private readonly TeamEngineHarness _h = new();
+
+    public void Dispose() => _h.Dispose();
+
+    private UserAdminResponse Admin(UserAdminRequest request) =>
+        _h.Send<UserAdminRequest, UserAdminResponse>(_h.OwnerSession, MessageTypes.UserAdminRequest, request)!;
+
+    private UserDto CreateUser(string username, params string[] roles)
+    {
+        var reply = Admin(new UserAdminRequest
+        {
+            Action = UserAdminActions.Create,
+            User = new UserEditDto { Username = username, DisplayName = username.ToUpperInvariant(), RoleIds = roles.Length == 0 ? new[] { BuiltInRoles.Developer } : roles },
+            TemporaryPassword = Temporary,
+        });
+        Assert.True(reply.Ok, string.Join(" ", reply.Problems));
+        return Assert.Single(reply.Users);
+    }
+
+    [Fact]
+    public void Users_need_users_manage()
+    {
+        var (_, analyst, _) = _h.SignedInUser("anna", BuiltInRoles.Analyst);
+
+        var refused = Assert.Throws<TeamEngineHarness.RefusedException>(() =>
+            _h.Send<UserAdminRequest, UserAdminResponse>(analyst, MessageTypes.UserAdminRequest, new UserAdminRequest { Action = UserAdminActions.List }));
+        Assert.Equal("You don't have permission to manage users. Ask an administrator.", refused.Message);
+    }
+
+    [Fact]
+    public void Create_list_and_get()
+    {
+        var created = CreateUser("bert");
+
+        Assert.True(created.MustChangePassword);
+        Assert.Equal(UserStatuses.Active, created.Status);
+        Assert.Contains(Admin(new UserAdminRequest { Action = UserAdminActions.List }).Users, u => u.Id == created.Id);
+        Assert.Equal("bert", Assert.Single(Admin(new UserAdminRequest { Action = UserAdminActions.Get, UserId = created.Id }).Users).Username);
+        Assert.Contains(_h.Audit.Entries, e => e.Event == AuditEvents.UserCreated && e.UserId == TeamStore.OwnerUserId);
+    }
+
+    [Fact]
+    public void A_create_with_problems_says_them()
+    {
+        var reply = Admin(new UserAdminRequest
+        {
+            Action = UserAdminActions.Create,
+            User = new UserEditDto { Username = "x", DisplayName = "X", RoleIds = new[] { BuiltInRoles.Developer } },
+            TemporaryPassword = "short",
+        });
+
+        Assert.False(reply.Ok);
+        Assert.Contains(AccountTexts.UsernameRule, reply.Problems);
+        Assert.Contains(PasswordPolicy.TooShortText(12), reply.Problems);
+    }
+
+    [Fact]
+    public void A_stale_update_is_a_conflict_with_the_current_record()
+    {
+        var user = CreateUser("cara");
+        Admin(new UserAdminRequest
+        {
+            Action = UserAdminActions.Update, UserId = user.Id,
+            User = new UserEditDto { Username = "cara", DisplayName = "Cara One", RoleIds = user.RoleIds, RowVersion = user.RowVersion },
+        });
+
+        var stale = Admin(new UserAdminRequest
+        {
+            Action = UserAdminActions.Update, UserId = user.Id,
+            User = new UserEditDto { Username = "cara", DisplayName = "Cara Two", RoleIds = user.RoleIds, RowVersion = user.RowVersion },
+        });
+
+        Assert.False(stale.Ok);
+        Assert.True(stale.Conflict);
+        Assert.Equal("Cara One", Assert.Single(stale.Users).DisplayName);
+    }
+
+    [Fact]
+    public void A_role_change_takes_effect_on_the_next_request_and_tells_the_users_browsers()
+    {
+        var (userId, principal, _) = _h.SignedInUser("dora", BuiltInRoles.Analyst);
+        var notices = new List<RpcMessage>();
+        var user = Assert.Single(Admin(new UserAdminRequest { Action = UserAdminActions.Get, UserId = userId }).Users);
+
+        using (BridgeConnection.Set("sock-dora"))
+        {
+            BridgeConnection.SetPrincipal(principal);
+            BridgeConnection.SetNotifier(m => { lock (notices) notices.Add(m); return Task.CompletedTask; });
+            Assert.False(_h.Team.Permissions.Get(userId)!.Permissions.Contains(TeamPermissions.UsersManage));
+
+            var reply = _h.Send<UserAdminRequest, UserAdminResponse>(_h.OwnerSession, MessageTypes.UserAdminRequest, new UserAdminRequest
+            {
+                Action = UserAdminActions.Update, UserId = userId,
+                User = new UserEditDto { Username = "dora", DisplayName = "Dora", RoleIds = new[] { BuiltInRoles.Administrator }, RowVersion = user.RowVersion },
+            })!;
+
+            Assert.True(reply.Ok, string.Join(" ", reply.Problems));
+            Assert.True(_h.Team.Permissions.Get(userId)!.Permissions.Contains(TeamPermissions.UsersManage));
+        }
+        Assert.Contains(notices, m => m.MessageType == MessageTypes.AccountNotice);
+    }
+
+    [Fact]
+    public void The_last_administrator_cannot_be_disabled_deleted_or_demoted()
+    {
+        var owner = Assert.Single(Admin(new UserAdminRequest { Action = UserAdminActions.Get, UserId = TeamStore.OwnerUserId }).Users);
+
+        Assert.Equal(AccountTexts.LastAdministrator, Admin(new UserAdminRequest { Action = UserAdminActions.Disable, UserId = owner.Id }).Message);
+        Assert.Equal(AccountTexts.LastAdministrator, Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = owner.Id }).Message);
+        var demote = Admin(new UserAdminRequest
+        {
+            Action = UserAdminActions.Update, UserId = owner.Id,
+            User = new UserEditDto { Username = owner.Username, DisplayName = owner.DisplayName, RoleIds = new[] { BuiltInRoles.Developer }, RowVersion = owner.RowVersion },
+        });
+        Assert.Contains(AccountTexts.LastAdministrator, demote.Problems);
+    }
+
+    [Fact]
+    public void Disabling_ends_the_sessions_and_cancels_a_running_query_within_the_call()
+    {
+        var (userId, principal, _) = _h.SignedInUser("eli", BuiltInRoles.Developer);
+        using var cts = Running(principal, "tab-eli");
+
+        var reply = Admin(new UserAdminRequest { Action = UserAdminActions.Disable, UserId = userId });
+
+        Assert.True(reply.Ok);
+        Assert.Equal(UserStatuses.Disabled, Assert.Single(reply.Users).Status);
+        Assert.False(_h.Team.Sessions.Check(principal.SessionId!, userId).IsValid);
+        Assert.True(cts.IsCancellationRequested);
+
+        Assert.True(Admin(new UserAdminRequest { Action = UserAdminActions.Enable, UserId = userId }).Ok);
+        Assert.Equal(UserStatuses.Active, _h.Team.Accounts.Get(userId)!.Status);
+    }
+
+    [Fact]
+    public void Sign_out_everywhere_ends_the_sessions_and_cancels_a_running_query()
+    {
+        var (userId, principal, _) = _h.SignedInUser("fay", BuiltInRoles.Developer);
+        _h.Team.Sessions.Create(userId, null, null);
+        using var cts = Running(principal, "tab-fay");
+
+        var reply = Admin(new UserAdminRequest { Action = UserAdminActions.SignOutEverywhere, UserId = userId });
+
+        Assert.True(reply.Ok);
+        Assert.Equal(0, _h.Team.Sessions.CountOf(userId));
+        Assert.True(cts.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void A_reset_requires_a_change_and_ends_the_sessions()
+    {
+        var (userId, principal, _) = _h.SignedInUser("gus", BuiltInRoles.Developer);
+
+        var reply = Admin(new UserAdminRequest { Action = UserAdminActions.ResetPassword, UserId = userId, TemporaryPassword = "another temporary phrase" });
+
+        Assert.True(reply.Ok);
+        Assert.True(Assert.Single(reply.Users).MustChangePassword);
+        Assert.False(_h.Team.Sessions.Check(principal.SessionId!, userId).IsValid);
+    }
+
+    [Fact]
+    public void Unlock_and_require_password_change()
+    {
+        var user = CreateUser("hale");
+        _h.Kit.Exec("UPDATE users SET must_change_password = 0, failed_count = 5, locked_until_utc = $t WHERE id = $u",
+            ("$t", TeamStore.Iso(_h.Kit.Now.AddMinutes(10))), ("$u", user.Id));
+        Assert.NotNull(Assert.Single(Admin(new UserAdminRequest { Action = UserAdminActions.Get, UserId = user.Id }).Users).LockedUntilUtc);
+
+        Assert.Null(Assert.Single(Admin(new UserAdminRequest { Action = UserAdminActions.Unlock, UserId = user.Id }).Users).LockedUntilUtc);
+        Assert.True(Assert.Single(Admin(new UserAdminRequest { Action = UserAdminActions.RequirePasswordChange, UserId = user.Id }).Users).MustChangePassword);
+    }
+
+    [Fact]
+    public void Delete_leaves_a_tombstone_and_ends_the_sessions()
+    {
+        var (userId, principal, _) = _h.SignedInUser("ines", BuiltInRoles.Developer);
+
+        var reply = Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = userId, DeletePrivateQueries = true });
+
+        Assert.True(reply.Ok);
+        var tombstone = _h.Team.Accounts.Get(userId)!;
+        Assert.Equal(UserStatuses.Deleted, tombstone.Status);
+        Assert.Empty(tombstone.RoleIds);
+        Assert.False(_h.Team.Sessions.Check(principal.SessionId!, userId).IsValid);
+        Assert.DoesNotContain(Admin(new UserAdminRequest { Action = UserAdminActions.List }).Users, u => u.Id == userId);
+    }
+
+    // --- RoleAdmin list and Directory -------------------------------------------------------------------
+
+    [Fact]
+    public void Role_list_is_open_to_users_manage_and_changes_wait_for_roles_manage()
+    {
+        var reply = _h.Send<RoleAdminRequest, RoleAdminResponse>(_h.OwnerSession, MessageTypes.RoleAdminRequest, new RoleAdminRequest())!;
+
+        Assert.True(reply.Ok);
+        Assert.Equal(new[] { "administrator", "developer", "analyst" }, reply.Roles.Select(r => r.Id));
+        Assert.All(reply.Roles, r => Assert.True(r.IsBuiltIn));
+    }
+
+    [Fact]
+    public void The_directory_lists_accounts_without_email_and_tombstones_only_for_activity_review()
+    {
+        var (_, sharer, _) = _h.SignedInUser("jade", BuiltInRoles.Developer);   // developers hold folders.share
+        var gone = CreateUser("karl");
+        Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = gone.Id });
+
+        var plain = _h.Send<DirectoryRequest, DirectoryResponse>(sharer, MessageTypes.DirectoryRequest, new DirectoryRequest { IncludeDeleted = true })!;
+        Assert.DoesNotContain(plain.Users, u => u.Id == gone.Id);
+        Assert.All(plain.Users, u => Assert.False(u.IsDeleted));
+        Assert.Contains(plain.Roles, r => r.Id == BuiltInRoles.Analyst && r.Name == "Analyst");
+
+        var review = _h.Send<DirectoryRequest, DirectoryResponse>(_h.OwnerSession, MessageTypes.DirectoryRequest, new DirectoryRequest { IncludeDeleted = true })!;
+        Assert.True(Assert.Single(review.Users, u => u.Id == gone.Id).IsDeleted);
+    }
+
+    [Fact]
+    public void An_analyst_has_no_directory()
+    {
+        var (_, analyst, _) = _h.SignedInUser("lara", BuiltInRoles.Analyst);
+
+        Assert.Throws<TeamEngineHarness.RefusedException>(() =>
+            _h.Send<DirectoryRequest, DirectoryResponse>(analyst, MessageTypes.DirectoryRequest, new DirectoryRequest()));
+    }
+
+    /// <summary>An engine session of <paramref name="principal"/> with a query registered as running.</summary>
+    private CancellationTokenSource Running(AkmlSql.Engine.Team.Sessions.TeamPrincipal principal, string tab)
+    {
+        using (BridgeConnection.Set("sock-" + tab))
+        {
+            BridgeConnection.SetPrincipal(principal);
+            _h.Engine.Context.Sessions.UpdateSession(new ConnectionInfo { SessionId = tab, ConnectionString = ConnStr, DatabaseName = "Northwind" });
+        }
+        var cts = new CancellationTokenSource();
+        _h.Engine.Context.SessionConnections!.GetOrCreate(tab, ConnStr).RegisterQuery("q", cts);
+        return cts;
+    }
+}

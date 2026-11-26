@@ -1,0 +1,87 @@
+@page "/admin/team-mode"
+@*
+    Spec 048 (T071, contracts/web-ui.md §10, research R23, amendment A2): Administration › Team mode — its state and owner,
+    and turning it off. Only from a browser on the AKML server, and only after typing TURN OFF. Turning off signs everyone
+    out, this browser included.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAdminClient Admin
+@inject ITeamAccount Team
+@inject IServiceProvider Services
+
+<AdminPage PageId="team-mode" Title="Team mode">
+    <dl class="akml-account-facts">
+        <dt>State</dt>
+        <dd data-testid="admin-team-state">@(_status?.State == TeamStates.On ? "On" : _status?.State ?? "…")</dd>
+        <dt>Owner</dt>
+        <dd data-testid="admin-team-owner">@(_status?.OwnerUsername ?? "…")</dd>
+    </dl>
+
+    <h2 class="akml-account-heading">Turn off Team mode</h2>
+    <ul class="akml-team-consequences" data-testid="admin-team-consequences">
+        <li>Everyone is signed out, you included. The server goes back to one user, its owner.</li>
+        <li>Browsers pair with the PIN again.</li>
+        <li>Running statements get 30 seconds to finish.</li>
+        <li>Accounts, saved queries and history are kept for when Team mode is turned on again.</li>
+    </ul>
+
+    @if (!Team.CanManageTeamHere)
+    {
+        <p class="akml-hint" data-testid="admin-team-disable-unavailable">Turn off Team mode from a browser on the AKML server itself, or with the support tool.</p>
+    }
+
+    <label class="akml-field">
+        <span class="akml-field-label">Type TURN OFF to confirm</span>
+        <input class="akml-input" data-testid="admin-team-disable-confirm" autocomplete="off" spellcheck="false"
+               @bind="_confirm" @bind:event="oninput" disabled="@(!Team.CanManageTeamHere || _busy)" />
+    </label>
+
+    @if (_message != null)
+    {
+        <p class="akml-field-error" role="alert" data-testid="admin-team-disable-message">@_message</p>
+    }
+
+    <button type="button" class="akml-btn akml-btn--danger" data-testid="admin-team-disable"
+            disabled="@(!Team.CanManageTeamHere || _busy || _confirm != TeamDisableRequest.ConfirmText)" @onclick="DisableAsync">Turn off Team mode</button>
+</AdminPage>
+
+<style>
+    .akml-team-consequences { margin: 0 0 var(--akml-scalar-spacing-m); }
+</style>
+
+@code {
+    private TeamStatusResponse? _status;
+    private string _confirm = string.Empty;
+    private string? _message;
+    private bool _busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "team-mode")) return;
+        _status = await Admin.TeamStatusAsync();
+    }
+
+    private async Task DisableAsync()
+    {
+        if (_busy || _confirm != TeamDisableRequest.ConfirmText) return;
+        _busy = true;
+        _message = null;
+        try
+        {
+            var reply = await Admin.DisableTeamAsync(_confirm);
+            if (!reply.Ok)
+            {
+                _message = reply.Message;
+                return;
+            }
+            // Every session has ended: forget this browser's and reload into the owner's single-user page.
+            await Team.SignOutAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

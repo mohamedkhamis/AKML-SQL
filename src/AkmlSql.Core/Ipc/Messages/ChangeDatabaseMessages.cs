@@ -8,7 +8,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// only when the engine advertises <c>session.database.v1</c>.
     /// </summary>
     [MessagePackObject]
-    public class ChangeDatabaseRequest
+    public class ChangeDatabaseRequest : ISessionScoped
     {
         /// <summary>The canonical web session id.</summary>
         [Key(0)]

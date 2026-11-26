@@ -387,5 +387,105 @@ namespace AkmlSql.Core.Ipc
         /// <summary>Web -> Engine: remove one pairing and close the bridge connections that authenticated with it.</summary>
         public const int PairingRevokeRequest = 229;
         public const int PairingRevokeResponse = 230;
+
+        // ------------------------------------------------------------------
+        // Spec 048 (team.v1, library.v1). Web bridge only; see specs/048-web-user-management/contracts/ipc-team.md §4.
+        // Who may send each one is in contracts/authorization.md §3 (TeamAccessMap).
+        // ------------------------------------------------------------------
+
+        /// <summary>Web -> Engine: sign in with an AKML account. The only request besides the handshake that a connection may send before it is authenticated in Team mode.</summary>
+        public const int SignInRequest = 231;
+        public const int SignInResponse = 232;
+
+        /// <summary>Web -> Engine: end this sign-in session, or every session of the account.</summary>
+        public const int SignOutRequest = 233;
+        public const int SignOutResponse = 234;
+
+        /// <summary>Web -> Engine: the signed-in account (roles, permissions, whether a password change is due).</summary>
+        public const int AccountGetRequest = 235;
+        public const int AccountGetResponse = 236;
+
+        /// <summary>Web -> Engine: change the signed-in account's own password.</summary>
+        public const int PasswordChangeRequest = 237;
+        public const int PasswordChangeResponse = 238;
+
+        /// <summary>Web -> Engine: the account's sign-in sessions (another account's with users.manage).</summary>
+        public const int SessionListRequest = 239;
+        public const int SessionListResponse = 240;
+
+        /// <summary>Web -> Engine: end sign-in sessions.</summary>
+        public const int SessionEndRequest = 241;
+        public const int SessionEndResponse = 242;
+
+        /// <summary>Web -> Engine: whether Team mode is never used, on or off, and whether the caller is on the AKML server.</summary>
+        public const int TeamStatusRequest = 243;
+        public const int TeamStatusResponse = 244;
+
+        /// <summary>Web -> Engine: turn Team mode on (from a browser on the AKML server only).</summary>
+        public const int TeamEnableRequest = 245;
+        public const int TeamEnableResponse = 246;
+
+        /// <summary>Web -> Engine: turn Team mode off (team.manage, on the AKML server).</summary>
+        public const int TeamDisableRequest = 247;
+        public const int TeamDisableResponse = 248;
+
+        /// <summary>Web -> Engine: list, create, change, disable, unlock, reset and delete accounts (users.manage).</summary>
+        public const int UserAdminRequest = 249;
+        public const int UserAdminResponse = 250;
+
+        /// <summary>Web -> Engine: list, create, change, copy and delete roles (roles.manage).</summary>
+        public const int RoleAdminRequest = 251;
+        public const int RoleAdminResponse = 252;
+
+        /// <summary>Web -> Engine: shared connections and their grants (connections.manage). Never returns a password.</summary>
+        public const int SharedConnectionAdminRequest = 253;
+        public const int SharedConnectionAdminResponse = 254;
+
+        /// <summary>Web -> Engine: the Team-mode security policy (team.manage).</summary>
+        public const int TeamPolicyRequest = 255;
+        public const int TeamPolicyResponse = 256;
+
+        /// <summary>Web -> Engine: backup status, passphrase, folder, back up now, list and download (team.manage).</summary>
+        public const int BackupRequest = 257;
+        public const int BackupResponse = 258;
+
+        /// <summary>Web -> Engine: search the audit log (activity.review).</summary>
+        public const int AuditSearchRequest = 259;
+        public const int AuditSearchResponse = 260;
+
+        /// <summary>Web -> Engine: read the saved-queries library (library.v1).</summary>
+        public const int LibraryRequest = 261;
+        public const int LibraryResponse = 262;
+
+        /// <summary>Web -> Engine: change the saved-queries library (library.v1).</summary>
+        public const int LibraryActionRequest = 263;
+        public const int LibraryActionResponse = 264;
+
+        /// <summary>Web -> Engine: who may view or edit a shared folder.</summary>
+        public const int FolderGrantsRequest = 265;
+        public const int FolderGrantsResponse = 266;
+
+        /// <summary>Web -> Engine: the shared connections granted to the account and its personal connections.</summary>
+        public const int ConnectionsListRequest = 267;
+        public const int ConnectionsListResponse = 268;
+
+        /// <summary>Web -> Engine: add, change and remove personal connections (connections.personal).</summary>
+        public const int PersonalConnectionRequest = 269;
+        public const int PersonalConnectionResponse = 270;
+
+        /// <summary>Web -> Engine: the account's settings document, kept on the AKML server.</summary>
+        public const int PreferencesRequest = 271;
+        public const int PreferencesResponse = 272;
+
+        /// <summary>Web -> Engine: publish team styles and snippets (team.publish), or list them.</summary>
+        public const int TeamContentRequest = 273;
+        public const int TeamContentResponse = 274;
+
+        /// <summary>Web -> Engine: active accounts and roles, for grant pickers (folders.share or an administrator permission).</summary>
+        public const int DirectoryRequest = 275;
+        public const int DirectoryResponse = 276;
+
+        /// <summary>Engine -> Web notification (request id 0): the account's permissions changed, a connection grant was revoked, or the session is ending.</summary>
+        public const int AccountNotice = 277;
     }
 }

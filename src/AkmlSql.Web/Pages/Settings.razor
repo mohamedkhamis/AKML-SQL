@@ -19,6 +19,7 @@
 @inject IDialogService Dialogs
 @inject INotificationService Notifications
 @inject IJSRuntime JS
+@inject IServiceProvider Services
 
 <PageTitle>Settings — AKML SQL</PageTitle>
 
@@ -41,7 +42,7 @@
 
     <nav aria-label="Settings sections">
         <ul class="akml-settings-nav">
-            @foreach (var s in SettingsCatalog.Sections)
+            @foreach (var s in VisibleSections)
             {
                 var id = s.Id;
                 bool current = !_filter.IsActive && id == _current.Id;
@@ -69,7 +70,7 @@
                     <div class="akml-settings-section-header">
                         <h2 class="akml-settings-section-title" id="@($"settings-title-{s.Id}")">@s.Title</h2>
                         <span class="akml-settings-section-spacer"></span>
-                        @if (s.Id != SettingsCatalog.Connections)
+                        @if (s.Id is not (SettingsCatalog.Connections or SettingsCatalog.Account or SettingsCatalog.TeamMode))
                         {
                             <button type="button" class="akml-btn akml-btn--ghost" data-testid="@($"settings-restore-{s.Id}")"
                                     @onclick="@(() => RestoreAsync(s.Id))">Restore defaults…</button>
@@ -86,6 +87,8 @@
                         case SettingsCatalog.Connections: <ConnectionsSection /> break;
                         case SettingsCatalog.SchemaCache: <SchemaCacheSection @ref="_schemaCache" /> break;
                         case SettingsCatalog.Diagnostics: <DiagnosticsSection @ref="_diagnostics" /> break;
+                        case SettingsCatalog.Account: <AccountSection /> break;
+                        case SettingsCatalog.TeamMode: <TeamModeSection /> break;
                     }
                 </section>
             }
@@ -103,6 +106,12 @@
 
     private SettingsSectionInfo _current = SettingsCatalog.Sections[0];
     private SettingsFilter _filter = SettingsFilter.None;
+
+    // Spec 048: optional — a page built without Team mode (tests, the desktop) lists the classic sections only.
+    private ITeamAccount? TeamAccount => Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+
+    private IReadOnlyList<SettingsSectionInfo> VisibleSections =>
+        TeamAccount is { } team ? SettingsCatalog.Visible(team.IsTeamOn, team.IsSupported) : SettingsCatalog.Sections;
     private SchemaCacheSection? _schemaCache;
     private DiagnosticsSection? _diagnostics;
     private IJSObjectReference? _download;
@@ -120,7 +129,7 @@
         if (cut >= 0) path = path.Substring(0, cut);
         _current = string.Equals(path.Trim('/'), "diagnostics", StringComparison.OrdinalIgnoreCase)
             ? SettingsCatalog.Resolve(SettingsCatalog.Diagnostics)
-            : SettingsCatalog.Resolve(Section);
+            : SettingsCatalog.Resolve(Section, VisibleSections);
     }
 
     private void Go(string id)
