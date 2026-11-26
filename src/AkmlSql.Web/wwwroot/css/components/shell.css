@@ -310,6 +310,8 @@ a.akml-btn { text-decoration: none; }
 .akml-tab--closable { padding-right: var(--akml-scalar-spacing-xs); }
 .akml-tab--closable .akml-tab-label { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .akml-tab-modified { font-weight: 600; }
+/* Spec 048 (US2): the library icon before a linked query tab's name. */
+.akml-tab-icon { display: inline-flex; align-items: center; margin-right: 4px; color: var(--akml-text-secondary); }
 .akml-tab-close {
     display: inline-flex;
     align-items: center;

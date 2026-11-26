@@ -268,10 +268,7 @@ else if (_selected == null)
             <div class="akml-dialog-header">
                 <h2 class="akml-dialog-title" id="akml-hist-compare-title">Compare</h2>
             </div>
-            <div class="akml-dialog-body akml-hist-compare-body">
-                <pre class="akml-hist-preview">@_diffLeft</pre>
-                <pre class="akml-hist-preview">@_diffRight</pre>
-            </div>
+            <TextCompareView Left="@_diffLeft" Right="@_diffRight" />
             <div class="akml-dialog-footer">
                 <button type="button" class="akml-btn" @onclick="CloseCompare" data-testid="history-compare-close">Close</button>
             </div>

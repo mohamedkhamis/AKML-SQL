@@ -1,0 +1,81 @@
+@*
+    Spec 048 (T082, web-ui.md §5): the library's places — My queries with its folders, Shared folders, and Recently deleted.
+    Buttons in nested lists (the explorer's pattern: tree roles are a spec of their own); the place shown is aria-current.
+*@
+@using AkmlSql.Core.Ipc.Messages
+
+<nav class="akml-library-tree" aria-label="Saved query folders" data-testid="library-tree">
+    <ul class="akml-library-tree-list">
+        @foreach (var root in Roots)
+        {
+            @Node(root, 0)
+        }
+        <li>
+            <button type="button" class="akml-library-node @(Selected == SharedNode ? "is-selected" : null)" data-testid="library-node-shared"
+                    aria-current="@(Selected == SharedNode ? "true" : null)" @onclick="() => SelectAsync(SharedNode)">
+                <Icon Name="folder-tree" Size="14" /><span>Shared folders</span>
+            </button>
+        </li>
+        <li>
+            <button type="button" class="akml-library-node @(Selected == DeletedNode ? "is-selected" : null)" data-testid="library-node-deleted"
+                    aria-current="@(Selected == DeletedNode ? "true" : null)" @onclick="() => SelectAsync(DeletedNode)">
+                <Icon Name="trash-2" Size="14" /><span>Recently deleted</span>
+            </button>
+        </li>
+    </ul>
+</nav>
+
+@code {
+    /// <summary>The Shared folders place (shared roots come with shared folders).</summary>
+    public const string SharedNode = "@shared";
+
+    /// <summary>The Recently deleted place.</summary>
+    public const string DeletedNode = "@deleted";
+
+    [Parameter] public IReadOnlyList<FolderDto> Folders { get; set; } = Array.Empty<FolderDto>();
+
+    /// <summary>How many live queries each folder holds directly, by folder id.</summary>
+    [Parameter] public IReadOnlyDictionary<string, int>? Counts { get; set; }
+
+    /// <summary>A folder id, <see cref="SharedNode"/> or <see cref="DeletedNode"/>.</summary>
+    [Parameter] public string? Selected { get; set; }
+
+    [Parameter] public EventCallback<string> SelectedChanged { get; set; }
+
+    private IEnumerable<FolderDto> Roots => Folders
+        .Where(f => f.DeletedUtc == null && f.ParentId == null && f.Kind == FolderKinds.Private);
+
+    private IEnumerable<FolderDto> ChildrenOf(FolderDto parent) => Folders
+        .Where(f => f.DeletedUtc == null && f.ParentId == parent.Id)
+        .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase);
+
+    private RenderFragment Node(FolderDto folder, int depth) => __builder =>
+    {
+        var selected = Selected == folder.Id;
+        var count = Counts != null && Counts.TryGetValue(folder.Id, out var n) ? n : 0;
+        <li>
+            <button type="button" class="akml-library-node @(selected ? "is-selected" : null)" style="--akml-library-depth: @depth"
+                    data-testid="@($"library-folder-{folder.Id}")" aria-current="@(selected ? "true" : null)"
+                    @onclick="() => SelectAsync(folder.Id)">
+                <Icon Name="@(depth == 0 ? "library" : "folder")" Size="14" />
+                <span class="akml-library-node-name">@folder.Name</span>
+                @if (count > 0)
+                {
+                    <span class="akml-library-node-count" aria-label="@($"{count} queries")">@count</span>
+                }
+            </button>
+            @{ var children = ChildrenOf(folder).ToList(); }
+            @if (children.Count > 0)
+            {
+                <ul class="akml-library-tree-list">
+                    @foreach (var child in children)
+                    {
+                        @Node(child, depth + 1)
+                    }
+                </ul>
+            }
+        </li>
+    };
+
+    private Task SelectAsync(string id) => SelectedChanged.InvokeAsync(id);
+}

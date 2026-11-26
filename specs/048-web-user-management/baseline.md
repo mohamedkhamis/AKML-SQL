@@ -41,8 +41,8 @@ passed, 0 failed. JS: 338 passed, 0 failed (321 + the 17 new user-database cases
 | V9 | — | 2026-11-26: disabling the only administrator in Administration › Users is refused with "This is the last active administrator…" shown in place | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamModeTests.cs` `V9_*` |
 | V10 | — | 2026-11-26: `team reset-password` prints a 16-character temporary password that signs in (change required); `team unlock` and `team off --yes` exit 0; the running engine applies `off` at its poll and the browser returns to the single-user workspace with no service restart | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamModeTests.cs` `V10_*`; `TeamSupportCommandTests` |
 | V11 | — | 2026-11-26: after `SandboxEngine.RestartAsync` and a reload, ana is still signed in | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamModeTests.cs` `V11_*` |
-| V12 | No saved-queries library | | | |
-| V13 | — | | | |
+| V12 | No saved-queries library | 2026-11-26: ana saves from the editor with Ctrl+K, Ctrl+Q (the dialog starts at "SQLQuery1"); the tab takes the name "Daily orders" and the library icon (`doc-library`); after an edit Ctrl+S saves back (version 2, no download); Versions compares 1 and 2 side by side and restores 1 as version 3; Delete moves it to Recently deleted ("removed for good after 30 days") and Restore brings it back; three `.sql` files import ("Imported 3."); search finds one by its text and Open puts it in a linked tab. With Team mode never on, the owner saves, saves back, and after an engine restart finds both versions and opens the query again | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamLibraryTests.cs` `V12_*` (40 s); `SingleUserLibraryTests` (23 s); bUnit `tests/AkmlSql.Web.Tests/Library/*` (48) |
+| V13 | — | 2026-11-26: ben's Saved queries shows the notice "Administrators can view your private saved queries." and no review picker; his search for ana's word finds nothing; `Get` of ana's query id answers not found and `Delete` answers `notFound`. The owner picks ana in `library-review-user`, sees the read-only banner and her query with no Delete or New folder, and reads its text; the engine answers `notFound` to the owner's delete of it. The `review.query` audit entry is written by the store (`LibraryStoreTests`); it is stored and visible in the audit log from US7 (the audit seam is `NullAuditLog` until then) | Pass (audit part with US7) | `tests/AkmlSql.Web.E2E.Tests/TeamLibraryTests.cs` `V13_*` (1 m 36 s); `LibraryStoreTests`, `LibraryHandlersTests` |
 | V14 | One history shared by every paired browser | | | |
 | V15 | — | | | |
 | V16 | — | | | |
@@ -64,6 +64,7 @@ passed, 0 failed. JS: 338 passed, 0 failed (321 + the 17 new user-database cases
 | SC-001 | under 5 minutes | 6.7 s | From the Turn on click to the owner signed in, in the browser test (machine time; the human part of the 5 minutes is filling the form). |
 | SC-002 | under 2 minutes | 15.5 s | First sign-in, three refused password attempts and the accepted change. The "first query on a granted connection" part lands with shared connections (US3). |
 | SC-005 | within 5 seconds | 1.36 s | Disable to the browser's sign-in page. Ending the engine sessions and cancelling the running query happen inside the disable call (`UserAdminHandlerTests`). |
+| SC-007 | within 1 second | 50 ms | T085: a search through the `Library` handler over 5,000 saved queries of 5–120 lines (4,928 matches, first 50 returned), after one warm-up search (`LibraryScaleTests`). |
 
 **Load-sensitive on this machine (not a regression).** `HistoryScaleTests` (`A_free_text_search_…`, `A_grouped_page_…`, 250 ms
 budgets) failed once in the full working-tree engine run of 2026-11-26 and alternated pass/fail when rerun alone. The untouched
@@ -90,10 +91,10 @@ code has changed in this feature so far.
 
 | Criterion | Target | Measured | Source |
 | --- | --- | --- | --- |
-| SC-001 turn on + create user + remote sign-in | ≤ 5 min | | T072 |
-| SC-002 first sign-in to first query | ≤ 2 min | | T072 |
-| SC-005 disable / sign out everywhere / revoke takes effect | ≤ 5 s | | T072, T117 |
-| SC-007 search 5,000 saved queries | ≤ 1 s | | T074 |
+| SC-001 turn on + create user + remote sign-in | ≤ 5 min | 6.7 s (machine time) | T072 |
+| SC-002 first sign-in to first query | ≤ 2 min | 15.5 s (to the workspace; the query part with US5) | T072 |
+| SC-005 disable / sign out everywhere / revoke takes effect | ≤ 5 s | 1.36 s (disable) | T072, T117 |
+| SC-007 search 5,000 saved queries | ≤ 1 s | 50 ms | T074, T085 |
 | SC-008 sign-in and open saved query with 50 users, p95 | ≤ 2 s | | T181 |
 | SC-011 settings on a second browser after sign-in | ≤ 5 s | | T156 |
 

@@ -126,6 +126,17 @@ public sealed class EditorSessionRecord
 
     /// <summary>Review of US1: the fingerprint of the text the tab was last brought back with (see <see cref="ImportedFromKey"/>).</summary>
     public string? ImportedTextHash { get; set; }
+
+    // Spec 048 (US2, web-ui.md §6) — the saved query the tab is linked to. Additive: an older record is not linked.
+
+    /// <summary>The saved query's id; null when the tab is not linked.</summary>
+    public string? LibraryQueryId { get; set; }
+
+    /// <summary>The version the tab opened or last saved: a save from it that finds a newer one is a conflict.</summary>
+    public int LibraryVersion { get; set; }
+
+    /// <summary>The folder the saved query is in (a copy saved after a conflict goes there).</summary>
+    public string? LibraryFolderId { get; set; }
 }
 
 /// <summary>Spec 043 (data-model §2) — the query tabs: their order, the active one, and the next default name number.</summary>

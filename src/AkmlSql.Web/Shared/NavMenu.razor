@@ -83,9 +83,21 @@
     /// <summary>Spec 048 (web-ui.md §3): Administration, with Team mode on and an administrator permission.</summary>
     private static readonly Place Admin = new("admin", "Administration", "admin");
 
-    private ITeamAccount? _team;
+    /// <summary>Spec 048 (US2, web-ui.md §3): Saved queries, after the editor, when the engine serves the library (library.v1).</summary>
+    private static readonly Place Saved = new("saved", "Saved queries", "saved-queries");
 
-    private IEnumerable<Place> ShownPlaces => _team?.IsAdministrator == true ? Places.Append(Admin) : Places;
+    private ITeamAccount? _team;
+    private ILibraryService? _library;
+    private IEngineBridge? _bridge;
+
+    private IEnumerable<Place> ShownPlaces
+    {
+        get
+        {
+            IEnumerable<Place> places = _library?.IsAvailable == true ? Places.Take(1).Append(Saved).Concat(Places.Skip(1)) : Places;
+            return _team?.IsAdministrator == true ? places.Append(Admin) : places;
+        }
+    }
 
     /// <summary>
     /// The place a base-relative address belongs to: the editor answers at <c>/</c> and <c>/editor</c>, Settings at
@@ -103,6 +115,7 @@
             "history" => "history",
             "settings" or "diagnostics" => "settings",
             "admin" => "admin",
+            "saved-queries" => "saved",
             _ => null,
         };
     }
@@ -122,7 +135,13 @@
         // Spec 048: optional — without Team mode (tests, a page built without it) the five places stay.
         _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
         if (_team != null) _team.Changed += OnTeamChanged;
+        // Spec 048 (US2): Saved queries appears once a handshake lists library.v1, and goes with the engine.
+        _library = Services.GetService(typeof(ILibraryService)) as ILibraryService;
+        _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
+        if (_bridge != null) _bridge.StateChanged += OnBridgeChanged;
     }
+
+    private void OnBridgeChanged(BridgeState state) => _ = InvokeAsync(StateHasChanged);
 
     private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) =>
         _ = InvokeAsync(StateHasChanged);
@@ -133,5 +152,6 @@
     {
         Nav.LocationChanged -= OnLocationChanged;
         if (_team != null) _team.Changed -= OnTeamChanged;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeChanged;
     }
 }

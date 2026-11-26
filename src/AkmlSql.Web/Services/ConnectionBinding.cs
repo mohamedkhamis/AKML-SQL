@@ -53,6 +53,26 @@ public sealed class ConnectionBinding
         RememberPassword = target.RememberPassword,
     };
 
+    /// <summary>
+    /// Spec 048 (US2): the binding of a saved connection, on <paramref name="database"/> when one is given (a saved query's
+    /// linked database) — what a tab opened from the library starts on. The engine remembers the password if it does for the
+    /// saved connection; the browser never holds one.
+    /// </summary>
+    public static ConnectionBinding FromSaved(SavedSqlConnection saved, string? database = null) => new()
+    {
+        SavedConnectionId = saved.Id,
+        Kind = saved.Kind,
+        Server = saved.Server ?? string.Empty,
+        Database = string.IsNullOrWhiteSpace(database) ? saved.Database ?? string.Empty : database!,
+        WindowsAuth = saved.Kind == DatabaseKind.SqlServer && saved.WindowsAuth,
+        Login = saved.Kind == DatabaseKind.SqlServer && saved.WindowsAuth ? null : saved.Login,
+        Port = saved.Kind == DatabaseKind.PostgreSql ? saved.EffectivePort : null,
+        SslMode = saved.Kind == DatabaseKind.PostgreSql ? saved.SslMode : null,
+        RootCertificatePath = saved.Kind == DatabaseKind.PostgreSql ? saved.RootCertificatePath : null,
+        TrustServerCertificate = saved.TrustServerCertificate,
+        RememberPassword = saved.RememberPassword,
+    };
+
     /// <summary>The target to connect this binding with; <paramref name="password"/> is the one the user just typed, if any.</summary>
     public ConnectionTarget ToTarget(string? password = null) => new(
         Kind, Server, Database,

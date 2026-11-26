@@ -796,7 +796,7 @@ another non-administrator sees nothing and an administrator sees read-only. Repe
 
 ### Tests for User Story 2 ⚠️ (write first, see them fail)
 
-- [ ] T073 [P] [US2] Create `tests/AkmlSql.Engine.Tests/Team/Library/LibraryStoreTests.cs`, with a fake clock and a
+- [X] T073 [P] [US2] Create `tests/AkmlSql.Engine.Tests/Team/Library/LibraryStoreTests.cs`, with a fake clock and a
   capturing `IAuditLog`.
   - **Folders:** the private root is created on demand; create, rename, move and delete, with sibling names unique.
   - **Saving:**
@@ -812,15 +812,15 @@ another non-administrator sees nothing and an administrator sees read-only. Repe
   - **Search:** FTS over name, description and text, with an excerpt.
   - **Isolation:** another user's private query gives `notFound`. `ForUserId` with `activity.review` is read-only:
     writes are refused, `review.query` is written per opening and `review.library` per browse.
-- [ ] T074 [P] [US2] Create `tests/AkmlSql.Engine.Tests/Team/Library/LibraryScaleTests.cs`, in the style of
+- [X] T074 [P] [US2] Create `tests/AkmlSql.Engine.Tests/Team/Library/LibraryScaleTests.cs`, in the style of
   `HistoryScaleTests`: seed 5,000 queries of realistic sizes; a `Library` `search` through the handler returns within
   1 s (SC-007).
-- [ ] T075 [P] [US2] Create `tests/AkmlSql.Engine.Tests/Team/Library/LibraryHandlersTests.cs`:
+- [X] T075 [P] [US2] Create `tests/AkmlSql.Engine.Tests/Team/Library/LibraryHandlersTests.cs`:
   - every Library and LibraryAction action maps to the store, with the `refused` and `notFound` statuses;
   - Team mode never on: a bridge request without a principal acts as the owner;
   - `library.v1` is advertised by desktop and web compositions;
   - shared-folder actions answer `refused` until US6.
-- [ ] T076 [P] [US2] Create `tests/AkmlSql.Web.Tests/Library/SavedQueriesPageTests.cs`,
+- [X] T076 [P] [US2] Create `tests/AkmlSql.Web.Tests/Library/SavedQueriesPageTests.cs`,
   `tests/AkmlSql.Web.Tests/Library/LibraryEditorFlowTests.cs` and `tests/AkmlSql.Web.Tests/Library/TextCompareViewTests.cs`.
   - **The page**, per web-ui.md §5–§6:
     - tree, search, actions and test ids;
@@ -833,21 +833,21 @@ another non-administrator sees nothing and an administrator sees read-only. Repe
     - Ctrl+S on an unlinked tab still downloads;
     - opening a query whose connection is unusable shows the notice.
   - **TextCompareView** renders what History's comparison rendered.
-- [ ] T077 [US2] Create `tests/AkmlSql.Web.E2E.Tests/TeamLibraryTests.cs` and
+- [X] T077 [US2] Create `tests/AkmlSql.Web.E2E.Tests/TeamLibraryTests.cs` and
   `tests/AkmlSql.Web.E2E.Tests/SingleUserLibraryTests.cs`:
   - V12 and V13;
   - with Team mode never on, the owner's save, open and versions work and survive an engine restart.
 
 ### Implementation for User Story 2
 
-- [ ] T078 [US2] Implement `src/AkmlSql.Engine/Team/Library/LibraryStore.cs` per data-model §1.8–§1.9, for private
+- [X] T078 [US2] Implement `src/AkmlSql.Engine/Team/Library/LibraryStore.cs` per data-model §1.8–§1.9, for private
   folders and queries.
   - The access evaluator returns a `FolderAccess` enum (`None`, `Review`, `View`, `Edit`, `Owner`, `Admin`), which
     US6 extends to shared roots.
   - Add a daily purge job to `TeamServices` for Recently deleted older than 30 days.
 
   Run T073 and T074.
-- [ ] T079 [US2] Create `src/AkmlSql.Engine/Handlers/Team/LibraryHandlers.cs`: `LibraryHandler` (261) and
+- [X] T079 [US2] Create `src/AkmlSql.Engine/Handlers/Team/LibraryHandlers.cs`: `LibraryHandler` (261) and
   `LibraryActionHandler` (263), per ipc-team.md §4.4.
   - **Principal:** the signed-in user when Team mode is on, otherwise `owner`.
   - **Registration:** in every composition, in `src/AkmlSql.Engine/EngineHandlerRegistry.cs`.
@@ -857,19 +857,19 @@ another non-administrator sees nothing and an administrator sees read-only. Repe
   - **The deletion step** in `src/AkmlSql.Engine/Team/TeamUserDeletion.cs` transfers or deletes the private library.
 
   Run T075.
-- [ ] T080 [P] [US2] Implement `src/AkmlSql.Web/Services/ILibraryService.cs` (`LibraryService`), wrapping 261 and 263
+- [X] T080 [P] [US2] Implement `src/AkmlSql.Web/Services/ILibraryService.cs` (`LibraryService`), wrapping 261 and 263
   with the import batching (at most 12 MB per request). Register it.
-- [ ] T081 [P] [US2] Extract `src/AkmlSql.Web/Shared/TextCompareView.razor` from the version comparison in
+- [X] T081 [P] [US2] Extract `src/AkmlSql.Web/Shared/TextCompareView.razor` from the version comparison in
   `src/AkmlSql.Web/Pages/History.razor`, and make History use it. The existing History tests must pass unchanged.
-- [ ] T082 [US2] Create the library components in `src/AkmlSql.Web/Shared/Library/`, per web-ui.md §5–§6:
+- [X] T082 [US2] Create the library components in `src/AkmlSql.Web/Shared/Library/`, per web-ui.md §5–§6:
   - `LibraryTree.razor` (My queries, Shared folders placeholder, Recently deleted);
   - `LibrarySaveDialog.razor`;
   - `LibraryVersionsDialog.razor` (list, compare through `TextCompareView`, restore);
   - `LibraryConflictDialog.razor` (Cancel is the default).
-- [ ] T083 [US2] Create `src/AkmlSql.Web/Pages/SavedQueries.razor` (`/saved-queries`), and add the `saved` place to
+- [X] T083 [US2] Create `src/AkmlSql.Web/Pages/SavedQueries.razor` (`/saved-queries`), and add the `saved` place to
   `src/AkmlSql.Web/Shared/NavMenu.razor`, shown with `library.v1`. Import `.sql` files through a file input; download
   through `IFileDownloader`; empty states per node.
-- [ ] T084 [US2] Integrate the editor (`src/AkmlSql.Web/Pages/Editor.razor` and the services below).
+- [X] T084 [US2] Integrate the editor (`src/AkmlSql.Web/Pages/Editor.razor` and the services below).
   - **`src/AkmlSql.Web/Services/WorkspaceKeyMap.cs`:** the chords Ctrl+K, Ctrl+Q (`editor:save-to-library`) and
     Ctrl+K, Ctrl+O (`library:open`).
   - **`src/AkmlSql.Web/Services/QueryTabs.cs` and `src/AkmlSql.Web/Services/EditorDocumentFlow.cs`:** the linked
@@ -881,7 +881,7 @@ another non-administrator sees nothing and an administrator sees read-only. Repe
     - an unusable connection gives `IWorkspaceStatus.SetNotice("Opened without a connection: you no longer have access to {name}.")`.
 
   Run T076.
-- [ ] T085 [US2] Run T077 and record V12, V13 and the SC-007 time in `specs/048-web-user-management/baseline.md`.
+- [X] T085 [US2] Run T077 and record V12, V13 and the SC-007 time in `specs/048-web-user-management/baseline.md`.
 
 **Checkpoint**: US2 complete. Saved queries work per user in Team mode and for the owner without it.
 
@@ -1605,6 +1605,11 @@ back.
 - **Styles and snippets:** until US8, Team users share the engine's classic style and snippet folders. US8 makes
   them per user.
 - **Audit:** until US7, `IAuditLog` is `NullAuditLog`, so events are emitted but not stored.
+- **Linked connections in the library:** until US5, a saved query links only the user's own connection, as
+  `personal:{id}` of one of the browser's saved connections (in Team mode the signed-in user's own browser data).
+  `LibraryStore.ConnectionUsable` counts such a link as usable and the browser checks it still holds the saved
+  connection; a `shared:{id}` link counts as unusable. US5 replaces the check with the grants and moves personal
+  connections to the engine (T131).
 
 ### Within each phase
 

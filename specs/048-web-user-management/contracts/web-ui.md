@@ -124,10 +124,24 @@ queries."
 
 **An empty state** for each tree node.
 
+**Test ids as built (US2, 2026-11-26).** Tree: `library-folder-{id}`, `library-node-shared`, `library-node-deleted` (the
+place shown is `aria-current`). List: `library-list-title`, `library-empty`, `library-error`, `library-deleted-note`;
+in a row, `library-select` (shows the text in `library-preview`, `library-preview-name`), `library-more` (menu:
+`library-rename`, `library-move` › `library-move-to-{folderId}`, `library-duplicate`, `library-download`); in a review,
+`library-download` replaces Delete and More, and `library-review-leave` ends the review. Recently deleted rows hold
+`library-restore` and `library-purge` (confirmation `data-dialog-id="library-purge"`); a deleted folder's row is
+`library-deleted-folder-{id}`. Folder menu: `library-folder-actions` › `library-folder-rename`, `library-folder-move` ›
+`library-folder-move-to-{id}`, `library-folder-delete`. Import's file input: `library-import-input`. Versions dialog:
+rows `library-version-{n}` with `library-version-pick-{n}`, `library-versions-compare`, the comparison
+`library-versions-compare-view` (TextCompareView: `text-compare-left`, `text-compare-right` and their labels),
+`library-versions-back`, `library-versions-restore`, `library-versions-close`. Without `library.v1` the page shows
+`library-unavailable`.
+
 ## 6. Editor integration
 
 - **Saving to the library.** The new command `editor:save-to-library`, "Save to Saved queries…" (chord
-  Ctrl+K, Ctrl+Q; in the palette, toolbar overflow and File menu), opens `library-save-dialog`:
+  Ctrl+K, Ctrl+Q; in the palette and in the toolbar's View menu, which also holds Save as — the web editor has no File
+  menu; the items are `view-save-to-library` and `view-library-open`), opens `library-save-dialog`:
 
   | Field | Test id | Default |
   | --- | --- | --- |
@@ -136,10 +150,15 @@ queries."
   | Description | `library-save-description` | — |
   | Link this connection | `library-save-link` | on when connected |
 
+  Buttons `library-save-confirm` and `library-save-cancel`; `library-save-link-detail` names the connection, or says why
+  it cannot be linked (until US5 only one of the user's saved connections can be: "Save this connection in Connect to
+  database to link it."). After a save the status bar notice says "Saved {name} to Saved queries.".
+
 - **A tab opened from or saved to the library** is linked:
   - Its title is the query's name, with a library icon.
   - Ctrl+S (`editor:save`) saves back to the query.
-  - Save as offers "To Saved queries…" and "Download .sql…".
+  - Save as offers "To Saved queries…" and "Download .sql…" (`data-dialog-id="library-saveas"`, buttons
+    `library-saveas-library` and `library-saveas-download`).
   - An unlinked tab keeps today's Save (download).
 - **Conflict** (FR-038): `library-conflict-dialog`, with three buttons:
 
@@ -150,7 +169,10 @@ queries."
   | Cancel | `library-conflict-cancel`, the default and focused (FR-005 safety pattern) |
 
 - **Opening from the palette.** The command `library:open`, "Open saved query…" (chord Ctrl+K, Ctrl+O), opens a
-  palette list that searches the library.
+  palette list that searches the library (`library-open-picker`, `library-open-search`, items
+  `library-open-item-{id}`, `library-open-cancel`). A query already open in a linked tab shows that tab.
+- **The linked tab** carries the library icon `doc-library` (active tab), and its tooltip starts "Saved query:". The
+  link (query id, version, folder) is kept in the tab's `tab:{id}` record.
 - **A linked connection that is no longer usable**: the tab opens unconnected, and the status bar notice says
   "Opened without a connection: you no longer have access to {name}."
 

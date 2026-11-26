@@ -1,0 +1,32 @@
+@*
+    Spec 048 (T081, web-ui.md §5): two texts side by side. History's version comparison was this markup; the saved-queries
+    versions dialog uses it too, so both read the same. The host owns the dialog around it.
+*@
+<div class="akml-dialog-body akml-hist-compare-body akml-text-compare @(Labelled ? "akml-text-compare--labelled" : null) @Class" data-testid="@TestId">
+    @if (Labelled)
+    {
+        <div class="akml-text-compare-label" data-testid="text-compare-left-label">@LeftLabel</div>
+        <div class="akml-text-compare-label" data-testid="text-compare-right-label">@RightLabel</div>
+    }
+    <pre class="akml-hist-preview" data-testid="text-compare-left">@Left</pre>
+    <pre class="akml-hist-preview" data-testid="text-compare-right">@Right</pre>
+</div>
+
+@code {
+    /// <summary>The older text, on the left.</summary>
+    [Parameter] public string Left { get; set; } = string.Empty;
+
+    /// <summary>The newer text, on the right.</summary>
+    [Parameter] public string Right { get; set; } = string.Empty;
+
+    /// <summary>A caption above each side (both null: no captions, as History shows it).</summary>
+    [Parameter] public string? LeftLabel { get; set; }
+
+    [Parameter] public string? RightLabel { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+
+    [Parameter] public string TestId { get; set; } = "text-compare";
+
+    private bool Labelled => LeftLabel != null || RightLabel != null;
+}

@@ -19,7 +19,7 @@ public interface ITeamUserDeletionStep
 public static class TeamUserDeletion
 {
     /// <summary>The steps of this story, in order.</summary>
-    public static IReadOnlyList<ITeamUserDeletionStep> DefaultSteps { get; } = new ITeamUserDeletionStep[] { new EndSessionsStep() };
+    public static IReadOnlyList<ITeamUserDeletionStep> DefaultSteps { get; } = new ITeamUserDeletionStep[] { new EndSessionsStep(), new PrivateLibraryStep() };
 
     public static AccountResult Delete(TeamServices team, string userId, UserDeletionChoice choice, IEnumerable<ITeamUserDeletionStep>? steps = null)
     {
@@ -37,5 +37,13 @@ public static class TeamUserDeletion
     private sealed class EndSessionsStep : ITeamUserDeletionStep
     {
         public void Run(TeamServices team, UserRecord user, UserDeletionChoice choice) => team.Sessions.EndAllOf(user.Id, "deleted");
+    }
+
+    /// <summary>Spec 048 (US2): the private library goes to the chosen user as "From {username}", or is deleted.</summary>
+    private sealed class PrivateLibraryStep : ITeamUserDeletionStep
+    {
+        public void Run(TeamServices team, UserRecord user, UserDeletionChoice choice) =>
+            team.Library.TransferOrDeletePrivate(user.Id,
+                choice.DeletePrivateQueries || string.IsNullOrEmpty(choice.TransferQueriesToUserId) ? null : choice.TransferQueriesToUserId);
     }
 }

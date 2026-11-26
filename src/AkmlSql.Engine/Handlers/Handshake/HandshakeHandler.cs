@@ -122,7 +122,7 @@ namespace AkmlSql.Engine.Handlers.Handshake
         /// </summary>
         private HandshakeResponse HandleTeam(HandshakeRequest request, RpcContext ctx, AkmlSql.Engine.Team.TeamServices team, int chosen)
         {
-            var capabilities = Capabilities.For(SafeSettings(ctx), team: true);
+            var capabilities = Capabilities.For(SafeSettings(ctx), team: true, library: true);
             var session = team.Sessions.Validate(request.SessionToken);
             var user = session == null ? null : team.Accounts.Get(session.UserId);
             if (session == null || user == null || !user.IsActive)
@@ -163,6 +163,7 @@ namespace AkmlSql.Engine.Handlers.Handshake
         private HandshakeResponse HandleClassic(HandshakeRequest request, RpcContext? ctx)
         {
             var team = ctx?.Team is { WebMode: true };
+            var library = ctx?.Team != null;
 
             // 1. Protocol-version negotiation: pick the highest version both peers support.
             var chosen = Math.Min(request.ProtocolVersionMax, Capabilities.ProtocolVersionMax);
@@ -203,7 +204,7 @@ namespace AkmlSql.Engine.Handlers.Handshake
                         Status = HandshakeStatus.Ok,
                         EngineVersion = EngineVersion,
                         ChosenProtocolVersion = chosen,
-                        EngineCapabilities = Capabilities.For(SafeSettings(ctx), team),
+                        EngineCapabilities = Capabilities.For(SafeSettings(ctx), team, library),
                         NewBearerToken = minted,
                         ServerCanonicalIdentity = _serverCanonicalIdentityProvider(),
                         HostKind = EngineIdentity.HostKind,
@@ -238,7 +239,7 @@ namespace AkmlSql.Engine.Handlers.Handshake
                         Status = HandshakeStatus.Ok,
                         EngineVersion = EngineVersion,
                         ChosenProtocolVersion = chosen,
-                        EngineCapabilities = Capabilities.For(SafeSettings(ctx), team),
+                        EngineCapabilities = Capabilities.For(SafeSettings(ctx), team, library),
                         ServerCanonicalIdentity = _serverCanonicalIdentityProvider(),
                         HostKind = EngineIdentity.HostKind,
                         RunsAs = BridgeCaller.Current?.Name ?? EngineIdentity.RunsAs,   // owner request 2026-11-23: who Windows authentication signs in as
@@ -267,7 +268,7 @@ namespace AkmlSql.Engine.Handlers.Handshake
                 Status = HandshakeStatus.Ok,
                 EngineVersion = EngineVersion,
                 ChosenProtocolVersion = chosen,
-                EngineCapabilities = Capabilities.For(SafeSettings(ctx), team),
+                EngineCapabilities = Capabilities.For(SafeSettings(ctx), team, library),
                 ServerCanonicalIdentity = _serverCanonicalIdentityProvider(),
                 // Spec 041 (R29): how the engine runs, so the web names its styles truthfully (FR-063).
                 HostKind = EngineIdentity.HostKind,

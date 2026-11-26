@@ -1,0 +1,52 @@
+@*
+    Spec 048 (T082, FR-038, web-ui.md §6): the saved query changed since the tab opened it. Three answers — save mine as the
+    newest version (the other change stays a version), save as a copy, or Cancel. Cancel is the default: it has the focus on
+    open and Escape chooses it, and neither save is an Enter target (the FR-005 safety pattern).
+*@
+@using AkmlSql.Web.Services
+
+<div class="akml-scrim" data-testid="library-conflict-scrim">
+    <div class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="library-conflict-title"
+         aria-describedby="library-conflict-message" tabindex="-1" data-testid="library-conflict-dialog" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header">
+            <h2 class="akml-dialog-title" id="library-conflict-title">Saved meanwhile</h2>
+        </div>
+        <div class="akml-dialog-body">
+            <p class="akml-dialog-message" id="library-conflict-message" data-testid="library-conflict-message">
+                @Question.Name was saved again after you opened it: version @Question.CurrentVersion is newer than your version @Question.OpenedVersion.
+            </p>
+            <ul class="akml-dialog-details">
+                <li>Save mine as the newest version: the other change stays in Versions.</li>
+                <li>Save as a copy: a new saved query, and this tab moves to it.</li>
+            </ul>
+        </div>
+        <div class="akml-dialog-footer">
+            <button @ref="_cancel" type="button" class="akml-btn" data-testid="library-conflict-cancel"
+                    @onclick="() => ChooseAsync(LibraryConflictChoice.Cancel)">Cancel</button>
+            <button type="button" class="akml-btn" data-testid="library-conflict-copy"
+                    @onclick="() => ChooseAsync(LibraryConflictChoice.SaveAsCopy)">Save as a copy</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="library-conflict-newest"
+                    @onclick="() => ChooseAsync(LibraryConflictChoice.SaveAsNewest)">Save mine as the newest version</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public LibraryConflictQuestion Question { get; set; } = default!;
+
+    [Parameter] public EventCallback<LibraryConflictChoice> OnDone { get; set; }
+
+    private ElementReference _cancel;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await _cancel.FocusAsync(); }
+        catch (Exception) { /* not attached (prerender, a test host) */ }
+    }
+
+    private Task ChooseAsync(LibraryConflictChoice choice) => OnDone.InvokeAsync(choice);
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) =>
+        e.Key == "Escape" ? ChooseAsync(LibraryConflictChoice.Cancel) : Task.CompletedTask;
+}

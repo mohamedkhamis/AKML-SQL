@@ -391,6 +391,13 @@ internal static class EngineHandlerRegistry
             return Task.FromResult<RpcMessage?>(null);
         });
 
+        // Spec 048 (T079): the saved-queries library, in every composition that has a Team store (the owner's without Team mode).
+        if (ctx.Team is { } library)
+        {
+            router.Register(new Handlers.Team.LibraryHandler(library));
+            router.Register(new Handlers.Team.LibraryActionHandler(library));
+        }
+
         // Spec 048 (T059-T061): Team mode — accounts, sessions, the switch and administration — on web-mode engines only.
         if (ctx.Team is { WebMode: true } team) RegisterTeamHandlers(router, team);
 

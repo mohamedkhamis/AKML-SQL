@@ -82,6 +82,12 @@ builder.Services.AddSingleton<IBrowserUserData, BrowserUserData>();
 // Spec 048 (T064, T065): the signed-in Team account, and the account and administration calls.
 builder.Services.AddSingleton<ITeamAccount, TeamAccount>();
 builder.Services.AddSingleton<ITeamAdminClient, TeamAdminClient>();
+// Spec 048 (US2): the saved-queries library, its two save questions (Shared/Library/LibraryDialogHost) and the editor's use of it.
+builder.Services.AddSingleton<ILibraryService, LibraryService>();
+builder.Services.AddSingleton<ILibraryDialogs, LibraryDialogs>();
+builder.Services.AddSingleton<LibraryEditorFlow>(sp => new LibraryEditorFlow(
+    sp.GetRequiredService<ILibraryService>(), sp.GetRequiredService<ILibraryDialogs>(), sp.GetRequiredService<IDialogService>(),
+    sp.GetRequiredService<INotificationService>(), sp.GetRequiredService<IWorkspaceStatus>(), sp.GetRequiredService<ISavedSqlConnectionStore>()));
 builder.Services.AddTransient<IBridgeWebSocket, JsBridgeWebSocket>();
 builder.Services.AddSingleton<Func<IBridgeWebSocket>>(sp => () => sp.GetRequiredService<IBridgeWebSocket>());
 builder.Services.AddSingleton<IEngineBridge, EngineBridge>();

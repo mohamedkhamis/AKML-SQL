@@ -336,6 +336,11 @@
 
     @* Spec 027 T012 (US1) — surround-with picker. Opened by Ctrl+K, Ctrl+S; lists the
        surround-capable snippets and wraps the current selection on pick. *@
+    @if (_showLibraryOpen)
+    {
+        <AkmlSql.Web.Shared.Library.LibraryOpenPicker OnPick="OnLibraryPickedAsync" OnClose="() => _showLibraryOpen = false" />
+    }
+
     @if (_showSurroundPicker)
     {
         <div class="akml-scrim" @onclick="CloseSurroundPicker">
@@ -1634,6 +1639,21 @@
             Id = "editor:saveas", Title = "Save as…", Group = CommandGroup.File,
             Icon = "save-all", Shortcut = WorkspaceKeyMap.DisplayFor("editor:saveas"), Run = SaveAsAsync,
         };
+        // Spec 048 (US2, web-ui.md §6): the saved-queries library.
+        yield return new CommandAction
+        {
+            Id = LibraryCommands.SaveToLibrary, Title = "Save to Saved queries…", Group = CommandGroup.File,
+            Icon = "library", Shortcut = WorkspaceKeyMap.DisplayFor(LibraryCommands.SaveToLibrary), Run = SaveToLibraryAsync,
+            IsEnabled = () => LibraryAvailable && Tab != null,
+            DisabledReason = () => LibraryAvailable ? null : LibraryUnavailable,
+        };
+        yield return new CommandAction
+        {
+            Id = LibraryCommands.Open, Title = "Open saved query…", Group = CommandGroup.File,
+            Icon = "library", Shortcut = WorkspaceKeyMap.DisplayFor(LibraryCommands.Open), Run = OpenLibraryPickerAsync,
+            IsEnabled = () => LibraryAvailable,
+            DisabledReason = () => LibraryAvailable ? null : LibraryUnavailable,
+        };
         // Spec 043 (FR-012, contracts/web-ui.md §2): the query tabs from the keyboard and the palette.
         yield return new CommandAction
         {
@@ -1748,10 +1768,14 @@
     private IReadOnlyList<TabItem> DocTabs => QueryTabs.Tabs.Select(t =>
     {
         bool active = ReferenceEquals(t, Tab);
+        bool linked = t.Document.Library != null;
         return new TabItem(t.Id, t.Name, TestId: "doc-tab",
-            Title: t.CheckingBeforeClose ? $"{t.Name} — checking for an open transaction before it closes…" : TabTitle(t.Name, t.Session, _savedConnections),
+            Title: t.CheckingBeforeClose ? $"{t.Name} — checking for an open transaction before it closes…"
+                : (linked ? "Saved query: " : string.Empty) + TabTitle(t.Name, t.Session, _savedConnections),
             IsModified: t.IsModified,
-            LabelTestId: active ? "doc-name" : null, ModifiedTestId: active ? "doc-modified" : null);
+            LabelTestId: active ? "doc-name" : null, ModifiedTestId: active ? "doc-modified" : null,
+            // Spec 048 (US2, web-ui.md §6): a tab linked to a saved query shows the library icon.
+            Icon: linked ? "library" : null, IconLabel: linked ? "saved query" : null, IconTestId: active && linked ? "doc-library" : null);
     }).ToList();
 
     /// <summary>
@@ -2063,7 +2087,7 @@
 
     private async Task<bool> SaveTabAsync(QueryTab tab)
     {
-        try { return await tab.Document.SaveAsync(); }
+        try { return LibraryFlow is { } library ? await library.SaveAsync(tab) : await tab.Document.SaveAsync(); }
         catch (JSException ex)
         {
             Notifications.Notify($"The file could not be saved: {ex.Message}", NotificationKind.Error);
@@ -2427,9 +2451,43 @@
         StateHasChanged();
     }
 
-    private Task SaveAsync() => Tab is { } tab ? SaveWithAsync(tab.Document.SaveAsync) : Task.CompletedTask;
+    // Spec 048 (US2, web-ui.md §6): a tab linked to a saved query saves back to it, and its Save as offers the library or a
+    // download; any other tab saves its .sql file, as before. The flow is optional: a page built without it downloads.
+    private LibraryEditorFlow? LibraryFlow => Services.GetService(typeof(LibraryEditorFlow)) as LibraryEditorFlow;
 
-    private Task SaveAsAsync() => Tab is { } tab ? SaveWithAsync(tab.Document.SaveAsAsync) : Task.CompletedTask;
+    private Task SaveAsync() => Tab is { } tab
+        ? SaveWithAsync(() => LibraryFlow is { } library ? library.SaveAsync(tab) : tab.Document.SaveAsync())
+        : Task.CompletedTask;
+
+    private Task SaveAsAsync() => Tab is { } tab
+        ? SaveWithAsync(() => LibraryFlow is { } library ? library.SaveAsAsync(tab) : tab.Document.SaveAsAsync())
+        : Task.CompletedTask;
+
+    private Task SaveToLibraryAsync() => Tab is { } tab && LibraryFlow is { } library
+        ? SaveWithAsync(() => library.SaveToLibraryAsync(tab))
+        : Task.CompletedTask;
+
+    private bool LibraryAvailable => LibraryFlow?.IsAvailable == true;
+
+    private const string LibraryUnavailable = "Saved queries need an AKML server that keeps them.";
+
+    // ── Spec 048 (US2): Open saved query… (Ctrl+K, Ctrl+O) ───────────────────────────────────────────────
+    private bool _showLibraryOpen;
+
+    private Task OpenLibraryPickerAsync()
+    {
+        if (!LibraryAvailable) { Notifications.Notify(LibraryUnavailable, NotificationKind.Info); return Task.CompletedTask; }
+        _showLibraryOpen = true;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task OnLibraryPickedAsync(string queryId)
+    {
+        _showLibraryOpen = false;
+        if (LibraryFlow is { } library) await library.OpenAsync(QueryTabs, queryId);
+        StateHasChanged();
+    }
 
     private async Task SaveWithAsync(Func<Task<bool>> save)
     {
@@ -2682,6 +2740,12 @@
             MenuItem.Separator(),
             Item("editor:saveas", "Save as…", "view-saveas", null, SaveAsAsync),
         };
+        // Spec 048 (US2): the library's commands, when the engine keeps saved queries.
+        if (LibraryAvailable)
+        {
+            items.Add(Item(LibraryCommands.SaveToLibrary, "Save to Saved queries…", "view-save-to-library", null, SaveToLibraryAsync));
+            items.Add(Item(LibraryCommands.Open, "Open saved query…", "view-library-open", null, OpenLibraryPickerAsync));
+        }
         _viewMenu = (e.ClientX, e.ClientY + 8, items);
     }
 

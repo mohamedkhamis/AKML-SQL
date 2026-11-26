@@ -102,6 +102,7 @@ namespace AkmlSql.Engine
                 // Spec 048: an SSMS-started engine keeps only the owner's saved-queries library in its Team store (under the
                 // user's app data); it never offers Team mode. Building the services creates nothing on disk.
                 using var team = Team.TeamServices.Create(Team.TeamStoreLocator.Resolve(null), webMode: false);
+                team.StartLibraryPurge(TimeSpan.FromDays(1));
 
                 // Spec 022 (M0 closure). The composition root builds services, context and
                 // router; the transport (T027) implements IRpcTransport -- it owns only pipe
@@ -253,6 +254,7 @@ namespace AkmlSql.Engine
                 team.PageManifest.Update(team.Mode.IsOn);
                 team.Sessions.StartBackground(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(60));
                 team.Mode.StartPolling(TimeSpan.FromSeconds(5));
+                team.StartLibraryPurge(TimeSpan.FromDays(1));
                 Log.Information("Team mode: {State}", team.Mode.State);
 
                 async Task<RpcMessage?> RouteAsync(RpcMessage msg, CancellationToken ct)

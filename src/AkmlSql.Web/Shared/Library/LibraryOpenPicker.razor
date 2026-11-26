@@ -1,0 +1,120 @@
+@*
+    Spec 048 (T084, web-ui.md §6): "Open saved query…" (Ctrl+K, Ctrl+O) — a palette-style list over the library. It starts
+    with the most recently changed queries; typing searches name, description and text. Up and Down move through the list,
+    Enter opens the one marked, Escape closes.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@implements IDisposable
+@inject ILibraryService Library
+
+<div class="akml-scrim" @onclick="CloseAsync">
+    <div class="akml-dialog akml-picker" role="dialog" aria-modal="true" aria-labelledby="library-open-title" data-testid="library-open-picker"
+         @onclick:stopPropagation="true" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header"><h2 class="akml-dialog-title" id="library-open-title">Open saved query</h2></div>
+        <div class="akml-dialog-body">
+            <input @ref="_input" type="search" class="akml-input" placeholder="Search saved queries…" spellcheck="false"
+                   role="combobox" aria-expanded="true" aria-controls="library-open-list" aria-autocomplete="list"
+                   aria-activedescendant="@(_items.Count > 0 ? ItemId(_active) : null)" aria-label="Search saved queries"
+                   data-testid="library-open-search" value="@_text" @oninput="OnInput" />
+            @if (_message != null)
+            {
+                <p class="akml-hint" data-testid="library-open-message">@_message</p>
+            }
+            <ul class="akml-picker-list" id="library-open-list" role="listbox" aria-label="Saved queries">
+                @for (int i = 0; i < _items.Count; i++)
+                {
+                    var index = i;
+                    var item = _items[index];
+                    <li id="@ItemId(index)" class="akml-picker-item @(index == _active ? "is-active" : null)" role="option"
+                        aria-selected="@(index == _active ? "true" : "false")" data-testid="@($"library-open-item-{item.Id}")"
+                        @onclick="() => PickAsync(item)">
+                        <span class="akml-picker-title">@item.Name</span>
+                        <span class="akml-picker-code">@(item.Excerpt ?? item.Database)</span>
+                    </li>
+                }
+            </ul>
+        </div>
+        <div class="akml-dialog-footer">
+            <button type="button" class="akml-btn" data-testid="library-open-cancel" @onclick="CloseAsync">Cancel</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    /// <summary>The query chosen: its id.</summary>
+    [Parameter] public EventCallback<string> OnPick { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference _input;
+    private string _text = string.Empty;
+    private List<QueryHeaderDto> _items = new();
+    private int _active;
+    private string? _message;
+    private CancellationTokenSource? _delay;
+
+    private static string ItemId(int index) => $"library-open-item-{index}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var tree = await Library.TreeAsync();
+        if (!tree.Ok) { _message = tree.Message ?? "Saved queries could not be read."; return; }
+        _items = tree.Queries.OrderByDescending(q => q.ModifiedUtc).Take(50).ToList();
+        _message = _items.Count == 0 ? "No saved queries yet." : null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await _input.FocusAsync(); }
+        catch (Exception) { /* not attached */ }
+    }
+
+    private async Task OnInput(ChangeEventArgs e)
+    {
+        _text = e.Value?.ToString() ?? string.Empty;
+        _delay?.Cancel();
+        _delay?.Dispose();
+        _delay = new CancellationTokenSource();
+        var token = _delay.Token;
+        try { await Task.Delay(200, token); }
+        catch (TaskCanceledException) { return; }
+        var text = _text.Trim();
+        var reply = text.Length == 0 ? await Library.TreeAsync() : await Library.SearchAsync(text, limit: 50);
+        if (token.IsCancellationRequested) return;
+        if (!reply.Ok) { _message = reply.Message ?? "The search failed."; _items.Clear(); return; }
+        _items = (text.Length == 0 ? reply.Queries.OrderByDescending(q => q.ModifiedUtc) : reply.Queries.AsEnumerable()).Take(50).ToList();
+        _active = 0;
+        _message = _items.Count == 0 ? (text.Length == 0 ? "No saved queries yet." : $"No saved query matches “{text}”.") : null;
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "Escape":
+                await CloseAsync();
+                break;
+            case "ArrowDown" when _items.Count > 0:
+                _active = (_active + 1) % _items.Count;
+                break;
+            case "ArrowUp" when _items.Count > 0:
+                _active = (_active - 1 + _items.Count) % _items.Count;
+                break;
+            case "Enter" when _items.Count > 0:
+                await PickAsync(_items[Math.Clamp(_active, 0, _items.Count - 1)]);
+                break;
+        }
+    }
+
+    private Task PickAsync(QueryHeaderDto item) => OnPick.InvokeAsync(item.Id);
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    public void Dispose()
+    {
+        _delay?.Cancel();
+        _delay?.Dispose();
+    }
+}

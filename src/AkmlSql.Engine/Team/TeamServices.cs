@@ -47,6 +47,7 @@ public sealed class TeamServices : IDisposable
         Sessions = new TeamSessions(store, Policy, audit, new EngineSessionEnvironment(() => Context), clock);
         BackupKey = new BackupKeyStore(location.KeysFolder, backupProtector, kdfIterations);
         Notifier = new TeamNotifier();
+        Library = new Library.LibraryStore(store, audit);
         Mode = new TeamModeService(store, this);
         SessionCheck = Sessions;
 
@@ -91,6 +92,29 @@ public sealed class TeamServices : IDisposable
     public BackupKeyStore BackupKey { get; }
 
     public TeamNotifier Notifier { get; }
+
+    /// <summary>Spec 048 (US2): the saved-queries library — the owner's without Team mode, each user's with it.</summary>
+    public Library.LibraryStore Library { get; }
+
+    private Timer? _libraryPurge;
+
+    /// <summary>Spec 048 (T078): removes what has been in Recently deleted for more than 30 days, at start and then daily.</summary>
+    public void StartLibraryPurge(TimeSpan every)
+    {
+        _libraryPurge?.Dispose();
+        _libraryPurge = new Timer(_ =>
+        {
+            try
+            {
+                var purged = Library.PurgeExpired();
+                if (purged > 0) Log.Information("Library: removed {Count} item(s) deleted more than 30 days ago", purged);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Library: the Recently deleted purge failed");
+            }
+        }, null, TimeSpan.FromMinutes(1), every);
+    }
 
     /// <summary>The bridge's pairing tokens (LAN mode); revoked when Team mode turns on.</summary>
     public BearerTokenStore? PairingTokens { get; }
@@ -222,6 +246,7 @@ public sealed class TeamServices : IDisposable
 
     public void Dispose()
     {
+        _libraryPurge?.Dispose();
         Mode.Dispose();
         Sessions.Dispose();
     }

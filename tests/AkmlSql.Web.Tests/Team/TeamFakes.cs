@@ -105,6 +105,9 @@ internal sealed class FakeTeamAdminClient : ITeamAdminClient
     public Func<TeamPolicyDto, TeamPolicyResponse>? PolicyAnswer { get; set; }
     public TeamDisableResponse DisableAnswer { get; set; } = new() { Ok = true };
 
+    /// <summary>Spec 048 (US2): the accounts the directory lists (the library's review picker).</summary>
+    public DirectoryUserDto[] DirectoryUsers { get; set; } = Array.Empty<DirectoryUserDto>();
+
     public Task<SessionListResponse> ListSessionsAsync(string? userId = null)
     {
         Calls.Add("SessionList");
@@ -180,6 +183,6 @@ internal sealed class FakeTeamAdminClient : ITeamAdminClient
     public Task<DirectoryResponse> DirectoryAsync(bool includeDeleted = false)
     {
         Calls.Add("Directory");
-        return Task.FromResult(new DirectoryResponse());
+        return Task.FromResult(new DirectoryResponse { Users = DirectoryUsers });
     }
 }

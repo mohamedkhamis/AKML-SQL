@@ -94,8 +94,6 @@ public sealed class AllMessageTypesInProcessTests
         [MessageTypes.DirectoryRequest] = TeamOnly,
 
         // Spec 048 (library.v1): registered in every composition by US2 (T079), which removes these two lines.
-        [MessageTypes.LibraryRequest] = "Spec 048 -- registered by US2 (library.v1).",
-        [MessageTypes.LibraryActionRequest] = "Spec 048 -- registered by US2 (library.v1).",
     };
 
     private const string TeamOnly =
@@ -106,8 +104,10 @@ public sealed class AllMessageTypesInProcessTests
     {
         // Spec 022 (M0 closure) -- P2 / US2. Source of truth is the router built by
         // EngineComposition.Build(); the old transport-side RegisteredMessageTypeCodes
-        // accessor is gone now.
-        var composition = EngineComposition.Build();
+        // accessor is gone now. Spec 048: built as EngineHost.RunAsync builds it, with the desktop Team services that
+        // serve the owner's saved-queries library (the Team-only types stay in ExpectedUnwired).
+        using var team = new AkmlSql.Engine.Tests.Team.TeamTestKit(webMode: false, create: false);
+        var composition = EngineComposition.Build(team: team.Services);
         var registered = new HashSet<int>(composition.Router.RegisteredMessageTypes);
 
         var (shellToEngine, _) = PartitionMessageTypes();

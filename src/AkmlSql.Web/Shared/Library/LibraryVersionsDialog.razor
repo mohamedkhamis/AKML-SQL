@@ -1,0 +1,175 @@
+@*
+    Spec 048 (T082, FR-036, web-ui.md §5): a saved query's versions, newest first (the last 100, the current one included).
+    Tick two to Compare them side by side (TextCompareView, as History compares); "Restore this version" saves the one ticked
+    as the newest. A reviewed library is read-only: no restore. Escape and Close close it.
+*@
+@using System.Globalization
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@inject ILibraryService Library
+
+<div class="akml-scrim" data-testid="library-versions-scrim">
+    <div class="akml-dialog akml-dialog--wide akml-library-versions" role="dialog" aria-modal="true" aria-labelledby="library-versions-title"
+         tabindex="-1" data-testid="library-versions-dialog" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header">
+            <h2 class="akml-dialog-title" id="library-versions-title">Versions of @Query.Name</h2>
+        </div>
+        @if (_compare is { } diff)
+        {
+            <TextCompareView Left="@diff.Left" Right="@diff.Right" LeftLabel="@diff.LeftLabel" RightLabel="@diff.RightLabel"
+                             TestId="library-versions-compare-view" />
+        }
+        else
+        {
+            <div class="akml-dialog-body akml-library-versions-body">
+                @if (_loading)
+                {
+                    <p class="akml-hint">Loading…</p>
+                }
+                else if (_message != null)
+                {
+                    <p class="akml-field-error" role="alert" data-testid="library-versions-message">@_message</p>
+                }
+                else
+                {
+                    <table class="akml-table" data-testid="library-versions-list">
+                        <thead>
+                            <tr><th scope="col"><span class="akml-visually-hidden">Pick</span></th><th scope="col">Version</th><th scope="col">Saved</th><th scope="col">By</th><th scope="col">Name</th><th scope="col">Size</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var v in _versions)
+                            {
+                                var version = v;
+                                <tr data-testid="@($"library-version-{version.Version}")">
+                                    <td>
+                                        <input type="checkbox" aria-label="@($"Pick version {version.Version}")" checked="@_picked.Contains(version.Version)"
+                                               data-testid="@($"library-version-pick-{version.Version}")" @onchange="e => Pick(version.Version, e.Value is true)" />
+                                    </td>
+                                    <td>@version.Version@(version.Version == Query.Version ? " (current)" : null)</td>
+                                    <td>@version.SavedUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</td>
+                                    <td>@version.SavedBy</td>
+                                    <td>@version.Name</td>
+                                    <td>@SizeText(version.Length)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+        }
+        <div class="akml-dialog-footer">
+            @if (_compare != null)
+            {
+                <button type="button" class="akml-btn" data-testid="library-versions-back" @onclick="() => _compare = null">Back to the list</button>
+            }
+            else
+            {
+                <button type="button" class="akml-btn" data-testid="library-versions-compare" disabled="@(_picked.Count != 2 || _busy)"
+                        title="Tick two versions to compare them" @onclick="CompareAsync">Compare</button>
+                @if (!ReadOnly)
+                {
+                    <button type="button" class="akml-btn" data-testid="library-versions-restore" disabled="@(!CanRestore || _busy)"
+                            title="Tick one older version to save it as the newest" @onclick="RestoreAsync">Restore this version</button>
+                }
+            }
+            <button @ref="_close" type="button" class="akml-btn" data-testid="library-versions-close" @onclick="CloseAsync">Close</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public QueryHeaderDto Query { get; set; } = default!;
+
+    /// <summary>Reviewing another user's library (activity.review): read-only.</summary>
+    [Parameter] public string? ForUserId { get; set; }
+
+    [Parameter] public bool ReadOnly { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>A version was restored: the query as it now is.</summary>
+    [Parameter] public EventCallback<QueryHeaderDto> OnRestored { get; set; }
+
+    private ElementReference _close;
+    private VersionDto[] _versions = Array.Empty<VersionDto>();
+    private readonly List<int> _picked = new();
+    private bool _loading = true;
+    private bool _busy;
+    private string? _message;
+    private (string Left, string Right, string LeftLabel, string RightLabel)? _compare;
+
+    private bool CanRestore => _picked.Count == 1 && _picked[0] != Query.Version;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var reply = await Library.VersionsAsync(Query.Id, ForUserId);
+        _loading = false;
+        if (!reply.Ok) { _message = reply.Message ?? "The versions could not be read."; return; }
+        _versions = reply.Versions.OrderByDescending(v => v.Version).ToArray();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await _close.FocusAsync(); }
+        catch (Exception) { /* not attached */ }
+    }
+
+    private void Pick(int version, bool on)
+    {
+        _picked.Remove(version);
+        if (!on) return;
+        if (_picked.Count == 2) _picked.RemoveAt(0);   // keep the two most recent picks, as History does
+        _picked.Add(version);
+    }
+
+    private async Task CompareAsync()
+    {
+        if (_picked.Count != 2) return;
+        _busy = true;
+        try
+        {
+            var older = Math.Min(_picked[0], _picked[1]);
+            var newer = Math.Max(_picked[0], _picked[1]);
+            var left = await Library.GetVersionAsync(Query.Id, older, ForUserId);
+            var right = await Library.GetVersionAsync(Query.Id, newer, ForUserId);
+            if (!left.Ok || !right.Ok)
+            {
+                _message = left.Message ?? right.Message ?? "The versions could not be read.";
+                return;
+            }
+            _compare = (left.Versions.FirstOrDefault()?.SqlText ?? string.Empty, right.Versions.FirstOrDefault()?.SqlText ?? string.Empty,
+                $"Version {older}", $"Version {newer}");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RestoreAsync()
+    {
+        if (!CanRestore || ReadOnly) return;
+        _busy = true;
+        try
+        {
+            var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.RestoreVersion, QueryId = Query.Id, Version = _picked[0] });
+            if (!reply.Ok || reply.Query == null)
+            {
+                _message = reply.Message ?? "The version was not restored.";
+                return;
+            }
+            await OnRestored.InvokeAsync(reply.Query);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CloseAsync() : Task.CompletedTask;
+
+    internal static string SizeText(int length) => length < 1024 ? $"{length} characters" : $"{length / 1024.0:0.#} K characters";
+}
