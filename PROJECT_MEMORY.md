@@ -1008,3 +1008,47 @@ and the enhanced-navigation entry path does not initialize them. Source and depl
 files were left unchanged during this check. Evidence and reproduction scripts are in
 `.review-artifacts/deployed-site-20261028/` (ignored); page-script-findings.json records
 both controls as hidden after navigation and visible after reload.
+
+## 2026-11-27 — Spec 048 shared query folders (US6)
+
+The current feature is `specs/048-web-user-management/`, branch `048-web-user-management`.
+US6 extends the existing Team library: shared roots have user/role view or edit grants;
+subfolders inherit from the root. `Team/Library/LibraryStore.Shared.cs` holds the shared
+access and grants alongside the existing save/version/conflict/recycle implementation.
+The owner explicitly chose **any administration permission** as full shared-folder management,
+superseding the original contracts' narrower users.manage/team.manage rule. Private-library
+review remains read-only. Removing folders.share prevents new roots but retains ownership
+of existing roots and Directory access for their grant picker. Account deletion transfers
+all shared folders, including recycled ones, to the deleting administrator.
+
+Web entry points: Saved queries now lists the shared tree, has New shared folder and
+Who has access (`Shared/Library/FolderGrantsEditor.razor`), and offers viewers Copy to
+My queries with a view-access reason. `Pages/Admin/AdminFolders.razor` lists every shared
+root, its owner and grants. Administration hover text keeps the primary text token;
+high-contrast library selections and navigation use the inverse system-color pair.
+`FolderGrants` (265) is web-engine-only; no IPC keys changed.
+`folder.created`, `folder.deleted` and `folder.grants_changed` write through the audit
+seam, which is still NullAuditLog until US7. Evidence, exact test counts and remaining
+story work live in the spec's baseline.md and tasks.md. Tests use isolated stores and
+sandbox engines; this work does not update the installed service or SSMS extension.
+
+## 2026-11-27 — Spec 048 durable audit and Activity (US7)
+
+`TeamServices.Audit` now uses `Team/Audit/AuditLog.cs` after web Team activation, including while Team mode is off;
+unactivated and desktop engines retain NullAuditLog. audit.db uses WAL, per-operation connections, append-only writes,
+complete-once statement outcomes, persisted review deduplication, indexed search and startup/daily policy retention.
+`AuditSanitizer.cs` redacts Password/PWD text assignments, strips sensitive JSON properties and bounds UTF-8 SQL text
+to 65,536 bytes. Unknown sign-in names remain omitted. `Execution/ExecutionAudit.cs` supplies metadata for SQL Server
+and PostgreSQL execution and grid applies; no connection strings or grid values enter the audit. Sign-out now emits
+its catalogue event alongside session.ended. Connection changes use a safe `credentialsReplaced` audit flag.
+
+`Handlers/Team/AuditSearchHandler.cs` (259) and `Pages/Admin/AdminActivity.razor` provide the activity.review-only
+search/export page with shared keyboard tabs. `Shared/Admin/AuditTable.razor` expands row details; Core's `AuditCsv`
+quotes CSV, neutralizes spreadsheet formula prefixes and labels deleted accounts. AuditSearch appends an optional
+snapshot id, response snapshot id and response Message; no existing wire keys moved. Export pages advance by the
+actual returned count within the server's frame budget and omit later inserts. History `?user=` and Saved queries
+`?review=` apply only with activity.review and open read-only review. Tests use isolated stores/sandbox engines.
+
+US7 evidence and exact regression results are in `specs/048-web-user-management/baseline.md`. Backup/restore audit
+producer coverage belongs to Phase 11 T165/T166; US8 and subsequent phases remain in tasks.md. This is source/test
+verification of this checkout, with no deployment or change to the installed service.

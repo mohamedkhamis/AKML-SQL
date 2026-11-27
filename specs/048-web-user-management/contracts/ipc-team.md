@@ -271,6 +271,14 @@ Requests are odd; each response is the request number plus one.
 
 **AuditSearch response keys**: 0 `AuditEntryDto[] Entries`, 1 `int Total`.
 
+**As built (US7, 2026-11-27).** The request appends key 9 `long? SnapshotId`; the response appends key 2
+`long SnapshotId` and key 3 `string? Message`. The first page returns the current maximum event id. Later export
+pages pass that boundary, keeping concurrent writes out of the export; order is time descending, then id descending.
+The client advances by the number actually returned: the engine caps a page at 1,000 entries and a conservative
+12 MB text budget to stay within the bridge frame limit. A first export page (`ForExport`, offset 0, no snapshot)
+is searched before `audit.exported` is inserted, so it cannot include itself. An error returns `Message` and no download.
+The snapshot excludes later inserts; normal retention still applies.
+
 **AuditEntryDto**:
 
 | Key | Field |
@@ -409,6 +417,17 @@ Requests are odd; each response is the request number plus one.
 - Response keys: 0 `Ok`, 1 `Grants`, 2 `Message`.
 - Who: the folder's owner, or an administrator.
 
+**As built (US6, 2026-11-27).** Administrator means any administration permission (the owner's explicit choice).
+`FolderGrants` is registered only on web-mode engines; a Team-off call is refused. `set` validates the entire
+replacement (existing users/roles, unique principals, only `view`/`edit`) before changing anything. It audits one
+`folder.grants_changed` with before/after grants; shared-folder creation and deletion write `folder.created` and
+`folder.deleted` after the transaction commits. Account deletion transfers all shared folders, including recycled
+ones, to the deleting administrator. The audit seam remains `NullAuditLog` until US7.
+
+`duplicate` accepts the existing `TargetFolderId`: the source must be readable and the destination writable. Without
+a target, a viewer's copy goes to My queries; a writer's duplicate stays in its folder. Folder DTO access uses
+`owner` for an administrator's full shared access, so existing writable-folder pickers include it. No wire keys changed.
+
 The access rules are in data-model §1.8 and authorization.md §4. A request the user may not make answers
 `Status = refused` with nothing changed, or for a private item of another user `notFound`, so it reveals nothing.
 
@@ -508,6 +527,28 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
   results grid and Run data-change statements permissions on this connection."
 
 ## 6. Audit event catalogue (`audit_events.event`)
+
+**As built (US7, 2026-11-27).** Events from the implemented stories now persist in `audit.db`, including after Team
+mode is turned off. Unknown sign-in names are omitted; `details.reason=unknown_user` still records the failure,
+following the owner's explicit privacy requirement. Known users retain a username snapshot. Source addresses come
+from the request's bridge context when the producer does not supply one. Support commands retain their Windows
+actor in `support.{verb}`; their account changes use the `support` actor.
+
+Execute writes `statement.run/started` after permission checks and before entering either provider's execution gate,
+including opening or waiting for a connection. It completes once with status, rows and elapsed time. Parse is excluded;
+a permission refusal writes `statement.refused` and runs nothing. Persisted starts from an earlier log instance read
+as `unknown`; the current instance's in-flight rows read as `started`. Grid applies record table and edit counts,
+never cell values, and can also report `cancelled` or `timed_out`. Empty edit batches produce no event.
+
+The boundary redacts Password/PWD assignments in every text field and recursively removes password, secret, token
+and passphrase properties from JSON. Invalid or oversized details are omitted. Statement text is capped at 65,536
+UTF-8 bytes without splitting a code point; other scalar text fields are bounded to 4 KB. The connection-change flag
+is named `credentialsReplaced` so the JSON sanitizer preserves it. History/library review deduplication is persisted
+per reviewer, event and target for ten minutes; query opens are always recorded. Retention runs at startup and daily
+using the current policy, preserving current in-flight runs. Abandoned old starts expire normally.
+
+`backup.*` and `support.restore` are exercised when Phase 11 implements their producers (T164–T174). US7's catalogue
+gate covers the producers available through US7; this does not claim backup/restore coverage in advance.
 
 | Event | Outcome values | Target / details |
 | --- | --- | --- |

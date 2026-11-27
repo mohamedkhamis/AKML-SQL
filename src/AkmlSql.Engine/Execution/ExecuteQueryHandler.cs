@@ -57,6 +57,7 @@ namespace AkmlSql.Engine.Execution
         private readonly Action<string>? _schemaChanged;
         private readonly PgExecuteRunner _postgresRunner = new();
         private readonly AkmlSql.Engine.Team.Statements.IStatementGate? _gate;
+        private readonly ExecutionAudit? _audit;
 
         /// <param name="databaseMoved">Spec 041 (R27): called with (sessionId, database) when a script's <c>USE</c> left
         /// the session in another database, so the session is re-keyed (its schema cache follows).</param>
@@ -68,8 +69,9 @@ namespace AkmlSql.Engine.Execution
         /// refusal runs nothing. Null (or no signed-in user) checks nothing. Parse is never checked.</param>
         public ExecuteQueryHandler(SessionConnectionRegistry registry, SchemaCacheManager schemaCache, TsqlParserService? parser = null,
             Action<string, string>? databaseMoved = null, Func<string, DatabaseKind>? kindOf = null, Action<string>? schemaChanged = null,
-            AkmlSql.Engine.Team.Statements.IStatementGate? gate = null)
+            AkmlSql.Engine.Team.Statements.IStatementGate? gate = null, AkmlSql.Engine.Team.TeamServices? team = null)
         {
+            _audit = team == null ? null : new ExecutionAudit(team);
             _gate = gate;
             _schemaChanged = schemaChanged;
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -92,6 +94,22 @@ namespace AkmlSql.Engine.Execution
             bool parseOnly,
             CancellationToken ct)
         {
+            long auditId = 0;
+            var sw = Stopwatch.StartNew();
+            var reply = await HandleCoreAsync(request, sessionLookup, parseOnly, ct,
+                (req, connection, database) => auditId = _audit?.Begin(req, connection, database) ?? 0).ConfigureAwait(false);
+            if (auditId > 0 && reply?.Payload != null)
+                _audit!.Complete(auditId, MessagePackSerializer.Deserialize<ExecuteQueryResult>(reply.Payload), sw.ElapsedMilliseconds);
+            return reply;
+        }
+
+        private async Task<RpcMessage?> HandleCoreAsync(
+            RpcMessage request,
+            Func<string, (string? ConnectionString, string? DatabaseName)> sessionLookup,
+            bool parseOnly,
+            CancellationToken ct,
+            Action<ExecuteQueryRequest, string, string?> begin)
+        {
             int replyType = parseOnly ? MessageTypes.ExecuteParseResult : MessageTypes.ExecuteQueryResult;
             string queryId = string.Empty;
             // Spec 041 (R27): the database the connection is in when the script ends — captured in a finally inside
@@ -111,7 +129,7 @@ namespace AkmlSql.Engine.Execution
 
                 // Spec 042: a PostgreSQL session has no GO and no T-SQL parser; it runs its own way.
                 if (_kindOf(req.SessionId) == DatabaseKind.PostgreSql)
-                    return await HandlePostgresAsync(request.RequestId, replyType, req, connStr!, parseOnly, ct).ConfigureAwait(false);
+                    return await HandlePostgresAsync(request.RequestId, replyType, req, connStr!, parseOnly, ct, begin).ConfigureAwait(false);
 
                 // A GO line holding anything but a count refuses the whole script, before anything runs; so does a
                 // script with more batches than one reply can describe.
@@ -133,6 +151,7 @@ namespace AkmlSql.Engine.Execution
                     return Respond(request.RequestId, replyType, Refused(queryId, split.Batches, notAllowed, postgres: false));
 
                 // Engine is the authority — clamp caps regardless of the request.
+                if (!parseOnly) begin(req, connStr!, dbName);
                 int maxRows = Clamp(req.MaxRows, 1, MaxRowsCeiling, MaxRowsDefault);
                 int timeoutSec = Clamp(req.CommandTimeoutSeconds, 1, CommandTimeoutCeilingSeconds, CommandTimeoutDefaultSeconds);
 
@@ -224,7 +243,7 @@ namespace AkmlSql.Engine.Execution
         /// and caps as a SQL Server script; the session's transaction state is carried from run to run.
         /// </summary>
         private async Task<RpcMessage?> HandlePostgresAsync(int requestId, int replyType, ExecuteQueryRequest req, string connStr,
-            bool parseOnly, CancellationToken ct)
+            bool parseOnly, CancellationToken ct, Action<ExecuteQueryRequest, string, string?> begin)
         {
             string queryId = req.QueryId ?? string.Empty;
 
@@ -240,6 +259,7 @@ namespace AkmlSql.Engine.Execution
                 return Respond(requestId, replyType, Refused(queryId, null, notAllowed, postgres: true));
 
             int maxRows = Clamp(req.MaxRows, 1, MaxRowsCeiling, MaxRowsDefault);
+            begin(req, connStr, null);
             int timeoutSec = Clamp(req.CommandTimeoutSeconds, 1, CommandTimeoutCeilingSeconds, CommandTimeoutDefaultSeconds);
             _registry.EvictIdle();
 

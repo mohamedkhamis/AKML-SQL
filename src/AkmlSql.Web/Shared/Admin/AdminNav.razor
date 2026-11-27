@@ -25,8 +25,10 @@
         color: var(--akml-text-primary);
         text-decoration: none;
     }
-    .akml-admin-nav-link:hover { background-color: var(--akml-surface-hover); }
+    .akml-admin-nav-link:hover { color: var(--akml-text-primary); background-color: var(--akml-surface-hover); }
     .akml-admin-nav-link[aria-current="page"] { background-color: var(--akml-surface-selection); font-weight: var(--akml-type-chrometitle-weight); }
+    [data-akml-theme="high-contrast"] .akml-admin-nav-link:hover,
+    [data-akml-theme="high-contrast"] .akml-admin-nav-link[aria-current="page"] { color: var(--akml-text-onaccent); }
 </style>
 
 @code {

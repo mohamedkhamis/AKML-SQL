@@ -13,7 +13,7 @@ namespace AkmlSql.Engine.Team;
 /// Spec 048 (T023, T057): the composition holder for everything Team mode and the saved-queries library need, built once per
 /// engine and carried on <see cref="RpcContext.Team"/>. A web-mode engine (<c>--web</c>, normally the AkmlSqlWebEngine service)
 /// has <see cref="WebMode"/> set and may turn Team mode on; an SSMS-started engine uses the store only for the owner's library.
-/// Building it creates nothing on disk.
+/// Building an unactivated store creates nothing on disk; an activated web store also opens its audit and starts retention.
 /// </summary>
 public sealed class TeamServices : IDisposable
 {
@@ -47,12 +47,13 @@ public sealed class TeamServices : IDisposable
         Sessions = new TeamSessions(store, Policy, audit, new EngineSessionEnvironment(() => Context), clock);
         BackupKey = new BackupKeyStore(location.KeysFolder, backupProtector, kdfIterations);
         Notifier = new TeamNotifier();
-        Library = new Library.LibraryStore(store, audit);
+        Library = new Library.LibraryStore(store, audit, () => WebMode && Mode.IsOn);
         Mode = new TeamModeService(store, this);
         SessionCheck = Sessions;
         History = new TeamHistory(this);
         Connections = new Connections.TeamConnections(this);
         ActivationSteps.Add(new CopyClassicHistoryStep());
+        if (WebMode && Mode.IsActivated) _ = Audit;
 
         // Every account change is seen by the next request; a change of roles or status may take away a shared connection (FR-030).
         Accounts.Changed += userId =>
@@ -73,8 +74,24 @@ public sealed class TeamServices : IDisposable
 
     public TeamModeService Mode { get; }
 
-    /// <summary><see cref="NullAuditLog"/> until the audit log exists (US7). Every service writes through this property.</summary>
-    public IAuditLog Audit { get; set; } = NullAuditLog.Instance;
+    private readonly object _auditLock = new();
+    private AuditLog? _auditStore;
+    private IAuditLog? _auditOverride;
+
+    /// <summary>The durable audit after activation, including while Team mode is off. Tests may supply a recorder.</summary>
+    public IAuditLog Audit
+    {
+        get
+        {
+            lock (_auditLock)
+            {
+                if (_auditOverride != null) return _auditOverride;
+                if (WebMode && Mode.IsActivated) return _auditStore ??= new AuditLog(Store, () => Policy.Get().AuditRetentionDays);
+                return NullAuditLog.Instance;
+            }
+        }
+        set { lock (_auditLock) _auditOverride = value; }
+    }
 
     /// <summary>Each user's effective permissions (T030); invalidated by every change to roles, grants or users.</summary>
     public TeamPermissionCache Permissions { get; }
@@ -259,6 +276,7 @@ public sealed class TeamServices : IDisposable
 
     public void Dispose()
     {
+        _auditStore?.Dispose();
         _libraryPurge?.Dispose();
         History.Dispose();
         Mode.Dispose();

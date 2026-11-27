@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
 using AkmlSql.Engine.Team.Audit;
 using Microsoft.Data.Sqlite;
 
@@ -12,7 +13,7 @@ public sealed record LibraryCaller(string UserId, bool CanReview);
 
 /// <summary>
 /// Spec 048 (T078, data-model §1.8): what a caller may do in a folder. <see cref="Review"/> is read-only on another user's
-/// private library; <see cref="View"/>, <see cref="Edit"/> and <see cref="Admin"/> come with shared folders (US6).
+/// private library. Shared subfolders inherit <see cref="View"/>, <see cref="Edit"/>, owner or administrator access from their root.
 /// </summary>
 public enum FolderAccess { None, Review, View, Edit, Owner, Admin }
 
@@ -21,7 +22,10 @@ public static class LibraryTexts
 {
     public const string NotFound = "The saved query or folder does not exist.";
     public const string ReviewNeeded = "You don't have permission to review another user's library. Ask an administrator.";
-    public const string SharedLater = "Shared folders are not available yet.";
+    public const string ShareNeeded = "You don't have permission to create shared folders. Ask an administrator.";
+    public const string ViewOnly = "You have view access to this shared folder. Copy the query to My queries to save your changes.";
+    public const string GrantsNeeded = "Only the folder's owner or an administrator can change who has access.";
+    public const string FolderKindMove = "A folder can move only within My queries or between shared folders.";
     public const string RootFixed = "My queries can't be renamed, moved or deleted.";
     public const string FolderNameRule = "Use 1 to 100 characters for a folder name.";
     public const string FolderNameTaken = "A folder of that name is already here.";
@@ -36,13 +40,13 @@ public static class LibraryTexts
 
 /// <summary>
 /// Spec 048 (T078, data-model §1.8–§1.9, FR-033–FR-039, FR-041): saved queries in the Team store — each user's private
-/// library ("My queries", made on first use) of folders and queries. A save is numbered and the last 100 versions are kept;
+/// library ("My queries", made on first use), plus shared folders with inherited user/role grants. A save is numbered and the last 100 versions are kept;
 /// a save that started from an older version is a conflict unless forced (it then becomes the newest, and the other change
 /// stays a version). Deleting moves items to Recently deleted for 30 days. Text is at most 10 MB in characters and in UTF-8
 /// bytes. Another user's private items do not exist for a caller (<c>notFound</c>), except read-only for a reviewer,
 /// each look audited (<c>review.library</c>, <c>review.query</c>).
 /// </summary>
-public sealed class LibraryStore
+public sealed partial class LibraryStore
 {
     public const string RootName = "My queries";
     public const int MaxVersions = 100;
@@ -53,17 +57,18 @@ public sealed class LibraryStore
 
     private readonly TeamStore _store;
     private readonly IAuditLog _audit;
+    private readonly Func<bool> _isTeamOn;
 
-    public LibraryStore(TeamStore store, IAuditLog audit)
+    public LibraryStore(TeamStore store, IAuditLog audit, Func<bool>? isTeamOn = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _audit = audit ?? throw new ArgumentNullException(nameof(audit));
+        _isTeamOn = isTeamOn ?? (() => false);
     }
 
     /// <summary>
-    /// Whether the folder owner can still use a query's linked connection. Until US5 a <c>personal:{id}</c> link names one of
-    /// the account's own saved connections in its browser data, so it counts as usable here and the browser checks it holds
-    /// it; a <c>shared:{id}</c> link names a shared connection, which only US5 can grant. US5 replaces this with the grants.
+    /// Whether the caller can still use a query's linked connection. TeamConnections supplies the account's own connections
+    /// and shared-connection grants; classic mode also checks the browser's saved connections.
     /// </summary>
     public Func<string?, string, bool> ConnectionUsable { get; set; } = (connectionRef, _) =>
         connectionRef == null || connectionRef.StartsWith(PersonalRefPrefix, StringComparison.Ordinal);
@@ -80,13 +85,14 @@ public sealed class LibraryStore
         if (access == FolderAccess.Owner) EnsureRoot(conn, owner);
         if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewLibrary, caller, "user:" + owner);
 
-        var folders = ReadFolders(conn, "f.owner_user_id = $u AND f.kind = 'private' AND f.deleted_utc IS NULL", ("$u", owner));
+        var scope = VisibleWhere(access == FolderAccess.Review);
+        var folders = ReadFolders(conn, scope + " AND f.deleted_utc IS NULL", ("$u", owner));
         var queries = ReadHeaders(conn, caller.UserId,
-            "f.owner_user_id = $u AND f.kind = 'private' AND f.deleted_utc IS NULL AND q.deleted_utc IS NULL", null, ("$u", owner));
+            scope + " AND f.deleted_utc IS NULL AND q.deleted_utc IS NULL", null, ("$u", owner));
         return new LibraryResponse
         {
             Ok = true,
-            Folders = folders.Select(f => Dto(f, access)).ToArray(),
+            Folders = folders.Select(f => Dto(f, f.Kind == FolderKinds.Private ? access : AccessFor(conn, caller, f))).ToArray(),
             Queries = queries.ToArray(),
             Total = queries.Count,
         };
@@ -103,8 +109,7 @@ public sealed class LibraryStore
         offset = Math.Max(0, offset);
 
         using var conn = _store.Open();
-        const string where =
-            "queries_fts MATCH $m AND q.deleted_utc IS NULL AND f.deleted_utc IS NULL AND f.kind = 'private' AND f.owner_user_id = $u";
+        var where = "queries_fts MATCH $m AND q.deleted_utc IS NULL AND f.deleted_utc IS NULL AND " + VisibleWhere(access == FolderAccess.Review);
         int total;
         using (var count = conn.CreateCommand())
         {
@@ -140,7 +145,7 @@ public sealed class LibraryStore
     {
         using var conn = _store.Open();
         var row = FindQuery(conn, queryId, includeDeleted: false);
-        if (row == null || !CanRead(caller, forUserId, row.Owner, out var access)) return NotFoundRead();
+        if (row == null || !CanRead(conn, caller, forUserId, row, out var access)) return NotFoundRead();
         if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewQuery, caller, "query:" + queryId);
 
         var header = ReadHeaders(conn, caller.UserId, "q.id = $id", null, ("$id", queryId)).Single();
@@ -151,7 +156,7 @@ public sealed class LibraryStore
     {
         using var conn = _store.Open();
         var row = FindQuery(conn, queryId, includeDeleted: false);
-        if (row == null || !CanRead(caller, forUserId, row.Owner, out var access)) return NotFoundRead();
+        if (row == null || !CanRead(conn, caller, forUserId, row, out var access)) return NotFoundRead();
         if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewQuery, caller, "query:" + queryId, new { versions = true });
 
         var versions = new List<VersionDto>
@@ -184,7 +189,7 @@ public sealed class LibraryStore
     {
         using var conn = _store.Open();
         var row = FindQuery(conn, queryId, includeDeleted: false);
-        if (row == null || !CanRead(caller, forUserId, row.Owner, out var access)) return NotFoundRead();
+        if (row == null || !CanRead(conn, caller, forUserId, row, out var access)) return NotFoundRead();
         if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewQuery, caller, "query:" + queryId, new { version });
 
         if (version == row.Version)
@@ -226,22 +231,26 @@ public sealed class LibraryStore
         if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewLibrary, caller, "user:" + owner, new { deleted = true });
         using var conn = _store.Open();
 
-        var folders = ReadFolders(conn,
-            "f.owner_user_id = $u AND f.kind = 'private' AND f.deleted_utc IS NOT NULL " +
-            "AND (f.parent_id IS NULL OR (SELECT p.deleted_utc FROM folders p WHERE p.id = f.parent_id) IS NULL)", ("$u", owner));
+        var scope = VisibleWhere(access == FolderAccess.Review, writableShared: true);
+        var cutoff = TeamStore.Iso(_store.Now() - DeletedKeptFor);
+        var folders = ReadFolders(conn, scope + " AND f.deleted_utc > $cut " +
+            "AND (f.parent_id IS NULL OR (SELECT p.deleted_utc FROM folders p WHERE p.id = f.parent_id) IS NULL)", ("$u", owner), ("$cut", cutoff));
         var queries = ReadHeaders(conn, caller.UserId,
-            "f.owner_user_id = $u AND f.kind = 'private' AND f.deleted_utc IS NULL AND q.deleted_utc IS NOT NULL", null, ("$u", owner));
-        return new LibraryResponse { Ok = true, Folders = folders.Select(f => Dto(f, access)).ToArray(), Queries = queries.ToArray() };
+            scope + " AND f.deleted_utc IS NULL AND q.deleted_utc > $cut", null, ("$u", owner), ("$cut", cutoff));
+        return new LibraryResponse { Ok = true, Folders = folders.Select(f => Dto(f, f.Kind == FolderKinds.Private ? access : AccessFor(conn, caller, f))).ToArray(), Queries = queries.ToArray() };
     }
 
     // ======================================================================================================== writes
 
-    /// <summary>Every <c>LibraryAction</c>. Writes are always the caller's own: a review is read-only.</summary>
+    /// <summary>Every <c>LibraryAction</c>: private ownership or shared edit access; a private-library review stays read-only.</summary>
     public LibraryActionResponse Act(LibraryCaller caller, LibraryActionRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         using var conn = _store.Open();
         using var tx = conn.BeginTransaction();
+        var readOnly = WriteRefusal(conn, tx, caller, request);
+        if (readOnly != null) return readOnly;
+        var beforeFolder = request.Action == LibraryActions.DeleteFolder ? FindFolder(conn, tx, request.FolderId) : null;
         var reply = request.Action switch
         {
             LibraryActions.CreateFolder => CreateFolder(conn, tx, caller, request),
@@ -261,7 +270,13 @@ public sealed class LibraryStore
             LibraryActions.RestoreVersion => RestoreVersion(conn, tx, caller, request),
             _ => Refused(LibraryTexts.UnknownAction),
         };
-        if (reply.Ok) tx.Commit();
+        if (reply.Ok)
+        {
+            tx.Commit();
+            if (reply.Folder is { Kind: FolderKinds.Shared } shared && request.Action is LibraryActions.CreateFolder or LibraryActions.DeleteFolder)
+                AuditFolder(request.Action == LibraryActions.CreateFolder ? AuditEvents.FolderCreated : AuditEvents.FolderDeleted,
+                    caller, shared.Id, new { before = beforeFolder == null ? null : Dto(beforeFolder, FolderAccess.Owner), after = shared });
+        }
         else tx.Rollback();
         return reply;
     }
@@ -323,56 +338,71 @@ public sealed class LibraryStore
 
     private LibraryActionResponse CreateFolder(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
     {
-        if (r.Shared) return Refused(LibraryTexts.SharedLater);
+        if (r.Shared)
+        {
+            if (!_isTeamOn() || !HasPermission(conn, tx, caller.UserId, TeamPermissions.FoldersShare)) return Refused(LibraryTexts.ShareNeeded);
+            if (!string.IsNullOrEmpty(r.FolderId)) return Refused("A shared folder starts at the root. Subfolders inherit their parent's access.");
+            var sharedName = r.Name?.Trim() ?? string.Empty;
+            if (sharedName.Length is < 1 or > 100) return Refused(LibraryTexts.FolderNameRule);
+            if (SiblingNameTaken(conn, tx, null, sharedName, null)) return Refused(LibraryTexts.FolderNameTaken);
+            var sharedId = Guid.NewGuid().ToString("N");
+            Exec(conn, tx, "INSERT INTO folders (id,parent_id,kind,owner_user_id,name,created_utc) VALUES ($id,NULL,'shared',$u,$n,$t)",
+                ("$id", sharedId), ("$u", caller.UserId), ("$n", sharedName), ("$t", Now()));
+            return Done(conn, tx, caller, folderId: sharedId);
+        }
         var parent = string.IsNullOrEmpty(r.FolderId) ? EnsureRoot(conn, caller.UserId, tx) : r.FolderId!;
-        if (!OwnsFolder(conn, tx, caller, parent)) return NotFound();
+        var parentFolder = OwnFolder(conn, tx, caller, parent);
+        if (parentFolder == null) return NotFound();
         var name = r.Name?.Trim() ?? string.Empty;
         if (name.Length is < 1 or > 100) return Refused(LibraryTexts.FolderNameRule);
         if (SiblingNameTaken(conn, tx, parent, name, exceptId: null)) return Refused(LibraryTexts.FolderNameTaken);
 
         var id = Guid.NewGuid().ToString("N");
-        Exec(conn, tx, "INSERT INTO folders (id, parent_id, kind, owner_user_id, name, created_utc) VALUES ($id, $p, 'private', $o, $n, $t)",
-            ("$id", id), ("$p", parent), ("$o", caller.UserId), ("$n", name), ("$t", Now()));
-        return Done(conn, tx, folderId: id);
+        Exec(conn, tx, "INSERT INTO folders (id, parent_id, kind, owner_user_id, name, created_utc) VALUES ($id, $p, $k, $o, $n, $t)",
+            ("$id", id), ("$p", parent), ("$k", parentFolder.Kind), ("$o", parentFolder.Owner), ("$n", name), ("$t", Now()));
+        return Done(conn, tx, caller, folderId: id);
     }
 
     private LibraryActionResponse RenameFolder(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
     {
         var folder = OwnFolder(conn, tx, caller, r.FolderId);
         if (folder == null) return NotFound();
-        if (folder.ParentId == null) return Refused(LibraryTexts.RootFixed);
+        if (folder.ParentId == null && folder.Kind == FolderKinds.Private) return Refused(LibraryTexts.RootFixed);
         var name = r.Name?.Trim() ?? string.Empty;
         if (name.Length is < 1 or > 100) return Refused(LibraryTexts.FolderNameRule);
         if (SiblingNameTaken(conn, tx, folder.ParentId, name, folder.Id)) return Refused(LibraryTexts.FolderNameTaken);
         Exec(conn, tx, "UPDATE folders SET name = $n, row_version = row_version + 1 WHERE id = $id", ("$n", name), ("$id", folder.Id));
-        return Done(conn, tx, folderId: folder.Id);
+        return Done(conn, tx, caller, folderId: folder.Id);
     }
 
     private LibraryActionResponse MoveFolder(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
     {
         var folder = OwnFolder(conn, tx, caller, r.FolderId);
         if (folder == null) return NotFound();
-        if (folder.ParentId == null) return Refused(LibraryTexts.RootFixed);
+        if (folder.ParentId == null) return Refused(folder.Kind == FolderKinds.Shared ? "A shared root can't move. Move a subfolder or a query instead." : LibraryTexts.RootFixed);
         var target = OwnFolder(conn, tx, caller, r.TargetFolderId);
         if (target == null) return NotFound();
+        if (target.Kind != folder.Kind) return Refused(LibraryTexts.FolderKindMove);
         if (target.Id == folder.Id || IsBelow(conn, tx, target.Id, folder.Id)) return Refused(LibraryTexts.MoveIntoItself);
         if (SiblingNameTaken(conn, tx, target.Id, folder.Name, folder.Id)) return Refused(LibraryTexts.FolderNameTaken);
         Exec(conn, tx, "UPDATE folders SET parent_id = $p, row_version = row_version + 1 WHERE id = $id", ("$p", target.Id), ("$id", folder.Id));
-        return Done(conn, tx, folderId: folder.Id);
+        foreach (var id in Subtree(conn, tx, folder.Id))
+            Exec(conn, tx, "UPDATE folders SET owner_user_id = $u WHERE id = $id", ("$u", target.Owner), ("$id", id));
+        return Done(conn, tx, caller, folderId: folder.Id);
     }
 
     private LibraryActionResponse DeleteFolder(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
     {
         var folder = OwnFolder(conn, tx, caller, r.FolderId);
         if (folder == null) return NotFound();
-        if (folder.ParentId == null) return Refused(LibraryTexts.RootFixed);
+        if (folder.ParentId == null && folder.Kind == FolderKinds.Private) return Refused(LibraryTexts.RootFixed);
         var now = Now();
         foreach (var id in Subtree(conn, tx, folder.Id))
         {
             Exec(conn, tx, "UPDATE folders SET deleted_utc = $t WHERE id = $id AND deleted_utc IS NULL", ("$t", now), ("$id", id));
             Exec(conn, tx, "UPDATE queries SET deleted_utc = $t WHERE folder_id = $id AND deleted_utc IS NULL", ("$t", now), ("$id", id));
         }
-        return Done(conn, tx, folderId: folder.Id);
+        return Done(conn, tx, caller, folderId: folder.Id);
     }
 
     // ----------------------------------------------------------------------------------------------- query actions
@@ -392,7 +422,7 @@ public sealed class LibraryStore
             "VALUES ($id, $f, $n, $d, $s, $k, $c, $db, 1, $t, $u, $t, $u)",
             ("$id", id), ("$f", folder), ("$n", name!.Trim()), ("$d", NullIfEmpty(description)), ("$s", sql), ("$k", KindOrDefault(kind)),
             ("$c", NullIfEmpty(connectionRef)), ("$db", NullIfEmpty(database)), ("$t", now), ("$u", caller.UserId));
-        return Done(conn, tx, queryId: id);
+        return Done(conn, tx, caller, queryId: id);
     }
 
     private LibraryActionResponse Save(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
@@ -412,7 +442,7 @@ public sealed class LibraryStore
     {
         var row = OwnQuery(conn, tx, caller, r.QueryId, includeDeleted: false);
         if (row == null) return NotFound();
-        if (r.Version == row.Version) return Done(conn, tx, queryId: row.Id);
+        if (r.Version == row.Version) return Done(conn, tx, caller, queryId: row.Id);
         var text = ScalarText(conn, tx, "SELECT sql_text FROM query_versions WHERE query_id = $id AND version = $v", ("$id", row.Id), ("$v", r.Version));
         if (text == null) return NotFound();
         return SaveNewVersion(conn, tx, caller, row, text, null, null, null, null, null);
@@ -435,7 +465,7 @@ public sealed class LibraryStore
             ("$v", next), ("$t", Now()), ("$u", caller.UserId), ("$id", row.Id));
         // The last 100 versions, the newest (the query itself) included.
         Exec(conn, tx, "DELETE FROM query_versions WHERE query_id = $id AND version <= $cut", ("$id", row.Id), ("$cut", next - MaxVersions));
-        return Done(conn, tx, queryId: row.Id);
+        return Done(conn, tx, caller, queryId: row.Id);
     }
 
     private LibraryActionResponse Rename(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
@@ -445,7 +475,7 @@ public sealed class LibraryStore
         if (CheckName(r.Name) is { } problem) return Refused(problem);
         Exec(conn, tx, "UPDATE queries SET name = $n, modified_utc = $t, modified_by = $u WHERE id = $id",
             ("$n", r.Name!.Trim()), ("$t", Now()), ("$u", caller.UserId), ("$id", row.Id));
-        return Done(conn, tx, queryId: row.Id);
+        return Done(conn, tx, caller, queryId: row.Id);
     }
 
     private LibraryActionResponse Move(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
@@ -455,16 +485,17 @@ public sealed class LibraryStore
         var target = OwnFolder(conn, tx, caller, r.TargetFolderId);
         if (target == null) return NotFound();
         Exec(conn, tx, "UPDATE queries SET folder_id = $f WHERE id = $id", ("$f", target.Id), ("$id", row.Id));
-        return Done(conn, tx, queryId: row.Id);
+        return Done(conn, tx, caller, queryId: row.Id);
     }
 
     private LibraryActionResponse Duplicate(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
     {
-        var row = OwnQuery(conn, tx, caller, r.QueryId, includeDeleted: false);
-        if (row == null) return NotFound();
+        var row = FindQuery(conn, r.QueryId, includeDeleted: false, tx);
+        if (row == null || !CanRead(conn, caller, null, row, out var access, tx)) return NotFound();
         var name = string.IsNullOrWhiteSpace(r.Name) ? row.Name + " (copy)" : r.Name!;
         if (name.Length > 200) name = name[..200];
-        return SaveAs(conn, tx, caller, row.FolderId, name, row.Description, row.SqlText, row.ConnectionRef, row.Database, row.Kind);
+        var target = r.TargetFolderId ?? (access == FolderAccess.View ? EnsureRoot(conn, caller.UserId, tx) : row.FolderId);
+        return SaveAs(conn, tx, caller, target, name, row.Description, row.SqlText, row.ConnectionRef, row.Database, row.Kind);
     }
 
     private LibraryActionResponse Delete(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
@@ -472,7 +503,7 @@ public sealed class LibraryStore
         var row = OwnQuery(conn, tx, caller, r.QueryId, includeDeleted: false);
         if (row == null) return NotFound();
         Exec(conn, tx, "UPDATE queries SET deleted_utc = $t WHERE id = $id", ("$t", Now()), ("$id", row.Id));
-        return Done(conn, tx, queryId: row.Id);
+        return Done(conn, tx, caller, queryId: row.Id);
     }
 
     private LibraryActionResponse Restore(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
@@ -480,16 +511,19 @@ public sealed class LibraryStore
         if (!string.IsNullOrEmpty(r.QueryId))
         {
             var row = OwnQuery(conn, tx, caller, r.QueryId, includeDeleted: true);
-            if (row == null || row.DeletedUtc == null) return NotFound();
+            if (row == null || row.DeletedUtc == null || row.DeletedUtc <= _store.Now() - DeletedKeptFor) return NotFound();
             // A query whose folder is gone comes back in My queries.
             var folderDeleted = ScalarText(conn, tx, "SELECT deleted_utc FROM folders WHERE id = $f", ("$f", row.FolderId)) != null;
+            if (folderDeleted && FindFolder(conn, tx, row.FolderId)?.Kind == FolderKinds.Shared) return NotFound();
             var folder = folderDeleted ? EnsureRoot(conn, caller.UserId, tx) : row.FolderId;
             Exec(conn, tx, "UPDATE queries SET deleted_utc = NULL, folder_id = $f WHERE id = $id", ("$f", folder), ("$id", row.Id));
-            return Done(conn, tx, queryId: row.Id);
+            return Done(conn, tx, caller, queryId: row.Id);
         }
 
         var deleted = OwnFolder(conn, tx, caller, r.FolderId, includeDeleted: true);
-        if (deleted == null || deleted.DeletedUtc == null) return NotFound();
+        if (deleted == null || deleted.DeletedUtc == null || deleted.DeletedUtc <= _store.Now() - DeletedKeptFor) return NotFound();
+        if (deleted.Kind == FolderKinds.Shared && deleted.ParentId != null &&
+            FindFolder(conn, tx, deleted.ParentId)?.DeletedUtc != null) return NotFound();
         var stamp = TeamStore.Iso(deleted.DeletedUtc.Value);
         foreach (var id in Subtree(conn, tx, deleted.Id))
         {
@@ -509,7 +543,11 @@ public sealed class LibraryStore
         {
             Exec(conn, tx, "UPDATE folders SET name = $n WHERE id = $id", ("$n", UniqueFolderName(conn, tx, deleted.ParentId, deleted.Name)), ("$id", deleted.Id));
         }
-        return Done(conn, tx, folderId: deleted.Id);
+        else if (deleted.Kind == FolderKinds.Shared && deleted.ParentId == null && SiblingNameTaken(conn, tx, null, deleted.Name, deleted.Id))
+        {
+            Exec(conn, tx, "UPDATE folders SET name=$n WHERE id=$id", ("$n", UniqueFolderName(conn, tx, null, deleted.Name)), ("$id", deleted.Id));
+        }
+        return Done(conn, tx, caller, folderId: deleted.Id);
     }
 
     private LibraryActionResponse Purge(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
@@ -652,22 +690,31 @@ public sealed class LibraryStore
             "q.version, q.modified_utc, q.modified_by, q.deleted_utc, f.kind FROM queries q JOIN folders f ON f.id = q.folder_id WHERE q.id = $id";
         cmd.Parameters.AddWithValue("$id", queryId);
         using var reader = cmd.ExecuteReader();
-        if (!reader.Read() || reader.GetString(13) != "private") return null;   // shared folders: US6
+        if (!reader.Read()) return null;
         var row = new QueryRow(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
             reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetString(5), reader.GetString(6),
             reader.IsDBNull(7) ? null : reader.GetString(7), reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetInt32(9),
             TeamStore.ParseIso(reader.GetValue(10)) ?? DateTimeOffset.MinValue, reader.IsDBNull(11) ? null : reader.GetString(11),
             TeamStore.ParseIso(reader.GetValue(12)));
+        reader.Close();
+        return !includeDeleted && (row.DeletedUtc != null || FindFolder(conn, tx, row.FolderId)?.DeletedUtc != null) ? null : row;
+    }
+
+    private QueryRow? OwnQuery(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string? queryId, bool includeDeleted)
+    {
+        var row = FindQuery(conn, queryId, includeDeleted, tx);
+        var folder = row == null ? null : FindFolder(conn, tx, row.FolderId);
+        return folder != null && Writable(AccessFor(conn, caller, folder, tx)) ? row : null;
+    }
+
+    private FolderRow? OwnFolder(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string? folderId, bool includeDeleted = false)
+    {
+        var row = FindFolder(conn, tx, folderId);
+        if (row == null || !Writable(AccessFor(conn, caller, row, tx))) return null;
         return !includeDeleted && row.DeletedUtc != null ? null : row;
     }
 
-    private static QueryRow? OwnQuery(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string? queryId, bool includeDeleted)
-    {
-        var row = FindQuery(conn, queryId, includeDeleted, tx);
-        return row != null && row.Owner == caller.UserId ? row : null;
-    }
-
-    private static FolderRow? OwnFolder(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string? folderId, bool includeDeleted = false)
+    private static FolderRow? FindFolder(SqliteConnection conn, SqliteTransaction? tx, string? folderId)
     {
         if (string.IsNullOrEmpty(folderId)) return null;
         using var cmd = conn.CreateCommand();
@@ -678,11 +725,10 @@ public sealed class LibraryStore
         if (!reader.Read()) return null;
         var row = new FolderRow(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2),
             reader.GetString(3), reader.GetString(4), TeamStore.ParseIso(reader.GetValue(5)));
-        if (row.Kind != "private" || row.Owner != caller.UserId) return null;
-        return !includeDeleted && row.DeletedUtc != null ? null : row;
+        return row;
     }
 
-    private static bool OwnsFolder(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string folderId) =>
+    private bool OwnsFolder(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string folderId) =>
         OwnFolder(conn, tx, caller, folderId) != null;
 
     /// <summary>Whose library a read is about, and how the caller may see it; false with the refusal when they may not.</summary>
@@ -701,11 +747,17 @@ public sealed class LibraryStore
         return access != FolderAccess.None;
     }
 
-    private static bool CanRead(LibraryCaller caller, string? forUserId, string owner, out FolderAccess access)
+    private bool CanRead(SqliteConnection conn, LibraryCaller caller, string? forUserId, QueryRow query, out FolderAccess access, SqliteTransaction? tx = null)
     {
         access = FolderAccess.None;
-        if (owner == caller.UserId && (string.IsNullOrEmpty(forUserId) || forUserId == caller.UserId)) access = FolderAccess.Owner;
-        else if (caller.CanReview && forUserId == owner) access = FolderAccess.Review;
+        var folder = FindFolder(conn, tx, query.FolderId);
+        if (folder == null) return false;
+        if (folder.Kind == FolderKinds.Shared)
+        {
+            if (string.IsNullOrEmpty(forUserId) || forUserId == caller.UserId) access = AccessFor(conn, caller, folder, tx);
+        }
+        else if (folder.Owner == caller.UserId && (string.IsNullOrEmpty(forUserId) || forUserId == caller.UserId)) access = FolderAccess.Owner;
+        else if (caller.CanReview && forUserId == folder.Owner) access = FolderAccess.Review;
         return access != FolderAccess.None;
     }
 
@@ -761,18 +813,23 @@ public sealed class LibraryStore
         Exec(conn, tx, "DELETE FROM queries WHERE id = $id", ("$id", queryId));
     }
 
-    private static bool SiblingNameTaken(SqliteConnection conn, SqliteTransaction tx, string parentId, string name, string? exceptId)
+    private static bool SiblingNameTaken(SqliteConnection conn, SqliteTransaction tx, string? parentId, string name, string? exceptId)
     {
         var key = name.Trim().ToUpperInvariant();
-        return Ids(conn, tx, "SELECT name FROM folders WHERE parent_id = $p AND deleted_utc IS NULL AND id <> $x",
+        return Ids(conn, tx, "SELECT name FROM folders WHERE parent_id IS $p AND deleted_utc IS NULL AND id <> $x" +
+                (parentId == null ? " AND kind = 'shared'" : string.Empty),
                 ("$p", parentId), ("$x", exceptId ?? string.Empty))
             .Any(n => n.Trim().ToUpperInvariant() == key);
     }
 
-    private static string UniqueFolderName(SqliteConnection conn, SqliteTransaction tx, string parentId, string name)
+    private static string UniqueFolderName(SqliteConnection conn, SqliteTransaction tx, string? parentId, string name)
     {
         var candidate = name;
-        for (var n = 2; SiblingNameTaken(conn, tx, parentId, candidate, null); n++) candidate = $"{name} ({n})";
+        for (var n = 2; SiblingNameTaken(conn, tx, parentId, candidate, null); n++)
+        {
+            var suffix = $" ({n})";
+            candidate = name[..Math.Min(name.Length, 100 - suffix.Length)] + suffix;
+        }
         return candidate;
     }
 
@@ -806,10 +863,10 @@ public sealed class LibraryStore
         return terms.Count == 0 ? null : string.Join(" ", terms);
     }
 
-    private LibraryActionResponse Done(SqliteConnection conn, SqliteTransaction tx, string? queryId = null, string? folderId = null)
+    private LibraryActionResponse Done(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string? queryId = null, string? folderId = null)
     {
         var reply = new LibraryActionResponse { Ok = true, Status = LibraryStatuses.Ok };
-        if (queryId != null) reply.Query = ReadHeaders(conn, string.Empty, "q.id = $id", tx, ("$id", queryId)).SingleOrDefault();
+        if (queryId != null) reply.Query = ReadHeaders(conn, caller.UserId, "q.id = $id", tx, ("$id", queryId)).SingleOrDefault();
         if (folderId != null)
         {
             using var cmd = conn.CreateCommand();
@@ -823,12 +880,10 @@ public sealed class LibraryStore
                     reader.GetString(3), reader.GetString(4), TeamStore.ParseIso(reader.GetValue(5))), FolderAccess.Owner);
             }
         }
-        if (reply.Query != null) reply.Query.ConnectionUsable = ConnectionUsable(reply.Query.ConnectionRef, OwnerOf(conn, tx, reply.Query.FolderId));
+        if (reply.Folder != null && FindFolder(conn, tx, reply.Folder.Id) is { } folder)
+            reply.Folder.Access = Dto(folder, AccessFor(conn, caller, folder, tx)).Access;
         return reply;
     }
-
-    private static string OwnerOf(SqliteConnection conn, SqliteTransaction tx, string folderId) =>
-        ScalarText(conn, tx, "SELECT owner_user_id FROM folders WHERE id = $f", ("$f", folderId)) ?? string.Empty;
 
     private static LibraryActionResponse Refused(string message) => new() { Ok = false, Status = LibraryStatuses.Refused, Message = message };
 

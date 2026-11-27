@@ -20,6 +20,20 @@ namespace AkmlSql.Web.Tests.Library;
 /// </summary>
 public sealed class SavedQueriesPageTests : IDisposable
 {
+    [Fact]
+    public void Activity_deep_link_reviews_the_named_library_and_ignores_the_parameter_without_permission()
+    {
+        _team.As("owner", TeamPermissions.ActivityReview);
+        _admin.DirectoryUsers = new[] { new DirectoryUserDto { Id = "ana", Username = "ana", DisplayName = "Ana" } };
+        _ctx.Services.GetRequiredService<NavigationManager>().NavigateTo("/saved-queries?review=ana");
+        var page = _ctx.Render<AkmlSql.Web.Pages.SavedQueries>();
+        page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll("[data-testid=library-review-banner]")));
+        Assert.All(_library.Sent<LibraryRequest>(), r => Assert.Equal("ana", r.ForUserId));
+        page.Dispose(); _library.Requests.Clear();
+        _team.As("dev", TeamPermissions.RunRead);
+        _ctx.Render<AkmlSql.Web.Pages.SavedQueries>();
+        Assert.All(_library.Sent<LibraryRequest>(), r => Assert.Null(r.ForUserId));
+    }
     private readonly BunitContext _ctx = new();
     private readonly FakeLibrary _library = new();
     private readonly FakeDialogService _dialogs = new();

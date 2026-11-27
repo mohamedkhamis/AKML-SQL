@@ -112,7 +112,7 @@ the union over a user's roles, read from an in-memory snapshot rebuilt on any ch
 | 263 · 265 | LibraryAction · FolderGrants | S+ | creating a shared root: `folders.share` |
 | 267 · 269 | ConnectionsList · PersonalConnection | S / `connections.personal` | |
 | 271 · 273 | Preferences · TeamContent | S / `team.publish` (`list`: S) | |
-| 275 | Directory | `folders.share` or any administrator permission | `IncludeDeleted` needs `activity.review` (checked in the handler) |
+| 275 | Directory | `folders.share`, any administrator permission, or ownership of a live shared root | `IncludeDeleted` needs `activity.review` (checked in the handler); the root-owner exception is checked by AccessGuard |
 
 **Ratchet test (Engine.Tests):** every message type registered by `EngineHandlerRegistry.RegisterAll` has a row in
 `TeamAccessMap`, and every ✗ row is refused end to end over a Team-mode bridge.
@@ -125,7 +125,16 @@ Library and folder access follows the table in data-model §1.8.
   read-only access, and every opening is audited (`review.query`).
 - **Changing another user's private query**: refused for everyone.
 - **Creating a shared root**: needs `folders.share`.
-- **Grants on a shared folder**: changed by its owner and by administrators (`users.manage` or `team.manage`).
+- **Grants on a shared folder**: changed by its owner and by administrators (any administration permission).
+
+**As built (US6, 2026-11-27).** The owner explicitly chose the spec's broader administrator rule: every permission
+in `TeamPermissions.Administration` grants full shared-folder management. A private-library review remains read-only.
+Search includes the caller's private library and all shared folders they can read; a `ForUserId` review is confined
+to that user's private library. Missing shared grants give no tree/search hit and `notFound` on an individual read.
+Viewers get a reason on writes and may duplicate a readable shared query into My queries. Shared recycle entries
+are listed and restored only for writers, before the 30-day expiry (even if the daily purge has not run yet).
+Owners may still use Directory to edit their existing grants after losing `folders.share`; it grants no right to
+create another shared root.
 
 ## 5. Engine-session ownership (R10)
 

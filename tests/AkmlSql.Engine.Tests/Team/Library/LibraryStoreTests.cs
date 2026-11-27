@@ -94,7 +94,7 @@ public sealed class LibraryStoreTests : IDisposable
     }
 
     [Fact]
-    public void A_shared_folder_waits_for_shared_folders()
+    public void A_shared_folder_cannot_be_created_with_team_mode_off()
     {
         var reply = Act(_ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, Name = "Team", Shared = true });
 

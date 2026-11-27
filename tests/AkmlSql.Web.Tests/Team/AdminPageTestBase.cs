@@ -26,7 +26,13 @@ public abstract class AdminPageTestBase : IDisposable
         Ctx.Services.AddSingleton<ITeamAdminClient>(Admin);
         Ctx.Services.AddSingleton<IDialogService>(Dialogs);
         Ctx.Services.AddSingleton<IEngineBridge>(Bridge);
+        Ctx.Services.AddSingleton<IFileDownloader>(new NoDownloads());
     }
 
     public void Dispose() => Ctx.Dispose();
+
+    private sealed class NoDownloads : IFileDownloader
+    {
+        public Task DownloadTextAsync(string fileName, string mimeType, string text, bool withBom) => Task.CompletedTask;
+    }
 }

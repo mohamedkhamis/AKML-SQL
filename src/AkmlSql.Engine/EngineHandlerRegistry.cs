@@ -387,8 +387,8 @@ internal static class EngineHandlerRegistry
             sessionId => ctx.Sessions.KindOf(sessionId),
             // Spec 042 (FR-043): a PostgreSQL run that changed the catalog reloads that session's schema.
             sessionId => schemaRefreshService.Refresh(new RefreshRequest { SessionId = sessionId }),
-            statementGate);
-        var applyChangesHandler = new Execution.ApplyChangesHandler(sessionConnections, sessionId => ctx.Sessions.KindOf(sessionId), statementGate);
+            statementGate, ctx.Team);
+        var applyChangesHandler = new Execution.ApplyChangesHandler(sessionConnections, sessionId => ctx.Sessions.KindOf(sessionId), statementGate, ctx.Team);
         // Spec 048 (authorization.md §5): the cancel reaches the connection registry directly, so it checks the owner itself.
         var executeCancelHandler = new Execution.ExecuteCancelHandler(sessionConnections,
             sessionId => Team.Access.SessionAccess.Allows(ctx.Sessions, sessionId));
@@ -438,5 +438,7 @@ internal static class EngineHandlerRegistry
         router.Register(new Handlers.Team.SharedConnectionAdminHandler(team));
         router.Register(new Handlers.Team.ConnectionsListHandler(team));
         router.Register(new Handlers.Team.PersonalConnectionHandler(team));
+        router.Register(new Handlers.Team.FolderGrantsHandler(team));
+        router.Register(new Handlers.Team.AuditSearchHandler(team));
     }
 }

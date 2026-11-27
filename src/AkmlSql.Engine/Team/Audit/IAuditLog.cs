@@ -2,7 +2,7 @@ namespace AkmlSql.Engine.Team.Audit;
 
 /// <summary>
 /// Spec 048 (T022, data-model §2): where Team mode records security events and statement runs. Every story writes its events
-/// through this interface from the start; until US7 supplies <c>AuditLog</c> (audit.db) the composition holds
+/// through this interface; an activated web store uses <c>AuditLog</c> (audit.db), while an unactivated or desktop store uses
 /// <see cref="NullAuditLog"/>. An entry is never changed after it is written, except that a <c>statement.run</c> written
 /// <c>started</c> before the run has its outcome completed once by <see cref="Complete"/>.
 /// </summary>
@@ -46,7 +46,7 @@ public sealed record AuditEvent
     public long? DurationMs { get; init; }
 }
 
-/// <summary>Records nothing. The composition's audit log until US7.</summary>
+/// <summary>Records nothing for stores that have never activated Team mode and for desktop engines.</summary>
 public sealed class NullAuditLog : IAuditLog
 {
     public static readonly NullAuditLog Instance = new();

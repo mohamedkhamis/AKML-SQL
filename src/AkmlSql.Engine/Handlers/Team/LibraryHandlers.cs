@@ -51,7 +51,7 @@ public sealed class LibraryHandler(TeamServices team) : TeamHandlerBase(team), I
     }
 }
 
-/// <summary>Spec 048 (T079, ipc-team.md §4.4): <c>LibraryAction</c> (263) — every write, always to the caller's own library.</summary>
+/// <summary>Spec 048 (T079, T138, ipc-team.md §4.4): writes to the caller's private library or a shared folder they may edit.</summary>
 public sealed class LibraryActionHandler(TeamServices team) : TeamHandlerBase(team), IRpcRequestHandler<LibraryActionRequest, LibraryActionResponse>
 {
     public int RequestMessageType => MessageTypes.LibraryActionRequest;
@@ -59,4 +59,14 @@ public sealed class LibraryActionHandler(TeamServices team) : TeamHandlerBase(te
 
     public Task<LibraryActionResponse> HandleAsync(LibraryActionRequest request, RpcContext ctx, CancellationToken ct) =>
         Task.FromResult(Team.Library.Act(LibraryCallers.For(Team), request));
+}
+
+/// <summary>Spec 048 (T138): shared-root grants, web-mode engines only.</summary>
+public sealed class FolderGrantsHandler(TeamServices team) : TeamHandlerBase(team), IRpcRequestHandler<FolderGrantsRequest, FolderGrantsResponse>
+{
+    public int RequestMessageType => MessageTypes.FolderGrantsRequest;
+    public int ResponseMessageType => MessageTypes.FolderGrantsResponse;
+
+    public Task<FolderGrantsResponse> HandleAsync(FolderGrantsRequest request, RpcContext ctx, CancellationToken ct) =>
+        Task.FromResult(SignedIn == null ? new FolderGrantsResponse { Message = "Team mode is off." } : Team.Library.Grants(LibraryCallers.For(Team), request));
 }

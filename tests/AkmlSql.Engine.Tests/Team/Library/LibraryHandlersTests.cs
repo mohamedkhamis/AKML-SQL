@@ -14,7 +14,7 @@ namespace AkmlSql.Engine.Tests.Team.Library;
 /// <summary>
 /// Spec 048 (T075, ipc-team.md §4.4): the <c>Library</c> (261) and <c>LibraryAction</c> (263) handlers. They act for the
 /// signed-in user with Team mode on and for the owner otherwise (also over the named pipe), answer with the store's
-/// statuses, are served by every composition and advertised as <c>library.v1</c>. Shared folders wait for US6.
+/// statuses, are served by every composition and advertised as <c>library.v1</c>. Shared roots need folders.share and Team mode.
 /// </summary>
 [Collection(BridgeConnectionCollection.Name)]
 public sealed class LibraryHandlersTests : IDisposable
@@ -76,13 +76,14 @@ public sealed class LibraryHandlersTests : IDisposable
     }
 
     [Fact]
-    public void Shared_folder_actions_are_refused_until_shared_folders()
+    public void A_developer_can_create_a_shared_root()
     {
         var (_, ana, _) = _h.SignedInUser("ana", BuiltInRoles.Developer);
 
         var reply = Write(ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, Name = "Team", Shared = true });
 
-        Assert.Equal(LibraryStatuses.Refused, reply.Status);
+        Assert.True(reply.Ok, reply.Message);
+        Assert.Equal(FolderKinds.Shared, reply.Folder!.Kind);
     }
 
     [Fact]

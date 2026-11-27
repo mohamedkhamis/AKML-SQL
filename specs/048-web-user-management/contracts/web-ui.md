@@ -137,6 +137,20 @@ rows `library-version-{n}` with `library-version-pick-{n}`, `library-versions-co
 `library-versions-back`, `library-versions-restore`, `library-versions-close`. Without `library.v1` the page shows
 `library-unavailable`.
 
+**As built (US6, 2026-11-27).** Shared roots and inherited subfolders appear beneath `library-node-shared`; selecting
+the Shared folders node lists the roots. The page header holds `library-new-shared` (only `folders.share`), which
+creates a root then opens its grants. An owner or administrator sees `folder-grants` on the selected shared folder
+(a subfolder opens its root's grants). The dialog is `folder-grants-editor`: Directory picker `folder-grant-principal`,
+`folder-grant-add`, rows `folder-grant-{role|user}-{id}`, `folder-grant-access` (`view`/`edit`), `folder-grant-remove`,
+`folder-grants-save`, `folder-grants-cancel`, `folder-grants-error`. Cancel starts focused; Tab stays in the dialog,
+Escape closes it and focus returns to its trigger.
+
+A viewer sees `library-readonly-reason`, Open/Versions/Download and `library-copy` (Copy to My queries), with no
+write/import actions or version restoration. An attempted linked-tab save is also refused by the engine with the
+view-access reason. Administration › Shared folders (`admin/folders`, any administration permission) lists all
+live shared roots (`admin-folders`, rows `admin-folder-row-{id}`), owners and grants; `admin-folder-access` opens
+the same editor. The page checks its permission before any request, like the other Administration pages.
+
 ## 6. Editor integration
 
 - **Saving to the library.** The new command `editor:save-to-library`, "Save to Saved queries…" (chord
@@ -240,6 +254,18 @@ rows `library-version-{n}` with `library-version-pick-{n}`, `library-versions-co
 | Connections (as built: rows `admin-connection-{id}`, `admin-connection-add` / `-edit` / `-access` / `-delete`; editor fields `admin-connection-name`, `-kind`, `-server`, `-port`, `-database`, `-allowed`, `-auth-sql` / `-auth-engine`, `-login`, `-password` with `admin-connection-password-stored`, `-trust` or `-sslmode`, `-test-result`, `-save`; grants rows `admin-connection-grant-{type}-{id}` with `-grant-level`, `-grant-principal`, `-grant-add`, `-grants-save`, `-grants-canwrite`) | `/admin/connections` | `connections.manage` | List (`admin-connections`), editor (`admin-connection-editor`): name, kind, server, port, default database, allowed databases, authentication (SQL login and password; or "This server's Windows account"). The password field shows "Stored. Leave empty to keep it." Test (`admin-connection-test`) shows the result and the R12 warning (`admin-connection-canwrite`). Grants editor (`admin-connection-grants`): role or user, plus level. |
 | Shared folders | `/admin/folders` | any administrator permission | Every shared folder, its owner and its grants; open the grants editor. |
 | Activity | `/admin/activity` | `activity.review` | Tabs: **Audit log** (`admin-audit`: filters user, event, connection, dates, text; paged table, where a deleted account reads "{username} (deleted account)"; row detail; Export CSV `admin-audit-export`, labelled "Contains personal data"); **History** (opens `/history?user={id}`); **Saved queries** (opens `/saved-queries?review={id}`). |
+
+**As built (US7, 2026-11-27).** Activity uses the shared keyboard tab strip. Audit dates are explicitly UTC; the event
+filter accepts comma-separated catalogue names. Apply filters starts a fresh search; Previous/Next use returned
+page lengths. Row details expand inline, keeping SQL/details as escaped text. CSV uses `IFileDownloader`, paged
+snapshot searches, correct quoting and a leading apostrophe for spreadsheet formula prefixes. A failed page produces
+an error without a partial download. Directory is requested with `IncludeDeleted`, and username snapshots acquire
+the deleted-account suffix in both the table and CSV. The History and Saved queries links apply their query-string
+target only for activity.review; both pages show their existing read-only review banner.
+
+Automation identifiers: `activity-tab-audit|history|saved`, `audit-user|events|connection|from|to|text`, `audit-filter`,
+`audit-previous|next`, `audit-row-{id}`, `audit-detail-{id}`, `audit-detail-content-{id}`, and `audit-export` (inside the
+contract's `admin-audit-export` wrapper).
 | Backups | `/admin/backups` | `team.manage` | Status (last success or failure, next due; `admin-backup-status`), passphrase set or change (`admin-backup-passphrase`), folder (`admin-backup-folder`), Back up now (`admin-backup-now`), list with Download (`admin-backup-download-{name}`). Beside the passphrase (`admin-backup-passphrase-note`): "Without the passphrase, a backup can't be read. Keep it somewhere safe." (FR-006b). The "Restore" text names the support tool command. |
 | Security | `/admin/security` | `team.manage` | The policy form (data-model §1.2) with ranges, Save (`admin-policy-save`). |
 | Team mode | `/admin/team-mode` | `team.manage` | State, owner, "Turn off Team mode" (`admin-team-disable`; on the server only; typed confirmation `TURN OFF`; the consequences listed, including "Running statements get 30 seconds to finish."). |

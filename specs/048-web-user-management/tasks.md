@@ -1215,7 +1215,7 @@ including a conflict between two editors (quickstart V21).
 
 ### Tests for User Story 6 ⚠️ (write first, see them fail)
 
-- [ ] T133 [P] [US6] Create `tests/AkmlSql.Engine.Tests/Team/Library/SharedFolderAccessTests.cs`.
+- [X] T133 [P] [US6] Create `tests/AkmlSql.Engine.Tests/Team/Library/SharedFolderAccessTests.cs`.
   - **The access matrix** of data-model §1.8: owner, edit, view, review, administrator and none.
   - **Inheritance:** subfolders get the root's access.
   - **Rules:** a shared root needs `folders.share`; grants change only by the owner or an administrator.
@@ -1225,33 +1225,33 @@ including a conflict between two editors (quickstart V21).
   - **Search** (FR-037) covers the shared folders the user can see (view, edit, review) and never the others.
   - **Recently deleted** in a shared folder (FR-039): the owner, its editors and administrators can restore an item
     within 30 days; viewers cannot; the purge removes it after 30 days.
-- [ ] T134 [P] [US6] Create `tests/AkmlSql.Engine.Tests/Team/Library/FolderGrantsHandlerTests.cs`: get and set,
+- [X] T134 [P] [US6] Create `tests/AkmlSql.Engine.Tests/Team/Library/FolderGrantsHandlerTests.cs`: get and set,
   permission rules, and `folder.*` audit (capturing log).
-- [ ] T135 [P] [US6] Create `tests/AkmlSql.Web.Tests/Library/SharedFoldersTests.cs`:
+- [X] T135 [P] [US6] Create `tests/AkmlSql.Web.Tests/Library/SharedFoldersTests.cs`:
   - the Shared folders node;
   - "New shared folder" only with `folders.share`;
   - the `folder-grants` editor over Directory;
   - a viewer cannot save, with the reason shown;
   - the Administration Shared folders page lists all.
-- [ ] T136 [US6] Create `tests/AkmlSql.Web.E2E.Tests/TeamFoldersTests.cs` covering V21.
+- [X] T136 [US6] Create `tests/AkmlSql.Web.E2E.Tests/TeamFoldersTests.cs` covering V21.
 
 ### Implementation for User Story 6
 
-- [ ] T137 [US6] Extend `src/AkmlSql.Engine/Team/Library/LibraryStore.cs` with shared roots, `folder_grants`, the
+- [X] T137 [US6] Extend `src/AkmlSql.Engine/Team/Library/LibraryStore.cs` with shared roots, `folder_grants`, the
   inherited access evaluation, shared trees, search across the visible shared folders (FR-037) and restore rights in
   shared folders (FR-039). Run T133.
-- [ ] T138 [US6] Add `FolderGrantsHandler` (265) to `src/AkmlSql.Engine/Handlers/Team/LibraryHandlers.cs`, and the
+- [X] T138 [US6] Add `FolderGrantsHandler` (265) to `src/AkmlSql.Engine/Handlers/Team/LibraryHandlers.cs`, and the
   shared root in `createFolder` (`folders.share`). Register it for web-mode compositions only, so it stays in T013's
   `ExpectedUnwired` list. Add the deletion step "shared ownership → deleting
   administrator" in `src/AkmlSql.Engine/Team/TeamUserDeletion.cs`. Run T134.
-- [ ] T139 [US6] Implement the browser side of shared folders in `src/AkmlSql.Web/`:
+- [X] T139 [US6] Implement the browser side of shared folders in `src/AkmlSql.Web/`:
   - the Shared folders tree and "New shared folder" in `src/AkmlSql.Web/Shared/Library/LibraryTree.razor`;
   - `src/AkmlSql.Web/Shared/Library/FolderGrantsEditor.razor`;
   - the grant calls in `src/AkmlSql.Web/Services/ILibraryService.cs`;
   - `src/AkmlSql.Web/Pages/Admin/AdminFolders.razor`.
 
   Run T135.
-- [ ] T140 [US6] Run T136 and record V21 in `specs/048-web-user-management/baseline.md`.
+- [X] T140 [US6] Run T136 and record V21 in `specs/048-web-user-management/baseline.md`.
 
 **Checkpoint**: US6 complete. Teams share folders with view and edit access.
 
@@ -1267,7 +1267,7 @@ the expected fields and no secrets (quickstart V22).
 
 ### Tests for User Story 7 ⚠️ (write first, see them fail)
 
-- [ ] T141 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/AuditLogTests.cs`.
+- [X] T141 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/AuditLogTests.cs`.
   - **Storage:** the schema and indexes of data-model §2; `Write` returns the id.
   - **`Complete`** applies once; a second call is ignored and logged.
   - **Text:** 64 KB cap with `shortened`.
@@ -1275,15 +1275,17 @@ the expected fields and no secrets (quickstart V22).
   - **Search:** the filters (user, events, connection, dates, text), paging and total.
   - **No other changes:** reflection over the public members finds no update or delete path except the purge.
   - **Review deduplication:** once per administrator and target per 10 minutes.
-- [ ] T142 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/AuditSanitizerTests.cs`. It removes:
+- [X] T142 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/AuditSanitizerTests.cs`. It removes:
   - `Password=`, `PWD=` and `password=` values from connection strings;
   - any `password`, `secret`, `token` or `passphrase` property from details JSON.
-- [ ] T143 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/AuditCatalogueTests.cs`.
+- [X] T143 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/AuditCatalogueTests.cs`.
   - It drives every event of ipc-team.md §6 through the real handlers and services in a temporary store.
   - It asserts exactly one entry each, with user, time, source and outcome (SC-009).
   - `statement.run` goes from `started` to its final outcome.
   - A simulated stop mid-run leaves `started`, which search reports as `unknown`.
-- [ ] T144 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/SecretLeakScanTests.cs` (SC-006).
+  - **As built (US7):** covers producers available through US7; T165/T166 extend the same exact-once catalogue
+    gate for `backup.*` and `support.restore` when Phase 11 implements them.
+- [X] T144 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/SecretLeakScanTests.cs` (SC-006).
   - **The flow:** a scripted run with users and passwords, temporary passwords, a shared connection with a password,
     a remembered personal password, a backup passphrase and its derived key, Team session tokens and pairing bearer
     tokens.
@@ -1295,16 +1297,16 @@ the expected fields and no secrets (quickstart V22).
     - every captured IPC response, except the one field that hands a token to the browser that asked for it
       (`SignInResponse.SessionToken`, `TeamEnableResponse.SessionToken`, `HandshakeResponse.NewBearerToken`).
   - It asserts zero occurrences.
-- [ ] T145 [P] [US7] Create `tests/AkmlSql.Web.Tests/Team/AdminActivityPageTests.cs`:
+- [X] T145 [P] [US7] Create `tests/AkmlSql.Web.Tests/Team/AdminActivityPageTests.cs`:
   - the filters, paging and row detail;
   - "Export CSV" is built from paged searches and labelled "Contains personal data";
   - the links to History review and Saved queries review;
   - a deleted account reads "{username} (deleted account)" in the table and the export.
-- [ ] T146 [US7] Create `tests/AkmlSql.Web.E2E.Tests/TeamAuditTests.cs` covering V22.
+- [X] T146 [US7] Create `tests/AkmlSql.Web.E2E.Tests/TeamAuditTests.cs` covering V22.
 
 ### Implementation for User Story 7
 
-- [ ] T147 [US7] Implement the audit log in `src/AkmlSql.Engine/Team/Audit/`:
+- [X] T147 [US7] Implement the audit log in `src/AkmlSql.Engine/Team/Audit/`:
   - `src/AkmlSql.Engine/Team/Audit/AuditLog.cs`: `audit.db`, write, complete-once, search, review deduplication and
     the daily retention purge;
   - `src/AkmlSql.Engine/Team/Audit/AuditSanitizer.cs`;
@@ -1312,15 +1314,15 @@ the expected fields and no secrets (quickstart V22).
     at activation).
 
   Run T141 and T142.
-- [ ] T148 [US7] Audit statements and grid edits in `src/AkmlSql.Engine/Execution/`.
+- [X] T148 [US7] Audit statements and grid edits in `src/AkmlSql.Engine/Execution/`.
   - **`src/AkmlSql.Engine/Execution/ExecuteQueryHandler.cs`:** write `statement.run` before `RunExclusiveAsync` and
     before the PostgreSQL run, then complete it with the outcome, rows and duration.
   - **`src/AkmlSql.Engine/Execution/ApplyChangesHandler.cs`:** write `grid.applied`.
 
   Run T143.
-- [ ] T149 [US7] Create `src/AkmlSql.Engine/Handlers/Team/AuditSearchHandler.cs` (259), with `audit.exported`, and
+- [X] T149 [US7] Create `src/AkmlSql.Engine/Handlers/Team/AuditSearchHandler.cs` (259), with `audit.exported`, and
   register it.
-- [ ] T150 [US7] Create `src/AkmlSql.Web/Pages/Admin/AdminActivity.razor` (Audit, History and Saved queries tabs per
+- [X] T150 [US7] Create `src/AkmlSql.Web/Pages/Admin/AdminActivity.razor` (Audit, History and Saved queries tabs per
   web-ui.md §10) and `src/AkmlSql.Web/Shared/Admin/AuditTable.razor`.
   - The CSV export goes through `IFileDownloader`, built from paged `AuditSearch` calls.
   - A deleted account reads "{username} (deleted account)" in the table and the export (Directory with
@@ -1328,7 +1330,7 @@ the expected fields and no secrets (quickstart V22).
   - Add the audit methods to `ITeamAdminClient`.
 
   Run T145.
-- [ ] T151 [US7] Run T146 and T144. In `specs/048-web-user-management/baseline.md`, record V22 and the SC-006 and
+- [X] T151 [US7] Run T146 and T144. In `specs/048-web-user-management/baseline.md`, record V22 and the SC-006 and
   SC-009 results.
 
 **Checkpoint**: US7 complete. Every security-relevant event and every statement is accounted for, without secrets.
@@ -1435,13 +1437,14 @@ another computer through the support tool. This is cross-cutting, so it has no s
   - **Folder validation:** a relative path, a folder inside the web root or the Team store, and an unwritable folder
     are refused.
   - **Status:** a failure is kept and cleared by a success; with no passphrase, no backup runs and the status says so.
-  - **Audit:** `backup.*`.
+  - **Audit:** `backup.*`, including the exact-once catalogue assertions deferred from T143.
   - **Download:** chunks of at most 4 MB, plus the total length.
 - [ ] T166 [P] Create `tests/AkmlSql.Engine.Tests/Team/Backup/RestoreOperationTests.cs`. It restores into a fresh root
   with a different `IKeyProtector`, which simulates another computer.
   - All data is back. The shared-connection secret decrypts, and users sign in with their old passwords.
   - Sessions are ended.
   - `backup.restored` is the first new audit entry.
+  - Cover `backup.restored` and `support.restore` exactly once, extending the T143 catalogue gate.
   - The old folder is renamed.
   - A newer `storeSchemaVersion` gives exit 7. A wrong passphrase gives exit 6 and changes nothing.
 - [ ] T167 [P] Create `tests/AkmlSql.Web.Tests/Team/AdminBackupsPageTests.cs`:

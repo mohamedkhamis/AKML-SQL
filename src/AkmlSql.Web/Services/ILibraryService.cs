@@ -22,6 +22,9 @@ public interface ILibraryService
 
     Task<LibraryActionResponse> ActAsync(LibraryActionRequest request);
 
+    Task<FolderGrantsResponse> GrantsAsync(FolderGrantsRequest request) =>
+        Task.FromResult(new FolderGrantsResponse { Message = "Folder grants are not available." });
+
     /// <summary>
     /// Import <c>.sql</c> files into <paramref name="folderId"/> (null: My queries). A file over 10 MB is skipped here and never
     /// sent; the rest go in requests of at most 12 MB each. The reply adds up every request's counts.
@@ -65,6 +68,9 @@ internal sealed class LibraryService(IEngineBridge bridge) : ILibraryService
 
     public Task<LibraryActionResponse> ActAsync(LibraryActionRequest request) =>
         Send(MessageTypes.LibraryActionRequest, request, m => new LibraryActionResponse { Ok = false, Status = LibraryStatuses.Refused, Message = m });
+
+    public Task<FolderGrantsResponse> GrantsAsync(FolderGrantsRequest request) =>
+        Send(MessageTypes.FolderGrantsRequest, request, m => new FolderGrantsResponse { Message = m });
 
     public async Task<LibraryActionResponse> ImportAsync(string? folderId, IReadOnlyList<ImportFileDto> files)
     {

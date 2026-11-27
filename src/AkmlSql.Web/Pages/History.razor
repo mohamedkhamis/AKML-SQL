@@ -560,6 +560,7 @@ else if (_selected == null)
         SqlConn.StateChanged += OnConnChanged;
         Bridge.StateChanged += OnBridgeStateChanged;
         _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        _reviewUserId = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
         await LoadAsync(true);
         if (CanReview) await LoadUsersAsync();
     }
@@ -567,6 +568,20 @@ else if (_selected == null)
     // ── Spec 048 (US3, web-ui.md §9): Team mode ───────────────────────────────────────────────────────────
 
     private ITeamAccount? _team;
+    [SupplyParameterFromQuery(Name = "user")] public string? ReviewUser { get; set; }
+    private bool _queryApplied;
+    private string? _lastReviewParameter;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_queryApplied && ReviewUser == _lastReviewParameter) return;
+        _queryApplied = true; _lastReviewParameter = ReviewUser;
+        var next = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
+        if (next == _reviewUserId) return;
+        _reviewUserId = next;
+        _compare.Clear(); ClearDetail();
+        await LoadAsync(true);
+    }
     private string? _reviewUserId;
     private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
 

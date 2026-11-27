@@ -43,6 +43,7 @@ public sealed class AccessGuard
     private readonly Func<bool> _isBridgeRequest;
     private readonly Func<TeamPrincipal?> _currentPrincipal;
     private readonly Action<string> _closeCurrent;
+    private readonly Func<string, bool> _ownsSharedFolder;
 
     public AccessGuard(
         Func<bool> isTeamOn,
@@ -50,7 +51,8 @@ public sealed class AccessGuard
         ITeamPermissionSource permissions,
         Func<bool>? isBridgeRequest = null,
         Func<TeamPrincipal?>? currentPrincipal = null,
-        Action<string>? closeCurrent = null)
+        Action<string>? closeCurrent = null,
+        Func<string, bool>? ownsSharedFolder = null)
     {
         _isTeamOn = isTeamOn ?? throw new ArgumentNullException(nameof(isTeamOn));
         _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
@@ -58,11 +60,12 @@ public sealed class AccessGuard
         _isBridgeRequest = isBridgeRequest ?? (() => BridgeConnection.Current != null);
         _currentPrincipal = currentPrincipal ?? (() => TeamPrincipal.Current);
         _closeCurrent = closeCurrent ?? (reason => BridgeConnection.CloseCurrent(reason));
+        _ownsSharedFolder = ownsSharedFolder ?? (_ => false);
     }
 
     /// <summary>The guard over an engine's Team services.</summary>
     public static AccessGuard For(TeamServices team) =>
-        new(() => team.Mode.IsOn, team.SessionCheck, team.Permissions);
+        new(() => team.Mode.IsOn, team.SessionCheck, team.Permissions, ownsSharedFolder: team.Library.OwnsSharedRoot);
 
     /// <summary>The router's hook.</summary>
     public RpcMessage? Check(RpcMessage msg, RpcContext ctx) => Check(msg);
@@ -118,6 +121,8 @@ public sealed class AccessGuard
                 {
                     if (access.Permissions.Contains(permission)) return null;
                 }
+                // A folder's owner still manages its grants after losing folders.share (which controls creation only).
+                if (msg.MessageType == MessageTypes.DirectoryRequest && _ownsSharedFolder(principal.UserId)) return null;
                 return Refuse(msg, $"You don't have permission to {rule.Action}. Ask an administrator.", principal);
             case TeamAccessKind.NotOverBridge:
             case TeamAccessKind.NotWhileOn:

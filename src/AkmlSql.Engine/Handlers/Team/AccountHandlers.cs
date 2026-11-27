@@ -70,6 +70,11 @@ public sealed class SignOutHandler(TeamServices team) : TeamHandlerBase(team), I
         var ended = request?.Everywhere == true
             ? Team.Sessions.EndAllOf(me.UserId, "signed_out")
             : Team.Sessions.End(new[] { me.SessionId! }, "signed_out");
+        if (ended > 0) Team.Audit.Write(new AkmlSql.Engine.Team.Audit.AuditEvent
+        {
+            Event = AkmlSql.Engine.Team.Audit.AuditEvents.SignOut, Outcome = AkmlSql.Engine.Team.Audit.AuditOutcomes.Succeeded,
+            UserId = me.UserId, Details = System.Text.Json.JsonSerializer.Serialize(new { everywhere = request?.Everywhere == true, ended }),
+        });
         return Task.FromResult(new SignOutResponse { Ok = true, SessionsEnded = ended });
     }
 }

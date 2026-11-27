@@ -20,10 +20,10 @@ public sealed class TeamEngineHarness : IDisposable
     public const string OwnerPassword = "owner violet harbor lamp";
     public const string UserPassword = "member tangerine river";
 
-    public TeamEngineHarness(bool on = true)
+    public TeamEngineHarness(bool on = true, bool captureAudit = true)
     {
         Kit = new TeamTestKit();
-        Kit.Services.Audit = Audit;
+        if (captureAudit) Kit.Services.Audit = Audit;
         Engine = EngineComposition.Build(team: Kit.Services);
         if (on)
         {

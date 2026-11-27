@@ -2898,3 +2898,80 @@ Deferred (quickstart.md §4):
 - Found during the work, not fixed here: the casing of non-reserved keywords (`nocount`, `output`, `try`, `catch`,
   `tran`); the indentation of a single-statement IF body; the web ANSI profile's "uppercase" against "UPPERCASE" casing
   names; `EngineAutoConnectTests` has no skip for a localhost-only install.
+
+## Spec 048 — Team mode, US6 shared query folders (2026-11-27)
+
+Completed **T133–T140** on `048-web-user-management`, stopping at the story checkpoint before US7.
+Shared roots have view/edit grants for users and roles; their subfolders inherit access. Search includes visible
+shared content; viewers can open, run and copy to My queries, with a reason when saving back is refused. Editors
+share the existing version/conflict protocol. Shared recycle entries are restorable for writers for 30 days, and
+deleting an account transfers all its shared folders, including recycled ones, to the deleting administrator.
+
+The owner explicitly chose **any administration permission** for full shared-folder management, superseding the
+original narrower contract. Removing folders.share prevents new roots but retains existing ownership and Directory
+access for grants. Folder moves stay within private/shared trees; individual queries can move where both ends are
+writable. Restoring a shared root whose name was reused gives it a unique suffix. These choices are in the contracts.
+
+The web adds the shared tree, New shared folder, the Directory grant dialog and Administration › Shared folders.
+The grant dialog traps Tab, starts on Cancel, closes on Escape and restores focus. Accessibility checks also corrected
+Administration hover text and high-contrast library selections using existing tokens. `FolderGrants` (265) is registered
+only on web-mode engines, and `folder.created`, `folder.deleted` and `folder.grants_changed` use the existing audit seam
+(still NullAuditLog until US7). No IPC keys changed.
+
+Tests first: the missing shared store/handler behavior failed 20 cases and the missing UI failed six; later regression
+tests reproduced the administrator-rule mismatch, restore-name collision, lost Directory access, cleared copy error
+and contrast defects before their fixes. Evidence and the complete V21 row are in
+`specs/048-web-user-management/baseline.md`.
+
+Verification: full Release Engine **3303 passed, 0 failed, 133 prerequisite skips**, excluding the two known environmental
+classes (`PerformanceBaselineTests`, `HistoryScaleTests`) as requested; full Debug Web **2529 passed, 0 failed**;
+**five distinct browser passes** after focused reruns, including real SQL Server execution, private/classic library
+regressions, all nine axe scans and keyboard checks. Both theme drift checks and the final one-pass MSBuild Release
+solution build passed. No new US6 acceptance skip remains. Later-story work and manual checks remain in tasks.md.
+
+All engines and Team stores used for verification were isolated. No installed service/SSMS files were changed, and no
+Git mutations were performed by this implementation. Existing staged changes were preserved; `.test-results/spec048-us6/`
+contains local diagnostic artifacts, including artifacts staged externally during the session.
+
+## Spec 048 — Team mode, US7 durable audit and Activity (2026-11-27)
+
+Completed **T141–T151** on `048-web-user-management`, stopping at the story checkpoint before US8.
+Activated web stores now retain audit.db with append-only events, statement completion once, indexed search,
+persisted review deduplication and startup/daily retention from the current policy. Unactivated and desktop stores
+retain NullAuditLog. The audit boundary redacts Password/PWD assignments, removes sensitive JSON properties,
+omits malformed/oversized details and caps statements at 65,536 UTF-8 bytes. Unknown sign-in names remain omitted.
+
+SQL Server and PostgreSQL execution write statement.run/started before opening or entering the execution gate,
+then complete with the final outcome, row count and duration. Parse is excluded; permission refusals remain
+statement.refused. Old-process starts display as unknown. Grid applies record table/edit/row counts without cell
+values. The catalogue uncovered a missing sign_out event, now emitted alongside session.ended. Connection-change
+audit metadata uses credentialsReplaced so the sanitizer preserves the non-secret flag.
+
+AuditSearch (259) is registered on web engines behind activity.review. Additive request/response snapshot fields
+keep concurrent inserts out of an export; pages obey a conservative frame budget and the client advances by the
+actual returned count. The first export page is read before audit.exported is written. Administration > Activity
+adds the shared keyboard tab strip, UTC/user/event/connection/text filters, paging, inline details, deleted-account
+labels and CSV through IFileDownloader. CSV quotes every field and neutralizes spreadsheet formula prefixes.
+History ?user= and Saved queries ?review= open the existing read-only review with permission checks.
+
+Tests first reproduced the missing audit (14 failures), missing page (4 failures), absent execution event and later
+incorrect active-tab binding. The corrected binding passed keyboard navigation and nine axe scans across Audit/detail,
+History and Saved queries in Light, Dark and HighContrast. V22, SC-006 and SC-009 evidence is recorded in
+`specs/048-web-user-management/baseline.md`; raw logs/TRX are ignored in `artifacts/spec048-us7/`.
+
+Final verification: Engine Release **3,328 passed, 0 failed, 133 prerequisite skips**, excluding only the agreed
+PerformanceBaselineTests and HistoryScaleTests; Web Release **2,536 passed, 0 failed/skipped**; Core Release
+**1,738 passed, 0 failed, 3 prerequisite skips**. All **25 audit tests** pass, including a live SQL run observed as
+started, success, timeout and a temporary-table grid edit. The secret scan reports zero occurrences in captured
+engine logs, every audit.db text column, eligible team.db text, CSV and captured responses outside token handoff
+fields. The browser workflow passes (89 seconds). Full MSBuild restore/one-pass Release solution build, Debug
+Engine/Web builds, both theme drift checks and diff whitespace checks pass.
+
+An initial broad run found the old passwordReplaced test expectation plus a load-sensitive refactoring threshold;
+the expectation was updated, and the final entire Engine run passes both with no extra exclusions. Core DPAPI tests
+pass with Windows profile access. A VS Code-owned Debug test host was identified read-only and left running;
+the final Web regression uses fresh Release outputs. No installed service or ProgramData store was targeted.
+
+Phase 11 T165/T166 explicitly retain backup.* and support.restore catalogue coverage, since those producers are
+implemented there. The contracts record this dependency and the snapshot/frame-budget choices. Project memory
+and the task ledger are updated; existing staged edits were preserved and no Git mutations were performed.

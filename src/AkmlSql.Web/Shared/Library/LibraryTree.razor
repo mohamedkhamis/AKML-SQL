@@ -15,6 +15,12 @@
                     aria-current="@(Selected == SharedNode ? "true" : null)" @onclick="() => SelectAsync(SharedNode)">
                 <Icon Name="folder-tree" Size="14" /><span>Shared folders</span>
             </button>
+            <ul class="akml-library-tree-list">
+                @foreach (var shared in Folders.Where(f => f.ParentId == null && f.DeletedUtc == null && f.Kind == FolderKinds.Shared))
+                {
+                    @Node(shared, 1)
+                }
+            </ul>
         </li>
         <li>
             <button type="button" class="akml-library-node @(Selected == DeletedNode ? "is-selected" : null)" data-testid="library-node-deleted"
@@ -26,7 +32,7 @@
 </nav>
 
 @code {
-    /// <summary>The Shared folders place (shared roots come with shared folders).</summary>
+    /// <summary>The Shared folders place, with the shared roots visible to this user beneath it.</summary>
     public const string SharedNode = "@shared";
 
     /// <summary>The Recently deleted place.</summary>

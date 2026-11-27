@@ -1,0 +1,147 @@
+@* Spec 048 (T139): shared-root grants. Subfolders inherit; the engine checks the owner/administrator on every call. *@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject ILibraryService Library
+@inject ITeamAdminClient Admin
+@inject IJSRuntime JS
+
+<div class="akml-scrim">
+    <div @ref="_panel" class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="folder-grants-title"
+         data-testid="folder-grants-editor" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header"><h2 id="folder-grants-title" class="akml-dialog-title">Who has access to @Folder.Name</h2></div>
+        <div class="akml-dialog-body akml-folder-grants-body">
+            <p class="akml-hint">Subfolders use this access. Viewers can open, run and copy queries. Editors can also add, change, move and delete them.</p>
+            @if (_rows.Count == 0)
+            {
+                <p class="akml-hint">Only the owner and administrators can use this folder.</p>
+            }
+            else
+            {
+                <table class="akml-table">
+                    <thead><tr><th scope="col">Role or user</th><th scope="col">Access</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var row in _rows)
+                        {
+                            var r = row;
+                            <tr data-testid="@($"folder-grant-{r.PrincipalType}-{r.PrincipalId}")">
+                                <td>@NameOf(r.PrincipalType, r.PrincipalId)</td>
+                                <td><select class="akml-select" aria-label="@($"Access for {NameOf(r.PrincipalType, r.PrincipalId)}")" data-testid="folder-grant-access"
+                                            value="@r.Access" @onchange="e => r.Access = e.Value?.ToString() ?? FolderAccessLevels.View">
+                                    <option value="view">View</option><option value="edit">Edit</option>
+                                </select></td>
+                                <td><button type="button" class="akml-btn akml-btn--compact" aria-label="@($"Remove {NameOf(r.PrincipalType, r.PrincipalId)}")"
+                                            data-testid="folder-grant-remove" @onclick="() => _rows.Remove(r)">Remove</button></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            <div class="akml-folder-grants-add">
+                <select class="akml-select" aria-label="Role or user to add" data-testid="folder-grant-principal" @bind="_adding">
+                    <option value="">Add a role or user…</option>
+                    <optgroup label="Roles">
+                        @foreach (var role in _roles.Where(r => !_rows.Any(g => g.PrincipalType == PrincipalTypes.Role && g.PrincipalId == r.Id)))
+                        { <option value="@($"role:{role.Id}")">@role.Name</option> }
+                    </optgroup>
+                    <optgroup label="Users">
+                        @foreach (var user in _users.Where(u => !u.IsDeleted && !_rows.Any(g => g.PrincipalType == PrincipalTypes.User && g.PrincipalId == u.Id)))
+                        { <option value="@($"user:{user.Id}")">@user.DisplayName (@user.Username)</option> }
+                    </optgroup>
+                </select>
+                <button type="button" class="akml-btn" data-testid="folder-grant-add" disabled="@(!_loaded || string.IsNullOrEmpty(_adding))" @onclick="Add">Add</button>
+            </div>
+            @if (_message != null)
+            { <p class="akml-field-error" role="alert" data-testid="folder-grants-error">@_message</p> }
+        </div>
+        <div class="akml-dialog-footer">
+            <button @ref="_cancel" type="button" class="akml-btn" data-testid="folder-grants-cancel" @onclick="CancelAsync">Cancel</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="folder-grants-save" disabled="@(_busy || !_loaded)" @onclick="SaveAsync">Save</button>
+        </div>
+    </div>
+</div>
+
+<style>
+    .akml-folder-grants-body { display: grid; gap: var(--akml-scalar-spacing-s); }
+    .akml-folder-grants-add { display: flex; gap: var(--akml-scalar-spacing-xs); }
+</style>
+
+@code {
+    [Parameter, EditorRequired] public FolderDto Folder { get; set; } = default!;
+    [Parameter] public EventCallback OnSaved { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+    private List<FolderGrantDto> _rows = new();
+    private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
+    private RoleDto[] _roles = Array.Empty<RoleDto>();
+    private string _adding = string.Empty;
+    private string? _message;
+    private bool _busy;
+    private bool _loaded;
+    private ElementReference _panel;
+    private ElementReference _cancel;
+    private IJSObjectReference? _ui;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var directory = await Admin.DirectoryAsync();
+        _users = directory.Users;
+        _roles = directory.Roles;
+        var reply = await Library.GrantsAsync(new() { FolderId = Folder.Id });
+        if (!reply.Ok) { _message = reply.Message ?? "The grants could not be read."; return; }
+        _rows = reply.Grants.Select(g => new FolderGrantDto { PrincipalType = g.PrincipalType, PrincipalId = g.PrincipalId, Access = g.Access }).ToList();
+        _loaded = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (_ui != null)
+            {
+                await _ui.InvokeVoidAsync("stashFocus", ".akml-dialog");
+                await _ui.InvokeVoidAsync("trapTab", _panel);
+            }
+            await _cancel.FocusAsync();
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
+    }
+
+    private string NameOf(string type, string id) => type == PrincipalTypes.Role
+        ? _roles.FirstOrDefault(r => r.Id == id)?.Name ?? BuiltInRoles.NameOf(id)
+        : _users.FirstOrDefault(u => u.Id == id) is { } user ? $"{user.DisplayName} ({user.Username})" : id;
+
+    private void Add()
+    {
+        var parts = _adding.Split(':', 2);
+        if (parts.Length != 2) return;
+        _rows.Add(new() { PrincipalType = parts[0], PrincipalId = parts[1], Access = FolderAccessLevels.View });
+        _adding = string.Empty;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_busy || !_loaded) return;
+        _busy = true;
+        try
+        {
+            var reply = await Library.GrantsAsync(new() { Action = "set", FolderId = Folder.Id, Grants = _rows.ToArray() });
+            if (!reply.Ok) { _message = reply.Message ?? "The grants were not saved."; return; }
+            await OnSaved.InvokeAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task CancelAsync() => OnCancel.InvokeAsync();
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ui == null) return;
+        try { await _ui.InvokeVoidAsync("restoreFocus"); await _ui.DisposeAsync(); }
+        catch (JSDisconnectedException) { /* host closing */ }
+    }
+}

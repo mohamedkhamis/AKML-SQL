@@ -50,8 +50,8 @@ passed, 0 failed. JS: 338 passed, 0 failed (321 + the 17 new user-database cases
 | V18 | — | 2026-11-26: the owner shares "Warehouse" (PostgreSQL on the local test server, a login made for the run with its own password) and "Local SQL" (SQL Server, the AKML server's Windows account) with the Analyst role; ana picks them from "Shared with you" (no credential fields), runs `SELECT current_user` (the shared login) and `SELECT DB_NAME()` (tempdb). 69 WebSocket frames and 138,872 characters of IndexedDB (every store of every database) hold no trace of the password | Pass | `tests/AkmlSql.Web.E2E.Tests/TeamConnectionsTests.cs` (V18 and V19 in one run, 40 s); `SharedConnectionStoreTests`, `TeamConnectionFlowTests` (no DTO, list or audit entry carries it) |
 | V19 | — | 2026-11-26: while ana is connected to Warehouse, the owner removes the Analyst grant: her tab shows "Your access to Warehouse was removed." after 103 ms and is disconnected | Pass | `TeamConnectionsTests`; `GrantRevokeTests` (grant removed, connection deleted, role taken away: disconnected within the call) |
 | V20 | A remote paired browser signs in to a local SQL Server as the engine's account | 2026-11-26, every browser counted as remote: a Developer's `TestSqlConnection` with Integrated Security to localhost is refused with "Windows authentication from another computer is available only through a connection your administrator shares."; the Connect dialog disables Windows authentication with the same words | Pass | `TeamConnectionsTests` (34 s); `TeamWindowsAuthRulesTests` (the matrix, `SqlOpen` never falls back to the engine's account) |
-| V21 | — | | | |
-| V22 | — | | | |
+| V21 | Only private libraries; shared writes refused | 2026-11-27: Reports grants view to Analyst and edit to ben through Directory. ana opens the query, runs it through a read-only shared SQL Server connection (tempdb), copies it into My queries, and cannot save back (the view-access reason is shown). While ben has version 1 open, the owner saves version 2; ben gets the conflict with Cancel focused, then saves his text as version 3. Versions name ben and the owner and retain the intervening text. Inherited access, ungranted reads/search, recycle expiry and ownership transfer also pass their engine checks. | Pass | `TeamFoldersTests.V21_*` (95.2 s); `SharedFolderAccessTests`, `FolderGrantsHandlerTests` (35); bUnit `SharedFoldersTests` (12) |
+| V22 | Audit events were discarded by NullAuditLog; no search or Activity page | 2026-11-27: security events persist; SQL runs are observable as started before execution, then complete once; PostgreSQL cancellation and restart-unknown pass. Activity filters the last hour, expands detail, labels deleted accounts, exports exactly its filtered rows, and opens read-only History/Saved queries review. | Pass (US7 producers) | `Team/Audit` engine tests; `TeamAuditTests` (89 s), 9 clean axe scans. Backup/restore producers are covered in Phase 11 (T165/T166). |
 | V23 | Settings, styles and snippets live in each browser | | | |
 | V24 | Manual (two computers) | | | |
 | V25 | — | | | |
@@ -82,6 +82,74 @@ history scoping is not the cause. Web 2471 passed, 0 failed. JS 339 passed, 0 fa
 **Working tree after US4 (2026-11-26).** Engine 3203 passed, 2 failed (both `HistoryScaleTests` budgets, as above), 132
 skipped, run without `PerformanceBaselineTests`. PostgreSQL 2282 passed. Web 2491 passed, 0 failed.
 
+**US6 regression checks (2026-11-27).** Full Release Engine: **3303 passed, 0 failed, 133 prerequisite skips**, with
+`PerformanceBaselineTests` and `HistoryScaleTests` excluded as requested (their environmental baseline is recorded
+above). All **35** shared-folder access and grant-handler cases passed. Full Debug Web: **2529 passed, 0 failed,
+0 skipped**, including **12** `SharedFoldersTests` cases. The Release solution restore/build passed through MSBuild
+18 Insiders; both Web and Site theme drift checks passed. No parity or completion corpus was changed. Raw TRX/logs
+are local artifacts under `.test-results/spec048-us6/`.
+
+**US6 browser gate (2026-11-27).** Five distinct tests passed with no skips: the two `TeamFoldersTests` cases,
+both existing `TeamLibraryTests` cases, and `SingleUserLibraryTests` (private libraries and classic mode still work).
+V21 passed in 95.2 s, including real SQL execution. The final accessibility case passed in 54.8 s: **nine zero-violation
+axe scans** (Saved queries with a selected shared query, Administration / Shared folders, Who has access, in Light,
+Dark and HighContrast), plus Cancel focus, Tab wrapping, Escape and focus restoration in every theme.
+The combined run first passed the three regression tests; the two new tests then passed in focused reruns after
+the expected refusal alert was explicitly dismissed in the SQL-flow test and the contrast fixes below landed.
+TRX files: `us6-browser-final.trx` (the three regression passes), `us6-browser-folders-retry.trx` (V21 pass),
+`us6-browser-axe-final.trx` (final accessibility pass). This is a deduplicated result, not a claim that the first run
+was green. A final one-pass Release solution build after the UI fixes passed too.
+
+The initial browser attempts inside the tool sandbox could not bind their temporary HttpListener ("The handle is
+invalid"). The same isolated-engine tests ran outside that sandbox; no installed service or machine Team store was
+changed. No US6 acceptance check remains skipped. The later-story and manual acceptance rows stay pending.
+
+The owner explicitly chose **any administration permission** as full management of all shared folders (2026-11-27),
+superseding the original narrower `users.manage` / `team.manage` contract. Private-library review stays read-only.
+Directory also stays available to a live shared-root owner after `folders.share` is removed, so they can still edit
+that root's grants without gaining permission to create another root. Both decisions are recorded in the contracts.
+
+### US7 evidence (T141–T151, 2026-11-27)
+
+- **SC-006: Pass.** `SecretLeakScanTests` drives real Team enable, user creation, sign-in, password change,
+  unknown-name failure, shared SQL credentials and remembered personal credentials. It also derives/reads the backup
+  key and mints/validates a pairing bearer. Twelve markers cover the passwords/passphrase, two key encodings, raw
+  session/bearer values and the unknown name. Zero occurrences appear in the actual captured structured engine log,
+  every audit.db text column, team.db text columns apart from password hashes/encrypted secrets, CSV or captured
+  IPC replies. Only the intentional SignInResponse/TeamEnableResponse token field is exempt; the rest of each reply
+  is scanned. All stores and logs are temporary.
+- **SC-009: Pass for producers through US7.** Exactly-once assertions cover account/session/password actions,
+  roles, shared connections/grants, shared folders/grants, policy, Team transitions, implemented support verbs,
+  reviews, statement refusal/run, grid apply and export. The 25 audit tests pass with a real local SQL Server:
+  a five-second run is visible as started, completes successfully, a timeout is recorded, and a temporary-table
+  grid update records one affected row. PostgreSQL cancellation runs without a server; persistence tests simulate
+  restart, completion once, UTF-8 caps, all filters, concurrent-insert export paging, review deduplication and retention.
+  Phase 11's T165/T166 explicitly own backup.* and support.restore catalogue coverage.
+- **Browser: Pass.** `TeamAuditTests.V22_*` drives the current Debug bundles on a sandbox engine. Last-hour/event/user
+  filters, row detail, deleted username labels in table/CSV, download and both actual review links pass. Shared-tab-strip
+  ArrowRight navigation and all nine axe scans pass (Audit/detail, History, Saved queries × Light, Dark, HighContrast).
+  `browser-verified.trx` records 1 passed, 0 skipped/failed; 89 seconds.
+- **Web: Pass.** Release suite: 2,536 passed, no failures/skips (`web-release-final.trx`). This includes the selected-tab
+  regression and permission-checked deep links. Debug test rebuilding encountered a VS Code-owned test host locking its
+  assemblies; it was identified read-only and left running. Release validation uses the freshly built solution outputs.
+- **Core: Pass.** 1,738 passed, 3 prerequisite skips, no failures (`core-full-unrestricted.trx`), including every Team DTO
+  round trip. The managed sandbox lacks usable DPAPI; the final run has Windows user-profile access and temporary
+  credential stores.
+- **Engine: Pass.** Final Release suite: 3,328 passed, 133 prerequisite skips, no failures (`engine-final-full.trx`,
+  250 seconds). Only the agreed PerformanceBaselineTests and HistoryScaleTests classes are excluded. The 25 audit
+  cases pass in this final run, including the real-handler enable/token scan and the updated credentialsReplaced
+  expectation. The refactoring timing case passes when the suite runs without concurrent build/browser work.
+- **Build/checks: Pass.** Full MSBuild restore and one-pass Release solution build, current Debug Engine/Web builds,
+  both theme drift checks (six files) and `git diff --check`. Existing warnings only.
+
+Evidence is in ignored `artifacts/spec048-us7/` (TRX and logs). Tests never target the installed service or its
+ProgramData store. Initial missing-audit tests failed 14/15; missing Activity failed 4/4; the execution-hook test
+failed with zero run events. The later keyboard test and component assertion reproduced the incorrect literal active-tab
+binding before its fix. A disposable test log sink recursion was corrected; its aborted run is not counted as a pass.
+An initial broad Engine run had an obsolete passwordReplaced expectation and a 132 ms refactoring timing assertion
+under concurrent build/browser load; the expectation now uses credentialsReplaced, matching the sanitizer contract.
+The final complete Engine run passes both cases; no additional timing tests were excluded.
+
 ## Ratchets
 
 | Ratchet | Before | After |
@@ -110,6 +178,12 @@ skipped, run without `PerformanceBaselineTests`. PostgreSQL 2282 passed. Web 249
 
 | Test | Story | Failure seen before the change |
 | --- | --- | --- |
+| `SharedFolderAccessTests`, `FolderGrantsHandlerTests` (initial run, 2026-11-26) | US6 | 20 failed, 2 passed: shared roots/queries were absent, creation answered "Shared folders are not available yet", grants were unregistered, shared recycle/transfer/copy were unavailable. |
+| `SharedFoldersTests` (initial run, 2026-11-26) | US6 | 6 failed, 1 passed: no shared roots/children, creation or grant actions, and no AdminFolders route. A test-fixture constructor typo was corrected before this behavioral run. |
+| `Each_administration_permission…`, `Restoring_a_shared_root_after…` (2026-11-27) | US6 | 5 failed, 2 passed: four administration permissions lacked the owner's chosen full access, and restoring a root after its name was reused produced duplicate names. |
+| `An_owner_keeps_the_directory…` (2026-11-27) | US6 | Refused by the access guard after the owner lost folders.share; they could manage existing grants but could no longer populate the picker. |
+| `A_refused_copy_keeps…` (2026-11-27) | US6 | No library-error element: the refresh after a refused copy immediately cleared the engine's reason. |
+| `Shared_folder_pages_and_grant_dialog…` (2026-11-27) | US6 | Axe found the dark Administration hover link at 4.24:1 and selected-query metadata at 4.05:1 in high contrast. The navigation hover keeps primary text; high-contrast selections use the existing inverse token pair. The first light dialog sample was during its fade: the scan now uses reduced motion, as the existing accessibility gate does, with every contrast rule retained. |
 
 ## Manual checks
 

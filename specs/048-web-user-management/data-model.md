@@ -205,8 +205,16 @@ Subfolders inherit from their root (FR-040).
 | Owner | full | full, plus grants |
 | User or role with `edit` | — | add, change, move and delete queries |
 | User or role with `view` | — | open, run, copy |
-| User with `activity.review` | read only (FR-041) | — |
-| Administrator (`users.manage` or `team.manage`) | — | full, plus grants |
+| User with `activity.review` | read only (FR-041) | full (administrator rule below) |
+| Administrator (any administration permission; owner decision 2026-11-27) | — | full, plus grants |
+
+**As built (US6, 2026-11-27).** The owner chose the spec's definition of administrator over the narrower original
+contract: any of the six administration permissions grants management of every shared folder. `activity.review`
+still grants only read-only access to another user's **private** library, with `ForUserId`. Shared-folder owners
+keep their existing folders and grants when `folders.share` is removed; that permission controls new shared roots.
+Moving a shared subfolder between roots changes the inherited access and owner of its whole subtree. Folders
+cannot move between private and shared trees; individual queries can move where the caller can write both ends.
+Restoring a recycled shared root whose name was reused chooses a unique suffix.
 
 ### 1.9 queries · query_versions · queries_fts
 
@@ -286,6 +294,13 @@ Whether a passphrase is set is not stored here; it is read from `keys\backup.key
 - A `statement.run` row is inserted with `started`, and its outcome, rows and duration are completed exactly once
   (R16).
 - Indexes: `(at_utc)`, `(user_id, at_utc)`, `(event, at_utc)`.
+
+**As built (US7, 2026-11-27).** `AuditLog` creates this database at web Team activation and opens it on subsequent
+web-engine starts, even with Team mode off. Unknown sign-in names are omitted by the owner's explicit instruction
+(the failure reason remains). Searches expose old-process `started` rows as `unknown`; completion updates only an
+existing `statement.run/started` once. Daily/startup retention reads the current policy and protects current in-flight
+runs. The SQL cap counts UTF-8 bytes; `shortened` is set only when statement text is truncated. The product exposes
+no arbitrary edit/delete RPC. Export snapshot boundaries use the existing integer id; no schema column was added.
 
 ## 3. history.db (Team mode) — HistoryDatabase schema v5
 

@@ -17,6 +17,15 @@ internal sealed class FakeLibrary : ILibraryService
 
     public List<object> Requests { get; } = new();
 
+    public FolderGrantDto[] Grants { get; set; } = Array.Empty<FolderGrantDto>();
+
+    public Task<FolderGrantsResponse> GrantsAsync(FolderGrantsRequest request)
+    {
+        Requests.Add(request);
+        if (request.Action == "set") Grants = request.Grants;
+        return Task.FromResult(new FolderGrantsResponse { Ok = true, Grants = Grants });
+    }
+
     public List<FolderDto> Folders { get; } = new() { new FolderDto { Id = RootId, Name = "My queries", OwnerUserId = "me" } };
 
     public List<QueryDto> Queries { get; } = new();
@@ -154,7 +163,7 @@ internal sealed class FakeLibrary : ILibraryService
                 query.FolderId = r.TargetFolderId!;
                 return Ok(query);
             case LibraryActions.Duplicate when query != null:
-                return Ok(Add(query.Name + " (copy)", query.SqlText, query.FolderId));
+                return Ok(Add(query.Name + " (copy)", query.SqlText, r.TargetFolderId ?? query.FolderId));
             case LibraryActions.Delete when query != null:
                 Deleted.Add(query.Id);
                 return Ok(query);
@@ -174,6 +183,8 @@ internal sealed class FakeLibrary : ILibraryService
             case LibraryActions.CreateFolder:
             {
                 var folder = AddFolder(r.Name!, r.FolderId ?? RootId);
+                if (r.Shared) { folder.ParentId = null; folder.Kind = FolderKinds.Shared; }
+                else if (Folders.FirstOrDefault(f => f.Id == folder.ParentId) is { Kind: FolderKinds.Shared } parent) folder.Kind = parent.Kind;
                 return new LibraryActionResponse { Ok = true, Folder = folder };
             }
             case LibraryActions.RenameFolder:

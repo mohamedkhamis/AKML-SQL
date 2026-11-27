@@ -165,7 +165,7 @@ public sealed class GrantRevokeTests : IDisposable
 
         Assert.NotEmpty(_h.Audit.Of(AuditEvents.ConnectionGrantsChanged));
         var updated = Assert.Single(_h.Audit.Of(AuditEvents.ConnectionUpdated));
-        Assert.Contains("\"passwordReplaced\":true", updated.Details);
+        Assert.Contains("\"credentialsReplaced\":true", updated.Details);
         Assert.All(_h.Audit.Entries, e =>
         {
             var text = System.Text.Json.JsonSerializer.Serialize(e);

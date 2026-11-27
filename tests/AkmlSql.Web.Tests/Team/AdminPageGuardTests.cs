@@ -18,6 +18,7 @@ public sealed class AdminPageGuardTests : AdminPageTestBase
 {
     [Theory]
     [InlineData(typeof(AdminUsers))]
+    [InlineData(typeof(AdminActivity))]
     [InlineData(typeof(AdminSecurity))]
     [InlineData(typeof(AdminTeamMode))]
     [InlineData(typeof(AdminHome))]

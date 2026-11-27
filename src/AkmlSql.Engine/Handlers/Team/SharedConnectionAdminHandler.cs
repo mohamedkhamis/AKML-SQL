@@ -151,7 +151,7 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
             {
                 before = Definition(before),
                 after = Definition(result.Connection),
-                passwordReplaced,
+                credentialsReplaced = passwordReplaced,
                 reason = result.Ok ? null : result.Message,
             }),
         });

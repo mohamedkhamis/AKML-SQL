@@ -520,6 +520,9 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>The first page of an export: audited as <c>audit.exported</c>.</summary>
         [Key(8)] public bool ForExport { get; set; }
+
+        /// <summary>Snapshot returned by the first page; new writes are excluded from later pages.</summary>
+        [Key(9)] public long? SnapshotId { get; set; }
     }
 
     /// <summary>Engine → Web (260).</summary>
@@ -529,6 +532,10 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(0)] public AuditEntryDto[] Entries { get; set; } = Array.Empty<AuditEntryDto>();
 
         [Key(1)] public int Total { get; set; }
+
+        [Key(2)] public long SnapshotId { get; set; }
+
+        [Key(3)] public string? Message { get; set; }
     }
 
     [MessagePackObject]

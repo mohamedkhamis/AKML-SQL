@@ -108,6 +108,15 @@ internal sealed class FakeTeamAdminClient : ITeamAdminClient
     /// <summary>Spec 048 (US2): the accounts the directory lists (the library's review picker).</summary>
     public DirectoryUserDto[] DirectoryUsers { get; set; } = Array.Empty<DirectoryUserDto>();
 
+    public List<AuditSearchRequest> AuditRequests { get; } = new();
+    public Func<AuditSearchRequest, AuditSearchResponse> AuditAnswer { get; set; } = _ => new();
+    public Task<AuditSearchResponse> AuditAsync(AuditSearchRequest request)
+    {
+        Calls.Add("AuditSearch");
+        AuditRequests.Add(request);
+        return Task.FromResult(AuditAnswer(request));
+    }
+
     /// <summary>Each Directory call's IncludeDeleted, in order.</summary>
     public List<bool> DirectoryIncludeDeleted { get; } = new();
 

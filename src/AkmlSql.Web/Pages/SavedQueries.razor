@@ -42,6 +42,12 @@
                     }
                 </select>
             }
+            @if (_forUserId == null && CanShare && Library.IsAvailable)
+            {
+                <button type="button" class="akml-btn" data-testid="library-new-shared" @onclick="NewSharedFolderAsync">
+                    <Icon Name="folder-plus" /><span>New shared folder</span>
+                </button>
+            }
             @if (!ReadOnly && Library.IsAvailable)
             {
                 <button type="button" class="akml-btn" data-testid="library-new-folder" @onclick="NewFolderAsync"
@@ -94,7 +100,11 @@
             <section class="akml-library-list" aria-labelledby="akml-library-list-title" data-testid="library-list">
                 <div class="akml-library-list-header">
                     <h2 class="akml-library-list-title" id="akml-library-list-title" data-testid="library-list-title">@ListTitle</h2>
-                    @if (!ReadOnly && !Searching && SelectedFolder is { ParentId: not null } folder)
+                    @if (!Searching && GrantRoot is { } grantRoot && CanSetGrants(grantRoot))
+                    {
+                        <button type="button" class="akml-btn akml-btn--compact" data-testid="folder-grants" @onclick="() => _grantsFor = grantRoot">Who has access</button>
+                    }
+                    @if (!ReadOnly && !Searching && SelectedFolder is { } folder && (folder.ParentId != null || folder.Kind == FolderKinds.Shared))
                     {
                         <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-folder-actions"
                                 aria-label="@($"Actions for the folder {folder.Name}")" aria-haspopup="menu" title="Folder actions"
@@ -104,6 +114,10 @@
                 @if (_error != null)
                 {
                     <p class="akml-field-error" role="alert" data-testid="library-error">@_error</p>
+                }
+                @if (_forUserId == null && SelectedFolder?.Access is FolderAccessLevels.View or FolderAccessLevels.Review)
+                {
+                    <p class="akml-hint" role="note" data-testid="library-readonly-reason">You have view access. Open and run queries, or copy them to My queries to save your changes.</p>
                 }
                 @if (_node == LibraryTree.DeletedNode && !Searching)
                 {
@@ -119,7 +133,20 @@
                 }
                 else if (_node == LibraryTree.SharedNode)
                 {
-                    <div class="akml-empty" data-testid="library-empty"><p class="akml-hint">No shared folders.</p></div>
+                    var sharedRoots = Folders.Where(f => f.Kind == FolderKinds.Shared && f.ParentId == null).ToArray();
+                    @if (sharedRoots.Length == 0)
+                    {
+                        <div class="akml-empty" data-testid="library-empty"><p class="akml-hint">No shared folders.</p></div>
+                    }
+                    else
+                    {
+                        <ul class="akml-library-rows">
+                            @foreach (var shared in sharedRoots)
+                            {
+                                <li><button type="button" class="akml-btn" @onclick="() => SelectNodeAsync(shared.Id)"><Icon Name="folder" />@shared.Name</button></li>
+                            }
+                        </ul>
+                    }
                 }
                 else if (_node == LibraryTree.DeletedNode)
                 {
@@ -155,7 +182,11 @@
 
 @if (_versionsFor is { } versioned)
 {
-    <LibraryVersionsDialog Query="versioned" ForUserId="@_forUserId" ReadOnly="ReadOnly" OnClose="() => _versionsFor = null" OnRestored="OnVersionRestoredAsync" />
+    <LibraryVersionsDialog Query="versioned" ForUserId="@_forUserId" ReadOnly="@(!QueryWritable(versioned))" OnClose="() => _versionsFor = null" OnRestored="OnVersionRestoredAsync" />
+}
+@if (_grantsFor is { } grantsFor)
+{
+    <FolderGrantsEditor Folder="grantsFor" OnSaved="GrantsSavedAsync" OnCancel="() => _grantsFor = null" />
 }
 @if (_menu is { } menu)
 {
@@ -163,6 +194,20 @@
 }
 
 @code {
+    [SupplyParameterFromQuery(Name = "review")] public string? ReviewUser { get; set; }
+    private bool _queryApplied;
+    private string? _lastReviewParameter;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_queryApplied && ReviewUser == _lastReviewParameter) return;
+        _queryApplied = true; _lastReviewParameter = ReviewUser;
+        var next = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
+        if (next == _forUserId) return;
+        _forUserId = next;
+        _forUserName = _users.FirstOrDefault(u => u.Id == next)?.DisplayName;
+        await LoadAsync();
+    }
     private LibraryResponse? _tree;
     private LibraryResponse? _deleted;
     private LibraryResponse? _searchResult;
@@ -172,6 +217,7 @@
     private QueryHeaderDto? _selected;
     private QueryDto? _preview;
     private QueryHeaderDto? _versionsFor;
+    private FolderDto? _grantsFor;
     private string? _forUserId;
     private string? _forUserName;
     private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
@@ -190,7 +236,25 @@
     /// <summary>web-ui.md §5: in Team mode, everyone who is not an administrator is told administrators can see their queries.</summary>
     private bool ShowAdminNotice => _team is { IsTeamOn: true, IsAdministrator: false } && Library.IsAvailable;
 
-    private bool ReadOnly => _forUserId != null;
+    private bool ReadOnly => _forUserId != null || (!Searching && SelectedFolder?.Access is FolderAccessLevels.View or FolderAccessLevels.Review);
+
+    private bool CanShare => _team is { IsTeamOn: true } team && team.HasPermission(TeamPermissions.FoldersShare);
+
+    private bool QueryWritable(QueryHeaderDto query) => _forUserId == null &&
+        Folders.FirstOrDefault(f => f.Id == query.FolderId)?.Access is FolderAccessLevels.Owner or FolderAccessLevels.Edit;
+
+    private FolderDto? GrantRoot
+    {
+        get
+        {
+            var folder = SelectedFolder;
+            var seen = new HashSet<string>();
+            while (folder?.ParentId != null && seen.Add(folder.Id)) folder = Folders.FirstOrDefault(f => f.Id == folder.ParentId);
+            return folder?.Kind == FolderKinds.Shared ? folder : null;
+        }
+    }
+
+    private bool CanSetGrants(FolderDto folder) => _forUserId == null && folder.Access == FolderAccessLevels.Owner;
 
     private bool Searching => !string.IsNullOrWhiteSpace(_search);
 
@@ -214,6 +278,7 @@
     protected override async Task OnInitializedAsync()
     {
         _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        _forUserId = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
         _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
         if (_bridge != null) _bridge.StateChanged += OnBridgeChanged;
         await LoadAsync();
@@ -270,9 +335,10 @@
     private async Task LoadUsersAsync()
     {
         if (AdminClient is not { } admin) return;
-        var directory = await admin.DirectoryAsync();
+        var directory = await admin.DirectoryAsync(includeDeleted: true);
         var me = _team?.Account?.UserId;
-        _users = directory.Users.Where(u => !u.IsDeleted && u.Id != me).OrderBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        _users = directory.Users.Where(u => u.Id != me).OrderBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        _forUserName = _users.FirstOrDefault(u => u.Id == _forUserId) is { } user ? (user.IsDeleted ? user.Username + " (deleted account)" : user.DisplayName) : null;
     }
 
     private IReadOnlyList<QueryHeaderDto> QueriesIn(string? folderId) =>
@@ -368,7 +434,7 @@
                                 aria-label="@($"Open {query.Name} in a new tab")" @onclick="() => OpenAsync(query)">Open</button>
                         <button type="button" class="akml-btn akml-btn--compact" data-testid="library-versions"
                                 aria-label="@($"Versions of {query.Name}")" @onclick="() => _versionsFor = query"><Icon Name="history" Size="14" /><span>Versions</span></button>
-                        @if (!ReadOnly)
+                        @if (QueryWritable(query))
                         {
                             <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-delete"
                                     aria-label="@($"Delete {query.Name}")" title="Delete (kept in Recently deleted for 30 days)"
@@ -379,6 +445,10 @@
                         }
                         else
                         {
+                            @if (_forUserId == null && Folders.Any(f => f.Id == query.FolderId && f.Kind == FolderKinds.Shared))
+                            {
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="library-copy" @onclick="() => CopyToMineAsync(query)">Copy to My queries</button>
+                            }
                             <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-download"
                                     aria-label="@($"Download {query.Name}")" title="Download .sql"
                                     @onclick="() => DownloadAsync(query)"><Icon Name="download" Size="14" /></button>
@@ -498,6 +568,14 @@
         await LoadAsync();
     }
 
+    private async Task CopyToMineAsync(QueryHeaderDto query)
+    {
+        var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.Duplicate, QueryId = query.Id, TargetFolderId = Root?.Id });
+        if (!Done(reply)) return;
+        Notifications.Notify($"Copied {query.Name} to My queries.", NotificationKind.Success);
+        await LoadAsync();
+    }
+
     private async Task DownloadAsync(QueryHeaderDto query)
     {
         var reply = await Library.GetAsync(query.Id, _forUserId);
@@ -548,10 +626,30 @@
         if (Done(reply)) await LoadAsync(reply.Folder?.Id);
     }
 
+    private async Task NewSharedFolderAsync()
+    {
+        var name = await Dialogs.PromptAsync(new PromptRequest
+        {
+            Title = "New shared folder", Label = "Folder name", ConfirmLabel = "Create", MaxLength = 100,
+            Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : null,
+        });
+        if (name == null) return;
+        var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.CreateFolder, Shared = true, Name = name.Trim() });
+        if (Done(reply)) { await LoadAsync(reply.Folder?.Id); _grantsFor = reply.Folder; }
+    }
+
+    private async Task GrantsSavedAsync()
+    {
+        _grantsFor = null;
+        Notifications.Notify("Saved who has access to the folder.", NotificationKind.Success);
+        await LoadAsync();
+    }
+
     private void OpenFolderMenu(MouseEventArgs e, FolderDto folder)
     {
         var inside = DescendantsOf(folder.Id);
-        var moves = LibraryEditorFlow.FolderChoices(Folders).Where(f => f.Id != folder.Id && f.Id != folder.ParentId && !inside.Contains(f.Id))
+        var sameKind = Folders.Where(f => f.Kind == folder.Kind).ToArray();
+        var moves = LibraryEditorFlow.FolderChoices(sameKind).Where(f => folder.ParentId != null && f.Id != folder.Id && f.Id != folder.ParentId && !inside.Contains(f.Id))
             .Select(f => new MenuItem { Label = f.Path, TestId = $"library-folder-move-to-{f.Id}", OnSelect = () => MoveFolderAsync(folder, f.Id) })
             .ToList();
         _menu = (e.ClientX, e.ClientY + 8, new List<MenuItem>

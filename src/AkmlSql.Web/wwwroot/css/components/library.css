@@ -100,6 +100,16 @@ span.akml-library-row-main { cursor: default; }
 }
 .akml-library-hit { background-color: var(--akml-history-matchhighlight); color: var(--akml-text-primary); }
 
+/* Selected and hovered items use the inverse system-color pair in high contrast. */
+[data-akml-theme="high-contrast"] .akml-library-node:hover,
+[data-akml-theme="high-contrast"] .akml-library-node.is-selected,
+[data-akml-theme="high-contrast"] .akml-library-node:hover .akml-library-node-count,
+[data-akml-theme="high-contrast"] .akml-library-node.is-selected .akml-library-node-count,
+[data-akml-theme="high-contrast"] .akml-library-row.is-selected .akml-library-row-main,
+[data-akml-theme="high-contrast"] .akml-library-row.is-selected .akml-hint,
+[data-akml-theme="high-contrast"] .akml-library-row.is-selected .akml-library-excerpt { color: var(--akml-text-onaccent); }
+[data-akml-theme="high-contrast"] .akml-library-hit { color: var(--akml-text-onaccent); }
+
 /* The preview. */
 .akml-library-preview-header { display: flex; flex-direction: column; gap: 2px; }
 .akml-library-preview-name { font-weight: var(--akml-type-chrometitle-weight); }

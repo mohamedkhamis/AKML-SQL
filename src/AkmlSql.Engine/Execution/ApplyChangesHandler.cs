@@ -24,13 +24,15 @@ namespace AkmlSql.Engine.Execution
         private readonly Func<string, DatabaseKind> _kindOf;
         private readonly PgApplyRunner _postgresRunner = new();
         private readonly AkmlSql.Engine.Team.Statements.IStatementGate? _gate;
+        private readonly ExecutionAudit? _audit;
 
         /// <param name="kindOf">Spec 042: the kind of server a session is connected to; a PostgreSQL session's edits are written by
         /// <see cref="PgApplyRunner"/>. Null means every session is SQL Server.</param>
         /// <param name="gate">Spec 048 (T107): in Team mode, editing needs grid.edit and run.data on the session's connection.</param>
         public ApplyChangesHandler(SessionConnectionRegistry registry, Func<string, DatabaseKind>? kindOf = null,
-            AkmlSql.Engine.Team.Statements.IStatementGate? gate = null)
+            AkmlSql.Engine.Team.Statements.IStatementGate? gate = null, AkmlSql.Engine.Team.TeamServices? team = null)
         {
+            _audit = team == null ? null : new ExecutionAudit(team);
             _gate = gate;
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             _kindOf = kindOf ?? (_ => DatabaseKind.SqlServer);
@@ -40,6 +42,25 @@ namespace AkmlSql.Engine.Execution
             RpcMessage request,
             Func<string, (string? ConnectionString, string? DatabaseName)> sessionLookup,
             CancellationToken ct)
+        {
+            AkmlSql.Engine.Team.Audit.AuditEvent? entry = null;
+            ApplyChangesRequest? applied = null;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var reply = await HandleCoreAsync(request, sessionLookup, ct, (req, connection, database) =>
+            {
+                applied = req;
+                entry = _audit?.Event(req.SessionId, connection, database, AkmlSql.Engine.Team.Audit.AuditEvents.GridApplied, AkmlSql.Engine.Team.Audit.AuditOutcomes.Started);
+            }).ConfigureAwait(false);
+            if (entry != null && reply?.Payload != null)
+                _audit!.Applied(entry, applied!, MessagePackSerializer.Deserialize<ApplyChangesResult>(reply.Payload), sw.ElapsedMilliseconds);
+            return reply;
+        }
+
+        private async Task<RpcMessage?> HandleCoreAsync(
+            RpcMessage request,
+            Func<string, (string? ConnectionString, string? DatabaseName)> sessionLookup,
+            CancellationToken ct,
+            Action<ApplyChangesRequest, string, string?> begin)
         {
             try
             {
@@ -63,6 +84,8 @@ namespace AkmlSql.Engine.Execution
 
                 if (req.Edits.Length == 0)
                     return Respond(request.RequestId, new ApplyChangesResult { Status = ExecuteStatus.Ok, Results = Array.Empty<CrudEditResult>() });
+
+                begin(req, connStr!, sessionLookup(req.SessionId).DatabaseName);
 
                 if (kind == DatabaseKind.PostgreSql)
                     return await ApplyPostgresAsync(request.RequestId, req, connStr!, ct).ConfigureAwait(false);

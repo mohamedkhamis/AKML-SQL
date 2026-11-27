@@ -19,7 +19,7 @@ public interface ITeamUserDeletionStep
 public static class TeamUserDeletion
 {
     /// <summary>The steps of this story, in order.</summary>
-    public static IReadOnlyList<ITeamUserDeletionStep> DefaultSteps { get; } = new ITeamUserDeletionStep[] { new EndSessionsStep(), new PrivateLibraryStep(), new PersonalConnectionsStep() };
+    public static IReadOnlyList<ITeamUserDeletionStep> DefaultSteps { get; } = new ITeamUserDeletionStep[] { new EndSessionsStep(), new PrivateLibraryStep(), new SharedFoldersStep(), new PersonalConnectionsStep() };
 
     public static AccountResult Delete(TeamServices team, string userId, UserDeletionChoice choice, IEnumerable<ITeamUserDeletionStep>? steps = null)
     {
@@ -51,5 +51,11 @@ public static class TeamUserDeletion
     private sealed class PersonalConnectionsStep : ITeamUserDeletionStep
     {
         public void Run(TeamServices team, UserRecord user, UserDeletionChoice choice) => team.Connections.Personal.RemoveAllOf(user.Id);
+    }
+
+    private sealed class SharedFoldersStep : ITeamUserDeletionStep
+    {
+        public void Run(TeamServices team, UserRecord user, UserDeletionChoice choice) =>
+            team.Library.TransferSharedOwnership(user.Id, choice.ActorUserId);
     }
 }

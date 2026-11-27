@@ -1,0 +1,105 @@
+@page "/admin/activity"
+@using System.Globalization
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAdminClient Admin
+@inject IFileDownloader Downloads
+@inject IServiceProvider Services
+
+<AdminPage PageId="activity" Title="Activity">
+    <TabStrip Tabs="Tabs" ActiveId="@_tab" ActiveIdChanged="SetTab" IdPrefix="activity" AriaLabel="Activity" />
+    <div role="tabpanel" id="@TabStrip.PanelId("activity", _tab)" aria-labelledby="@TabStrip.TabId("activity", _tab)">
+    @if (_message != null) { <p class="akml-field-error" role="alert">@_message</p> }
+    @if (_tab == "audit")
+    {
+        <form @onsubmit="FilterAsync" @onsubmit:preventDefault>
+            <div class="akml-form-row">
+                <label>User <select class="akml-select" data-testid="audit-user" @bind="_user"><option value="">All users</option>
+                    @foreach (var user in _users) { <option value="@user.Id">@Label(user)</option> }
+                </select></label>
+                <label>Events (comma separated) <input class="akml-input" data-testid="audit-events" @bind="_events" /></label>
+                <label>Connection <input class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
+                <label>From (UTC) <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" @bind:format="yyyy-MM-ddTHH:mm" /></label>
+                <label>To (UTC) <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" @bind:format="yyyy-MM-ddTHH:mm" /></label>
+                <label>Statement contains <input class="akml-input" data-testid="audit-text" @bind="_text" /></label>
+            </div>
+            <button type="submit" class="akml-btn akml-btn--primary" data-testid="audit-filter" disabled="@_busy">Apply filters</button>
+        </form>
+        <p class="akml-hint" id="audit-personal-data">Contains personal data</p>
+        <span data-testid="admin-audit-export"><button type="button" class="akml-btn" data-testid="audit-export" aria-describedby="audit-personal-data" disabled="@_busy" @onclick="ExportAsync">Export CSV</button></span>
+        <AuditTable Entries="_result.Entries" Users="_users" />
+        <div class="akml-form-row" aria-label="Audit pages">
+            <button type="button" class="akml-btn" data-testid="audit-previous" disabled="@(_busy || _offset == 0)" @onclick="PreviousAsync">Previous</button>
+            <span role="status">@(_result.Total == 0 ? 0 : _offset + 1)–@(_offset + _result.Entries.Length) of @_result.Total</span>
+            <button type="button" class="akml-btn" data-testid="audit-next" disabled="@(_busy || _offset + _result.Entries.Length >= _result.Total)" @onclick="NextAsync">Next</button>
+        </div>
+    }
+    else
+    {
+        <p class="akml-hint">Choose whose @(_tab == "history" ? "history" : "saved queries") to review. Review is read-only.</p>
+        <ul>@foreach (var user in _users) { <li><a href="@ReviewHref(user.Id)">@Label(user)</a></li> }</ul>
+    }
+    </div>
+</AdminPage>
+
+@code {
+    private static readonly TabItem[] Tabs = { new("audit", "Audit log", TestId: "activity-tab-audit"), new("history", "History", TestId: "activity-tab-history"), new("saved", "Saved queries", TestId: "activity-tab-saved") };
+    private string _tab = "audit", _user = "", _events = "", _connection = "", _text = "";
+    private DateTime? _from, _to;
+    private string? _message;
+    private int _offset;
+    private readonly Stack<int> _previous = new();
+    private bool _busy;
+    private AuditSearchResponse _result = new();
+    private AuditSearchRequest _filter = new();
+    private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
+    protected override async Task OnInitializedAsync()
+    {
+        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "activity")) return;
+        _users = (await Admin.DirectoryAsync(includeDeleted: true)).Users;
+        await LoadAsync();
+    }
+    private static string Label(DirectoryUserDto user) => user.IsDeleted ? user.Username + " (deleted account)" : user.DisplayName + " (" + user.Username + ")";
+    private string ReviewHref(string id) => (_tab == "history" ? "history?user=" : "saved-queries?review=") + Uri.EscapeDataString(id);
+    private void SetTab(string id) => _tab = id;
+    private async Task FilterAsync()
+    {
+        if (_from > _to) { _message = "From must be before To."; return; }
+        _filter = new() { UserId = Empty(_user), Events = _events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            ConnectionName = Empty(_connection), Text = Empty(_text), FromUtc = Utc(_from), ToUtc = Utc(_to) };
+        _offset = 0; _previous.Clear(); await LoadAsync();
+    }
+    private static string? Empty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+    private static DateTimeOffset? Utc(DateTime? value) => value.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)) : null;
+    private AuditSearchRequest Request(int offset, int limit, bool export = false, long? snapshot = null) => new() { UserId = _filter.UserId, Events = _filter.Events,
+        ConnectionName = _filter.ConnectionName, FromUtc = _filter.FromUtc, ToUtc = _filter.ToUtc, Text = _filter.Text, Offset = offset, Limit = limit, ForExport = export, SnapshotId = snapshot };
+    private async Task LoadAsync()
+    {
+        _busy = true;
+        try { _result = await Admin.AuditAsync(Request(_offset, 100)); _message = _result.Message; }
+        finally { _busy = false; }
+    }
+    private async Task PreviousAsync() { _offset = _previous.Count > 0 ? _previous.Pop() : 0; await LoadAsync(); }
+    private async Task NextAsync() { _previous.Push(_offset); _offset += _result.Entries.Length; await LoadAsync(); }
+    private async Task ExportAsync()
+    {
+        _busy = true; _message = null;
+        try
+        {
+            var entries = new List<AuditEntryDto>(); long? snapshot = null; int total;
+            do
+            {
+                var page = await Admin.AuditAsync(Request(entries.Count, 1000, entries.Count == 0, snapshot));
+                if (page.Message != null) { _message = page.Message; return; }
+                total = page.Total; snapshot = page.SnapshotId;
+                if (page.Entries.Length == 0 && entries.Count < total) { _message = "The audit export could not finish. Try again."; return; }
+                entries.AddRange(page.Entries);
+            } while (entries.Count < total);
+            await Downloads.DownloadTextAsync("akml-audit-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".csv", "text/csv", AuditCsv.Build(entries, _users), true);
+        }
+        catch (Exception) { _message = "The audit export could not be downloaded. Try again."; }
+        finally { _busy = false; }
+    }
+}

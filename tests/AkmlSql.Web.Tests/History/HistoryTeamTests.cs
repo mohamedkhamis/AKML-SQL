@@ -100,6 +100,21 @@ public sealed class HistoryTeamTests : BunitContext
     }
 
     [Fact]
+    public void Activity_deep_link_reviews_the_named_user_and_ignores_the_parameter_without_permission()
+    {
+        _team.As("owner", TeamPermissions.ActivityReview);
+        var nav = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        nav.NavigateTo("/history?user=gone");
+        var page = Render<HistoryPage>();
+        page.WaitForAssertion(() => Assert.Contains("oldtimer (deleted account)", page.Find("[data-testid=history-review-banner]").TextContent));
+        Assert.All(_history.Searches, s => Assert.Equal("gone", s.ForUserId));
+        page.Dispose(); _history.Searches.Clear();
+        _team.As("ben", TeamPermissions.RunRead);
+        Render<HistoryPage>();
+        Assert.All(_history.Searches, s => Assert.Null(s.ForUserId));
+    }
+
+    [Fact]
     public void A_user_without_administrator_permissions_sees_the_notice_and_no_picker()
     {
         _team.As("ben", TeamPermissions.RunRead);
