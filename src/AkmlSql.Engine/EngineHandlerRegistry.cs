@@ -66,6 +66,10 @@ internal static class EngineHandlerRegistry
         var snippetHandler = new SnippetRequestHandler(personalSnippets, builtInSnippets,
             teamFolder: string.IsNullOrEmpty(teamSnippets) ? null : teamSnippets);
 
+        Func<FormatRequestHandler> formatProvider = () => ctx.Team is { WebMode: true } team && team.Mode.IsActivated && Team.Sessions.TeamPrincipal.Current is { } me
+            ? team.Content.For(me.UserId).Formatting : formatHandler;
+        Func<SnippetRequestHandler> snippetProvider = () => ctx.Team is { WebMode: true } team && team.Mode.IsActivated && Team.Sessions.TeamPrincipal.Current is { } me
+            ? team.Content.For(me.UserId).Snippets : snippetHandler;
         var caSettingsLoader = new CaSettingsLoader();
         var ruleRegistry = new RuleRegistry();
         // Process-wide and deliberately unpersisted: the engine runs one process per shell
@@ -170,24 +174,24 @@ internal static class EngineHandlerRegistry
         router.Register(new Handlers.Completion.QuickInfoHandler(parser, quickInfoProvider, pgServices));
 
         // === Formatting (10 typed) ===
-        router.Register(new Handlers.Formatting.FormatDocumentHandler(formatHandler));
-        router.Register(new Handlers.Formatting.FormatSelectionHandler(formatHandler));
-        router.Register(new Handlers.Formatting.FormatPreviewHandler(formatHandler));
-        router.Register(new Handlers.Formatting.FormatActionHandler(formatHandler));
-        router.Register(new Handlers.Formatting.ProfileListHandler(formatHandler));
-        router.Register(new Handlers.Formatting.ProfileSaveHandler(formatHandler));
-        router.Register(new Handlers.Formatting.ProfileDeleteHandler(formatHandler));
-        router.Register(new Handlers.Formatting.ProfileImportHandler(formatHandler));
-        router.Register(new Handlers.Formatting.ProfileExportSqlPromptHandler(formatHandler));
-        router.Register(new Handlers.Formatting.StyleEditorSchemaHandler(formatHandler));
-        router.Register(new Handlers.Formatting.DuplicateProfileHandler(formatHandler));
-        router.Register(new Handlers.Formatting.ProfileGetHandler(formatHandler));
-        router.Register(new Handlers.Formatting.ProfileRenameHandler(formatHandler));
-        router.Register(new Handlers.Formatting.ProfileResetHandler(formatHandler));
+        router.Register(new Handlers.Formatting.FormatDocumentHandler(formatProvider));
+        router.Register(new Handlers.Formatting.FormatSelectionHandler(formatProvider));
+        router.Register(new Handlers.Formatting.FormatPreviewHandler(formatProvider));
+        router.Register(new Handlers.Formatting.FormatActionHandler(formatProvider));
+        router.Register(new Handlers.Formatting.ProfileListHandler(formatProvider));
+        router.Register(new Handlers.Formatting.ProfileSaveHandler(formatProvider));
+        router.Register(new Handlers.Formatting.ProfileDeleteHandler(formatProvider));
+        router.Register(new Handlers.Formatting.ProfileImportHandler(formatProvider));
+        router.Register(new Handlers.Formatting.ProfileExportSqlPromptHandler(formatProvider));
+        router.Register(new Handlers.Formatting.StyleEditorSchemaHandler(formatProvider));
+        router.Register(new Handlers.Formatting.DuplicateProfileHandler(formatProvider));
+        router.Register(new Handlers.Formatting.ProfileGetHandler(formatProvider));
+        router.Register(new Handlers.Formatting.ProfileRenameHandler(formatProvider));
+        router.Register(new Handlers.Formatting.ProfileResetHandler(formatProvider));
 
         // === Bulk Formatting (2 typed) ===
-        router.Register(new Handlers.Formatting.BulkFormatHandler(formatHandler));
-        router.Register(new Handlers.Formatting.BulkFormatCancelHandler(formatHandler));
+        router.Register(new Handlers.Formatting.BulkFormatHandler(formatProvider));
+        router.Register(new Handlers.Formatting.BulkFormatCancelHandler(formatProvider));
 
         // === Analysis (4 typed) ===
         router.Register(new Handlers.Analysis.AnalysisHandler(
@@ -211,11 +215,11 @@ internal static class EngineHandlerRegistry
         }));
 
         // === Snippets (5 typed) ===
-        router.Register(new Handlers.Snippets.SnippetExpandHandler(snippetHandler));
-        router.Register(new Handlers.Snippets.SnippetListHandler(snippetHandler));
-        router.Register(new Handlers.Snippets.SnippetSaveHandler(snippetHandler));
-        router.Register(new Handlers.Snippets.SnippetDeleteHandler(snippetHandler));
-        router.Register(new Handlers.Snippets.SnippetImportHandler(snippetHandler));
+        router.Register(new Handlers.Snippets.SnippetExpandHandler(snippetProvider));
+        router.Register(new Handlers.Snippets.SnippetListHandler(snippetProvider));
+        router.Register(new Handlers.Snippets.SnippetSaveHandler(snippetProvider));
+        router.Register(new Handlers.Snippets.SnippetDeleteHandler(snippetProvider));
+        router.Register(new Handlers.Snippets.SnippetImportHandler(snippetProvider));
 
         // === Refactoring (2 typed, SwallowCancellation = true) ===
         router.Register(new Handlers.Refactoring.RefactorPreviewHandler(refactoringEngine));
@@ -440,5 +444,7 @@ internal static class EngineHandlerRegistry
         router.Register(new Handlers.Team.PersonalConnectionHandler(team));
         router.Register(new Handlers.Team.FolderGrantsHandler(team));
         router.Register(new Handlers.Team.AuditSearchHandler(team));
+        router.Register(new Handlers.Team.PreferencesHandler(team));
+        router.Register(new Handlers.Team.TeamContentHandler(team));
     }
 }

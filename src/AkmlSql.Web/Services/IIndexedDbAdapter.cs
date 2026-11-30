@@ -36,6 +36,10 @@ public interface IIndexedDbAdapter
     /// </summary>
     Task<IReadOnlyList<KeyValuePair<string, string>>> ListAsync(string store);
 
+    /// <summary>Reads pre-Team records without changing this page's selected user database.</summary>
+    Task<IReadOnlyList<KeyValuePair<string, string>>> ListGlobalAsync(string store) =>
+        SelectedUserDatabase == null ? ListAsync(store) : Task.FromResult<IReadOnlyList<KeyValuePair<string,string>>>(Array.Empty<KeyValuePair<string,string>>());
+
     /// <summary>Drop every record in the store.</summary>
     Task ClearAsync(string store);
 

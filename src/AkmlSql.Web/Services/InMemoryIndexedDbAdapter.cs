@@ -75,6 +75,12 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
         return Task.FromResult<IReadOnlyList<KeyValuePair<string, string>>>(snapshot);
     }
 
+    public Task<IReadOnlyList<KeyValuePair<string,string>>> ListGlobalAsync(string store)
+    {
+        var bucket = Database(StoreNames.SharedDatabase).GetOrAdd(store, _ => new ConcurrentDictionary<string,string>());
+        return Task.FromResult<IReadOnlyList<KeyValuePair<string,string>>>(bucket.ToArray());
+    }
+
     public Task ClearAsync(string store)
     {
         Bucket(store).Clear();

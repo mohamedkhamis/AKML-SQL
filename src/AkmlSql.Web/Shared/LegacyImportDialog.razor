@@ -1,0 +1,59 @@
+@using AkmlSql.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject ILegacyImport Import
+@inject IJSRuntime JS
+
+<div class="akml-scrim">
+    <div class="akml-dialog akml-dialog-body" role="dialog" aria-modal="true" aria-labelledby="legacy-import-title"
+         data-testid="legacy-import-dialog" @ref="_panel" @onkeydown="KeyAsync">
+        <h2 id="legacy-import-title">Bring this browser's data into your account?</h2>
+        <p>The originals stay in this browser. Imported items will follow your account on the AKML server.</p>
+        <ul><li>@Offer.SettingsSections settings sections</li><li>@Offer.Styles styles</li><li>@Offer.Snippets snippets</li><li>@Offer.Connections saved connections</li></ul>
+        <p class="akml-hint">Saved connections are imported when your account can add personal connections. Passwords are not imported.</p>
+        @if (_error != null) { <p class="akml-field-error" role="alert">@_error</p> }
+        <div class="akml-dialog-actions">
+            <button type="button" class="akml-btn" data-testid="legacy-import-decline" disabled="@_busy" @onclick="DeclineAsync" @ref="_decline">Not now</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="legacy-import-accept" disabled="@_busy" @onclick="AcceptAsync">@(_busy ? "Importing…" : "Import")</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public LegacyImportOffer Offer { get; set; } = default!;
+    [Parameter] public EventCallback<LegacyImportResult?> OnFinished { get; set; }
+    private ElementReference _panel, _decline;
+    private IJSObjectReference? _ui;
+    private bool _busy;
+    private string? _error;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (_ui != null) { await _ui.InvokeVoidAsync("stashFocus", ".akml-dialog"); await _ui.InvokeVoidAsync("trapTab", _panel); }
+            await _decline.FocusAsync();
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { }
+    }
+    private async Task DeclineAsync()
+    {
+        if (_busy) return; _busy = true;
+        try { await Import.DeclineAsync(); await OnFinished.InvokeAsync(null); }
+        catch (Exception) { _error = "The choice could not be saved. Try again."; _busy = false; }
+    }
+    private async Task AcceptAsync()
+    {
+        if (_busy) return; _busy = true;
+        try { var result = await Import.ImportAsync(); await OnFinished.InvokeAsync(result); }
+        catch (Exception) { _error = "The import could not finish. The original data is kept."; _busy = false; }
+    }
+    private Task KeyAsync(KeyboardEventArgs key) => key.Key == "Escape" ? DeclineAsync() : Task.CompletedTask;
+    public async ValueTask DisposeAsync()
+    {
+        if (_ui == null) return;
+        try { await _ui.InvokeVoidAsync("untrapTab", _panel); await _ui.InvokeVoidAsync("restoreFocus"); await _ui.DisposeAsync(); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { }
+    }
+}

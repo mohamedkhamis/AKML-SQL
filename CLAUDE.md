@@ -129,6 +129,14 @@ dotnet run --project src/AkmlSql.Web/AkmlSql.Web.csproj --no-build -c Debug --no
 - **Browser Windows sign-in is the browser's user, like SSMS (owner request 2026-11-23)**: the installed engine service runs as LocalSystem, so Windows authentication from the web used to sign in as `NT AUTHORITY\SYSTEM` (in the owner's `aqmar` it saw none of the 4 tables). Now `WebSocketTransport` resolves a loopback browser with `Pairing/LoopbackCaller` (Windows' TCP table → the process at the browser's end → `WTSQueryUserToken` of its session, after checking the process runs as that user) and carries it as the `Pairing/BridgeCaller` ambient; every SQL Server open goes through `Execution/SqlOpen.OpenAsync`, which impersonates that user for Integrated Security. The periodic schema check keeps the identity it was registered under (`SchemaCacheManager`), and the handshake's `RunsAs` names the user (the Connect dialog says "Windows authentication signs in as …"). A browser on another computer, a caller that cannot be placed (session 0, a process of another user) and `bridge.windowsSignInAsBrowserUser: false` sign in as the engine's account, as before. The engine log says which: `browser process <pid> signs in to SQL Server as <user>` or `… uses the engine's account (<reason>)`. A Debug engine started by hand cannot read session tokens (no SeTcbPrivilege) and signs in as its own user, which is then the browser's too. Any new `SqlConnection` in the engine must open through `SqlOpen.OpenAsync`.
 - **The axe gate (spec 047)**: `tests/AkmlSql.Web.E2E.Tests/AxeAccessibilityTests.cs` (package `Deque.AxeCore.Playwright`, test project only) runs axe with `wcag2a`, `wcag2aa` and `best-practice` on six routes in three themes and must report zero violations. It needs Debug builds of the web app and the engine (it pairs a sandbox engine for Settings › Connections). A browser test that presses Tab to accept a completion must wait for a settled list: CodeMirror ignores an accept key for a moment after the list changes (`interactionDelay`).
 
+- **Team account content (spec 048, US8)**: once a web store is activated, formatting/snippet handlers resolve
+  `TeamServices.Content.For(principal.UserId)` per request (the owner while Team mode is off). Named-pipe and
+  never-activated handlers keep classic paths and mutation behavior. Enable shared read-only checks only on the
+  Team instances; publishers use TeamContent (273). In Team mode browser styles/snippets are engine-authoritative,
+  and PreferencesSync sends only General, Editor, Format, Queries and Code analysis through Preferences (271).
+  LegacyImport reads global IndexedDB without switching the selected account database and preserves its originals.
+  See spec 048's contracts and baseline before extending these paths.
+
 ## AutoLoad UI Contexts (Critical)
 
 The SSMS 22 host autoloads the package on this UI context:

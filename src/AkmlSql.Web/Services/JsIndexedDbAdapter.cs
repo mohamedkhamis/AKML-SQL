@@ -70,6 +70,13 @@ internal sealed class JsIndexedDbAdapter : IIndexedDbAdapter
         await mod.InvokeVoidAsync("clear", store).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<KeyValuePair<string,string>>> ListGlobalAsync(string store)
+    {
+        var module = await _moduleLoader.Value.ConfigureAwait(false);
+        var rows = await module.InvokeAsync<JsRecord[]>("listGlobal", store).ConfigureAwait(false);
+        return rows.Select(r => new KeyValuePair<string,string>(r.Key, r.Value)).ToArray();
+    }
+
     public async Task<bool> AddAsync(string store, string key, string valueJson)
     {
         var mod = await _moduleLoader.Value.ConfigureAwait(false);

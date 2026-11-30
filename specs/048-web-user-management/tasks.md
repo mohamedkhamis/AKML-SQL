@@ -1347,22 +1347,22 @@ find them. Publish a team snippet and use it as another user (quickstart V23).
 
 ### Tests for User Story 8 ⚠️ (write first, see them fail)
 
-- [ ] T152 [P] [US8] Create `tests/AkmlSql.Engine.Tests/Team/Content/PreferenceStoreTests.cs`:
+- [X] T152 [P] [US8] Create `tests/AkmlSql.Engine.Tests/Team/Content/PreferenceStoreTests.cs`:
   - get and set;
   - the 1 MB limit;
   - last-writer-wins returns what is stored;
   - users are isolated.
-- [ ] T153 [P] [US8] Create `tests/AkmlSql.Engine.Tests/Team/Content/UserContentTests.cs`.
+- [X] T153 [P] [US8] Create `tests/AkmlSql.Engine.Tests/Team/Content/UserContentTests.cs`.
   - **Per-user instances:** a `ProfileManager` and a `SnippetRequestHandler` over `users\{id}\styles|snippets`, with
     `shared\…` as the team source, read-only to non-publishers. Built-ins stay visible. The cache is an LRU of 50.
   - **Routing:** profile and snippet messages act per principal: two users never see each other's content.
   - **Team mode off** (after an activation): the owner's `users\owner\…` folders.
   - **Never activated, or no principal (named pipe):** the classic folders, as before.
-- [ ] T154 [P] [US8] Create `tests/AkmlSql.Engine.Tests/Team/Content/TeamContentServiceTests.cs`:
+- [X] T154 [P] [US8] Create `tests/AkmlSql.Engine.Tests/Team/Content/TeamContentServiceTests.cs`:
   - publishing and removing styles and snippets needs `team.publish`;
   - `list` works for anyone signed in;
   - the activation step copies the owner's classic styles and snippets once.
-- [ ] T155 [P] [US8] Create `tests/AkmlSql.Web.Tests/Team/PreferencesSyncTests.cs` and
+- [X] T155 [P] [US8] Create `tests/AkmlSql.Web.Tests/Team/PreferencesSyncTests.cs` and
   `tests/AkmlSql.Web.Tests/Team/LegacyImportTests.cs`.
   - **Sync:**
     - only the sections General, Editor, Format, Queries and Code analysis are synced;
@@ -1375,14 +1375,14 @@ find them. Publish a team snippet and use it as another user (quickstart V23).
     - the choice persists.
   - **Snippets and Format styles pages:** the Mine / Team / Built-in groups, and the publish buttons only with
     `team.publish`.
-- [ ] T156 [US8] Create `tests/AkmlSql.Web.E2E.Tests/TeamSyncTests.cs` covering V23: two browser contexts, and the
+- [X] T156 [US8] Create `tests/AkmlSql.Web.E2E.Tests/TeamSyncTests.cs` covering V23: two browser contexts, and the
   sync time against SC-011.
 
 ### Implementation for User Story 8
 
-- [ ] T157 [US8] Implement `src/AkmlSql.Engine/Team/Content/PreferenceStore.cs`, and create
+- [X] T157 [US8] Implement `src/AkmlSql.Engine/Team/Content/PreferenceStore.cs`, and create
   `src/AkmlSql.Engine/Handlers/Team/ContentHandlers.cs` with `PreferencesHandler` (271). Register it. Run T152.
-- [ ] T158 [US8] Implement `src/AkmlSql.Engine/Team/Content/UserContent.cs` and route styles and snippets per
+- [X] T158 [US8] Implement `src/AkmlSql.Engine/Team/Content/UserContent.cs` and route styles and snippets per
   principal.
   - **`src/AkmlSql.Engine/EngineHandlerRegistry.cs`:** the formatting and snippet handlers resolve
     `Func<FormatRequestHandler>` and `Func<SnippetRequestHandler>`. Once the store has been activated, they return
@@ -1392,27 +1392,27 @@ find them. Publish a team snippet and use it as another user (quickstart V23).
     `src/AkmlSql.Engine/Handlers/Snippets/` take the provider.
 
   Run T153.
-- [ ] T159 [US8] Implement team content in `src/AkmlSql.Engine/Team/Content/TeamContentService.cs` and the files below.
+- [X] T159 [US8] Implement team content in `src/AkmlSql.Engine/Team/Content/TeamContentService.cs` and the files below.
   - **`src/AkmlSql.Engine/Team/Content/TeamContentService.cs`**, and `TeamContentHandler` (273) in
     `src/AkmlSql.Engine/Handlers/Team/ContentHandlers.cs`.
   - **Activation step** "copy the owner's classic styles and snippets" in `src/AkmlSql.Engine/Team/TeamActivation.cs`.
   - **Deletion step** "remove the user's content and preferences" in `src/AkmlSql.Engine/Team/TeamUserDeletion.cs`.
 
   Run T154.
-- [ ] T160 [P] [US8] Implement settings sync in `src/AkmlSql.Web/Services/IPreferencesSync.cs` and the files below.
+- [X] T160 [P] [US8] Implement settings sync in `src/AkmlSql.Web/Services/IPreferencesSync.cs` and the files below.
   - **`src/AkmlSql.Web/Services/IPreferencesSync.cs`.**
   - **`src/AkmlSql.Web/Services/Settings/SettingsPortabilityService.cs`:** export and import of a section subset.
   - **Change events:** add `event Action? Changed` to `src/AkmlSql.Web/Services/IExecutionSettingsStore.cs` and
     `src/AkmlSql.Web/Services/IAnalysisSettingsStore.cs`, raised on save and reset. The sync subscribes to the theme,
     editor, execution, analysis and profile (active style) change events.
-- [ ] T161 [US8] Implement `src/AkmlSql.Web/Services/ILegacyImport.cs` and
+- [X] T161 [US8] Implement `src/AkmlSql.Web/Services/ILegacyImport.cs` and
   `src/AkmlSql.Web/Shared/LegacyImportDialog.razor`, shown by `TeamGate` after the first sign-in on a browser whose
   global database holds pre-Team data (web-ui.md §12). It pushes imported settings through T160's sync, so do it
   after T160.
-- [ ] T162 [US8] Add the Team groups and publish actions (web-ui.md §13) to `src/AkmlSql.Web/Pages/Snippets.razor`
+- [X] T162 [US8] Add the Team groups and publish actions (web-ui.md §13) to `src/AkmlSql.Web/Pages/Snippets.razor`
   and `src/AkmlSql.Web/Pages/Styles.razor`, through `src/AkmlSql.Web/Services/IProfileStore.cs` and
   `src/AkmlSql.Web/Services/ISnippetStore.cs`. Run T155.
-- [ ] T163 [US8] Run T156. Record V23 and the SC-011 time in `specs/048-web-user-management/baseline.md`.
+- [X] T163 [US8] Run T156. Record V23 and the SC-011 time in `specs/048-web-user-management/baseline.md`.
 
 **Checkpoint**: US8 complete. A user's settings, styles and snippets follow them, and teams share content.
 

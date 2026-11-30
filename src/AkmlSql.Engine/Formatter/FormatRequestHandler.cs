@@ -567,7 +567,7 @@ public class FormatRequestHandler(ProfileManager profileManager)
     {
         try
         {
-            if (!profileManager.TryReadRaw(request.Name, out var json, out var isBuiltIn))
+            if (!profileManager.TryReadRaw(request.Name, out var json, out var isBuiltIn, out var source))
                 return new ProfileGetResponse
                 {
                     Success = false,
@@ -594,6 +594,8 @@ public class FormatRequestHandler(ProfileManager profileManager)
                 IsCustomizedBuiltIn = profileManager.IsCustomizedBuiltIn(request.Name),
                 SqlPromptJson = SqlPromptStyles.ToDocument(profile, importedSource).ToExplicitJson(),
                 IsSqlPromptStyle = profile.SqlPrompt is not null,
+                Source = source,
+                IsReadOnly = source == ProfileManager.SourceTeam && profileManager.IsReadOnlyTeamStyle(request.Name),
             };
         }
         catch (Exception ex)

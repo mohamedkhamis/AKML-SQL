@@ -297,3 +297,19 @@ until a backup succeeds (FR-006d).
 - Both list **Mine**, **Team** (read-only, badge "Team") and **Built-in**.
 - **For `team.publish` holders**: "Publish to team" and "Remove from team" (`snippet-publish`, `style-publish`,
   `snippet-unpublish`, `style-unpublish`).
+
+### As built (US8, 2026-11-28)
+
+- TeamGate completes the initial settings pull before mounting the workspace. PreferencesSync remembers the server
+  timestamp in the account database, suppresses pull echoes and debounces changes for two seconds. The section
+  allowlist is `general`, `editor`, `format`, `queries`, `codeAnalysis`; layout, AI settings and secrets stay out.
+- In Team mode styles and snippet bodies use the engine as their authoritative store. Built-in style edits become
+  private engine overrides; active style identifiers are canonical and portable to another browser. Team content
+  is read-only in the ordinary editors; styles offer Save as to make a private copy.
+  Publishers can remove the shared copy even when their private style of the same name takes precedence in the list.
+- The legacy offer follows the first-sign-in notice. It counts global data through a read-only global-store API,
+  without changing the selected account database. Import copies allowed settings, custom styles/snippets and
+  permitted personal connection definitions; it never copies passwords. Connection TLS options use the existing
+  mapping. Style name collisions receive an `(imported N)` suffix and the old active style maps to the imported copy.
+  Results show imported/skipped counts. Either decision is recorded once for the browser, leaving every original
+  record intact. Escape chooses Not now; focus starts there and Tab stays inside the dialog.

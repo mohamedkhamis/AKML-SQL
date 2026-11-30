@@ -52,7 +52,7 @@ passed, 0 failed. JS: 338 passed, 0 failed (321 + the 17 new user-database cases
 | V20 | A remote paired browser signs in to a local SQL Server as the engine's account | 2026-11-26, every browser counted as remote: a Developer's `TestSqlConnection` with Integrated Security to localhost is refused with "Windows authentication from another computer is available only through a connection your administrator shares."; the Connect dialog disables Windows authentication with the same words | Pass | `TeamConnectionsTests` (34 s); `TeamWindowsAuthRulesTests` (the matrix, `SqlOpen` never falls back to the engine's account) |
 | V21 | Only private libraries; shared writes refused | 2026-11-27: Reports grants view to Analyst and edit to ben through Directory. ana opens the query, runs it through a read-only shared SQL Server connection (tempdb), copies it into My queries, and cannot save back (the view-access reason is shown). While ben has version 1 open, the owner saves version 2; ben gets the conflict with Cancel focused, then saves his text as version 3. Versions name ben and the owner and retain the intervening text. Inherited access, ungranted reads/search, recycle expiry and ownership transfer also pass their engine checks. | Pass | `TeamFoldersTests.V21_*` (95.2 s); `SharedFolderAccessTests`, `FolderGrantsHandlerTests` (35); bUnit `SharedFoldersTests` (12) |
 | V22 | Audit events were discarded by NullAuditLog; no search or Activity page | 2026-11-27: security events persist; SQL runs are observable as started before execution, then complete once; PostgreSQL cancellation and restart-unknown pass. Activity filters the last hour, expands detail, labels deleted accounts, exports exactly its filtered rows, and opens read-only History/Saved queries review. | Pass (US7 producers) | `Team/Audit` engine tests; `TeamAuditTests` (89 s), 9 clean axe scans. Backup/restore producers are covered in Phase 11 (T165/T166). |
-| V23 | Settings, styles and snippets live in each browser | | | |
+| V23 | Settings, styles and snippets live in each browser | 2026-11-30: ana saves a dark theme, font size 21, a style and a snippet in browser 1. Browser 2 reads both settings 605 ms after its authenticated handshake and sees the private content. The owner's published style is selectable/read-only; the published snippet expands on Tab. Import copies 5 items with 0 skipped, decline copies none, both decisions persist after reload, and every original global record is unchanged. | Pass (post-authentication sync) | `TeamSyncTests` (3 passed, 181 s), 9 clean axe scans; `browser-1130-verified.trx` |
 | V24 | Manual (two computers) | | | |
 | V25 | — | | | |
 | V26 | — | | | |
@@ -150,6 +150,38 @@ An initial broad Engine run had an obsolete passwordReplaced expectation and a 1
 under concurrent build/browser load; the expectation now uses credentialsReplaced, matching the sanitizer contract.
 The final complete Engine run passes both cases; no additional timing tests were excluded.
 
+### US8 evidence (T152–T163, 2026-11-30)
+
+- **Content/preferences:** all 13 `Team.Content` engine tests pass, covering UTF-8 size limits, last-writer-wins,
+  isolation/deletion, principal routing, classic compatibility, the 50-user LRU, publishing permissions and one-time
+  activation copies. The 13 new web cases pass in the full Web run, including private built-in overrides, canonical
+  active ids, five-section portability, fake-time debounce, counted import and publishing controls.
+- **V23/browser:** 3 passed, 0 failed/skipped in 181 seconds (`browser-1130-verified.trx`). Settings and private content
+  follow the account; another user selects a read-only team style and expands a team snippet on Tab. Import and
+  decline persist after reload and preserve every source record. Snippets, read-only styles and the import dialog
+  each report zero axe violations in Light, Dark and HighContrast (9 scans); dialog focus/Tab/Escape also pass.
+- **SC-011:** 605 ms from the authenticated Team handshake to visible synchronized theme/font controls. The full
+  Debug form submission plus the R19 page reload took 5.223 seconds. The five-second check uses the post-authentication
+  interval; this run does not meet five seconds if measured from form submission. Both measurements are retained.
+  The test waits for the source theme save and verifies both settings in the server document before browser 2 signs in;
+  an earlier forced navigation could interrupt the async save and was corrected in the test.
+- **Engine regression:** 3,340 passed, 133 skipped and one held-port startup timeout in the full run (`engine-1130.trx`,
+  48 m 05 s). All 13 US8 cases pass there. The existing `EngineHostTests` class then passes 13/13 alone, including
+  the failed 20-second process-exit check (`engine-host-1130.trx`, 18 s). No source/test change or extra exclusion was
+  used for that retry. Only the agreed PerformanceBaselineTests and HistoryScaleTests classes are excluded.
+  All 133 skips are PostgreSQL integration cases requiring `AKML_PG_TEST_CONNECTION`, which was not supplied.
+- **Other regressions:** Core 1,741 passed/3 existing skips (`core-1130.trx`); Web 2,549 passed/0 skipped
+  (`web-1130.trx`); Formatting 1,951 passed/0 skipped (`formatting-1130.trx`); JavaScript 340 passed/0 skipped
+  (`js-full.log`). Core's skips are the existing deferred hardcoded-hex scanner and two absent local-only reference-pack
+  checks. The earlier schema-filter render timing failure passes in the final isolated Web run without a test change.
+- **Build/checks:** full MSBuild restore and single-pass Release solution build, current Debug Engine/Web builds,
+  both theme drift gates and diff whitespace checks pass. Existing compiler/analyzer warnings remain. There is no
+  deployment, installed-service change, extra test exclusion, golden regeneration or new Git mutation in US8.
+
+Evidence is in ignored `artifacts/spec048-us8/`. Contract As built notes cover the append-only content fields,
+per-user routing, Team-only mutation restrictions, migration and publishing identifiers. Phase 11 backups and
+Phase 12 final/manual validation remain open; this entry completes only US8.
+
 ## Ratchets
 
 | Ratchet | Before | After |
@@ -172,7 +204,7 @@ The final complete Engine run passes both cases; no additional timing tests were
 | SC-005 disable / sign out everywhere / revoke takes effect | ≤ 5 s | 1.36 s (disable) | T072, T117 |
 | SC-007 search 5,000 saved queries | ≤ 1 s | 50 ms | T074, T085 |
 | SC-008 sign-in and open saved query with 50 users, p95 | ≤ 2 s | | T181 |
-| SC-011 settings on a second browser after sign-in | ≤ 5 s | | T156 |
+| SC-011 settings on a second browser after sign-in | ≤ 5 s | 605 ms after authenticated handshake; 5.223 s from submission including reload | T156, 2026-11-30 |
 
 ## Fails-before log
 
@@ -184,6 +216,16 @@ The final complete Engine run passes both cases; no additional timing tests were
 | `An_owner_keeps_the_directory…` (2026-11-27) | US6 | Refused by the access guard after the owner lost folders.share; they could manage existing grants but could no longer populate the picker. |
 | `A_refused_copy_keeps…` (2026-11-27) | US6 | No library-error element: the refresh after a refused copy immediately cleared the engine's reason. |
 | `Shared_folder_pages_and_grant_dialog…` (2026-11-27) | US6 | Axe found the dark Administration hover link at 4.24:1 and selected-query metadata at 4.05:1 in high contrast. The navigation hover keeps primary text; high-contrast selections use the existing inverse token pair. The first light dialog sample was during its fade: the scan now uses reduced motion, as the existing accessibility gate does, with every contrast rule retained. |
+
+### US8 fails-before evidence (2026-11-28–30)
+
+| Test | Failure observed | Evidence |
+| --- | --- | --- |
+| `Team.Content` engine tests | 11 failed, 0 passed before preferences/content handlers and principal routing were implemented. | `artifacts/spec048-us8/engine-before.trx` |
+| `PreferencesSyncTests`, `LegacyImportTests`, content page tests | Sync/import initially failed 6/6; page groups and publishing failed 4/4. The later profile persistence cases found built-in edits still stored only in that browser. | `web-before3.trx`, `content-pages-before.trx`, `profile-legacy-before.trx` |
+| Legacy connection/options, active style and publishing controls | The TLS options were absent; importing Format before its style reported a skipped active identifier; publishing a private style left no Remove from team action when that private name hid the shared copy. | `legacy-options-before.trx`, `publishing-before.trx`, `browser-first.trx` |
+| `A_classic_handler_*` (2026-11-30) | Both compatibility cases failed: the new Team restrictions also blocked classic built-in overrides and the existing classic shared-folder delete path. | `classic-before.trx` (2 failed, 0 passed) |
+| Browser axe scans | Team snippet groups used an invalid role on `li`; selected badges inherited unreadable text (1.23:1). Read-only Team styles dimmed help text (2.5:1) and their scroll area had no keyboard focus. | `browser-third.trx`, `browser-final.trx`; every contrast rule retained |
 
 ## Manual checks
 

@@ -110,6 +110,20 @@ internal sealed class FakeTeamAdminClient : ITeamAdminClient
 
     public List<AuditSearchRequest> AuditRequests { get; } = new();
     public Func<AuditSearchRequest, AuditSearchResponse> AuditAnswer { get; set; } = _ => new();
+    public List<PreferencesRequest> PreferenceRequests { get; } = new();
+    public Func<PreferencesRequest, PreferencesResponse> PreferenceAnswer { get; set; } = _ => new() { Ok = true };
+    public Task<PreferencesResponse> PreferencesAsync(PreferencesRequest request)
+    {
+        PreferenceRequests.Add(request);
+        return Task.FromResult(PreferenceAnswer(request));
+    }
+    public Func<TeamContentRequest, TeamContentResponse> ContentAnswer { get; set; } = _ => new() { Ok = true };
+    public List<TeamContentRequest> ContentRequests { get; } = new();
+    public Task<TeamContentResponse> ContentAsync(TeamContentRequest request)
+    {
+        ContentRequests.Add(request);
+        return Task.FromResult(ContentAnswer(request));
+    }
     public Task<AuditSearchResponse> AuditAsync(AuditSearchRequest request)
     {
         Calls.Add("AuditSearch");

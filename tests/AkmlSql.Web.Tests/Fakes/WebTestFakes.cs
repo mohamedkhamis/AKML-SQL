@@ -17,6 +17,8 @@ internal sealed class FakeEngineBridge : IEngineBridge
     public string? EngineVersion { get; set; }
     public string? EngineHostKind { get; set; }
     public string? EngineRunsAs { get; set; }
+    public HandshakeResponse? LastHandshake { get; set; }
+    public Func<int,object,object?>? RequestAnswer { get; set; }
 
     public event Action<BridgeState>? StateChanged;
     public event Action<DateTimeOffset?>? RetryScheduled;
@@ -52,6 +54,7 @@ internal sealed class FakeEngineBridge : IEngineBridge
         where TResponse : class
     {
         Requests.Add((requestMessageType, request));
+        if (RequestAnswer != null) return Task.FromResult((TResponse)RequestAnswer(requestMessageType, request)!);
         return Task.FromResult(requestMessageType == AkmlSql.Core.Ipc.MessageTypes.TestSqlConnection ? (TResponse)(object)TestSqlReply : default!);
     }
 

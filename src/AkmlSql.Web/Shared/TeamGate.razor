@@ -11,6 +11,7 @@
 @inject ITeamAccount Team
 @inject IEngineBridge Bridge
 @inject IPageEngine PageEngine
+@inject IServiceProvider Services
 
 @switch (View)
 {
@@ -32,6 +33,12 @@
         {
             <FirstSignInNotice />
         }
+        else if (_offer != null)
+        {
+            <LegacyImportDialog Offer="_offer" OnFinished="ImportedAsync" />
+        }
+        @if (_importResult is { } result)
+        { <p role="status" class="akml-hint" data-testid="legacy-import-result">Imported @result.Imported items; @result.Skipped skipped.</p> }
         break;
 }
 
@@ -57,6 +64,10 @@
     private DateTimeOffset _started;
     private bool _pageEngineKnown;
     private Timer? _timer;
+    private bool _preparing, _syncChecked;
+    private LegacyImportOffer? _offer;
+    private LegacyImportResult? _importResult;
+    private IPreferencesSync? Sync => Services.GetService(typeof(IPreferencesSync)) as IPreferencesSync;
 
     internal GateView View
     {
@@ -67,6 +78,7 @@
             if (state == BridgeState.Open)
             {
                 if (Team.IsTeamOn && Team.Account?.MustChangePassword == true) return GateView.ChangePassword;
+                if (Team.IsTeamOn && Sync != null && !_syncChecked) return GateView.Connecting;
                 return GateView.Workspace;
             }
 
@@ -92,11 +104,24 @@
         {
             _pageEngineKnown = false;
         }
+        await PrepareAsync();
     }
 
     private void OnBridgeChanged(BridgeState _) => OnChanged();
 
-    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+    private void OnChanged() => _ = InvokeAsync(async () => { await PrepareAsync(); StateHasChanged(); });
+    private async Task PrepareAsync()
+    {
+        if (_preparing || !Team.IsTeamOn || Team.Account == null || Team.Account.MustChangePassword || Bridge.State != BridgeState.Open) return;
+        _preparing = true;
+        try
+        {
+            if (!_syncChecked && Sync is { } sync) { await sync.StartAsync(); _syncChecked = true; }
+            if (!Team.ShowFirstSignInNotice && Services.GetService(typeof(ILegacyImport)) is ILegacyImport import) _offer = await import.PrepareAsync();
+        }
+        finally { _preparing = false; }
+    }
+    private void ImportedAsync(LegacyImportResult? result) { _offer = null; _importResult = result; }
 
     public void Dispose()
     {

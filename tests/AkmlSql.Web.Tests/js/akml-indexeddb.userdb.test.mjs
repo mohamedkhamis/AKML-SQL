@@ -11,7 +11,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     DB_VERSION, STORES, GLOBAL_STORES,
-    get, set, add, del, list, clear,
+    get, set, add, del, list, listGlobal, clear,
     openDb, selectUserDatabase, selectedUserDatabase, deleteUserDatabase, _resetForTests,
 } from '../../../src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js';
 
@@ -185,6 +185,19 @@ test('a user database is opened at the current version with every store', async 
     const open = opens.find((o) => o.name === USER_DB);
     assert.deepEqual(open, { name: USER_DB, version: DB_VERSION });
     for (const store of STORES) assert.ok(databases.get(USER_DB).stores.has(store), `${store} exists`);
+});
+
+test('legacy reads use the global store without switching the active account or changing either copy', async () => {
+    await set('profiles', 'p', 'legacy');
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p', 'mine');
+
+    assert.deepEqual(await listGlobal('profiles'), [{ key: 'p', value: 'legacy' }]);
+    assert.equal(selectedUserDatabase(), USER_DB);
+    assert.equal(await get('profiles', 'p'), 'mine');
+    await set('profiles', 'after', 'still mine');
+    assert.deepEqual([...records('AkmlSqlWeb', 'profiles')], [['p', 'legacy']]);
+    assert.equal(records(USER_DB, 'profiles').get('after'), 'still mine');
 });
 
 for (const bad of ['AkmlSqlWeb', 'AkmlSqlWeb.u.', 'AkmlSqlWeb.u.0123456789ABCDEF', 'AkmlSqlWeb.u.0123456789abcde',

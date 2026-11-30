@@ -42,6 +42,17 @@ until `activated_utc` is set:
 **Upgrade with Team mode never used** (SC-010): nothing is created until the library is first used. Only
 `team.db` is created then.
 
+### As built (US8, 2026-11-28): per-user content
+
+`CopyClassicContentStep` is an idempotent activation step named `copy-classic-content`. It copies classic custom
+styles (including SQL Prompt JSON sidecars) and personal snippets into the owner's folders without replacing
+existing files. A previously activated web store also runs this pending step on startup, so upgrading from US7
+does not require toggling Team mode. Never-activated and named-pipe content routing stays classic.
+
+`UserContent` holds at most 50 per-user formatter/snippet instances in an LRU. Reads create no user directories;
+publishing invalidates the cache so the next request sees shared changes. Account deletion removes that user's
+private content directory and preferences. Shared files are owned by the team and survive deletion of the publisher.
+
 **Uninstall** keeps the Team store, as it keeps all machine data. The uninstall summary names the folder.
 
 ## 2. Secrets

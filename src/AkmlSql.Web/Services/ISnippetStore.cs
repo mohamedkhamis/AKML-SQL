@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using AkmlSql.Core;
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
 
 namespace AkmlSql.Web.Services;
 
@@ -60,7 +61,9 @@ public sealed class WebSnippet
     public string[] Body { get; set; } = Array.Empty<string>();
 
     /// <summary>True when the id begins with "builtin." -- such records are immutable.</summary>
-    public bool IsBuiltIn => Metadata.Id?.StartsWith("builtin.", StringComparison.Ordinal) ?? false;
+    public bool IsBuiltIn => Source == 3 || (Metadata.Id?.StartsWith("builtin.", StringComparison.Ordinal) ?? false);
+    [System.Text.Json.Serialization.JsonIgnore] public int Source { get; set; } = 1;
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsReadOnly => IsBuiltIn || Source == 2;
 }
 
 public sealed class WebSnippetMetadata
@@ -102,6 +105,7 @@ internal sealed class SnippetStore : ISnippetStore
     private static readonly Dictionary<string, WebSnippet> BuiltIns = BuildBuiltIns();
     private readonly IIndexedDbAdapter _store;
     private readonly IEngineBridge? _bridge;
+    private bool IsTeam => _bridge?.TeamMode == TeamStates.On;
 
     /// <inheritdoc />
     public event Action? Changed;
@@ -116,6 +120,7 @@ internal sealed class SnippetStore : ISnippetStore
 
     public async Task<IReadOnlyList<WebSnippet>> ListAsync()
     {
+        if (IsTeam) return await ListTeamAsync().ConfigureAwait(false);
         var snippetEntries = await _store.ListAsync(StoreNames.Snippets).ConfigureAwait(false);
 
         var userSnippets = snippetEntries
@@ -135,6 +140,7 @@ internal sealed class SnippetStore : ISnippetStore
     {
         if (string.IsNullOrEmpty(id)) return null;
         if (BuiltIns.TryGetValue(id, out var builtIn)) return builtIn;
+        if (IsTeam) return (await ListTeamAsync().ConfigureAwait(false)).FirstOrDefault(s => s.Metadata.Id == id);
         var raw = await _store.GetAsync(StoreNames.Snippets, id).ConfigureAwait(false);
         return string.IsNullOrEmpty(raw) ? null : SafeDeserialize(raw!);
     }
@@ -168,12 +174,19 @@ internal sealed class SnippetStore : ISnippetStore
         {
             snippet.Metadata.Id = Guid.NewGuid().ToString();
         }
-        if (snippet.IsBuiltIn)
+        if (snippet.IsReadOnly)
         {
             throw new InvalidOperationException("Built-in snippets cannot be modified.");
         }
 
         var json = JsonSerializer.Serialize(snippet);
+        if (IsTeam)
+        {
+            var response = await _bridge!.SendAsync<SnippetSaveRequest,SnippetSaveResponse>(MessageTypes.SnippetSave,
+                new() { SnippetJson = EngineJson(snippet) }, CancellationToken.None).ConfigureAwait(false);
+            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The snippet could not be saved.");
+            Changed?.Invoke(); return;
+        }
 
         // Always persist locally first so the next ListAsync sees the update even when
         // the bridge is down.
@@ -190,7 +203,7 @@ internal sealed class SnippetStore : ISnippetStore
                 var isNew = await IsLocallyNewAsync(snippet.Metadata.Id!).ConfigureAwait(false);
                 await _bridge!.SendAsync<SnippetSaveRequest, SnippetSaveResponse>(
                     MessageTypes.SnippetSave,
-                    new SnippetSaveRequest { SnippetJson = json, IsNew = isNew },
+                    new SnippetSaveRequest { SnippetJson = EngineJson(snippet), IsNew = isNew },
                     CancellationToken.None).ConfigureAwait(false);
             }
             catch
@@ -207,6 +220,14 @@ internal sealed class SnippetStore : ISnippetStore
         if (BuiltIns.ContainsKey(id))
         {
             throw new InvalidOperationException("Built-in snippets cannot be deleted.");
+        }
+
+        if (IsTeam)
+        {
+            var response = await _bridge!.SendAsync<SnippetDeleteRequest,SnippetDeleteResponse>(MessageTypes.SnippetDelete,
+                new() { SnippetId = id }, CancellationToken.None).ConfigureAwait(false);
+            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The snippet could not be deleted.");
+            Changed?.Invoke(); return;
         }
 
         await _store.DeleteAsync(StoreNames.Snippets, id).ConfigureAwait(false);
@@ -236,6 +257,33 @@ internal sealed class SnippetStore : ISnippetStore
         _bridge != null &&
         _bridge.State == BridgeState.Open &&
         Array.IndexOf(_bridge.EngineCapabilities, CapabilitySnippetsWrite) >= 0;
+
+    private async Task<IReadOnlyList<WebSnippet>> ListTeamAsync()
+    {
+        var result = new List<WebSnippet>();
+        foreach (var kind in new[] { 0, 1 })
+        {
+            var reply = await _bridge!.SendAsync<SnippetListRequest,SnippetListResponse>(MessageTypes.SnippetList,
+                new() { Kind = kind, IncludeContent = true }, CancellationToken.None).ConfigureAwait(false);
+            foreach (var entry in reply.Snippets)
+            {
+                if (entry.SnippetJson == null) continue;
+                var item = JsonSerializer.Deserialize<WebSnippet>(entry.SnippetJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (item == null) continue;
+                item.Source = entry.Source; item.Metadata.Id = entry.Id; item.Metadata.Shortcode = entry.Shortcode;
+                item.Metadata.Title = entry.Name; item.Metadata.Kind = kind; result.Add(item);
+            }
+        }
+        result.AddRange(BuiltIns.Values.Where(b => !result.Any(s => s.IsBuiltIn && s.Metadata.Shortcode == b.Metadata.Shortcode && s.Metadata.Kind == b.Metadata.Kind)));
+        return result.OrderBy(s => s.IsBuiltIn ? 3 : s.Source).ThenBy(s => s.Metadata.Title, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+    private static string EngineJson(WebSnippet snippet)
+    {
+        var root = JsonSerializer.SerializeToNode(snippet, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })!;
+        root["metadata"]!["name"] = snippet.Metadata.Title;
+        root["metadata"]!["dialect"] = snippet.Metadata.Kind == 1 ? "postgresql" : "sqlserver";
+        return root.ToJsonString();
+    }
 
     /// <summary>
     /// Used by the bridge's SnippetSaveRequest.IsNew flag. We treat any save where

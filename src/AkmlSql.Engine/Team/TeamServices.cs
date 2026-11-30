@@ -52,8 +52,16 @@ public sealed class TeamServices : IDisposable
         SessionCheck = Sessions;
         History = new TeamHistory(this);
         Connections = new Connections.TeamConnections(this);
+        Preferences = new Content.PreferenceStore(store);
+        Content = new Content.UserContent(this);
+        TeamContent = new Content.TeamContentService(this);
         ActivationSteps.Add(new CopyClassicHistoryStep());
-        if (WebMode && Mode.IsActivated) _ = Audit;
+        ActivationSteps.Add(new Content.CopyClassicContentStep());
+        if (WebMode && Mode.IsActivated)
+        {
+            _ = Audit;
+            TeamActivation.RunPendingAsync(this, ActivationSteps.OfType<Content.CopyClassicContentStep>()).GetAwaiter().GetResult();
+        }
 
         // Every account change is seen by the next request; a change of roles or status may take away a shared connection (FR-030).
         Accounts.Changed += userId =>
@@ -127,6 +135,10 @@ public sealed class TeamServices : IDisposable
 
     /// <summary>Spec 048 (US5): shared connections and their grants, personal connections, and the gate every Team connect goes through.</summary>
     public Connections.TeamConnections Connections { get; }
+
+    public Content.PreferenceStore Preferences { get; }
+    public Content.UserContent Content { get; }
+    public Content.TeamContentService TeamContent { get; }
 
     /// <summary>Spec 048 (T078): removes what has been in Recently deleted for more than 30 days, at start and then daily.</summary>
     public void StartLibraryPurge(TimeSpan every)

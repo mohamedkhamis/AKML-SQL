@@ -11,6 +11,8 @@
 @using AkmlSql.Formatting.Profiles
 @using AkmlSql.Formatting.SqlPrompt
 @using AkmlSql.Web.Services
+@using AkmlSql.Core.Team
+@using AkmlSql.Core.Ipc.Messages
 @using Microsoft.AspNetCore.Components.Forms
 @using Microsoft.JSInterop
 @implements IAsyncDisposable
@@ -71,6 +73,7 @@
                             data-testid="style-row" data-style="@s.Name"
                             @onclick="() => ClickStyleAsync(s.Id)">
                         <span class="akml-styles-name">@s.Name</span>
+                        @if (s.Source == "team") { <span class="akml-styles-badge">Team</span> }
                         @if (s.Id == _activeId)
                         {
                             <span class="akml-styles-badge active" title="Used by the editor's Format command">active</span>
@@ -123,7 +126,7 @@
                         <span class="akml-styles-dirty" data-testid="style-dirty">unsaved changes</span>
                     }
                     <span class="akml-styles-spacer"></span>
-                    <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" disabled="@(!_dirty && _selectedId != null)" title="@(!_dirty && _selectedId != null ? "No unsaved changes to save" : null)" data-testid="style-save">Save</button>
+                    <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" disabled="@(Selected?.IsReadOnly == true || (!_dirty && _selectedId != null))" title="@(Selected?.IsReadOnly == true ? "Team styles are read-only. Save as makes your own copy." : !_dirty && _selectedId != null ? "No unsaved changes to save" : null)" data-testid="style-save">Save</button>
                     <button class="akml-btn" @onclick="SaveAsAsync" data-testid="style-saveas">Save as…</button>
                     @if (_dirty)
                     {
@@ -134,7 +137,7 @@
                         <button class="akml-btn" @onclick="SetActiveAsync" data-testid="style-set-active">Use in editor</button>
                     }
                     <button class="akml-btn" @onclick="ExportAsync" data-testid="style-export">Export .json</button>
-                    @if (Selected is { } sel && sel.Origin != ProfileOrigin.BuiltIn)
+                    @if (Selected is { IsReadOnly: false } sel && sel.Origin != ProfileOrigin.BuiltIn)
                     {
                         <button class="akml-btn" @onclick="RenameAsync" data-testid="style-rename">Rename</button>
                         <button class="akml-btn akml-btn--destructive" @onclick="DeleteAsync" data-testid="style-delete">Delete</button>
@@ -143,7 +146,15 @@
                     {
                         <button class="akml-btn" @onclick="ResetAsync" data-testid="style-reset">Reset to built-in</button>
                     }
+                    @if (CanPublish && Selected is { } published)
+                    {
+                        if (published.Source == "team" || _publishedStyles.Contains(published.Name))
+                        { <button type="button" class="akml-btn" data-testid="style-unpublish" @onclick="() => PublishAsync(true)">Remove from team</button> }
+                        if (published.Source != "team" && published.Origin != ProfileOrigin.BuiltIn)
+                        { <button type="button" class="akml-btn" data-testid="style-publish" @onclick="() => PublishAsync(false)">Publish to team</button> }
+                    }
                 </div>
+                @if (Selected?.IsReadOnly == true) { <p class="akml-hint">Team styles are read-only. Save as makes your own copy.</p> }
 
                 @if (Selected is { IsSqlPromptStyle: false, IsSummary: false } || (Selected?.IsSummary == true && !_documentIsSqlPrompt))
                 {
@@ -154,7 +165,8 @@
                 }
 
                 <div class="akml-styles-split">
-                    <div class="akml-styles-options" data-testid="options-@_sectionId">
+                    <div class="akml-styles-options @(Selected?.IsReadOnly == true ? "is-readonly" : null)" data-testid="options-@_sectionId"
+                         tabindex="0" role="region" aria-label="Style options">
                         @{ var current = SqlPromptOptionCatalog.Sections.First(x => x.Id == _sectionId); }
                         @* Spec 047 (WEB-009): the headings follow the page's h1 (they were h3/h4: axe heading-order). *@
                         <h2>@current.Label</h2>
@@ -198,7 +210,7 @@
                                         }
                                         @if (changed)
                                         {
-                                            <button type="button" class="akml-option-reset" title="Back to SQL Prompt's default (@DefaultLabel(option))"
+                                            <button type="button" class="akml-option-reset" disabled="@(Selected?.IsReadOnly == true)" title="Back to SQL Prompt's default (@DefaultLabel(option))"
                                                     aria-label="@($"Reset {option.Label} to SQL Prompt's default")"
                                                     data-testid="reset-@option.Path" @onclick="() => Change(option, option.Default)"><Icon Name="rotate-ccw" Size="12" /></button>
                                         }
@@ -285,6 +297,7 @@
     .akml-option { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--akml-border-subtle); }
     .akml-option.changed .akml-option-label { font-weight: 600; }
     .akml-option.disabled { opacity: 0.55; }
+    .akml-styles-options.is-readonly .akml-option.disabled { opacity: 1; }
     .akml-option-control { display: flex; align-items: center; gap: 4px; }
     .akml-option-control select, .akml-option-control input[type=number] { background-color: var(--akml-surface-input); color: var(--akml-text-primary); border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); padding: 2px 4px; font: inherit; max-width: 230px; }
     .akml-option-control input[type=number] { width: 72px; }
@@ -312,6 +325,16 @@
 </style>
 
 @code {
+    private ITeamAccount? Team => Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+    private bool CanPublish => Team is { IsTeamOn: true } && Team.HasPermission(TeamPermissions.TeamPublish);
+    private readonly HashSet<string> _publishedStyles = new(StringComparer.OrdinalIgnoreCase);
+    private async Task PublishAsync(bool remove)
+    {
+        if (!CanPublish || Selected is not { } item || Services.GetService(typeof(ITeamAdminClient)) is not ITeamAdminClient admin) return;
+        var result = await admin.ContentAsync(new() { Action = remove ? TeamContentActions.UnpublishStyle : TeamContentActions.PublishStyle, Name = item.Name });
+        SetStatus(result.Ok ? remove ? "Removed from team." : "Published to team." : result.Message ?? "The style could not be published.", !result.Ok);
+        await ReloadAsync();
+    }
     private const long MaxImportBytes = 1024 * 1024;
 
     // Razor drops a literal line break inside <pre>; each preview line carries its own.
@@ -358,6 +381,12 @@
     {
         _styles = await Store.ListAsync();
         _activeId = await Store.GetActiveIdAsync();
+        _publishedStyles.Clear();
+        if (CanPublish && Services.GetService(typeof(ITeamAdminClient)) is ITeamAdminClient admin)
+        {
+            var content = await admin.ContentAsync(new());
+            if (content.Ok) _publishedStyles.UnionWith(content.Styles);
+        }
     }
 
     private IEnumerable<(string Title, List<ProfileRecord> Styles)> Groups()
@@ -365,6 +394,13 @@
         var browserBuiltIn = _styles.Where(s => s.Location == ProfileLocation.Browser && s.Origin == ProfileOrigin.BuiltIn).ToList();
         var browserMine = _styles.Where(s => s.Location == ProfileLocation.Browser && s.Origin != ProfileOrigin.BuiltIn).ToList();
         var engine = _styles.Where(s => s.Location == ProfileLocation.Engine).ToList();
+        if (Team?.IsTeamOn == true)
+        {
+            yield return ("Mine", browserMine.Concat(engine.Where(s => s.Source != "team" && s.Origin != ProfileOrigin.BuiltIn)).ToList());
+            yield return ("Team", engine.Where(s => s.Source == "team").ToList());
+            yield return ("Built-in", browserBuiltIn.Concat(engine.Where(s => s.Origin == ProfileOrigin.BuiltIn && !browserBuiltIn.Any(b => b.Name == s.Name))).ToList());
+            yield break;
+        }
         if (engine.Count > 0) yield return (Store.EngineStylesGroupName, engine);   // spec 041 (FR-063): truthful
         if (browserBuiltIn.Count > 0) yield return ("Built-in", browserBuiltIn);
         if (browserMine.Count > 0) yield return ("In this browser", browserMine);
@@ -441,7 +477,7 @@
 
     private void Change(SqlPromptOption option, string value)
     {
-        if (_document == null) return;
+        if (_document == null || Selected?.IsReadOnly == true) return;
         try
         {
             _document.Set(option.Path, value);
@@ -473,7 +509,7 @@
         Change(option, e.Value is true || string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase) ? "true" : "false");
 
     private bool IsEnabled(SqlPromptOption option) =>
-        option.EnabledWhen is not { } gate || _document!.Get(gate.Path) == gate.Value;
+        Selected?.IsReadOnly != true && (option.EnabledWhen is not { } gate || _document!.Get(gate.Path) == gate.Value);
 
     private static string Id(SqlPromptOption option) => "opt-" + option.Path.Replace('.', '-');
 

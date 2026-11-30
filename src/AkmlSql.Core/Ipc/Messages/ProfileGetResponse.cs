@@ -57,5 +57,8 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>True when the stored style already is a SQL Prompt style (not a projection).</summary>
         [Key(8)]
         public bool IsSqlPromptStyle { get; set; }
+
+        [Key(9)] public string? Source { get; set; }
+        [Key(10)] public bool IsReadOnly { get; set; }
     }
 }

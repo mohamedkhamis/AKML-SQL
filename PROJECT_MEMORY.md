@@ -2,7 +2,7 @@
 
 Last reviewed: **2026-10-05**, Africa/Cairo. Prepared at the owner's request before
 web engine enhancements and SSMS screen fixes. Latest implementation follow-up:
-**2026-10-06**, section 11.
+**2026-11-30**, section 11 and the dated addenda below.
 
 This is a navigation and engineering reference. The review surveyed the solution,
 documentation/spec inventory, build scripts and tests; read the development
@@ -1052,3 +1052,38 @@ actual returned count within the server's frame budget and omit later inserts. H
 US7 evidence and exact regression results are in `specs/048-web-user-management/baseline.md`. Backup/restore audit
 producer coverage belongs to Phase 11 T165/T166; US8 and subsequent phases remain in tasks.md. This is source/test
 verification of this checkout, with no deployment or change to the installed service.
+
+## 2026-11-28 — Spec 048 account preferences and content (US8)
+
+`Team/Content/PreferenceStore.cs` stores each account's bounded JSON settings with a server timestamp and
+last-writer-wins semantics. `ContentHandlers.cs` registers Preferences (271) and TeamContent (273). `UserContent.cs`
+resolves per-account ProfileManager, formatter and snippet handlers through a 50-entry LRU once a web Team store
+has been activated. Team mode off uses the owner; never-activated and named-pipe requests keep the classic folders.
+Activation copies classic owner content once, including when an already activated US7 store upgrades to US8.
+Deleting an account removes its private files/preferences. Shared files survive the publisher's deletion.
+
+Publishing is the sole browser write path for shared styles/snippets, checked by team.publish. Ordinary content
+editors treat Team items as read-only. Published snippet ids gain a team. prefix while retaining their shortcodes;
+cache invalidation makes changes visible on the next request. IPC additions are append-only: SnippetListRequest
+IncludeContent (6), SnippetInfo SnippetJson (10), ProfileGetResponse Source (9) and IsReadOnly (10). Completion lists
+omit snippet bodies unless requested by the manager; no server file paths are returned.
+
+Web `PreferencesSync` uses the existing typed settings portability service for General, Editor, Format, Queries
+and Code analysis only. TeamGate pulls a newer document before mounting the workspace, then saves after two seconds
+of quiet. Team styles/snippets are saved on the engine; edited built-ins are private overrides and active style ids
+remain portable. AI preferences/keys, layout and open tabs do not enter the settings document.
+
+`LegacyImport` and `LegacyImportDialog.razor` offer a counted import after the first-sign-in notice, once per browser.
+Global IndexedDB reads do not switch the account database. Import copies permitted items, preserves connection TLS
+options, maps the active imported style, resolves style-name collisions and never copies passwords. Import/Not now
+both preserve every original record and persist the choice. Snippets/Styles show Mine, Team and Built-in groups with
+permission-gated publishing actions. Evidence and exact verification results live in the spec's baseline.md;
+Phase 11 backups and Phase 12 remain separate work. The installed service is unchanged.
+
+US8 follow-up (2026-11-30): shared snippet mutation checks are enabled explicitly on Team content instances;
+classic handlers retain their previous behavior. Read-only style options keep readable help text and a keyboard
+focus target for scrolling. Snippet groups use valid group containers and preserve badge contrast when selected.
+The V23 browser workflow passes all three cases and nine axe scans. Its settings clock starts at the authenticated
+Team handshake (605 ms); the full Debug form submission/page reload is recorded separately (5.223 s). Detailed
+regression results and remaining work are kept in the feature baseline and task ledger.
+US8 tasks T152–T163 are complete. Phase 11 backups and Phase 12 (T164–T188) remain open at this checkpoint.

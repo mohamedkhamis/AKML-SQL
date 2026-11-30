@@ -208,6 +208,17 @@ export async function del(storeName, key) {
 
 export async function list(storeName) {
     const store = await tx(storeName, 'readonly');
+    return readList(store);
+}
+
+// Import reads the old database explicitly; routing for the current account never changes.
+export async function listGlobal(storeName) {
+    const database = await openDb(DB_NAME);
+    const store = database.transaction(storeName, 'readonly').objectStore(storeName);
+    return readList(store);
+}
+
+async function readList(store) {
     return await new Promise((resolve, reject) => {
         const results = [];
         const cursorReq = store.openCursor();

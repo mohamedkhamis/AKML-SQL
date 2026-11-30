@@ -9,6 +9,8 @@
 @using System.Text.Json
 @using AkmlSql.Web.Services
 @using AkmlSql.Web.Shared
+@using AkmlSql.Core.Team
+@using AkmlSql.Core.Ipc.Messages
 @using Microsoft.AspNetCore.Components.Forms
 @using Microsoft.Extensions.DependencyInjection
 @using Microsoft.JSInterop
@@ -54,24 +56,20 @@
                 <li class="akml-empty" data-testid="snippet-loading" role="status"><Icon Name="loader-circle" Class="akml-spin" /><span>Loading snippets…</span></li>
             }
             @{ var visible = Visible.ToList(); var active = ActiveIndex(visible); }
-            @for (int i = 0; i < visible.Count; i++)
+            @foreach (var group in SnippetGroups(visible))
             {
-                var s = visible[i];
-                <li class="akml-list-row akml-snippets-row @(IsSelected(s) ? "is-selected" : null) @(i == active ? "is-active" : null)"
-                    role="option" aria-selected="@(IsSelected(s) ? "true" : "false")" id="@OptionId(i)"
-                    data-testid="snippet-row" data-shortcode="@s.Metadata.Shortcode"
-                    @onclick="@(() => SelectSnippetAsync(s))">
-                    <span class="akml-snippets-code">@s.Metadata.Shortcode</span>
-                    <span class="akml-snippets-name">@s.Metadata.Title</span>
-                    @if (s.Metadata.Kind == 1)
-                    {
-                        <span class="akml-snippets-badge" data-testid="snippet-kind-badge">PostgreSQL</span>
-                    }
-                    @if (s.IsBuiltIn)
-                    {
-                        <span class="akml-snippets-badge">built-in</span>
-                    }
-                </li>
+                if (Team?.IsTeamOn == true)
+                {
+                    <li role="presentation">
+                        <div role="group" aria-label="@group.Title" data-testid="@("snippets-group-" + group.Id)">
+                            <span class="akml-hint" aria-hidden="true">@group.Title</span>
+                            <ul role="presentation" style="list-style:none;padding:0;margin:0">
+                                @foreach (var s in group.Items) { @SnippetRow(s, visible.IndexOf(s), active) }
+                            </ul>
+                        </div>
+                    </li>
+                }
+                else { @foreach (var s in group.Items) { @SnippetRow(s, visible.IndexOf(s), active) } }
             }
         </ul>
 
@@ -88,17 +86,17 @@
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-snippet-shortcode">Shortcode</label>
                     <input id="akml-snippet-shortcode" class="akml-input" value="@_editShortcode" @oninput="@(e => _editShortcode = e.Value?.ToString() ?? "")"
-                           disabled="@_selected.IsBuiltIn" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
+                           disabled="@_selected.IsReadOnly" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
                 </div>
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-snippet-title">Title</label>
                     <input id="akml-snippet-title" class="akml-input" value="@_editTitle" @oninput="@(e => _editTitle = e.Value?.ToString() ?? "")"
-                           disabled="@_selected.IsBuiltIn" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
+                           disabled="@_selected.IsReadOnly" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
                 </div>
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-snippet-description">Description</label>
                     <input id="akml-snippet-description" class="akml-input" value="@_editDescription" @oninput="@(e => _editDescription = e.Value?.ToString() ?? "")"
-                           disabled="@_selected.IsBuiltIn" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
+                           disabled="@_selected.IsReadOnly" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
                 </div>
                 <div class="akml-field akml-field-grow">
                     <label class="akml-field-label" for="akml-snippet-body">Body</label>
@@ -107,21 +105,28 @@
                               autocorrect="off" autocapitalize="off" writingsuggestions="false" translate="no"
                               data-gramm="false" data-gramm_editor="false" data-enable-grammarly="false" data-lt-active="false"
                               value="@_editBody" @oninput="@(e => _editBody = e.Value?.ToString() ?? "")"
-                              disabled="@_selected.IsBuiltIn" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)"></textarea>
+                              disabled="@_selected.IsReadOnly" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)"></textarea>
                     <p class="akml-snippets-hint">
                         Placeholders use <code>$name$</code>; final caret <code>$CURSOR$</code>;
                         selection slot <code>$SELECTEDTEXT$</code>.
                     </p>
                 </div>
                 <div class="akml-snippets-actions">
-                    @if (!_selected.IsBuiltIn)
+                    @if (!_selected.IsReadOnly)
                     {
                         <button class="akml-btn" @onclick="SaveAsync" disabled="@_saving" title="@(_saving ? "Saving…" : null)" data-testid="snippet-save">Save</button>
                         <button class="akml-btn" @onclick="DeleteAsync" data-testid="snippet-delete">Delete</button>
                     }
                     else
                     {
-                        <span class="akml-snippets-readonly">Built-in snippets cannot be edited or deleted.</span>
+                        <span class="akml-snippets-readonly">Shared and built-in snippets cannot be edited or deleted.</span>
+                    }
+                    @if (CanPublish && !_selected.IsBuiltIn)
+                    {
+                        if (_selected.Source == 2)
+                        { <button type="button" class="akml-btn" data-testid="snippet-unpublish" @onclick="() => PublishAsync(true)">Remove from team</button> }
+                        else
+                        { <button type="button" class="akml-btn" data-testid="snippet-publish" @onclick="() => PublishAsync(false)">Publish to team</button> }
                     }
                     <button class="akml-btn" @onclick="ExportAsync">Export</button>
                 </div>
@@ -164,6 +169,7 @@
         padding: 0 var(--akml-scalar-spacing-xs);
         white-space: nowrap; flex: 0 0 auto;
     }
+    .akml-snippets-row.is-selected .akml-snippets-badge { color: var(--akml-badge-neutraltext); }
     .akml-snippets-editor { display: flex; flex-direction: column; padding: var(--akml-scalar-spacing-m); gap: var(--akml-scalar-spacing-s); overflow: auto; }
     .akml-field-grow { flex: 1 1 auto; min-height: 0; }
     .akml-snippets-bodyedit { flex: 1 1 auto; min-height: 160px; resize: vertical; font-family: var(--akml-editor-font-family, var(--akml-type-editor-family)); font-size: var(--akml-editor-font-size, var(--akml-type-editor-size)); line-height: var(--akml-type-editor-line-height); white-space: pre; }
@@ -183,6 +189,33 @@
 }
 
 @code {
+    private ITeamAccount? Team => Services.GetService<ITeamAccount>();
+    private bool CanPublish => Team is { IsTeamOn: true } && Team.HasPermission(TeamPermissions.TeamPublish);
+    private async Task PublishAsync(bool remove)
+    {
+        if (!CanPublish || _selected == null || Services.GetService<ITeamAdminClient>() is not { } admin) return;
+        var reply = await admin.ContentAsync(new() { Action = remove ? TeamContentActions.UnpublishSnippet : TeamContentActions.PublishSnippet, Name = _selected.Metadata.Id });
+        _status = reply.Ok ? remove ? "Removed from team." : "Published to team." : reply.Message ?? "The snippet could not be published.";
+        await RefreshAsync();
+    }
+    private IEnumerable<(string Id, string Title, IEnumerable<WebSnippet> Items)> SnippetGroups(List<WebSnippet> visible)
+    {
+        if (Team?.IsTeamOn != true) { yield return ("all", "Snippets", visible); yield break; }
+        yield return ("mine", "Mine", visible.Where(s => !s.IsBuiltIn && s.Source != 2));
+        yield return ("team", "Team", visible.Where(s => s.Source == 2));
+        yield return ("builtin", "Built-in", visible.Where(s => s.IsBuiltIn));
+    }
+    private RenderFragment SnippetRow(WebSnippet s, int i, int active) => __builder =>
+    {
+        <li class="akml-list-row akml-snippets-row @(IsSelected(s) ? "is-selected" : null) @(i == active ? "is-active" : null)"
+            role="option" aria-selected="@(IsSelected(s) ? "true" : "false")" id="@OptionId(i)" data-testid="snippet-row" data-shortcode="@s.Metadata.Shortcode"
+            @onclick="() => SelectSnippetAsync(s)">
+            <span class="akml-snippets-code">@s.Metadata.Shortcode</span><span class="akml-snippets-name">@s.Metadata.Title</span>
+            @if (s.Metadata.Kind == 1) { <span class="akml-snippets-badge" data-testid="snippet-kind-badge">PostgreSQL</span> }
+            @if (s.IsBuiltIn) { <span class="akml-snippets-badge">built-in</span> }
+            else if (s.Source == 2) { <span class="akml-snippets-badge">Team</span> }
+        </li>
+    };
     private const long MaxImportBytes = 1024 * 1024;   // 1 MB, mirrors the engine snippet JSON limit.
 
     private IReadOnlyList<WebSnippet> _all = Array.Empty<WebSnippet>();
@@ -378,7 +411,7 @@
 
     private async Task SaveAsync()
     {
-        if (_selected == null || _selected.IsBuiltIn || _saving) return;
+        if (_selected == null || _selected.IsReadOnly || _saving) return;
         if (string.IsNullOrWhiteSpace(_editShortcode))
         {
             _status = "A shortcode is required.";

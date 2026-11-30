@@ -192,6 +192,8 @@ builder.Services.AddSingleton<ISettingsSection, CodeAnalysisSettingsSection>();
 builder.Services.AddSingleton<ISettingsSection, AiAssistanceSettingsSection>();
 builder.Services.AddSingleton<ISettingsSection, LayoutSettingsSection>();
 builder.Services.AddSingleton<ISettingsPortability, SettingsPortabilityService>();
+builder.Services.AddSingleton<IPreferencesSync, PreferencesSync>();
+builder.Services.AddSingleton<ILegacyImport, LegacyImport>();
 // Spec 028 (M6) T031 (US5): direct-to-provider inline ghost-text completion.
 builder.Services.AddSingleton<IAiGhostTextService, AiGhostTextService>();
 

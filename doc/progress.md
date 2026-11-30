@@ -2975,3 +2975,33 @@ the final Web regression uses fresh Release outputs. No installed service or Pro
 Phase 11 T165/T166 explicitly retain backup.* and support.restore catalogue coverage, since those producers are
 implemented there. The contracts record this dependency and the snapshot/frame-budget choices. Project memory
 and the task ledger are updated; existing staged edits were preserved and no Git mutations were performed.
+
+## Spec 048 — Team mode, US8 account settings and content (2026-11-30)
+
+Completed **T152–T163**, stopping before Phase 11. Preferences (271) stores each account's bounded settings document
+with server timestamps and last-writer-wins semantics. Per-principal formatting/snippet services use a 50-entry LRU;
+activation copies classic owner content once, and deletion removes private content/preferences. Classic and named-pipe
+mutation behavior is preserved. TeamContent (273) checks team.publish for shared writes, while ordinary Team editors
+remain read-only. Published snippet ids use a team. prefix, keeping private and shared copies distinct.
+
+The browser syncs only General, Editor, Format, Queries and Code analysis after two seconds of quiet. Styles/snippets
+use the engine in Team mode, including private built-in style overrides and portable active ids. The counted legacy
+offer imports permitted items once, preserves connection TLS options, maps active styles and retains every original
+record after either choice. Mine/Team/Built-in groups and permission-gated publishing controls are implemented.
+Readonly option text and selected badges keep contrast; groups, scrolling and import-dialog keyboard focus pass axe.
+
+Validation: V23 **3 passed**, **9 clean axe scans**; all **13 Team.Content engine tests** pass; Web **2,549 passed**;
+Core **1,741 passed / 3 existing skips**; Formatting **1,951 passed**; JavaScript **340 passed**. The full Engine run
+reported **3,340 passed / 133 PostgreSQL prerequisite skips / one held-port startup timeout**. Its existing
+EngineHostTests class then passed **13/13 alone**, including that case, without a source/test change or another
+exclusion. The two agreed performance/history classes remain the only exclusions. Core skips are one deferred scanner
+and two missing local-only reference-pack checks. Full MSBuild restore/Release solution build, current Debug prerequisites,
+both theme drift checks and whitespace checks pass. No goldens were regenerated.
+
+SC-011 measures **605 ms after the authenticated handshake** to synchronized theme/font controls. Full Debug form
+submission plus the required page reload took **5.223 seconds**; it exceeds five seconds if counted from submission.
+Both timings and the clock boundary are explicit in [baseline.md](../specs/048-web-user-management/baseline.md),
+alongside fails-before evidence and exact TRX paths. The contracts and project memory describe the implementation choices.
+
+Changes remain uncommitted. The earlier US6/US7 commit is 08bd524f. No installed service or ProgramData store was
+targeted; backups and Phase 12 validation remain separate work.

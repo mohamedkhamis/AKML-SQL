@@ -38,12 +38,20 @@ public interface ITeamAdminClient
 
     Task<AuditSearchResponse> AuditAsync(AuditSearchRequest request);
 
+    Task<PreferencesResponse> PreferencesAsync(PreferencesRequest request);
+    Task<TeamContentResponse> ContentAsync(TeamContentRequest request);
+
     /// <summary>Spec 048 (US5): list, read, create, change, test or delete a shared connection, or read or set its grants (connections.manage).</summary>
     Task<SharedConnectionAdminResponse> ConnectionsAsync(SharedConnectionAdminRequest request);
 }
 
 internal sealed class TeamAdminClient(IEngineBridge bridge) : ITeamAdminClient
 {
+    public Task<PreferencesResponse> PreferencesAsync(PreferencesRequest request) =>
+        Send(MessageTypes.PreferencesRequest, request, _ => new PreferencesResponse { Ok = false });
+    public Task<TeamContentResponse> ContentAsync(TeamContentRequest request) =>
+        Send(MessageTypes.TeamContentRequest, request, m => new TeamContentResponse { Ok = false, Message = m });
+
     public Task<AuditSearchResponse> AuditAsync(AuditSearchRequest request) =>
         Send(MessageTypes.AuditSearchRequest, request, m => new AuditSearchResponse { Message = m });
 

@@ -505,6 +505,23 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 - Response keys: 0 `Ok`, 1 `Message`, 2 `string[] Styles`, 3 `string[] Snippets`.
 - Who: `team.publish`; `list` is for anyone signed in.
 
+### As built (US8, 2026-11-28): preferences and content
+
+- Preferences accepts a JSON object of at most 1,048,576 UTF-8 bytes, only under `settings`. A rejected write
+  returns `Ok = false` and the existing document. The server assigns a monotonic timestamp; `BaseUpdatedUtc`
+  does not reject an older writer. The browser exports/imports only the five typed settings sections.
+- TeamContent `Name` is the private style name or private snippet id when publishing. Published snippets receive
+  `team.` plus that id, preserving their shortcode. `list` returns style names and published snippet ids;
+  unpublish uses those returned identifiers. These identifiers prevent a publisher's private snippet and its
+  shared copy from colliding. Ordinary profile/snippet mutations treat shared content as read-only, including
+  for publishers; shared mutations go through the permission-checked TeamContent handler.
+  These checks are enabled on the per-user Team snippet handlers; classic/named-pipe handlers retain their
+  existing save/delete behavior (verified 2026-11-30).
+- Append-only additions to existing IPC: SnippetListRequest key 6 `IncludeContent` (default false), SnippetInfo
+  key 10 `SnippetJson` (optional), ProfileGetResponse key 9 `Source` and key 10 `IsReadOnly`. The snippet manager
+  requests source JSON; ordinary completion summaries stay compact. Neither response exposes a server file path.
+  Old request/response arrays retain their defaults and existing field positions.
+
 ### 4.7 Engine → browser notification
 
 **`AccountNotice` (277)**:
