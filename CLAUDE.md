@@ -137,6 +137,15 @@ dotnet run --project src/AkmlSql.Web/AkmlSql.Web.csproj --no-build -c Debug --no
   LegacyImport reads global IndexedDB without switching the selected account database and preserves its originals.
   See spec 048's contracts and baseline before extending these paths.
 
+- **Team backups (spec 048, Phase 11)**: `Team/Backup/BackupService` starts after the web listener, checks every
+  15 minutes and makes encrypted online SQLite snapshots daily after 02:00, with a 20-hour interval between scheduled
+  successes and newest-14 retention. Backup (257) and `/admin/backups` require `team.manage`. The exact default
+  `team/backups` is the exception to the custom-folder exclusion rule. Restore is offline CLI work:
+  `AkmlSql.Engine.exe team restore --file <archive> [--yes] [--config <path>]`, passphrase on standard input.
+  It authenticates and stages before replacing the store, rewraps the key on this machine, ends sessions and keeps
+  the previous folder. Only the canonical installed-service config may stop/start AkmlSqlWebEngine; tests use
+  temporary configs and never that service. See `contracts/storage-and-backup.md` for path checks and restore rules.
+
 ## AutoLoad UI Contexts (Critical)
 
 The SSMS 22 host autoloads the package on this UI context:

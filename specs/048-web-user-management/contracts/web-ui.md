@@ -273,6 +273,15 @@ contract's `admin-audit-export` wrapper).
 **A failed backup** shows a banner on every Administration page for `team.manage` holders (`admin-backup-failed`)
 until a backup succeeds (FR-006d).
 
+**As built (Backups, 2026-11-30).** The shared Administration frame loads backup status only for `team.manage`
+holders when the page opens or account permissions change. Backups updates that frame after each action, so a
+successful manual backup clears the current banner immediately. Refresh reloads the status and file list. The
+passphrase updates while typing, is cleared when submitted and is never persisted by the page. Downloads collect
+ordered binary chunks and call `downloadBytes(name, chunks)` to create one Blob, without a base64 conversion;
+incomplete or changed-length responses produce an error without saving a partial file. Additional controls are
+`admin-backup-passphrase-save`, `admin-backup-folder-save`, `admin-backup-refresh`, `admin-backup-list` and
+`admin-backup-message`. The Restore text names the server-side CLI and loss of later data/audit entries.
+
 ## 11. Browser storage (R19)
 
 - **The JS side.** `akml-indexeddb.js`:

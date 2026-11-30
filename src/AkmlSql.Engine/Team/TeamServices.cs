@@ -46,6 +46,7 @@ public sealed class TeamServices : IDisposable
         SignIn = new SignInService(Accounts, Hasher, Throttle, audit, Policy, clock);
         Sessions = new TeamSessions(store, Policy, audit, new EngineSessionEnvironment(() => Context), clock);
         BackupKey = new BackupKeyStore(location.KeysFolder, backupProtector, kdfIterations);
+        Backups = new BackupService(this);
         Notifier = new TeamNotifier();
         Library = new Library.LibraryStore(store, audit, () => WebMode && Mode.IsOn);
         Mode = new TeamModeService(store, this);
@@ -122,6 +123,7 @@ public sealed class TeamServices : IDisposable
     public TeamSessions Sessions { get; }
 
     public BackupKeyStore BackupKey { get; }
+    public BackupService Backups { get; }
 
     public TeamNotifier Notifier { get; }
 
@@ -288,6 +290,7 @@ public sealed class TeamServices : IDisposable
 
     public void Dispose()
     {
+        Backups.Dispose();
         _auditStore?.Dispose();
         _libraryPurge?.Dispose();
         History.Dispose();

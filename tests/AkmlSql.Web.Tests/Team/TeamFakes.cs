@@ -85,6 +85,12 @@ internal sealed class FakeTeamAccount : ITeamAccount
 /// <summary>Spec 048: an <see cref="ITeamAdminClient"/> with canned answers, recording every call.</summary>
 internal sealed class FakeTeamAdminClient : ITeamAdminClient
 {
+    public List<BackupRequest> BackupRequests { get; } = new();
+    public Func<BackupRequest, BackupResponse> BackupAnswer { get; set; } = _ => new() { Ok = true, Status = new() { HasPassphrase = true } };
+    public Task<BackupResponse> BackupsAsync(BackupRequest request)
+    {
+        Calls.Add("Backup:" + request.Action); BackupRequests.Add(request); return Task.FromResult(BackupAnswer(request));
+    }
     public List<string> Calls { get; } = new();
     public List<UserAdminRequest> UserRequests { get; } = new();
     public List<(string[] Ids, string? UserId)> EndedSessions { get; } = new();

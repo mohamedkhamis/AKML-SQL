@@ -51,7 +51,11 @@ public sealed class TeamHistory : IHistoryScopes, IDisposable
     {
         lock (_initLock)
         {
-            if (_init == null || _init.IsFaulted || _init.IsCanceled) _init = Database.InitializeAsync();
+            if (_init == null || _init.IsFaulted || _init.IsCanceled)
+            {
+                TeamStoreLocator.EnsureRoot(_team.Location);
+                _init = Database.InitializeAsync();
+            }
             return _init;
         }
     }

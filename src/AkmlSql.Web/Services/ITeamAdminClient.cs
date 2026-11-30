@@ -40,6 +40,7 @@ public interface ITeamAdminClient
 
     Task<PreferencesResponse> PreferencesAsync(PreferencesRequest request);
     Task<TeamContentResponse> ContentAsync(TeamContentRequest request);
+    Task<BackupResponse> BackupsAsync(BackupRequest request);
 
     /// <summary>Spec 048 (US5): list, read, create, change, test or delete a shared connection, or read or set its grants (connections.manage).</summary>
     Task<SharedConnectionAdminResponse> ConnectionsAsync(SharedConnectionAdminRequest request);
@@ -47,6 +48,8 @@ public interface ITeamAdminClient
 
 internal sealed class TeamAdminClient(IEngineBridge bridge) : ITeamAdminClient
 {
+    public Task<BackupResponse> BackupsAsync(BackupRequest request) =>
+        Send(MessageTypes.BackupRequest, request, m => new BackupResponse { Ok = false, Message = m });
     public Task<PreferencesResponse> PreferencesAsync(PreferencesRequest request) =>
         Send(MessageTypes.PreferencesRequest, request, _ => new PreferencesResponse { Ok = false });
     public Task<TeamContentResponse> ContentAsync(TeamContentRequest request) =>

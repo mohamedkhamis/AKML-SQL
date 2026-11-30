@@ -4,6 +4,8 @@
     the page itself is never rendered, so it sends no request.
 *@
 @using AkmlSql.Web.Services
+@using AkmlSql.Core.Team
+@using AkmlSql.Core.Ipc.Messages
 @implements IDisposable
 @inject IServiceProvider Services
 
@@ -22,6 +24,10 @@ else
         <AdminNav Current="@PageId" />
         <section class="akml-admin-main" aria-labelledby="admin-title">
             <h1 class="akml-page-title" id="admin-title">@Title</h1>
+            @if (_team?.HasPermission(TeamPermissions.TeamManage) == true && _backup is { LastFailureUtc: not null })
+            {
+                <p class="akml-field-error" role="alert" data-testid="admin-backup-failed">The last backup failed. @_backup.LastError <a href="admin/backups">Open Backups</a></p>
+            }
             @ChildContent
         </section>
     </div>
@@ -42,19 +48,28 @@ else
     [Parameter] public RenderFragment? ChildContent { get; set; }
 
     private ITeamAccount? _team;
+    private BackupStatusDto? _backup;
+    public void SetBackupStatus(BackupStatusDto status) { _backup = status; StateHasChanged(); }
 
     private bool Allowed =>
         _team is { IsTeamOn: true } && (PageId is null
             ? _team.IsAdministrator
             : Admin.AdminPages.AllowedFor(_team).Any(p => p.Id == PageId));
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
         if (_team != null) _team.Changed += OnChanged;
+        await RefreshBackupAsync();
     }
 
-    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+    private async Task RefreshBackupAsync()
+    {
+        _backup = null;
+        if (Allowed && _team?.HasPermission(TeamPermissions.TeamManage) == true && Services.GetService(typeof(ITeamAdminClient)) is ITeamAdminClient admin)
+            _backup = (await admin.BackupsAsync(new())).Status;
+    }
+    private void OnChanged() => _ = InvokeAsync(async () => { await RefreshBackupAsync(); StateHasChanged(); });
 
     public void Dispose()
     {

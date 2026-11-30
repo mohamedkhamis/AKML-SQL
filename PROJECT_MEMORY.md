@@ -1087,3 +1087,37 @@ The V23 browser workflow passes all three cases and nine axe scans. Its settings
 Team handshake (605 ms); the full Debug form submission/page reload is recorded separately (5.223 s). Detailed
 regression results and remaining work are kept in the feature baseline and task ledger.
 US8 tasks T152–T163 are complete. Phase 11 backups and Phase 12 (T164–T188) remain open at this checkpoint.
+
+## 2026-11-30 — Spec 048 backup implementation (Phase 11)
+
+US8 was committed as `cfe1a2ee` at the owner's request before this phase. `Team/Backup/BackupArchive` implements
+AKMLTB01 header authentication, 1 MiB AES-GCM chunks with a final-record marker, streaming ZIP snapshots of the
+three SQLite databases plus account/shared files, and manifest validation. Raw master keys stay inside encryption
+or memory: restore's seekable temporary spool is also encrypted. `BackupService` serializes backup work, persists
+status, validates folders, retains 14 archives and serves download chunks of at most 4 MiB. Its timer starts only
+after the web listener starts and checks immediately/every 15 minutes; unactivated stores stay untouched.
+
+`Handlers/Team/BackupHandler` (257) and `Pages/Admin/AdminBackups.razor` use `team.manage`. The common Administration
+frame shows sticky backup failures to those holders; manual success clears the current banner. Browser downloads
+assemble ordered byte chunks into one Blob. Restore remains CLI-only in `TeamSupportCommand`/`RestoreOperation`.
+It verifies the entire archive and SQLite integrity before changing a store, refuses future schemas, requires
+`RESTORE` unless `--yes`, keeps the renamed old folder, rewraps keys, ends live sessions, resets the operational
+backup folder/status for this destination and writes `backup.restored` then `support.restore` once each. A failed
+apply rolls back the directory swap. Custom configs never control the installed service.
+
+The exact default `team/backups` is an explicit exception to the store exclusion rule; custom paths must remain
+outside the store/web root. Existing Windows short names are expanded before comparisons; device/trailing-dot
+aliases and reparse points are refused. The contracts' As built notes record this and other bounded-format choices.
+Verification and completion status for this phase are recorded in the feature's baseline and task ledger; no
+deployment or installed-service validation is implied by these implementation notes.
+
+The Phase 11 unactivated-store check also found that the existing per-user history constructor eagerly created
+the Team directory. Its creation now occurs at history initialization, using the Team root/ACL helper; constructing
+services and reading backup status leave a never-used Team directory absent. Classic history keeps its prior behavior.
+
+Phase 11 verification (2026-11-30): T164–T174 are complete. The final Engine run passes 3,367 with zero failures and
+133 PostgreSQL prerequisite skips, using only the two agreed exclusions; Web passes 2,562 and JavaScript 341.
+The final V25 browser/real-CLI restore passes with three clean axe scans. The cross-machine protector test compares
+all copied data, decrypts the shared password and verifies old passwords and ended sessions. Full MSBuild restore/
+Release build, Debug prerequisites and both theme gates pass. Exact evidence and implementation choices are in
+the feature baseline/contracts. Backup changes are uncommitted; Phase 12 remains open.

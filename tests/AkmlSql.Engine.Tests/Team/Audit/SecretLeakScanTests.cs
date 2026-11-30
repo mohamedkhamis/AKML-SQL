@@ -58,6 +58,12 @@ public sealed class SecretLeakScanTests
             new() { Action = PersonalConnectionActions.Add, Password = personal, Remember = true,
                 Connection = new() { Name = "Mine", Server = "sql02", Database = "Sales", Login = "report", WindowsAuth = false } }).Ok);
         Assert.True(h.Team.BackupKey.TryGetKey(out var key, out _, out _));
+        var backup = Send<BackupRequest,BackupResponse>(MessageTypes.BackupRequest, new() { Action = BackupActions.BackupNow });
+        Assert.True(backup.Ok);
+        var archive = File.ReadAllBytes(Path.Combine(backup.Status!.Folder, Assert.Single(backup.Backups).Name));
+        responses.Add(System.Text.Encoding.UTF8.GetString(archive));
+        var download = Send<BackupRequest,BackupResponse>(MessageTypes.BackupRequest, new() { Action = BackupActions.Download, BackupName = backup.Backups[0].Name });
+        Assert.True(download.Ok);
         using var pairing = new TeamTestKit(lan: true);
         var bearer = pairing.PairingTokens!.Mint("browser");
         Assert.True(pairing.PairingTokens.Validate(bearer));

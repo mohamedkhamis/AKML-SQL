@@ -54,7 +54,7 @@ passed, 0 failed. JS: 338 passed, 0 failed (321 + the 17 new user-database cases
 | V22 | Audit events were discarded by NullAuditLog; no search or Activity page | 2026-11-27: security events persist; SQL runs are observable as started before execution, then complete once; PostgreSQL cancellation and restart-unknown pass. Activity filters the last hour, expands detail, labels deleted accounts, exports exactly its filtered rows, and opens read-only History/Saved queries review. | Pass (US7 producers) | `Team/Audit` engine tests; `TeamAuditTests` (89 s), 9 clean axe scans. Backup/restore producers are covered in Phase 11 (T165/T166). |
 | V23 | Settings, styles and snippets live in each browser | 2026-11-30: ana saves a dark theme, font size 21, a style and a snippet in browser 1. Browser 2 reads both settings 605 ms after its authenticated handshake and sees the private content. The owner's published style is selectable/read-only; the published snippet expands on Tab. Import copies 5 items with 0 skipped, decline copies none, both decisions persist after reload, and every original global record is unchanged. | Pass (post-authentication sync) | `TeamSyncTests` (3 passed, 181 s), 9 clean axe scans; `browser-1130-verified.trx` |
 | V24 | Manual (two computers) | | | |
-| V25 | — | | | |
+| V25 | No backup/restore implementation | 2026-11-30: browser failure banner survives navigation, passphrase reset keeps the banner until success, and a >4 MiB archive downloads byte-for-byte through multiple chunks. The real CLI restores it into a second sandbox; existing passwords sign in, and accounts, roles, grants, private/shared queries, history, audit, preferences, snippets and a 5 MiB file are recovered. Three Backups theme scans report zero axe violations. A separate restore with another key protector compares every stored row and decrypts the old shared password. | Pass | `TeamBackupTests.V25_*` (`artifacts/spec048-backups/browser-audit-final.trx`); `RestoreOperationTests` (`engine-final-focused.trx`) |
 | V26 | — | | | |
 
 ### Measurements (T072, 2026-11-26)
@@ -181,6 +181,53 @@ The final complete Engine run passes both cases; no additional timing tests were
 Evidence is in ignored `artifacts/spec048-us8/`. Contract As built notes cover the append-only content fields,
 per-user routing, Team-only mutation restrictions, migration and publishing identifiers. Phase 11 backups and
 Phase 12 final/manual validation remain open; this entry completes only US8.
+
+## Phase 11 recovery evidence (2026-11-30)
+
+**SC-013 — Pass in isolated stores.** `RestoreOperationTests` uses a different `IKeyProtector` at the destination.
+It compares every row of accounts, roles/permissions, memberships, connections/grants, folders/grants, queries/versions
+and preferences, every history table and every copied audit event. The stored shared-connection password decrypts,
+both users sign in with their old passwords, and all previously live sessions are ended as `restored`. The old folder
+is kept, the new key is protected by the destination's protector, and the first new audit entry is `backup.restored`,
+followed once by `support.restore`. Wrong phrases, damaged headers/tags and future schemas leave destination files
+unchanged; a key-wrapping failure rolls the swap back. This simulates a different machine's DPAPI boundary; the browser
+case uses two sandbox engines on this machine and the real CLI/DPAPI. No installed service or real second computer
+was used.
+
+Archive tests cover empty, exactly 1 MiB and 1 MiB + 1 bytes; tampered headers/tags, wrong phrases, truncation, missing
+final records, chunk reordering, manifest mismatch and unsafe ZIP paths are refused. Service checks cover online
+SQLite consistency during writes, 02:00/20-hour eligibility, retention, sticky failure recovery, protected folders,
+permissions and bounded downloads. The audit catalogue and secret scan include real backup/download producers.
+
+Fails-before evidence in `artifacts/spec048-backups/`: `archive-before.trx` (5 failed), `service-before.trx` (3 failed),
+`restore-before.trx` (5 failed), `web-before.trx` (12 failed) and `js-before.log` (binary helper missing).
+`browser-first.trx` found that typing could not enable the passphrase button; `phrase-before.trx` reproduces the
+missing input event. The final page checks pass 13/13. Early service inspection used an expired fake-clock session,
+and the row comparison assumed all SQLite tables had `rowid`; those test-fixture errors were corrected without
+weakening the product assertions. The focused engine run passes 18/18 and the final browser case passes 1/1.
+
+Audit review then added filename/size to restore events and safe error text to failures (`audit-details-before.trx`,
+2 failed before correction). A locked older archive exposed the need to distinguish retention cleanup from archive
+creation (`retention-before.trx`, 1 failed). A cleanup failure now preserves the new archive and its completed-file
+timestamps, records one failed outcome with its metadata, and clears after a successful retry. The never-activated
+case found the pre-existing eager Team history directory creation; per-user history now defers it until initialization.
+The combined history/audit/retention/isolation checks pass 19/19 (`history-audit-after.trx`).
+The latest Debug browser/CLI rerun also passes 1/1 in 65 seconds (`browser-audit-final.trx`) with all three axe scans
+still clean. The full Web suite passes 2,562/2,562, and the JavaScript suite passes 341/341 with no skips.
+
+**Final regression/build gate (2026-11-30):** Engine **3,367 passed, 0 failed, 133 skipped** out of 3,500, in
+3 m 31 s (`engine-regression-final.trx`). Every skip is a PostgreSQL integration prerequisite: those cases were not
+enabled with `AKML_PG_TEST_CONNECTION` for this run. Only the agreed `PerformanceBaselineTests` and
+`HistoryScaleTests` classes are excluded. The first full attempt was stopped to correct audit metadata and is not
+used as evidence; the final run includes the completed audit, retention and lazy-history fixes. All archive,
+service, restore, catalogue and secret-scan cases pass in this final run.
+
+Full MSBuild solution restore and the final one-pass Release build pass (`msbuild-restore.log`,
+`solution-build-final.log`), as do current Debug Engine/Web builds, both web/site theme drift checks and whitespace
+checks. Existing compiler/analyzer warnings remain. Web evidence is `web-regression.trx`; JavaScript is `js-full.log`.
+No golden data was regenerated, no deployment was made, and no installed Team store/service was used. T164–T174
+are complete; Phase 12 remains open. The exact default-folder exception, 20-hour scheduled rule, restore status
+reset, audit metadata and history initialization behavior are documented in the contracts' As built notes.
 
 ## Ratchets
 

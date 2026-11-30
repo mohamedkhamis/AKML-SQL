@@ -21,6 +21,7 @@ public static class AdminPages
         new AdminPageInfo("connections", "Connections", "admin/connections", new[] { TeamPermissions.ConnectionsManage }),
         new AdminPageInfo("folders", "Shared folders", "admin/folders", TeamPermissions.Administration),
         new AdminPageInfo("activity", "Activity", "admin/activity", new[] { TeamPermissions.ActivityReview }),
+        new AdminPageInfo("backups", "Backups", "admin/backups", new[] { TeamPermissions.TeamManage }),
         new AdminPageInfo("security", "Security", "admin/security", new[] { TeamPermissions.TeamManage }),
         new AdminPageInfo("team-mode", "Team mode", "admin/team-mode", new[] { TeamPermissions.TeamManage }),
     };

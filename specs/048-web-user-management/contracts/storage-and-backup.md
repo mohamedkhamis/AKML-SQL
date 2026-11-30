@@ -161,3 +161,35 @@ AkmlSql.Engine.exe team <verb> [--config "<path to config.json>"]
 8. Start the service.
 
 The old folder is kept for the administrator to remove.
+
+### As built (Backups, 2026-11-30)
+
+- The folder rule's default is an explicit exception: exactly `team\backups` is allowed inside the store. Custom
+  destinations must be outside the store and web root. Paths pass a canonical check and write probe; junctions and
+  Windows device and trailing-dot/space aliases are refused. Existing short names (including the `ADMINI~1` common
+  in Windows temporary paths) are expanded before protected-root comparisons and installed-service detection.
+- The 20-hour interval is between successful **scheduled** backups, as §3 and T165 specify (the older R21 says 24).
+  A manual backup does not postpone the next scheduled backup. The timer starts after the web listener starts and
+  checks immediately, then every 15 minutes; a never-activated engine creates no backup state or folder.
+- Snapshot ZIP output streams directly into the encrypted archive. Restore's seekable ZIP spool is also encrypted
+  under an ephemeral memory-only key. The raw master key is never a plaintext temporary file or extracted file;
+  restore holds its 32 bytes in memory and writes only the newly protected `keys/master.key`.
+- Header parsing caps JSON at 64 KiB and PBKDF2 at 2,000,000 iterations; the production writer uses 600,000.
+  The manifest is capped at 16 MiB. Restore refuses duplicate, absolute, traversal, alternate-stream and symlink ZIP
+  paths, verifies every entry's size/hash and checks all three SQLite databases before replacing the destination.
+- Restore verifies the archive before opening the destination, including when the old store is damaged. A fresh
+  root needs no old DPAPI key. The installed destination's staging folder uses the existing secure-directory helper.
+  Failed replacement rolls back the directory swap. Success keeps the old folder, ends live sessions directly,
+  bumps `store_epoch`, then appends `backup.restored` and `support.restore` in that order, each once with the Windows
+  actor. Retention does not purge the copied audit while those restore entries are inserted.
+- The restored backup status resets to the new store's default folder, without copied success/failure timestamps;
+  it cannot silently keep writing to the source server's custom path. The supplied passphrase derives a fresh
+  backup key/salt protected on this machine. No phrase is saved. The CLI reads it from standard input and requests
+  `RESTORE` unless `--yes`; only a canonical installed-service config may trigger service stop/start.
+- Audit details use `name`, `sizeBytes` and a safe `error` text; restore includes the archive name/size and its date/kind.
+  Retention failure keeps the complete archive, records one failed outcome with its metadata and distinguishes the
+  cleanup problem in the status. It does not emit a second success event. The completed file's success/scheduled
+  timestamps remain recorded, so a locked older archive cannot cause scheduled backups every 15 minutes.
+- The unactivated-store check exposed the existing eager directory creation in the per-user history constructor.
+  Team history now creates its directory at explicit initialization, through the Team root/ACL helper. Building
+  services or reading backup status leaves a never-used Team folder absent (SC-010); classic history is unchanged.

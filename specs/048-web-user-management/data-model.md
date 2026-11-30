@@ -272,6 +272,11 @@ Restoring a recycled shared root whose name was reused chooses a unique suffix.
 
 Whether a passphrase is set is not stored here; it is read from `keys\backup.key` (§4).
 
+**As built (Backups, 2026-11-30).** `next_due_utc` is calculated from the server's local time and
+`last_scheduled_utc` when status is read; the existing column is not used as a second scheduling authority.
+The exact default `team\backups` is allowed inside the store; custom folders follow the exclusion rule above.
+A successful restore resets this operational row to the destination default and clears copied backup timestamps.
+
 ## 2. audit.db — audit_events
 
 | Field | Notes |

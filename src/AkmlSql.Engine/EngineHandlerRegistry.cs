@@ -446,5 +446,6 @@ internal static class EngineHandlerRegistry
         router.Register(new Handlers.Team.AuditSearchHandler(team));
         router.Register(new Handlers.Team.PreferencesHandler(team));
         router.Register(new Handlers.Team.TeamContentHandler(team));
+        router.Register(new Handlers.Team.BackupHandler(team));
     }
 }

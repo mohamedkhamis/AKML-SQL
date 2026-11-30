@@ -140,6 +140,16 @@ Requests are odd; each response is the request number plus one.
 | 259/260 | `AuditSearch` | (filters) | `activity.review` |
 | 275/276 | `Directory` | — (request fields under **Directory** below) | `folders.share` or any administrator permission; `IncludeDeleted` needs `activity.review` |
 
+**As built (Backups, 2026-11-30).** Backup (257) is registered for web engines and requires `team.manage` in the
+guard and handler. Existing DTO keys are unchanged. Download returns at most 4 MiB in `Chunk` and the file's
+`TotalLength`; callers advance by the bytes received and reject a changed length or empty premature chunk.
+Names must come from the available-backup list and cannot contain a path. `backup.made` and `backup.failed` are
+written once per backup attempt. `backup.downloaded` records the successful offset-zero request; continuation
+chunks write no extra event. A new offset-zero request is a new download attempt, including a restarted download.
+Only the CLI produces `backup.restored` and `support.restore`, after verifying and replacing the store.
+Details include the archive `name`, `sizeBytes` and safe `error` text when known. A retention failure reports its
+completed archive and one failed outcome; `backup.made` is emitted after retention finishes.
+
 **UserAdmin request keys**:
 
 | Key | Field | Notes |

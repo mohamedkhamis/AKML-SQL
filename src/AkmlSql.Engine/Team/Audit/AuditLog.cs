@@ -16,7 +16,7 @@ public sealed class AuditLog : IAuditLog, IDisposable
     private readonly HashSet<long> _running = new();
     private readonly Timer _purge;
 
-    internal AuditLog(TeamStore store, Func<int> retention)
+    internal AuditLog(TeamStore store, Func<int> retention, bool purgeAtStart = true)
     {
         _store = store;
         _retention = retention;
@@ -38,7 +38,7 @@ public sealed class AuditLog : IAuditLog, IDisposable
                 """;
             cmd.ExecuteNonQuery();
         }
-        PurgeExpired();
+        if (purgeAtStart) PurgeExpired();
         _purge = new Timer(_ => { try { PurgeExpired(); } catch (Exception ex) { Log.Warning("Audit retention failed: {Type}", ex.GetType().Name); } }, null, TimeSpan.FromDays(1), TimeSpan.FromDays(1));
     }
 

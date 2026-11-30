@@ -5,6 +5,8 @@ using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Team.Accounts;
 using AkmlSql.Engine.Team.Audit;
+using AkmlSql.Engine.Team.Backup;
+using AkmlSql.Engine.Team.Secrets;
 using Microsoft.Data.Sqlite;
 
 namespace AkmlSql.Engine.Team.Support;
@@ -72,7 +74,8 @@ public sealed class TeamSupportCommand
         "  AkmlSql.Engine team on --owner <name> [--display <name>] [--config <path>]   (password, then passphrase, on standard input)\n" +
         "  AkmlSql.Engine team off --yes [--config <path>]\n" +
         "  AkmlSql.Engine team reset-password --user <name> [--config <path>]\n" +
-        "  AkmlSql.Engine team unlock --user <name> [--config <path>]";
+        "  AkmlSql.Engine team unlock --user <name> [--config <path>]\n" +
+        "  AkmlSql.Engine team restore --file <path> [--yes] [--config <path>]   (passphrase on standard input)";
 
     private const string TemporaryAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
 
@@ -82,10 +85,12 @@ public sealed class TeamSupportCommand
     private readonly Func<string?, TeamServices> _open;
     private readonly IServiceControl _service;
     private readonly Func<string> _windowsAccount;
+    private readonly Func<(IKeyProtector Master, IKeyProtector Backup)> _restoreProtectors;
 
     /// <param name="open">Opens the Team services for a <c>--config</c> path (null: the service's default).</param>
     public TeamSupportCommand(TextReader stdin, TextWriter stdout, TextWriter stderr, Func<string?, TeamServices> open,
-        IServiceControl service, Func<string>? windowsAccount = null)
+        IServiceControl service, Func<string>? windowsAccount = null,
+        Func<(IKeyProtector Master, IKeyProtector Backup)>? restoreProtectors = null)
     {
         _in = stdin;
         _out = stdout;
@@ -93,6 +98,9 @@ public sealed class TeamSupportCommand
         _open = open;
         _service = service;
         _windowsAccount = windowsAccount ?? (() => Environment.UserDomainName + "\\" + Environment.UserName);
+        _restoreProtectors = restoreProtectors ?? (() => OperatingSystem.IsWindows()
+            ? (new DpapiMachineKeyProtector(TeamSecretVault.MasterKeyEntropy), new DpapiMachineKeyProtector(BackupKeyStore.Entropy))
+            : throw new PlatformNotSupportedException("The Team store protects its keys with Windows DPAPI."));
     }
 
     /// <summary>The engine's tool: the real store (the service's config by default), DPAPI and <c>sc.exe</c>.</summary>
@@ -106,6 +114,7 @@ public sealed class TeamSupportCommand
         if (args.Length == 0) return UsageError();
         var verb = args[0];
         var options = ParseOptions(args.Skip(1).ToArray());
+        if (verb == "restore") return await RestoreAsync(options).ConfigureAwait(false);
 
         TeamServices team;
         try
@@ -160,6 +169,63 @@ public sealed class TeamSupportCommand
         _out.WriteLine("Last backup: " + (LastBackup(team) ?? "never"));
         Audit(team, "status", null);
         return 0;
+    }
+
+    private async Task<int> RestoreAsync(Dictionary<string, string> options)
+    {
+        if (!options.TryGetValue("--file", out var file) || !Path.IsPathFullyQualified(file)) return UsageError();
+        var config = options.GetValueOrDefault("--config") ?? TeamStoreLocator.DefaultServiceConfigPath;
+        _out.WriteLine("Backup passphrase (standard input):");
+        var passphrase = _in.ReadLine() ?? string.Empty;
+        RestoreOperation prepared;
+        TeamStoreLocation location;
+        try
+        {
+            var fullConfig = Path.GetFullPath(config);
+            config = Path.Combine(BackupService.CanonicalFolder(Path.GetDirectoryName(fullConfig)), Path.GetFileName(fullConfig));
+            location = TeamStoreLocator.Resolve(config);
+            prepared = RestoreOperation.Prepare(location, file, passphrase);
+        }
+        catch (NewerBackupSchemaException) { _err.WriteLine("This backup needs a newer AKML SQL build."); return 7; }
+        catch (UnauthorizedAccessException) { _err.WriteLine(ElevationText); return 5; }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or CryptographicException or JsonException or FormatException or SqliteException or ArgumentException or OverflowException)
+        { _err.WriteLine("The passphrase is not correct or the backup file is damaged."); return 6; }
+        using (prepared)
+        {
+            _out.WriteLine($"Backup: {prepared.Header.CreatedUtc:O} ({prepared.Header.Kind})");
+            _out.WriteLine("Everything in Team mode after this date will be lost, including audit entries.");
+            if (!options.ContainsKey("--yes"))
+            {
+                _out.WriteLine("Type RESTORE to continue:");
+                if (_in.ReadLine() != "RESTORE") return 1;
+            }
+            var restart = false;
+            var code = 0;
+            try
+            {
+                if (location.IsServiceDefault && _service.Exists())
+                {
+                    restart = true;
+                    await _service.StopAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                }
+                var protectors = _restoreProtectors();
+                var old = prepared.Apply(protectors.Master, protectors.Backup, passphrase, _windowsAccount());
+                _out.WriteLine(old == null ? "Team store restored." : "Team store restored. Previous store: " + old);
+            }
+            catch (Exception ex) when (IsAccessDenied(ex)) { _err.WriteLine(ElevationText); code = 5; }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or TimeoutException or SqliteException)
+            { _err.WriteLine("Restore could not be completed. The previous Team store has been kept."); code = 6; }
+            finally
+            {
+                if (restart)
+                {
+                    try { await _service.StartAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException)
+                    { _err.WriteLine("The AKML service could not be started. Start AkmlSqlWebEngine from Services on this server."); code = 6; }
+                }
+            }
+            return code;
+        }
     }
 
     private async Task<int> OnAsync(TeamServices team, Dictionary<string, string> options)

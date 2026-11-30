@@ -129,11 +129,17 @@ public sealed class SandboxEngine : IAsyncDisposable
     /// </summary>
     public async Task RestartAsync()
     {
-        try { if (!Process.HasExited) Process.Kill(entireProcessTree: true); } catch { /* already gone */ }
-        await Process.WaitForExitAsync();
+        await StopAsync();
         Process.Dispose();
         Process = Launch(_exe, _config, Root, _remote);
         await WaitListeningAsync();
+    }
+
+    /// <summary>Stops this sandbox process before an offline restore; never controls the installed service.</summary>
+    public async Task StopAsync()
+    {
+        if (!Process.HasExited) Process.Kill(entireProcessTree: true);
+        await Process.WaitForExitAsync();
     }
 
     private static Process Launch(string exe, string config, string root, bool remote)

@@ -1285,6 +1285,8 @@ the expected fields and no secrets (quickstart V22).
   - A simulated stop mid-run leaves `started`, which search reports as `unknown`.
   - **As built (US7):** covers producers available through US7; T165/T166 extend the same exact-once catalogue
     gate for `backup.*` and `support.restore` when Phase 11 implements them.
+  - **Backups follow-up (2026-11-30):** the real backup/download/restore producers now join this catalogue, including
+    safe failure details, restore file metadata and one outcome on retention failure.
 - [X] T144 [P] [US7] Create `tests/AkmlSql.Engine.Tests/Team/Audit/SecretLeakScanTests.cs` (SC-006).
   - **The flow:** a scripted run with users and passwords, temporary passwords, a shared connection with a password,
     a remembered personal password, a backup passphrase and its derived key, Team session tokens and pairing bearer
@@ -1425,11 +1427,11 @@ another computer through the support tool. This is cross-cutting, so it has no s
 
 ### Tests for backups ⚠️ (write first, see them fail)
 
-- [ ] T164 [P] Create `tests/AkmlSql.Engine.Tests/Team/Backup/BackupArchiveTests.cs`:
+- [X] T164 [P] Create `tests/AkmlSql.Engine.Tests/Team/Backup/BackupArchiveTests.cs`:
   - the header layout of storage-and-backup.md §3;
   - chunk boundaries: 0 bytes, exactly 1 MB, and 1 MB + 1;
   - a wrong passphrase, a flipped byte, a missing final chunk, reordered chunks and a manifest hash mismatch all fail.
-- [ ] T165 [P] Create `tests/AkmlSql.Engine.Tests/Team/Backup/BackupServiceTests.cs`.
+- [X] T165 [P] Create `tests/AkmlSql.Engine.Tests/Team/Backup/BackupServiceTests.cs`.
   - **Consistency:** SQLite copies are consistent while writes continue.
   - **Schedule** (fake clock): the first run after 02:00, at least 20 h after the last success, checked every 15
     minutes.
@@ -1439,7 +1441,7 @@ another computer through the support tool. This is cross-cutting, so it has no s
   - **Status:** a failure is kept and cleared by a success; with no passphrase, no backup runs and the status says so.
   - **Audit:** `backup.*`, including the exact-once catalogue assertions deferred from T143.
   - **Download:** chunks of at most 4 MB, plus the total length.
-- [ ] T166 [P] Create `tests/AkmlSql.Engine.Tests/Team/Backup/RestoreOperationTests.cs`. It restores into a fresh root
+- [X] T166 [P] Create `tests/AkmlSql.Engine.Tests/Team/Backup/RestoreOperationTests.cs`. It restores into a fresh root
   with a different `IKeyProtector`, which simulates another computer.
   - All data is back. The shared-connection secret decrypts, and users sign in with their old passwords.
   - Sessions are ended.
@@ -1447,30 +1449,30 @@ another computer through the support tool. This is cross-cutting, so it has no s
   - Cover `backup.restored` and `support.restore` exactly once, extending the T143 catalogue gate.
   - The old folder is renamed.
   - A newer `storeSchemaVersion` gives exit 7. A wrong passphrase gives exit 6 and changes nothing.
-- [ ] T167 [P] Create `tests/AkmlSql.Web.Tests/Team/AdminBackupsPageTests.cs`:
+- [X] T167 [P] Create `tests/AkmlSql.Web.Tests/Team/AdminBackupsPageTests.cs`:
   - status, passphrase (with the note "Without the passphrase, a backup can't be read. Keep it somewhere safe."),
     folder, "Back up now";
   - the list, and a download assembled from chunks;
   - `admin-backup-failed` on every Administration page for `team.manage` holders.
-- [ ] T168 Create `tests/AkmlSql.Web.E2E.Tests/TeamBackupTests.cs` covering V25: back up now, download, restore with
+- [X] T168 Create `tests/AkmlSql.Web.E2E.Tests/TeamBackupTests.cs` covering V25: back up now, download, restore with
   the CLI into a second sandbox, sign in there and check the data.
 
 ### Implementation for backups
 
-- [ ] T169 Implement `src/AkmlSql.Engine/Team/Backup/BackupArchive.cs` per storage-and-backup.md §3:
+- [X] T169 Implement `src/AkmlSql.Engine/Team/Backup/BackupArchive.cs` per storage-and-backup.md §3:
   - chunked AES-256-GCM;
   - the ZIP body built from `SqliteConnection.BackupDatabase` copies, the user and shared folders, the master key from
     `TeamSecretVault.ExportMasterKey()` and the manifest;
   - the file is written to a temporary name and renamed.
 
   Run T164.
-- [ ] T170 Implement `src/AkmlSql.Engine/Team/Backup/BackupService.cs`: the scheduler in `TeamServices`, keeping 14,
+- [X] T170 Implement `src/AkmlSql.Engine/Team/Backup/BackupService.cs`: the scheduler in `TeamServices`, keeping 14,
   `backup_status` (data-model §1.12), folder validation and download chunks. Run T165.
-- [ ] T171 Create `src/AkmlSql.Engine/Handlers/Team/BackupHandler.cs` (257), with `status`, `setPassphrase` (through
+- [X] T171 Create `src/AkmlSql.Engine/Handlers/Team/BackupHandler.cs` (257), with `status`, `setPassphrase` (through
   `BackupKeyStore`), `setFolder`, `backupNow`, `list` and `download`. Register it.
-- [ ] T172 Implement `src/AkmlSql.Engine/Team/Backup/RestoreOperation.cs` and the `restore` verb in
+- [X] T172 Implement `src/AkmlSql.Engine/Team/Backup/RestoreOperation.cs` and the `restore` verb in
   `src/AkmlSql.Engine/Team/Support/TeamSupportCommand.cs`, per storage-and-backup.md §5. Run T166.
-- [ ] T173 Implement the browser side of backups in `src/AkmlSql.Web/`:
+- [X] T173 Implement the browser side of backups in `src/AkmlSql.Web/`:
   - `src/AkmlSql.Web/Pages/Admin/AdminBackups.razor`, including the lost-passphrase note `admin-backup-passphrase-note`
     (FR-006b);
   - the failure banner in `src/AkmlSql.Web/Shared/Admin/AdminPage.razor`;
@@ -1478,7 +1480,7 @@ another computer through the support tool. This is cross-cutting, so it has no s
   - the backup methods in `ITeamAdminClient`.
 
   Run T167.
-- [ ] T174 Run T168. Record V25 and SC-013 in `specs/048-web-user-management/baseline.md`.
+- [X] T174 Run T168. Record V25 and SC-013 in `specs/048-web-user-management/baseline.md`.
 
 **Checkpoint**: backups run daily and on demand, failures are visible, and a restore on new hardware brings everything
 back.

@@ -267,6 +267,7 @@ namespace AkmlSql.Engine
 
                 wsTransport.RequestReceived += RouteAsync;
                 await wsTransport.StartAsync(token).ConfigureAwait(false);
+                team.Backups.Start(settings.Bridge.WebRoot);
                 Log.Information("Web edition bridge listening. Awaiting connections.");
 
                 // Run until the service is stopped / cancelled.

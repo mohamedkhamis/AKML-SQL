@@ -3005,3 +3005,39 @@ alongside fails-before evidence and exact TRX paths. The contracts and project m
 
 Changes remain uncommitted. The earlier US6/US7 commit is 08bd524f. No installed service or ProgramData store was
 targeted; backups and Phase 12 validation remain separate work.
+
+## Spec 048 — Team backups and recovery (2026-12-01; validation completed 2026-11-30)
+
+Completed **T164–T174**, stopping before Phase 12. US8 was committed as **cfe1a2ee** at the owner's request before
+this phase. Backup (257) now provides team.manage-only status, passphrase/folder settings, manual backups, a file
+list and bounded downloads. The web engine checks the daily schedule every 15 minutes after listener startup:
+after 02:00 local time and at least 20 hours after the last completed scheduled backup. Newest-14 retention runs
+after an archive is complete; cleanup failures retain the new archive, show a sticky error and record one failed
+outcome with its file metadata. A later successful attempt clears the error.
+
+AKMLTB01 archives stream online SQLite copies, user/shared content and the master key through chunked AES-GCM.
+Restore authenticates the complete archive and manifest, checks SQLite integrity, rejects future schemas, requires
+RESTORE unless --yes, rewraps keys on the destination, ends sessions and keeps the renamed old store. The first
+new audit row is backup.restored, followed once by support.restore with the Windows actor and file metadata.
+Failed replacement rolls back. Restore staging's ZIP spool stays encrypted, so the raw master key never becomes
+a plaintext temporary file. Administration › Backups includes the lost-passphrase note, chunk download and CLI
+restore text; every permitted Administration page shows the failure banner.
+
+The default team/backups folder is the explicit exception to custom-folder exclusion. Custom destinations must
+be outside the store/web root, writable and direct; Windows short names are expanded before comparisons.
+Restored backup status resets to the new destination default. The unactivated-store test found an existing eager
+per-user history directory creation: it now happens only at initialization, through the Team root/ACL helper.
+Classic history is unchanged. These choices are recorded in the contracts' As built notes.
+
+Validation: full Engine **3,367 passed / 0 failed / 133 skipped** in 3 m 31 s, with only the two agreed performance/
+history exclusions. All skips are PostgreSQL integration cases not enabled for this run. Full Web **2,562 passed**;
+JavaScript **341 passed**; latest V25 browser/real-CLI restore **1 passed**, with **3 clean axe scans**. The separate
+cross-machine protector test compares all copied data, recovers the stored shared password and existing account
+passwords, and verifies ended sessions and audit order. Combined history/audit/retention/isolation checks pass
+**19/19**. Full MSBuild restore and final one-pass Release build, current Debug prerequisites, both theme gates
+and whitespace checks pass. Existing compiler/analyzer warnings remain; no goldens were regenerated.
+
+Evidence and fails-before results are in [baseline.md](../specs/048-web-user-management/baseline.md) and ignored
+artifacts/spec048-backups. The first full Engine attempt was stopped for the audit correction; only the completed
+final run is reported above. Backup changes remain uncommitted, and existing staging was preserved. No installed
+store/service or deployment was touched. Phase 12 (T175–T188) remains open.

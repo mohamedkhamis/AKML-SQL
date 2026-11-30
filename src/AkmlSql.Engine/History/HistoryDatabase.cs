@@ -61,7 +61,7 @@ public sealed class HistoryDatabase : IDisposable
             throw new ArgumentException("Database path must be provided.", nameof(dbPath));
 
         var dir = Path.GetDirectoryName(dbPath);
-        if (!string.IsNullOrEmpty(dir))
+        if (!perUser && !string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
         _connectionString = $"Data Source={dbPath}";
@@ -170,6 +170,8 @@ public sealed class HistoryDatabase : IDisposable
     private async Task InitializeCoreAsync()
     {
         await using var conn = new SqliteConnection(_connectionString);
+        if (_perUser && Path.GetDirectoryName(conn.DataSource) is { Length: > 0 } directory)
+            Directory.CreateDirectory(directory);
         await conn.OpenAsync();
 
         // Run an integrity check on first access to detect corruption early

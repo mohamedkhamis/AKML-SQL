@@ -234,4 +234,42 @@ public sealed class AuditCatalogueTests : IDisposable
         public Task StopAsync(TimeSpan wait) => throw new InvalidOperationException("No installed service belongs to this test.");
         public Task StartAsync(TimeSpan wait) => throw new InvalidOperationException("No installed service belongs to this test.");
     }
+
+    [Fact]
+    public void Backup_producers_write_one_event_per_action_and_no_extra_download_event_for_continuations()
+    {
+        var name = "";
+        Once(AuditEvents.BackupMade, () => name = Assert.Single(Reply<BackupRequest,BackupResponse>(MessageTypes.BackupRequest,
+            new() { Action = BackupActions.BackupNow }).Backups).Name);
+        Once(AuditEvents.BackupDownloaded, () => Assert.True(Reply<BackupRequest,BackupResponse>(MessageTypes.BackupRequest,
+            new() { Action = BackupActions.Download, BackupName = name, Length = 1 }).Ok));
+        Assert.True(Reply<BackupRequest,BackupResponse>(MessageTypes.BackupRequest,
+            new() { Action = BackupActions.Download, BackupName = name, Offset = 1, Length = 1 }).Ok);
+        Assert.Single(Read().Entries, e => e.Event == AuditEvents.BackupDownloaded);
+        File.Delete(Path.Combine(_h.Team.Location.KeysFolder, "backup.key"));
+        Once(AuditEvents.BackupFailed, () => Assert.False(Reply<BackupRequest,BackupResponse>(MessageTypes.BackupRequest,
+            new() { Action = BackupActions.BackupNow }).Ok), AuditOutcomes.Failed);
+        Assert.Contains("Set a backup passphrase", Read().Entries.Single(e => e.Event == AuditEvents.BackupFailed).Details);
+    }
+
+    [Fact]
+    public async Task Restore_writes_backup_restored_then_support_restore_once_with_the_windows_actor()
+    {
+        var file = Path.Combine(_h.Kit.Folder, "catalogue.akmlbackup");
+        AkmlSql.Engine.Team.Backup.BackupArchive.CreateSnapshot(_h.Team, file, "manual");
+        var destination = TeamStoreLocator.Resolve(Path.Combine(_h.Kit.Folder, "restored", "config.json"));
+        var tool = new AkmlSql.Engine.Team.Support.TeamSupportCommand(new StringReader("backup passphrase long\n"), new StringWriter(), new StringWriter(),
+            _ => throw new InvalidOperationException("Restore must not open the old store."), new NoServiceControl(), () => @"SERVER\administrator",
+            () => (new TeamTestKit.TestKeyProtector(), new TeamTestKit.TestKeyProtector()));
+        Assert.Equal(0, await tool.RunAsync(new[] { "restore", "--config", destination.ConfigPath!, "--file", file, "--yes" }));
+        using var restored = TeamServices.Create(destination, true, keyProtector: new TeamTestKit.TestKeyProtector(), kdfIterations: 1000);
+        var events = ((AuditLog)restored.Audit).Search(new() { Limit = 1000 }).Entries;
+        var backup = Assert.Single(events, e => e.Event == AuditEvents.BackupRestored);
+        var support = Assert.Single(events, e => e.Event == AuditEvents.Support("restore"));
+        Assert.Equal(backup.Id + 1, support.Id);
+        using var details = System.Text.Json.JsonDocument.Parse(backup.Details!);
+        Assert.Equal(Path.GetFileName(file), details.RootElement.GetProperty("name").GetString());
+        Assert.Equal(new FileInfo(file).Length, details.RootElement.GetProperty("sizeBytes").GetInt64());
+        Assert.All(new[] { backup, support }, e => { Assert.Equal(@"SERVER\administrator", e.Username); Assert.Equal(AuditOutcomes.Succeeded, e.Outcome); });
+    }
 }
