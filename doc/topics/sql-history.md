@@ -1,5 +1,13 @@
 # SQL History
 
+## History in the browser with Team mode
+
+In [Team mode](team-mode.md), History lists the signed-in account's runs. Users do not see another account's history.
+An administrator with **Review activity** can select a user for read-only review, including SQL text and versions;
+the review is audited. The page tells users that administrators can view their query history. Changing or deleting
+another user's history through review is refused. History remains on the AKML server when a user signs out or
+removes that browser's local data. The SSMS window described below remains its own desktop history.
+
 AKML SQL records every query you execute — automatically, without you saving anything. The history is crash-safe: if SSMS closes unexpectedly, your executed queries are still there on the next start.
 
 ## Open the history window

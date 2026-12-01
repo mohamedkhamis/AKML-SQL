@@ -6,12 +6,13 @@ using Serilog;
 
 namespace AkmlSql.Engine.Team.Audit;
 
-/// <summary>Engine-owned append-only audit. No connection is held between operations.</summary>
+/// <summary>Engine-owned append-only audit. One idle connection keeps WAL open until the log is disposed.</summary>
 public sealed class AuditLog : IAuditLog, IDisposable
 {
     private readonly TeamStore _store;
     private readonly Func<int> _retention;
     private readonly string _connectionString;
+    private readonly SqliteConnection _lifetime;
     private readonly object _sync = new();
     private readonly HashSet<long> _running = new();
     private readonly Timer _purge;
@@ -22,24 +23,30 @@ public sealed class AuditLog : IAuditLog, IDisposable
         _retention = retention;
         _connectionString = new SqliteConnectionStringBuilder { DataSource = store.Location.AuditDbPath, Pooling = false, DefaultTimeout = 30 }.ToString();
         TeamStoreLocator.EnsureRoot(store.Location);
-        using (var connection = Open())
-        using (var cmd = connection.CreateCommand())
+        // Closing the last SQLite connection checkpoints and deletes WAL. Keeping one open avoids doing that
+        // after every event under query traffic; each write still commits synchronously before it returns.
+        _lifetime = Open();
+        try
         {
-            cmd.CommandText = """
-                PRAGMA journal_mode=WAL;
-                CREATE TABLE IF NOT EXISTS audit_events (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT, at_utc TEXT NOT NULL, event TEXT NOT NULL,
-                  user_id TEXT, username TEXT, source_address TEXT, outcome TEXT NOT NULL, target TEXT, details TEXT,
-                  connection_name TEXT, server TEXT, database_name TEXT, statement_text TEXT,
-                  shortened INTEGER NOT NULL DEFAULT 0, rows_affected INTEGER, duration_ms INTEGER);
-                CREATE INDEX IF NOT EXISTS ix_audit_at ON audit_events(at_utc);
-                CREATE INDEX IF NOT EXISTS ix_audit_user_at ON audit_events(user_id,at_utc);
-                CREATE INDEX IF NOT EXISTS ix_audit_event_at ON audit_events(event,at_utc);
-                """;
-            cmd.ExecuteNonQuery();
+            using (var cmd = _lifetime.CreateCommand())
+            {
+                cmd.CommandText = """
+                    PRAGMA journal_mode=WAL;
+                    CREATE TABLE IF NOT EXISTS audit_events (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT, at_utc TEXT NOT NULL, event TEXT NOT NULL,
+                      user_id TEXT, username TEXT, source_address TEXT, outcome TEXT NOT NULL, target TEXT, details TEXT,
+                      connection_name TEXT, server TEXT, database_name TEXT, statement_text TEXT,
+                      shortened INTEGER NOT NULL DEFAULT 0, rows_affected INTEGER, duration_ms INTEGER);
+                    CREATE INDEX IF NOT EXISTS ix_audit_at ON audit_events(at_utc);
+                    CREATE INDEX IF NOT EXISTS ix_audit_user_at ON audit_events(user_id,at_utc);
+                    CREATE INDEX IF NOT EXISTS ix_audit_event_at ON audit_events(event,at_utc);
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            if (purgeAtStart) PurgeExpired();
+            _purge = new Timer(_ => { try { PurgeExpired(); } catch (Exception ex) { Log.Warning("Audit retention failed: {Type}", ex.GetType().Name); } }, null, TimeSpan.FromDays(1), TimeSpan.FromDays(1));
         }
-        if (purgeAtStart) PurgeExpired();
-        _purge = new Timer(_ => { try { PurgeExpired(); } catch (Exception ex) { Log.Warning("Audit retention failed: {Type}", ex.GetType().Name); } }, null, TimeSpan.FromDays(1), TimeSpan.FromDays(1));
+        catch { _lifetime.Dispose(); throw; }
     }
 
     private SqliteConnection Open()
@@ -173,5 +180,9 @@ public sealed class AuditLog : IAuditLog, IDisposable
         }
     }
     private static void Add(SqliteCommand cmd, string name, object? value) => cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
-    public void Dispose() => _purge.Dispose();
+    public void Dispose()
+    {
+        _purge.Dispose();
+        lock (_sync) _lifetime.Dispose();
+    }
 }

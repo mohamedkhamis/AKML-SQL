@@ -5,6 +5,12 @@ Author: Mohamed Khamis | License: MIT | Version: stamped per build as 1.YY.MMDD.
 
 ## Project Structure
 
+Spec 048 (`048-web-user-management`, implemented and locally deployed; physical LAN/hallway checks pending) adds optional Team
+mode to the web engine: AKML accounts, roles, shared connections and folders,
+per-user library/history/settings, audit and encrypted recovery. The desktop shell keeps its classic account and
+named-pipe behavior. Public setup and recovery: `doc/topics/team-mode.md`; acceptance evidence:
+`specs/048-web-user-management/baseline.md`.
+
 ```text
 AKML-SQL.slnx                          # Solution file (.slnx format)
 src/
@@ -145,6 +151,19 @@ dotnet run --project src/AkmlSql.Web/AkmlSql.Web.csproj --no-build -c Debug --no
   It authenticates and stages before replacing the store, rewraps the key on this machine, ends sessions and keeps
   the previous folder. Only the canonical installed-service config may stop/start AkmlSqlWebEngine; tests use
   temporary configs and never that service. See `contracts/storage-and-backup.md` for path checks and restore rules.
+
+Team-mode extension rules (spec 048): register each new request in `TeamAccessMap` as well as the router, and add
+`ISessionScoped` to every engine-session payload. The reflection ratchets enforce both. Only Library 261/263 from
+231–275 are wired in the desktop composition; `AllMessageTypesInProcessTests.ExpectedUnwired` contains exactly
+the other Team-only requests. Any administration permission can manage every shared folder (owner clarification).
+`AKML_TEST_PEERS_ARE_REMOTE` can only restrict local privileges; it must never grant them. CLI and browser tests
+use explicit temporary configs/app-data roots, never the installed service's config. Setup keeps the manifest's
+existing boolean `teamMode`; uninstall keeps all machine data, including the Team store. A published-engine test
+uses `-nr:false` so MSBuild child nodes do not keep its redirected output pipe open.
+The audit log keeps an idle SQLite connection until disposal to avoid a WAL checkpoint after every event;
+per-operation connections and synchronous commits remain. The 50-user load test uses the production 600,000
+password iterations and real WebSockets/SELECT loops. Installed Team acceptance can set `AKML_E2E_INSTALLED_ROOT`;
+this selects installed Engine/Web bytes while retaining temporary configs, keys, stores and browser contexts.
 
 ## AutoLoad UI Contexts (Critical)
 

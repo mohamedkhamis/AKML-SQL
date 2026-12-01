@@ -1489,7 +1489,7 @@ back.
 
 ## Phase 12: Polish & cross-cutting concerns
 
-- [ ] T175 [P] Create the public topic `doc/topics/team-mode.md`, covering:
+- [X] T175 [P] Create the public topic `doc/topics/team-mode.md`, covering:
   - turning Team mode on and off;
   - users, roles and the permission list;
   - statement permissions, with the FR-024 guardrail note;
@@ -1503,12 +1503,12 @@ back.
   - troubleshooting: lockout, a forgotten owner password, "Sign in required".
 
   The docs site picks it up from `doc/` (spec 034).
-- [ ] T176 [P] Update `doc/topics/sql-history.md` (Team mode and administrator review), `doc/topics/connecting.md`
+- [X] T176 [P] Update `doc/topics/sql-history.md` (Team mode and administrator review), `doc/topics/connecting.md`
   (shared and personal connections; Windows authentication from another computer), `doc/topics/browser-setup.md`
   (signing in) and `doc/topics/troubleshooting.md`.
-- [ ] T177 [P] Update `doc/ipc-api.md`: messages 231–277 with their keys, the changed keys on existing messages,
+- [X] T177 [P] Update `doc/ipc-api.md`: messages 231–277 with their keys, the changed keys on existing messages,
   `sign_in_required`, the close codes and `AccountNotice`.
-- [ ] T178 [P] Update the architecture and operations docs in `doc/`.
+- [X] T178 [P] Update the architecture and operations docs in `doc/`.
   - **`doc/architecture.md`:** the Team mode component map, sign-in and request flows, the store layout.
   - **`doc/configuration.md`:** the Team store, the policy defaults and ranges, no new `config.json` keys.
   - **`doc/deployment.md`:** the support tool (changes applied by the running engine; only `restore` restarts the
@@ -1517,7 +1517,7 @@ back.
   - **`doc/m3-security.md`:** the threat model — accounts, sessions, the access guard, session ownership, the secret
     key hierarchy, DPAPI `LocalMachine` scope, browser separation limits, `AKML_TEST_PEERS_ARE_REMOTE` as
     restrict-only.
-- [ ] T179 Update `CLAUDE.md` and `doc/progress.md`.
+- [X] T179 Update `CLAUDE.md` and `doc/progress.md`.
   - **`CLAUDE.md`:** a Team mode summary in the "Latest merged work" style. Build Gotchas for:
     - the `TeamAccessMap` and `ISessionScoped` ratchets;
     - sandbox Team engines through `team on --config`;
@@ -1526,21 +1526,21 @@ back.
     - the existing `akml-engine.json` bullet: the engine keeps `teamMode` in it, and setup keeps the field.
   - **`doc/progress.md`:** the spec 048 table and the follow-ups — a per-user library quota, Argon2id, Windows/AD
     sign-in, two-step verification.
-- [ ] T180 Extend `tests/AkmlSql.Web.E2E.Tests/AxeAccessibilityTests.cs` with these routes, in all three themes, with
+- [X] T180 Extend `tests/AkmlSql.Web.E2E.Tests/AxeAccessibilityTests.cs` with these routes, in all three themes, with
   zero violations:
   - the sign-in page (Team sandbox, signed out) and change password;
   - `/saved-queries`;
   - `/admin/users`, `/admin/roles`, `/admin/connections`, `/admin/folders`, `/admin/activity`, `/admin/backups`,
     `/admin/security`, `/admin/team-mode`;
   - `/settings/account` and `/settings/team`.
-- [ ] T181 [P] Create `tests/AkmlSql.Engine.Tests/Team/TeamLoadTests.cs` (`[Trait("Category","TeamLoad")]`).
+- [X] T181 [P] Create `tests/AkmlSql.Engine.Tests/Team/TeamLoadTests.cs` (`[Trait("Category","TeamLoad")]`).
   - 50 signed-in WebSocket clients run `SELECT 1` loops against the PostgreSQL test server
     (`AKML_PG_TEST_CONNECTION`) or the local SQL Server.
   - Measure p95 of sign-in and of opening a saved query; both must be at most 2 s (SC-008).
-- [ ] T182 [P] Create `tests/AkmlSql.E2E.Tests/Engine/PublishedEngineTeamVerbTests.cs`
+- [X] T182 [P] Create `tests/AkmlSql.E2E.Tests/Engine/PublishedEngineTeamVerbTests.cs`
   (`[Trait("Category","PublishedCli")]`). Publish `src/AkmlSql.Engine` (Release, win-x64) to a temporary folder, then
   run `AkmlSql.Engine.exe team status --config <temp config>`: exit 0, and state `never`.
-- [ ] T183 Update the installer: two summary lines in `src/AkmlSql.Installer/web-installer.iss`, and `teamMode` kept by
+- [X] T183 Update the installer: two summary lines in `src/AkmlSql.Installer/web-installer.iss`, and `teamMode` kept by
   `src/AkmlSql.Installer/web-engine-manifest.ps1` (FR-003, ipc-team.md §2.4).
   - **Install summary:** "Team mode: off. Turn it on from Settings › Team mode in a browser on this computer, or with
     AkmlSql.Engine.exe team on."
@@ -1551,10 +1551,10 @@ back.
     existing `teamMode: true` survives a rewrite; a file without it is written as before.
 
   Adjust `tests/AkmlSql.Installer.Tests` where a summary test asserts the exact text.
-- [ ] T184 Add the registration ratchet to `tests/AkmlSql.Engine.Tests/Team/TeamAccessMapRatchetTests.cs`: every Team
+- [X] T184 Add the registration ratchet to `tests/AkmlSql.Engine.Tests/Team/TeamAccessMapRatchetTests.cs`: every Team
   request type (231–275) is registered in a web-mode composition. Confirm that the desktop composition lists exactly
   the Team-only types in `ExpectedUnwired`, and nothing else from this spec.
-- [ ] T185 Run the regression check for SC-010 and record it in `specs/048-web-user-management/baseline.md`.
+- [X] T185 Run the regression check for SC-010 and record it in `specs/048-web-user-management/baseline.md`.
   - **Constitution II gate:**
     1. `"$MSBUILD" AKML-SQL.slnx -t:Restore -v:quiet`;
     2. one pass of `"$MSBUILD" AKML-SQL.slnx -t:Build -p:Configuration=Release -m -v:minimal`, which also compiles
@@ -1570,18 +1570,20 @@ back.
     - every pre-existing `tests/AkmlSql.Web.E2E.Tests` class with Team mode never on.
   - **Record** the counts against T003 in `specs/048-web-user-management/baseline.md`.
   - **A new failure** that is not one of T003's known reds is a regression to fix before the feature is done.
-- [ ] T186 Record the timed acceptance for SC-001, SC-002, SC-005, SC-007, SC-008 and SC-011 in the Timings table of
+- [X] T186 Record the timed acceptance for SC-001, SC-002, SC-005, SC-007, SC-008 and SC-011 in the Timings table of
   `specs/048-web-user-management/baseline.md`, from T072, T085, T163 and T181.
-- [ ] T187 Record the manual checks in `specs/048-web-user-management/baseline.md`.
+- [X] T187 Record the manual checks in `specs/048-web-user-management/baseline.md`.
   - **V24:** two computers, LAN mode over HTTPS. Sign in from the other computer; Settings › Team mode cannot be
     turned on or off from there.
   - **SC-012:** the hallway study plan, with ten first-time administrators creating a user, assigning a role and
     granting a connection. Mark it pending participants until it is run.
-- [ ] T188 Final validation, recorded in `specs/048-web-user-management/baseline.md`.
+- [X] T188 Final validation, recorded in `specs/048-web-user-management/baseline.md`.
   1. Run quickstart.md §4 V1–V26 end to end and fill every row of `baseline.md`.
   2. Re-check the constitution gates of plan.md.
   3. Update the notes in `specs/048-web-user-management/checklists/requirements.md`.
-  4. Leave all changes uncommitted and tell the owner what is ready.
+  4. Original delivery: leave changes uncommitted. Superseded by the owner's later explicit instruction to commit,
+     push and open a PR if none exists. Physical V24 and SC-012 remain recorded as pending equipment/participants;
+     deeper installed SSMS checks and optional environment checks retain their stated limits in the baseline.
 
 ---
 

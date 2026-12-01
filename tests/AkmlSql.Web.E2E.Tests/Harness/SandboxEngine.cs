@@ -91,10 +91,20 @@ public sealed class SandboxEngine : IAsyncDisposable
     private static async Task<SandboxEngine> StartCoreAsync(bool postgreSqlEnabled, string? webRoot, bool remote,
         Func<string, string, string, Task>? beforeLaunch)
     {
-        var exe = Path.Combine(RepoRoot(), "src", "AkmlSql.Engine", "bin", "Debug", "net10.0", "win-x64", "AkmlSql.Engine.exe");
+        var exe = InstalledTestRoot.Current is { } installed
+            ? Path.Combine(installed, "Engine", "AkmlSql.Engine.exe")
+            : Path.Combine(RepoRoot(), "src", "AkmlSql.Engine", "bin", "Debug", "net10.0", "win-x64", "AkmlSql.Engine.exe");
         if (!File.Exists(exe)) throw new Xunit.SkipException($"Build the engine first (Debug): {exe}");
 
         var root = Directory.CreateTempSubdirectory("akml-e2e-engine-").FullName;
+        if (InstalledTestRoot.Current is { } installedRoot)
+        {
+            // The engine rewrites its sibling Web manifest. Stage its installed bytes so a Team sandbox cannot
+            // change discovery state for the real IIS/files-only installation.
+            var staged = Path.Combine(root, "Engine");
+            CopyInstalledEngine(Path.Combine(installedRoot, "Engine"), staged);
+            exe = Path.Combine(staged, "AkmlSql.Engine.exe");
+        }
         var appData = Directory.CreateDirectory(Path.Combine(root, "AKML SQL")).FullName;
         File.WriteAllText(Path.Combine(appData, "config.json"), JsonSerializer.Serialize(new
         {
@@ -133,6 +143,13 @@ public sealed class SandboxEngine : IAsyncDisposable
         Process.Dispose();
         Process = Launch(_exe, _config, Root, _remote);
         await WaitListeningAsync();
+    }
+
+    private static void CopyInstalledEngine(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source)) File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
+        foreach (var child in Directory.EnumerateDirectories(source)) CopyInstalledEngine(child, Path.Combine(destination, Path.GetFileName(child)));
     }
 
     /// <summary>Stops this sandbox process before an offline restore; never controls the installed service.</summary>

@@ -31,6 +31,15 @@
 
 ## Notes
 
+- Final implementation validation (2026-12-01): T175–T188 are recorded in `../baseline.md`; all 16 original
+  checklist markers are preserved. Full regression/corpus/theme/build gates pass after the documented browser
+  repairs. Installed Team: 27 passed; actual IIS/service: 14 passed, 2 credential/grant opt-in skips; capture tours:
+  5 passed. The local upgrade preserves pairings, endpoint and 5,106 original history rows. V24 awaits a second
+  physical LAN computer and SC-012 awaits ten participants. SSMS startup/version/menu are observed; deeper native
+  checks await manual dismissal of Connect. Firefox cannot launch; other environment/VM opt-ins are explicit.
+- The owner chose the spec's shared-folder rule: any of the six administrator permissions can manage every
+  shared folder. As-built authorization notes and tests record that choice. Later explicit Git delivery consent
+  supersedes the original leave-uncommitted instruction; no merge is authorized.
 - All 12 scope, security and UX questions were answered by the owner before the spec was written (spec › Clarifications, session 2026-11-25), so no [NEEDS CLARIFICATION] markers were needed.
 - Product terms that are part of the user-facing vocabulary are kept on purpose: "AKML server", "engine", "SQL Server", "PostgreSQL", "SQL login", "Windows authentication", ".sql file". They name what users already see, not how the feature is built.
 - Defaults chosen without asking (session times, lockout, password minimum, audit retention, version and recycle limits, team size) are listed under Assumptions and in the FRs; `/speckit.clarify` can revisit any of them.

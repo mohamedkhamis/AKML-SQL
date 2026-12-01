@@ -83,6 +83,8 @@ public sealed class TeamSyncTests(ITestOutputHelper output)
         var syncElapsed = watch.Elapsed - signedInAt;
         output.WriteLine($"SC-011 authenticated handshake to synchronized theme and editor value: {syncElapsed.TotalMilliseconds:0} ms; submission including page reload: {watch.ElapsedMilliseconds} ms.");
         Assert.True(syncElapsed < TimeSpan.FromSeconds(5));
+        if (InstalledTestRoot.Current != null)
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"Installed sign-in to synchronized settings took {watch.Elapsed.TotalSeconds:0.000} s.");
         await b.DismissFirstSignInNoticeAsync();
         Assert.Contains((await ana.SendAsync<ProfileListRequest,ProfileListResponse>(MessageTypes.ProfileList, new())).Profiles, p => p.Name == "Ana private 048");
         await b.Page.GotoAsync(b.Origin + "/styles");

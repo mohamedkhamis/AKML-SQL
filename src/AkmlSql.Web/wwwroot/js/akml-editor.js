@@ -43,6 +43,28 @@ export function caretPosition(doc, head) {
     return { line: line.number, column: at - line.from + 1 };
 }
 
+/** One throttled caret report per 100 ms, cancelled when its editor leaves the page. */
+export function createCaretReporter(notify) {
+    let timer = 0, state = null, disposed = false;
+    return {
+        report(next) {
+            if (disposed) return;
+            state = next;
+            if (timer) return;
+            timer = setTimeout(() => {
+                timer = 0;
+                if (!disposed) notify(caretPosition(state.doc, state.selection.main.head));
+            }, 100);
+        },
+        dispose() {
+            disposed = true;
+            if (timer) clearTimeout(timer);
+            timer = 0;
+            state = null;
+        },
+    };
+}
+
 // ── Spec 041 (research R53, FR-053) — editor options ─────────────────────────────────────────────────────
 
 // Spec 043 (research R12, FR-017): the fonts Settings › Editor offers, by the names EditorSettings.FontName gives.
@@ -642,19 +664,12 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
     let explicitAt = -1;
 
     // Spec 041 (R65, FR-083): the caret for the status bar ("Ln 1, Col 12"), throttled to one report per 100 ms.
-    let caretTimer = 0;
-    let caretState = null;
-    const reportCaret = (state) => {
-        caretState = state;
-        if (caretTimer) return;
-        caretTimer = setTimeout(() => {
-            caretTimer = 0;
-            const pos = caretPosition(caretState.doc, caretState.selection.main.head);
-            dotNetRef.invokeMethodAsync('OnSelectionChangedFromJs', pos.line, pos.column).catch(() => { /* page gone */ });
-        }, 100);
-    };
+    const caret = createCaretReporter(pos =>
+        dotNetRef?.invokeMethodAsync('OnSelectionChangedFromJs', pos.line, pos.column).catch(() => { /* page gone */ }));
+    const reportCaret = caret.report;
 
     const updateListener = cm.view.EditorView.updateListener.of((update) => {
+        if (!_instances.has(hostElementId)) return;
         if (dotNetRef && (update.selectionSet || update.docChanged)) reportCaret(update.state);
         if (!update.docChanged || !dotNetRef) return;
 
@@ -1281,7 +1296,7 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
 
     const disposeLintKeyboard = installLintKeyboard(view, hostElementId);
     _instances.set(hostElementId, {
-        hostElementId, view, cm, dotNetRef, ghost, wrapCompartment, tabCompartment, dialectCompartment, nameCompartment, disposeLintKeyboard, kind: options && options.dialect,
+        hostElementId, view, cm, dotNetRef, ghost, wrapCompartment, tabCompartment, dialectCompartment, nameCompartment, disposeLintKeyboard, disposeCaret: caret.dispose, kind: options && options.dialect,
         // UI scan 2026-11-03 (W4): a tab shown by showTab reports its own caret; setState raises no update.
         reportCaret,
         // Spec 043 (R6): the query tabs. The view shows `currentTab`; every other tab's state waits in `tabs`.
@@ -1907,10 +1922,12 @@ export function setSelection(hostElementId, anchor, head) {
     inst.view.dispatch({ selection: { anchor, head } });
 }
 
-/** Dispose the editor and free the DotNetObjectReference. */
+/** Dispose the editor; its Blazor component owns and releases the DotNetObjectReference. */
 export function dispose(hostElementId) {
     const inst = _instances.get(hostElementId);
     if (!inst) return;
+    _instances.delete(hostElementId);
+    inst.disposeCaret?.();
     // Spec 028 (M6) US5: cancel any pending ghost-text debounce so it can't fire requestGhost
     // on a destroyed view / disposed DotNetObjectReference, and supersede any in-flight response.
     if (inst.ghost) {
@@ -1921,8 +1938,4 @@ export function dispose(hostElementId) {
     if (host && host._akmlPeek) { host._akmlPeek.remove(); host._akmlPeek = null; }
     inst.disposeLintKeyboard?.();
     inst.view.destroy();
-    if (inst.dotNetRef && typeof inst.dotNetRef.dispose === 'function') {
-        inst.dotNetRef.dispose();
-    }
-    _instances.delete(hostElementId);
 }

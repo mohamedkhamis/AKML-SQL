@@ -12,6 +12,23 @@ namespace AkmlSql.Engine.Tests.Team;
 /// </summary>
 public class TeamAccessMapRatchetTests
 {
+    private static int[] TeamRequests() => typeof(MessageTypes).GetFields(BindingFlags.Public | BindingFlags.Static)
+        .Where(f => f.IsLiteral && f.FieldType == typeof(int) && f.Name.EndsWith("Request", StringComparison.Ordinal))
+        .Select(f => (int)f.GetRawConstantValue()!).Where(t => t is >= 231 and <= 275).Order().ToArray();
+
+    [Fact]
+    public void All_team_requests_are_registered_for_web_and_only_library_requests_for_desktop()
+    {
+        using var kit = new TeamTestKit(webMode: true, create: false);
+        using var desktopKit = new TeamTestKit(webMode: false, create: false);
+        var web = EngineComposition.Build(team: kit.Services).Router.RegisteredMessageTypes;
+        var desktop = EngineComposition.Build(team: desktopKit.Services).Router.RegisteredMessageTypes;
+        Assert.All(TeamRequests(), type => Assert.Contains(type, web));
+        Assert.Equal(new[] { MessageTypes.LibraryRequest, MessageTypes.LibraryActionRequest }, TeamRequests().Where(desktop.Contains));
+        var test = typeof(TeamAccessMapRatchetTests).Assembly.GetType("AkmlSql.Engine.Tests.InProcess.AllMessageTypesInProcessTests")!;
+        var expected = (Dictionary<int,string>)test.GetField("ExpectedUnwired", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        Assert.Equal(TeamRequests().Except(desktop), expected.Keys.Where(t => t is >= 231 and <= 275).Order());
+    }
     /// <summary>authorization.md §3, the ✗ rows: the server's files or process, the server's AI, or no meaning in Team mode.</summary>
     private static readonly int[] RefusedOverTheBridge =
     {

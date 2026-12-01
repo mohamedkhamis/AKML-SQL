@@ -2,7 +2,7 @@
 
 Last reviewed: **2026-10-05**, Africa/Cairo. Prepared at the owner's request before
 web engine enhancements and SSMS screen fixes. Latest implementation follow-up:
-**2026-11-30**, section 11 and the dated addenda below.
+**2026-12-01**, section 11 and the dated addenda below.
 
 This is a navigation and engineering reference. The review surveyed the solution,
 documentation/spec inventory, build scripts and tests; read the development
@@ -1121,3 +1121,49 @@ The final V25 browser/real-CLI restore passes with three clean axe scans. The cr
 all copied data, decrypts the shared password and verifies old passwords and ended sessions. Full MSBuild restore/
 Release build, Debug prerequisites and both theme gates pass. Exact evidence and implementation choices are in
 the feature baseline/contracts. Backup changes are uncommitted; Phase 12 remains open.
+
+### 2026-12-01 — spec 048 final validation and local deployment continuation
+
+The owner requested a commit, completion through the end, deployment to this machine and a full cycle. Phase 11
+was committed as `c60db552` before this continuation. The owner's later instruction authorizes the final
+Phase 12 commit, push and feature PR; it supersedes the original uncommitted-delivery instruction.
+
+Phase 12 adds `doc/topics/team-mode.md`, updates the surrounding public/operations docs and documents all 47
+IPC payloads 231–277 with their actual keys. Setup keeps an existing boolean `teamMode` manifest field. Uninstall
+keeps machine data and names the Team folder; the former delete-all-data prompt conflicted with that contract.
+The registration ratchet confirms every web Team request and exactly Library 261/263 on desktop.
+
+`AuditLog` now keeps one idle non-pooled SQLite connection until disposal. This avoids repeated last-connection
+WAL checkpoints/deletes under query traffic, without changing per-operation synchronous commits. The production
+600,000-iteration 50-user check passes in the full Engine run: sign-in p95 1,509 ms, saved-query opening 491 ms,
+1,940 completed SELECT loops. A separate 50-password burst exceeded the target; the baseline records its scope
+and result. Audit/online-snapshot/cross-protector recovery tests pass with the connection lifetime change.
+
+Full non-browser regression passes: Engine 3,492 plus its ten TLS cases with the explicit test certificate, Core
+1,741, PostgreSQL 2,282, Web 2,562, SSMS shared shell 1,129, Formatting 1,951, IntelliSense 26, Analysis 10, AI 122,
+Site 925, Installer 152, CLI E2E 117 and JavaScript 343. Existing Core reference/legacy skips, the disposable-VM
+installer opt-ins and the intentionally skipped localhost revocation case remain explained in the baseline.
+The only Engine exclusions are the two previously agreed performance/history-scale classes; no golden changed.
+The CLI run found and fixed an existing parallel Formatter report List.Add race; the collector takes a consistent
+thread-safe snapshot, tested with two and 64 files. CLI build fixtures use `-nr:false` to release redirected pipes.
+
+Installer **1.26.1201.1011** (60,223,966 bytes) is deployed to this machine after full MSBuild restore/Release build,
+both theme checks, published-Analyzer smoke and fresh Debug prerequisites. The actual host remains IIS at
+`http://localhost:59416/` with the loopback bridge/service on 59417; Team remains never activated. Protected
+pre-install backups are under ignored `artifacts/spec048-final/pre-install/` (Administrators/SYSTEM only). Upgrade
+keeps pairing-store bytes and all 5,106 original history rows; metadata schema 4→5 and an appended user-id column
+are expected. Read-only evidence is `history-preservation.json`.
+
+All nine initial browser failures pass their repaired checks. Editor disposal now cancels pending caret reports,
+removes the instance before view destruction and leaves the borrowed Blazor reference to its owner. Completion
+tests await persisted input and Phase B schema rather than a fixed sleep. The installed Team cycle passes 27/27,
+including 39 clean axe scans and a 2,447 ms whole-submission settings sync. `AKML_E2E_INSTALLED_ROOT` stages installed
+Engine bytes and Web assets into private roots, omitting only the private copy's operational IIS discovery
+manifest; it never lets private Team state rewrite the real installation's manifest. The actual IIS/service cycle
+passes 14 with two explicit SQL-login/grant skips. All five screenshot tours pass into ignored capture output.
+SSMS starts with version 1.26.1201.1011 and its AKML SQL menu; deeper native checks await dismissal of Connect.
+
+The owner confirmed no second physical LAN computer is available, so V24 remains pending equipment. SC-012 has
+a ten-participant hallway plan and remains pending participants. Firefox's installed bundled runtime fails to
+launch (`spawn UNKNOWN`); Chromium/Edge DOM key checks pass. Native-key and destructive installer VM opt-ins
+remain explicit. T175–T188 are recorded; logs/TRX and protected backups are ignored under `artifacts/spec048-final/`.

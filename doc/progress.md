@@ -2,6 +2,21 @@
 
 ## Overview
 
+Current web feature: **spec 048 Team mode**, on branch `048-web-user-management`. All twelve implementation phases
+and the local upgrade are validated (2026-12-01), with physical LAN/hallway and documented environment checks pending.
+
+| Area | Implemented behavior |
+| --- | --- |
+| Accounts and roles | Optional Team activation, forced password change, current permissions, session ending and offline support commands |
+| Connections and execution | Server-held credentials, per-role/user grants, whole-script authorization and ownership checks |
+| Library and history | Private and shared saved queries, versions/recycle/conflicts, per-user history and read-only administrator review |
+| Settings and content | Five account settings sections, private styles/snippets, team publishing and one-time legacy import |
+| Audit and recovery | Durable filtered Activity/export, encrypted daily/manual backups and offline cross-machine restore |
+
+Follow-ups outside spec 048: storage quotas, Argon2id migration, Windows/Active Directory sign-in and two-factor
+authentication. The physical two-computer HTTPS check and ten-participant hallway study retain explicit pending
+status until their required equipment/participants are available; machine automation cannot supply that evidence.
+
 This document tracks the development progress, complete feature inventory, issues encountered, root causes identified, and solutions applied during the AKML SQL extension development. It serves as institutional knowledge for future sessions.
 
 ---
@@ -3041,3 +3056,43 @@ Evidence and fails-before results are in [baseline.md](../specs/048-web-user-man
 artifacts/spec048-backups. The first full Engine attempt was stopped for the audit correction; only the completed
 final run is reported above. Backup changes remain uncommitted, and existing staging was preserved. No installed
 store/service or deployment was touched. Phase 12 (T175–T188) remains open.
+
+## Spec 048 — Final validation and local deployment (2026-12-01)
+
+At the owner's instruction, Phase 11 was committed as **c60db552** before continuing through the final phase and
+local deployment. Phase 12 adds the public Team-mode runbook and updates connection/history/browser help,
+architecture, configuration, deployment, threat model and all 47 IPC message/key definitions (231–277).
+
+The new accessibility gate passes **39 scans** (13 Team surfaces in three themes). The published Release Engine
+answers `team status` with state `never` against an isolated config. Registration ratchets confirm all web Team
+requests, with only Library 261/263 available on desktop. Setup preserves boolean manifest state, explains Team
+setup and always keeps machine data on uninstall. The old delete-all-state prompt conflicted with the storage
+contract and was removed.
+
+The production-cost 50-user load check exposed repeated audit WAL checkpoints. An idle non-pooled connection now
+keeps WAL open for the log's lifetime, while each write still commits synchronously. In the full Engine run,
+sign-in/open-saved-query p95 is **1,509/491 ms**, with 1,940 completed SELECT loops and 600,000 PBKDF2 iterations.
+The separate simultaneous 50-password-check burst remains a recorded capacity limit; it is not the SC-008 sampling
+method. Audit/online-backup/cross-protector restore checks all pass with the connection lifetime change.
+
+The full CLI regression found a pre-existing Formatter report race: concurrent List.Add lost an input file. A
+thread-safe collector and single report snapshot fix it, with two- and 64-file coverage. CLI fixtures disable
+MSBuild node reuse so build children cannot keep redirected streams open after their parent exits.
+
+All non-browser regression suites are green; exact counts and skip reasons are recorded in
+[baseline.md](../specs/048-web-user-management/baseline.md). The full serial browser run's nine initial failures
+are fixed and pass their repair runs. This includes a real editor-lifetime fix: cancel delayed caret callbacks
+before destroying the view and leave the Blazor-owned reference's disposal to Blazor. JavaScript passes 343 cases.
+
+The owner-authorized upgrade installed **1.26.1201.1011** (60,223,966-byte installer), preserving the existing IIS
+endpoint, loopback bridge, pairing-store bytes, Team-never state and all **5,106** original history rows. Protected
+pre-install backups and read-only preservation evidence are in ignored `artifacts/spec048-final/`. The installed
+Team cycle passes **27/27** with private stores; the actual IIS/service cycle passes **14**, with two explicit
+SQL-login/grant skips. All five capture tours pass; committed screenshots remain unchanged. The second-browser
+settings check takes **2,447 ms** from sign-in submission including reload and is asserted below five seconds.
+
+SSMS starts with the new version and AKML SQL menu. Its Connect dialog still needs manual dismissal before deeper
+native checks. The owner confirmed no second LAN computer, so V24 remains pending equipment; SC-012 remains pending
+ten participants. Firefox's bundled runtime cannot launch; native-key and destructive-VM opt-ins are documented.
+Follow-ups remain quotas, Argon2id, Windows/AD sign-in and two-factor authentication. T175–T188 are recorded in
+the ledger; the owner's later instruction authorizes committing, pushing and opening the feature PR.

@@ -61,17 +61,17 @@ public sealed class SettingsPageTests
     }
 
     [SkippableFact]
-    public async Task Five_places_in_the_navigation_and_the_old_routes_open_their_sections()
+    public async Task Navigation_includes_saved_queries_and_the_old_routes_open_their_sections()
     {
         await using var s = await WebAppFixture.WithSqlOrSkipAsync(_output);
         var page = s.Page;
 
-        Assert.Equal(new[] { "Editor", "Snippets", "Format styles", "History", "Settings" },
+        Assert.Equal(new[] { "Editor", "Saved queries", "Snippets", "Format styles", "History", "Settings" },
             (await page.Locator("nav.akml-nav a.akml-nav-link").AllInnerTextsAsync()).Select(t => t.Trim()));
 
         await page.ClickAsync("nav >> text=Settings");
         await Assertions.Expect(page.Locator("nav.akml-nav a.akml-nav-link.active")).ToHaveTextAsync("Settings");
-        Assert.Equal(new[] { "General", "Editor", "Format", "Queries", "Code analysis", "AI assistance", "Connections", "Schema cache", "Diagnostics" },
+        Assert.Equal(new[] { "General", "Editor", "Format", "Queries", "Code analysis", "AI assistance", "Connections", "Schema cache", "Diagnostics", "Team mode" },
             (await page.Locator("[data-testid^='settings-nav-']").AllInnerTextsAsync()).Select(t => t.Trim()));
 
         foreach (var (route, section) in new[] { ("settings/ai", "ai-assistance"), ("settings/schema-cache", "schema-cache"), ("diagnostics", "diagnostics") })

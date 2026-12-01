@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using Microsoft.Playwright;
@@ -75,6 +76,12 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         await Assertions.Expect(page.GetByTestId("status-account")).ToContainTextAsync("Mohamed Khamis", new() { Timeout = 60_000 });
         await Assertions.Expect(other.Page.GetByTestId("signin-page")).ToBeVisibleAsync(Slow);
         output.WriteLine($"SC-001: turned on and signed in as the owner in {clock.Elapsed.TotalSeconds:0.0} s.");
+        await using var admin = await TeamTestClient.SignInAsync(engine.Port, Owner, OwnerPassword);
+        await admin.CreateUserAsync("ana", Temporary, BuiltInRoles.Analyst);
+        await other.SignInAsync("ana", Temporary);
+        await Assertions.Expect(other.Page.GetByTestId("password-change-page")).ToBeVisibleAsync(Slow);
+        output.WriteLine($"SC-001: enable click, account creation and the other browser's first sign-in in {clock.Elapsed.TotalSeconds:0.0} s (two local contexts; physical LAN check is V24).");
+        Assert.True(clock.Elapsed < TimeSpan.FromMinutes(5));
     }
 
     // --- V3: signed out --------------------------------------------------------------------------------
@@ -104,8 +111,22 @@ public sealed class TeamModeTests(ITestOutputHelper output)
     {
         using var bundle = new EngineServedBundle();
         await using var engine = await SandboxEngine.StartTeamAsync(Owner, OwnerPassword, Passphrase, webRoot: bundle.Root);
+        string? sharedId = null;
         await using (var admin = await TeamTestClient.SignInAsync(engine.Port, Owner, OwnerPassword))
+        {
             await admin.CreateUserAsync("ana", Temporary, BuiltInRoles.Analyst);
+            if (PgWebSession.Configured() is { } pg)
+            {
+                var created = await admin.SendAsync<SharedConnectionAdminRequest, SharedConnectionAdminResponse>(MessageTypes.SharedConnectionAdminRequest,
+                    new() { Action = SharedConnectionAdminActions.Create, NewPassword = pg.Password,
+                        Connection = new() { Name = "First query", Kind = ConnectionKinds.PostgreSql, Server = pg.Host, Port = pg.Port,
+                            DefaultDatabase = "postgres", Login = pg.User, AuthMode = SharedConnectionAuthModes.Sql } });
+                Assert.True(created.Ok, created.Message); sharedId = Assert.Single(created.Connections).Id;
+                Assert.True((await admin.SendAsync<SharedConnectionAdminRequest, SharedConnectionAdminResponse>(MessageTypes.SharedConnectionAdminRequest,
+                    new() { Action = SharedConnectionAdminActions.SetGrants, ConnectionId = sharedId,
+                        Grants = new[] { new ConnectionGrantDto { PrincipalType = PrincipalTypes.Role, PrincipalId = BuiltInRoles.Analyst, Level = GrantLevels.Read } } })).Ok);
+            }
+        }
         await using var session = await BrowserSession.OpenAsync(engine);
 
         var clock = Stopwatch.StartNew();
@@ -125,6 +146,18 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         await page.GetByTestId("first-signin-ok").ClickAsync();
         await Assertions.Expect(page.GetByTestId("status-account")).ToBeVisibleAsync(Slow);
         output.WriteLine($"SC-002: first sign-in and password change in {clock.Elapsed.TotalSeconds:0.0} s.");
+        if (sharedId != null)
+        {
+            await page.GetByTestId("status-connection").ClickAsync();
+            await page.GetByTestId($"conn-shared-{sharedId}").ClickAsync();
+            await page.GetByTestId("conn-connect-btn").ClickAsync();
+            await Assertions.Expect(page.GetByTestId("connection-manager")).Not.ToBeVisibleAsync(Slow);
+            await session.TypeInEditorAsync("SELECT 1 AS first_query;");
+            await page.GetByTestId("execute-button").ClickAsync();
+            await Assertions.Expect(page.Locator("[data-testid='results-pane'] [data-testid='results-cell-0-0']")).ToHaveTextAsync("1", new() { Timeout = 60_000 });
+            output.WriteLine($"SC-002: first sign-in, password-policy attempts, connection and first query in {clock.Elapsed.TotalSeconds:0.0} s.");
+            Assert.True(clock.Elapsed < TimeSpan.FromMinutes(2));
+        }
     }
 
     [Fact]

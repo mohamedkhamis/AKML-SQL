@@ -635,6 +635,10 @@ begin
     if WebHost = 'Service' then Summary.Add('Bridge port: ' + IntToStr(WebBridgePort) + ' (the same address serves the pages)')
     else Summary.Add('Bridge port: ' + IntToStr(WebBridgePort));
     if WebHost = 'None' then Summary.Add('Files only: ' + ExpandConstant('{app}\Web'));
+    if FileExists(State + '\team\team.db') then
+      Summary.Add('Team mode: existing store kept. Manage it from Settings or Administration in the browser.')
+    else
+      Summary.Add('Team mode: off. Turn it on from Settings › Team mode in a browser on this computer, or with AkmlSql.Engine.exe team on.');
     if Exposure = 'Lan' then
     begin
       Summary.Add('Pairing PIN: ' + PairingPin); Summary.Add('TLS thumb:   ' + TlsThumbprint);
@@ -682,12 +686,11 @@ begin
     'Get-ChildItem Cert:\LocalMachine\My | Where-Object {if($t){$_.Thumbprint -eq $t}else{$_.Subject -eq ''CN=AKML SQL Web Engine''}} | ' +
     'ForEach-Object {if($bindings -notmatch [regex]::Escape($_.Thumbprint)){Remove-Item -LiteralPath $_.PSPath -Force}}';
   Web_PowerShell(CodeText, Code);
-  if UninstallSilent then Log('keeping AKML SQL Web data')
-  else if MsgBox('Delete AKML SQL Web data at "' + State + '"? This includes PIN, tokens, certificate and config.', mbConfirmation, MB_YESNO) = IDYES then
-  begin
-    if Web_PowerShell('if((Get-Item -LiteralPath ' + Web_PsLiteral(State) + ' -Force -ErrorAction SilentlyContinue).Attributes -band [IO.FileAttributes]::ReparsePoint){exit 1}; exit 0', Code) and (Code = 0) then
-      DelTree(State, True, True, True);
-  end;
+  Log('Keeping AKML SQL Web machine data at ' + State);
+  Log('Team store kept as machine data: ' + State + '\team');
+  if not UninstallSilent then
+    MsgBox('AKML SQL Web machine data was kept at "' + State + '".' + #13#10 +
+      'Team store kept as machine data: ' + State + '\team', mbInformation, MB_OK);
   RegDeleteKeyIncludingSubkeys(HKLM64, 'Software\AKML SQL\Web');
   RegDeleteKeyIncludingSubkeys(HKLM32, 'Software\AKML SQL\Web');
 end;

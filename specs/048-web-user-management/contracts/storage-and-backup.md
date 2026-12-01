@@ -193,3 +193,14 @@ The old folder is kept for the administrator to remove.
 - The unactivated-store check exposed the existing eager directory creation in the per-user history constructor.
   Team history now creates its directory at explicit initialization, through the Team root/ACL helper. Building
   services or reading backup status leaves a never-used Team folder absent (SC-010); classic history is unchanged.
+
+### As built (final validation, 2026-12-01)
+
+- The audit log keeps one idle, non-pooled SQLite connection until disposal. This prevents the last-connection
+  WAL checkpoint/delete cycle after each event under 50-user query traffic. Each operation still uses its own
+  connection and synchronous commit; disposal closes the idle connection before offline replacement. Audit,
+  online snapshots and cross-protector recovery tests pass with this lifetime.
+- Setup preserves an existing boolean manifest `teamMode` on repair/upgrade. The fresh-install summary gives
+  the turn-on instructions; an existing Team store instead gets an explicit kept-store message. Uninstall always
+  keeps machine data and names the Team folder, matching §1. The old optional delete-all-data prompt was removed
+  because it also deleted the Team store. These are installer behavior corrections, not a new storage location.

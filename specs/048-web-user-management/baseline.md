@@ -51,11 +51,11 @@ passed, 0 failed. JS: 338 passed, 0 failed (321 + the 17 new user-database cases
 | V19 | — | 2026-11-26: while ana is connected to Warehouse, the owner removes the Analyst grant: her tab shows "Your access to Warehouse was removed." after 103 ms and is disconnected | Pass | `TeamConnectionsTests`; `GrantRevokeTests` (grant removed, connection deleted, role taken away: disconnected within the call) |
 | V20 | A remote paired browser signs in to a local SQL Server as the engine's account | 2026-11-26, every browser counted as remote: a Developer's `TestSqlConnection` with Integrated Security to localhost is refused with "Windows authentication from another computer is available only through a connection your administrator shares."; the Connect dialog disables Windows authentication with the same words | Pass | `TeamConnectionsTests` (34 s); `TeamWindowsAuthRulesTests` (the matrix, `SqlOpen` never falls back to the engine's account) |
 | V21 | Only private libraries; shared writes refused | 2026-11-27: Reports grants view to Analyst and edit to ben through Directory. ana opens the query, runs it through a read-only shared SQL Server connection (tempdb), copies it into My queries, and cannot save back (the view-access reason is shown). While ben has version 1 open, the owner saves version 2; ben gets the conflict with Cancel focused, then saves his text as version 3. Versions name ben and the owner and retain the intervening text. Inherited access, ungranted reads/search, recycle expiry and ownership transfer also pass their engine checks. | Pass | `TeamFoldersTests.V21_*` (95.2 s); `SharedFolderAccessTests`, `FolderGrantsHandlerTests` (35); bUnit `SharedFoldersTests` (12) |
-| V22 | Audit events were discarded by NullAuditLog; no search or Activity page | 2026-11-27: security events persist; SQL runs are observable as started before execution, then complete once; PostgreSQL cancellation and restart-unknown pass. Activity filters the last hour, expands detail, labels deleted accounts, exports exactly its filtered rows, and opens read-only History/Saved queries review. | Pass (US7 producers) | `Team/Audit` engine tests; `TeamAuditTests` (89 s), 9 clean axe scans. Backup/restore producers are covered in Phase 11 (T165/T166). |
-| V23 | Settings, styles and snippets live in each browser | 2026-11-30: ana saves a dark theme, font size 21, a style and a snippet in browser 1. Browser 2 reads both settings 605 ms after its authenticated handshake and sees the private content. The owner's published style is selectable/read-only; the published snippet expands on Tab. Import copies 5 items with 0 skipped, decline copies none, both decisions persist after reload, and every original global record is unchanged. | Pass (post-authentication sync) | `TeamSyncTests` (3 passed, 181 s), 9 clean axe scans; `browser-1130-verified.trx` |
-| V24 | Manual (two computers) | | | |
+| V22 | Audit events were discarded by NullAuditLog; no search or Activity page | 2026-12-01: security events persist; SQL runs are observable as started before execution, then complete once; PostgreSQL cancellation and restart-unknown pass. Activity filters the last hour, expands detail, labels deleted accounts, exports exactly its filtered rows, and opens read-only History/Saved queries review. Backup/download/restore events and secret scans also pass. | Pass | Full Engine audit/backup/restore tests; `TeamAuditTests` and `TeamBackupTests` in both `browser-full.trx` and `installed-team.trx`; three-theme scans clean. |
+| V23 | Settings, styles and snippets live in each browser | 2026-12-01: theme/font settings and private content follow the account. Team style/snippet publishing, read-only selection, Tab expansion, counted import and persistent decline pass. With installed bits, the second browser displays synchronized settings 2,447 ms after submitting sign-in, including reload (627 ms after authentication). | Pass | All three `TeamSyncTests` in `installed-team.trx`; three-theme scans clean. Earlier measurements and import-preservation evidence remain below. |
+| V24 | Manual (two computers) | Automated remote-peer restrictions are covered; owner confirmed no second computer on 2026-12-01. | Not Run (equipment) | Requires HTTPS from a second LAN computer; local/remote test seams do not replace this check. |
 | V25 | No backup/restore implementation | 2026-11-30: browser failure banner survives navigation, passphrase reset keeps the banner until success, and a >4 MiB archive downloads byte-for-byte through multiple chunks. The real CLI restores it into a second sandbox; existing passwords sign in, and accounts, roles, grants, private/shared queries, history, audit, preferences, snippets and a 5 MiB file are recovered. Three Backups theme scans report zero axe violations. A separate restore with another key protector compares every stored row and decrypts the old shared password. | Pass | `TeamBackupTests.V25_*` (`artifacts/spec048-backups/browser-audit-final.trx`); `RestoreOperationTests` (`engine-final-focused.trx`) |
-| V26 | — | | | |
+| V26 | No Team timing evidence | 2026-12-01: SC-001 7.9 s, SC-002 12.0 s, SC-007 50 ms; SC-008 production-cost sign-in/open p95 1,509/491 ms with 50 active query users. | Pass (automated timing) | Timings and load scope below; `browser-full.trx`, `engine-full.trx`; physical/human checks remain separate. |
 
 ### Measurements (T072, 2026-11-26)
 
@@ -229,6 +229,94 @@ No golden data was regenerated, no deployment was made, and no installed Team st
 are complete; Phase 12 remains open. The exact default-folder exception, 20-hour scheduled rule, restore status
 reset, audit metadata and history initialization behavior are documented in the contracts' As built notes.
 
+## Phase 12 regression evidence (2026-12-01)
+
+Full MSBuild restore and one-pass Release build passed, including the SSMS extension, after the final source and
+test updates. Both theme drift gates pass. Debug Engine/Web prerequisites are rebuilt before browser acceptance.
+No golden or threshold was changed. Raw logs and TRX are in ignored `artifacts/spec048-final/`.
+
+| Suite | Passed | Failed | Skipped | Evidence / limits |
+| --- | --- | --- | --- | --- |
+| Core | 1,741 | 0 | 3 | `core-full.trx`; existing theme/reference-pack skips |
+| Engine | 3,492 | 0 | 10 | `engine-full.trx`; only PerformanceBaselineTests and HistoryScaleTests excluded |
+| Engine TLS supplement | 10 | 0 | 0 | `pg-tls-final.trx`; supplies the test cluster's root certificate for all ten earlier skips |
+| PostgreSQL | 2,282 | 0 | 0 | `postgresql-full.trx`; live temporary server enabled |
+| Web | 2,562 | 0 | 0 | `web-full.trx` |
+| SSMS shared shell | 1,129 | 0 | 0 | `shell-shared-full.trx`, net472 |
+| Formatting | 1,951 | 0 | 0 | `formatting-full.trx` |
+| IntelliSense | 26 | 0 | 0 | `intellisense-full.trx` |
+| Analysis | 10 | 0 | 0 | `analysis-full.trx` |
+| AI | 122 | 0 | 0 | `ai-full.trx` |
+| Site | 925 | 0 | 0 | `site-full.trx`, includes documentation ingestion |
+| Installer | 152 | 0 | 13 | `installer-final.trx`; destructive install/uninstall VM opt-ins remain skipped |
+| CLI / engine E2E | 117 | 0 | 1 | `e2e-verified.trx`; intentionally skipped localhost bearer-revocation case has LAN coverage in the Engine suite |
+| JavaScript | 343 | 0 | 0 | `js-final.log`; includes two editor-lifetime cases |
+| Browser full pass | 223 | 9 initially | 42 | `browser-full.trx`, 69m56s serial; resolutions below |
+| Browser repair classes | 27 | 1 startup race | 0 | `browser-repairs.trx`; all nine original failures resolved; completion startup then got an explicit readiness gate |
+| Wildcard / browser keys final | 9 | 0 | 1 | `wildcard-browserkeys-final.trx`; all seven wildcard/column cases and Chromium/Edge DOM keys pass; Firefox cannot launch (`spawn UNKNOWN`) after installing its bundled runtime |
+| Installed Team cycle | 27 | 0 | 0 | `installed-team.trx`, 13m23s; published installed bytes, private stores, includes 39 clean Team axe scans |
+| Actual installed IIS/service | 14 | 0 | 2 | `installed-classic.trx`, 3m35s; credential and explicit SQL grant opt-ins not supplied |
+| Screenshot tours | 5 | 0 | 0 | `capture-tours.trx`, 4m42s; deployed editor, workspace in three themes/two sizes, dark route/dialog walk and connection docs |
+
+The CLI run additionally exposed an existing race in Formatter's JSON reports: parallel workers added to a shared
+List, losing a file (expected 2, actual 1). The collector now uses ConcurrentBag and generates counts and rows from
+one snapshot. The report test checks two and 64 input files at parallelism eight, including distinct reported paths.
+The full CLI rerun passed. This changes report collection only; formatter output and committed goldens are unchanged.
+
+The full browser run found these further issues. A navigation test still expected five links and nine Settings
+sections; it now asserts the specified Saved queries link and Team mode section. The installed reconnect fixture
+always dialled LAN/WSS with a PIN even though this machine's engine is loopback-only; it now follows the actual
+exposure. The AI test raced Save's automatic activation; it now waits for the first saved agent to become active.
+The Debug static-bundle fixture now always answers the SDK's optional hot-reload-settings probe with false,
+independent of the SDK's module filename. It retains strict checks for all other missing resources/errors.
+
+The route walk also exposed a real editor lifetime defect: its delayed caret callback could outlive the view,
+and JavaScript also disposed a DotNetObjectReference owned by the Blazor component. Disposal now cancels the caret
+reporter, removes the instance before destroying the view and leaves reference release to its owner. Two new JS
+tests cover cancellation/coalescing; the real route walk passes with zero runtime errors. Column/Tab checks now
+wait for the typed document to be persisted and a Phase B snapshot, rather than a fixed 2.5-second sleep. A trace
+confirmed that the old keypress sometimes preceded the column snapshot; cold metadata can take the next poll.
+The asynchronous readiness probe explicitly awaits the database read. Completion assertions and timing bounds
+after readiness remain unchanged.
+
+Every failed case from the initial browser pass has a passing final rerun. The renamed navigation case is
+`Navigation_includes_saved_queries_and_the_old_routes_open_their_sections`; the earlier name described the old
+five-link layout. The full pass's 42 skips include the separately executed installed cycle and environment/explicit
+opt-ins: native Windows keys, Firefox, SQL-login credentials/grant/alias fixtures, large-tab measurements, older
+PostgreSQL, alternate service installation, and historical disabled/spike cases. No additional Engine exclusion
+was introduced. Chromium and Edge DOM keyboard assertions pass; Firefox's installed bundled runtime still fails
+to launch with `spawn UNKNOWN`, so no Firefox pass is claimed. Destructive install/uninstall VM checks remain
+outside this owner's in-place upgrade.
+
+### Local upgrade (2026-12-01)
+
+The owner-authorized upgrade installed **1.26.1201.1011** from the final **60,223,966-byte** installer. Engine and
+SSMS extension FileVersions match. Full MSBuild restore/one-pass Release build and final Web publish passed before
+packaging. Existing IIS hosting at `http://localhost:59416/`, loopback bridge port **59417**, pairing-store bytes
+and Team-never state were kept. The running engine answers HEAD / with 200. Protected pre-install binaries,
+extension and machine/user data are in ignored `artifacts/spec048-final/pre-install/` (Administrators/SYSTEM only).
+
+Read-only comparison of the two old history databases against the live databases preserves all **5,106 original
+rows**, comparing original columns. The expected metadata schema transition is 4→5, with the new user-id column;
+the old schema-version metadata value is not counted as a history row. No history content was rewritten.
+Evidence: `history-preservation.json`, `deploy-local.log`, `install.log`.
+
+Installed Team tests stage the installed Engine bytes as well as the Web assets. This is important for IIS:
+the Engine's fixed sibling-manifest writer must never update the real installation from a private Team store.
+The private engine-served Web copy omits only the operational IIS discovery manifest and discovers its own origin;
+published JS/CSS/WASM bytes remain unchanged. The driver compares the real manifest hash before/after that cycle.
+
+The installed Team cycle passes all 27 cases, including sign-in/password policy, account/session isolation,
+permissions, shared SQL Server/PostgreSQL connections, library/history/folders, audit/export, settings/content and
+encrypted download/real-CLI restore into a second private store. The actual IIS/service cycle passes 14 cases,
+including fresh browser profiles, service stop/restart/reconnect, Northwind execution/completion/formatting,
+history/snippets and 18 classic axe scans. Its two skips require an explicit remembered SQL login and a prepared
+GRANT. All five screenshot tours pass, writing only ignored capture artifacts; committed images are unchanged.
+
+SSMS 22 starts with the installed extension's AKML SQL menu and status version **1.26.1201.1011**. Its Connect
+authentication dialog remains open, so deeper native menu/editor checks are pending the owner's manual dismissal.
+The shell regression passes 1,129 cases; this is separate from a native interactive pass.
+
 ## Ratchets
 
 | Ratchet | Before | After |
@@ -237,23 +325,38 @@ reset, audit metadata and history initialization behavior are documented in the 
 | Every session-carrying DTO implements `ISessionScoped` | n/a | Pass (2026-11-26): `SessionScopedRatchetTests`; another user's session refused for every scoped typed request, `SessionOwnershipTests` (data-driven) |
 | Statement-class corpus, T-SQL | n/a | 100% (2026-11-26): 18 scripts, every statement line and class as expected (`TsqlStatementClassCorpusTests`) |
 | Statement-class corpus, PostgreSQL | n/a | 100% (2026-11-26): 11 scripts (`PgStatementClassCorpusTests`, `Category=StatementClasses`) |
-| `FormatParityTests` pass count | | |
-| `CorpusGateTests` score | | |
-| PostgreSQL completion and format corpus gates | | |
-| Axe routes with zero violations | 6 routes × 3 themes | |
+| `FormatParityTests` pass count | Existing goldens | 312 test cases passed in the full Formatting suite; no golden modified |
+| `CorpusGateTests` score | Ratcheted family thresholds | 1,311 / 1,343 evaluated, 97.6%; every family threshold passed, 1,376 cases loaded including exclusions |
+| PostgreSQL completion and format corpus gates | Committed ratchets | All passed; 1,386 corpus test cases in the 2,282-test PostgreSQL suite |
+| Axe routes with zero violations | 6 routes × 3 themes | 39 new Team scans: 13 surfaces × 3 themes, zero violations (2026-12-01, `axe-team-first.trx`). Existing 18 scans rerun with the full browser suite. |
 
 ## Timings
 
 | Criterion | Target | Measured | Source |
 | --- | --- | --- | --- |
-| SC-001 turn on + create user + remote sign-in | ≤ 5 min | 6.7 s (machine time) | T072 |
-| SC-002 first sign-in to first query | ≤ 2 min | 15.5 s (to the workspace; the query part with US5) | T072 |
-| SC-005 disable / sign out everywhere / revoke takes effect | ≤ 5 s | 1.36 s (disable) | T072, T117 |
+| SC-001 turn on + create user + other-browser sign-in | ≤ 5 min | 7.9 s from Enable click through user creation and first sign-in (two local browser contexts; physical LAN check is V24) | T072 extended, `browser-full.trx`, 2026-12-01 |
+| SC-002 first sign-in to first query | ≤ 2 min | 12.0 s including password-policy attempts, password change, shared connection and SELECT 1 | T072 extended, `browser-full.trx`, 2026-12-01 |
+| SC-005 disable / sign out everywhere / revoke takes effect | ≤ 5 s | 955 ms disable; 92 ms grant revocation | T072, T117, `browser-full.trx`, 2026-12-01 |
 | SC-007 search 5,000 saved queries | ≤ 1 s | 50 ms | T074, T085 |
-| SC-008 sign-in and open saved query with 50 users, p95 | ≤ 2 s | | T181 |
-| SC-011 settings on a second browser after sign-in | ≤ 5 s | 605 ms after authenticated handshake; 5.223 s from submission including reload | T156, 2026-11-30 |
+| SC-008 sign-in and open saved query with 50 users, p95 | ≤ 2 s | Sign-in 1,509 ms; saved query 491 ms; 1,940 completed SELECT loops | T181, final `engine-full.trx`, 2026-12-01; focused run 1,515/557 ms also passes |
+| SC-011 settings on a second browser after sign-in | ≤ 5 s | Installed: 2.447 s from submission including reload, 627 ms after authentication. Source: 3.399 s / 623 ms. | `installed-team.trx`, `browser-full.trx`, 2026-12-01; installed whole-submission interval is asserted below 5 s; earlier Debug 5.223 s remains recorded under US8 |
 
 ## Fails-before log
+
+Phase 12 (2026-12-01): preserving existing true/false manifest values failed both new cases before the script fix;
+the uninstall summary test failed before the kept-data correction. Both now pass (13 focused installer cases).
+The production-cost 50-user load initially measured 2,290 ms sign-in p95 and 348 ms saved-query opening.
+Keeping the audit WAL open reduced the final sign-in/open p95 to 1,515/557 ms with 600,000 PBKDF2 iterations,
+50 active query clients and 50 sign-in samples. No timing threshold or hash cost was lowered. A separate burst
+of 50 simultaneous additional password checks measured 15,677 ms p95; it is recorded as a capacity limitation,
+outside the stated single-sign-in-under-50-active-users measurement. The final combined load/audit/backup run
+passed 57/57 in 2m14s. Its first cleanup attempt cancelled browser reads while server-side audit completion was
+still running; graceful loop shutdown now drains the requests before deleting the temporary store.
+The full installer suite also caught its old `if UninstallSilent then` source assertion after the kept-data summary
+became an interactive-only informational message; it now asserts that explicit non-silent guard. The full CLI run
+exposed inherited output streams held by reused MSBuild children after their build parent exited. All three CLI
+build/publish fixtures now use `-nr:false`, as the new published-engine test does; only this run's test process and
+its identified orphan build nodes were stopped before rebuilding and rerunning it.
 
 | Test | Story | Failure seen before the change |
 | --- | --- | --- |
@@ -278,5 +381,30 @@ reset, audit metadata and history initialization behavior are documented in the 
 
 | Check | Status | Notes |
 | --- | --- | --- |
-| V24 two computers, LAN mode over HTTPS | Not run | |
-| SC-012 hallway study (10 first-time administrators) | Pending participants | |
+| V24 two computers, LAN mode over HTTPS | Pending equipment (owner confirmed 2026-12-01) | No second physical LAN computer available. |
+| SC-012 hallway study (10 first-time administrators) | Pending participants | Plan below; no participant results claimed. |
+| Installed SSMS native check | Startup/version/menu visible; deeper checks pending | Connect dialog requires manual dismissal under the computer-use authentication rule. |
+| Native Windows keys / Firefox | Not Run / unavailable | Native input opt-in not run; Chromium/Edge DOM checks pass. Bundled Firefox cannot launch (`spawn UNKNOWN`). |
+| Destructive installer VM cycle | Not Run (disposable VM opt-in) | Local upgrade was tested with protected backups; uninstall is not run on the owner's installation. |
+
+### Final validation and delivery (T185–T188, 2026-12-01)
+
+All V1–V26 rows have evidence or the explicitly explained physical V24 exception. SC-012 remains pending real
+participants as T187 requires. The final solution restore/one-pass Release build, both theme drift gates, access/
+session ratchets, parity corpora and whitespace checks pass. No toolchain or golden baseline changed. The
+requirements checklist's original 16 markers are unchanged; its notes record the final evidence and limits.
+No `.specify/extensions.yml` exists, so no after-implement hook is registered.
+
+The owner's later instruction, "commit and push and open PR if not exist", supersedes T188's original
+leave-uncommitted delivery instruction. The final Phase 12 changes are prepared for that authorized delivery on
+`048-web-user-management`, against `master`; no merge or public deployment is requested.
+
+### Hallway study plan (T187, 2026-12-01)
+
+Recruit ten people who have never administered AKML. Give each a fresh sandbox with Team mode already on,
+an administrator account and a working test database connection. Ask them to create a named test user, assign a
+specified role and grant that user access to the connection, then verify the user's sign-in and connection list.
+Provide the normal UI and public help. Observe without hints; record success, requests for help, wrong turns and
+elapsed time under anonymous participant ids. Restore a fresh sandbox between participants. SC-012 passes when
+at least nine of ten complete all three administration actions without help. Collect feedback after the timed task;
+do not count coached completions. Participant recruitment and observation remain pending.
