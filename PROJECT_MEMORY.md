@@ -1161,9 +1161,18 @@ including 39 clean axe scans and a 2,447 ms whole-submission settings sync. `AKM
 Engine bytes and Web assets into private roots, omitting only the private copy's operational IIS discovery
 manifest; it never lets private Team state rewrite the real installation's manifest. The actual IIS/service cycle
 passes 14 with two explicit SQL-login/grant skips. All five screenshot tours pass into ignored capture output.
-SSMS starts with version 1.26.1201.1011 and its AKML SQL menu; deeper native checks await dismissal of Connect.
+SSMS starts with version 1.26.1201.1011 and its AKML SQL menu. The owner reported Connect closed and explicitly
+requested "skip ssms" on 2026-12-01, so deeper native SSMS checks are skipped at the owner's request.
 
 The owner confirmed no second physical LAN computer is available, so V24 remains pending equipment. SC-012 has
 a ten-participant hallway plan and remains pending participants. Firefox's installed bundled runtime fails to
 launch (`spawn UNKNOWN`); Chromium/Edge DOM key checks pass. Native-key and destructive installer VM opt-ins
 remain explicit. T175–T188 are recorded; logs/TRX and protected backups are ignored under `artifacts/spec048-final/`.
+
+Phase 12 was committed/pushed as `f41fe25b`; PR #262 is open against master and reports mergeable, with no GitHub
+CI workflow/status checks on that commit. The owner then continued local validation and explicitly skipped SSMS.
+All three optional tab measurements pass: connection switches max 140 ms; kept-view swaps with a 10,485,668-byte
+file max 143 ms; 20-tab restore 3,175 ms to editor / 3,185 ms to connection. Large-file New setup took 8,355 ms.
+The measurement test now waits for Open and New setup completion (30-second setup bound) before its unchanged
+timed swaps, recording that slow setup separately. Initial five-second setup failures and the confirming screenshot
+remain in final artifacts. No product change/redeployment was needed; see the baseline's follow-up evidence.

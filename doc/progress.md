@@ -3091,8 +3091,17 @@ Team cycle passes **27/27** with private stores; the actual IIS/service cycle pa
 SQL-login/grant skips. All five capture tours pass; committed screenshots remain unchanged. The second-browser
 settings check takes **2,447 ms** from sign-in submission including reload and is asserted below five seconds.
 
-SSMS starts with the new version and AKML SQL menu. Its Connect dialog still needs manual dismissal before deeper
-native checks. The owner confirmed no second LAN computer, so V24 remains pending equipment; SC-012 remains pending
+SSMS starts with the new version and AKML SQL menu. The owner reported Connect closed and explicitly skipped deeper
+native SSMS checks on 2026-12-01. The owner confirmed no second LAN computer, so V24 remains pending equipment;
+SC-012 remains pending
 ten participants. Firefox's bundled runtime cannot launch; native-key and destructive-VM opt-ins are documented.
 Follow-ups remain quotas, Argon2id, Windows/AD sign-in and two-factor authentication. T175–T188 are recorded in
-the ledger; the owner's later instruction authorizes committing, pushing and opening the feature PR.
+the ledger. Phase 12 was committed/pushed as **f41fe25b** and [PR #262](https://github.com/mohamedkhamis/AKML-SQL/pull/262)
+is open against master, mergeable, with no GitHub CI runs/status checks reported for that commit.
+
+Follow-up opt-in tab measurements pass **3/3**. Connection switching max is 140 ms; six kept-view swaps between a
+10,485,668-byte file and an empty tab max at 143 ms; restoring 20 tabs shows the active editor in 3,175 ms and
+reconnects in 3,185 ms. The large-file setup initially exceeded the test's default five-second wait. The test now
+waits for Open and New setup completion before measuring swaps and separately reports New's **8,355 ms** latency.
+That slow setup remains an explicit measured limitation. This follow-up changes tests/evidence only; the installed
+version remains 1.26.1201.1011. Evidence: `measurements-final.trx` and the earlier failed runs in the final artifacts.

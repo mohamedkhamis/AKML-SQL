@@ -257,6 +257,7 @@ No golden or threshold was changed. Raw logs and TRX are in ignored `artifacts/s
 | Installed Team cycle | 27 | 0 | 0 | `installed-team.trx`, 13m23s; published installed bytes, private stores, includes 39 clean Team axe scans |
 | Actual installed IIS/service | 14 | 0 | 2 | `installed-classic.trx`, 3m35s; credential and explicit SQL grant opt-ins not supplied |
 | Screenshot tours | 5 | 0 | 0 | `capture-tours.trx`, 4m42s; deployed editor, workspace in three themes/two sizes, dark route/dialog walk and connection docs |
+| Tab measurement follow-up | 3 | 0 | 0 | `measurements-final.trx`, 75s; explicit `AKML_MEASURE=1`, Debug Web/private Engine/browser stores |
 
 The CLI run additionally exposed an existing race in Formatter's JSON reports: parallel workers added to a shared
 List, losing a file (expected 2, actual 1). The collector now uses ConcurrentBag and generates counts and rows from
@@ -288,6 +289,19 @@ was introduced. Chromium and Edge DOM keyboard assertions pass; Firefox's instal
 to launch with `spawn UNKNOWN`, so no Firefox pass is claimed. Destructive install/uninstall VM checks remain
 outside this owner's in-place upgrade.
 
+The owner continued validation after PR creation. All three opt-in tab measurements pass in the final serial run:
+20 connection switches have median/p90/max **100/134/140 ms**; six swaps between the **10,485,668-byte** document
+and an empty tab have **112/143/143 ms**. Restoring 20 tabs shows the active editor in **3,175 ms**, with its
+connection restored in **3,185 ms**. These are source Debug measurements, separate from installed Release timings.
+
+The initial large-file check failed its default five-second setup assertion, twice in isolation too. Waiting for
+the Open-completed notice alone did not fix it. Bounded diagnostics showed one tab at the deadline and the next
+screenshot already showed both tabs: New was still flushing pending large-document persistence. The test now
+waits up to 30 seconds for that setup tab/name and reports its latency separately (**8,355 ms** in the final run).
+The six timed kept-view swaps and all their assertions are unchanged. This exposes slow large-file New setup as
+a measured limitation; it does not classify that operation as a subsecond pass. No product code changed or
+redeployment was needed for this follow-up. Fails-before logs/TRX and the screenshot are under the same artifact root.
+
 ### Local upgrade (2026-12-01)
 
 The owner-authorized upgrade installed **1.26.1201.1011** from the final **60,223,966-byte** installer. Engine and
@@ -313,9 +327,9 @@ including fresh browser profiles, service stop/restart/reconnect, Northwind exec
 history/snippets and 18 classic axe scans. Its two skips require an explicit remembered SQL login and a prepared
 GRANT. All five screenshot tours pass, writing only ignored capture artifacts; committed images are unchanged.
 
-SSMS 22 starts with the installed extension's AKML SQL menu and status version **1.26.1201.1011**. Its Connect
-authentication dialog remains open, so deeper native menu/editor checks are pending the owner's manual dismissal.
-The shell regression passes 1,129 cases; this is separate from a native interactive pass.
+SSMS 22 starts with the installed extension's AKML SQL menu and status version **1.26.1201.1011**. The owner
+reported closing Connect and explicitly requested "skip ssms" on 2026-12-01. Deeper native menu/editor checks are
+therefore skipped at the owner's request. The shell regression passes 1,129 cases; this is separate from a native pass.
 
 ## Ratchets
 
@@ -383,7 +397,7 @@ its identified orphan build nodes were stopped before rebuilding and rerunning i
 | --- | --- | --- |
 | V24 two computers, LAN mode over HTTPS | Pending equipment (owner confirmed 2026-12-01) | No second physical LAN computer available. |
 | SC-012 hallway study (10 first-time administrators) | Pending participants | Plan below; no participant results claimed. |
-| Installed SSMS native check | Startup/version/menu visible; deeper checks pending | Connect dialog requires manual dismissal under the computer-use authentication rule. |
+| Installed SSMS native check | Startup/version/menu visible; deeper checks skipped by owner | Owner reported Connect closed and explicitly requested "skip ssms" (2026-12-01). |
 | Native Windows keys / Firefox | Not Run / unavailable | Native input opt-in not run; Chromium/Edge DOM checks pass. Bundled Firefox cannot launch (`spawn UNKNOWN`). |
 | Destructive installer VM cycle | Not Run (disposable VM opt-in) | Local upgrade was tested with protected backups; uninstall is not run on the owner's installation. |
 
@@ -396,8 +410,10 @@ requirements checklist's original 16 markers are unchanged; its notes record the
 No `.specify/extensions.yml` exists, so no after-implement hook is registered.
 
 The owner's later instruction, "commit and push and open PR if not exist", supersedes T188's original
-leave-uncommitted delivery instruction. The final Phase 12 changes are prepared for that authorized delivery on
-`048-web-user-management`, against `master`; no merge or public deployment is requested.
+leave-uncommitted delivery instruction. Phase 12 was committed/pushed as `f41fe25b`, and
+[PR #262](https://github.com/mohamedkhamis/AKML-SQL/pull/262) is open against `master`. The follow-up records the
+owner's explicit SSMS skip and the three tab measurements. GitHub reports the PR mergeable with no CI workflow
+runs/status checks for the delivered commit; local validation supplies the evidence. No merge was requested.
 
 ### Hallway study plan (T187, 2026-12-01)
 

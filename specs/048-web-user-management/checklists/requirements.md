@@ -36,7 +36,9 @@
   repairs. Installed Team: 27 passed; actual IIS/service: 14 passed, 2 credential/grant opt-in skips; capture tours:
   5 passed. The local upgrade preserves pairings, endpoint and 5,106 original history rows. V24 awaits a second
   physical LAN computer and SC-012 awaits ten participants. SSMS startup/version/menu are observed; deeper native
-  checks await manual dismissal of Connect. Firefox cannot launch; other environment/VM opt-ins are explicit.
+  checks were explicitly skipped by the owner after reporting Connect closed. Firefox cannot launch; other
+  environment/VM opt-ins are explicit. The subsequent three tab measurements pass; the baseline retains the
+  8.355-second large-file New setup latency separately from the subsecond kept-view switching samples.
 - The owner chose the spec's shared-folder rule: any of the six administrator permissions can manage every
   shared folder. As-built authorization notes and tests record that choice. Later explicit Git delivery consent
   supersedes the original leave-uncommitted instruction; no merge is authorized.
