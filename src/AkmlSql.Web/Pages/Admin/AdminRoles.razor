@@ -30,7 +30,7 @@
         <p class="akml-field-error" role="alert" data-testid="admin-roles-message">@_message</p>
     }
 
-    <table class="akml-table" data-testid="admin-roles">
+    <table class="akml-table akml-table--stack" data-testid="admin-roles">
         <thead>
             <tr><th scope="col">Role</th><th scope="col">Permissions</th><th scope="col">Users</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
         </thead>
@@ -39,13 +39,13 @@
             {
                 var r = role;
                 <tr data-testid="@($"admin-role-{r.Id}")">
-                    <td>
+                    <td data-label="Role">
                         @r.Name
                         @if (r.IsBuiltIn) { <span class="akml-pill akml-pill--neutral" data-testid="admin-role-builtin">Built in</span> }
                     </td>
-                    <td class="akml-roles-permissions">@PermissionsText(r)</td>
-                    <td>@r.MemberCount</td>
-                    <td class="akml-roles-actions">
+                    <td data-label="Permissions" class="akml-roles-permissions">@PermissionsText(r)</td>
+                    <td data-label="Users">@r.MemberCount</td>
+                    <td class="akml-table-actions">
                         @if (r.IsBuiltIn)
                         {
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-view" @onclick="() => Open(r)"
@@ -78,7 +78,6 @@
 <style>
     .akml-roles-note { display: flex; gap: var(--akml-scalar-spacing-xs); align-items: flex-start; max-width: 72ch; }
     .akml-roles-permissions { color: var(--akml-text-secondary); max-width: 48ch; }
-    .akml-roles-actions { display: flex; gap: var(--akml-scalar-spacing-xs); flex-wrap: wrap; }
 </style>
 
 @code {

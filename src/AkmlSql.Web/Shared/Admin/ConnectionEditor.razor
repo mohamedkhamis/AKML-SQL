@@ -9,9 +9,8 @@
 @using AkmlSql.Web.Services
 @inject ITeamAdminClient Admin
 
-<div class="akml-scrim">
-    <div class="akml-dialog akml-conn-editor" role="dialog" aria-modal="true" aria-labelledby="conn-editor-title"
-         data-testid="admin-connection-editor" @onkeydown="OnKeyDownAsync">
+<ModalDialog LabelledBy="conn-editor-title" TestId="admin-connection-editor" Class="akml-conn-editor"
+             InitialFocus="[data-testid=admin-connection-name]" OnEscape="CancelAsync">
         <div class="akml-dialog-header">
             <h2 id="conn-editor-title" class="akml-dialog-title">@(Connection == null ? "Add shared connection" : $"Edit {Connection.Name}")</h2>
         </div>
@@ -96,9 +95,21 @@
                 <p class="@(test.Ok ? "akml-hint" : "akml-field-error")" role="status" data-testid="admin-connection-test-result">
                     @(test.Ok ? $"Connection test succeeded: {test.Message}." : test.Message ?? "The connection test failed.")
                 </p>
-                @if (test.LoginCanWrite == true)
+                @if (test.Ok)
                 {
-                    <p class="akml-conn-warning" role="note" data-testid="admin-connection-canwrite">@CanWriteText(_database)</p>
+                    @* Live QA (QA-05): the three answers the probe gives, each said; "unknown" is never left silent. *@
+                    @switch (test.LoginCanWrite)
+                    {
+                        case true:
+                            <p class="akml-conn-warning" role="note" data-testid="admin-connection-canwrite">@CanWriteText(_database, test.LoginWriteScope)</p>
+                            break;
+                        case false:
+                            <p class="akml-hint" role="note" data-testid="admin-connection-readonly-login">@ReadOnlyLoginText(_database)</p>
+                            break;
+                        default:
+                            <p class="akml-conn-warning" role="note" data-testid="admin-connection-canwrite-unknown">@UnknownWriteText(_database, IsPostgres)</p>
+                            break;
+                    }
                 }
             }
 
@@ -116,8 +127,7 @@
                 <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-connection-save" disabled="@_busy">@(Connection == null ? "Add connection" : "Save")</button>
             </div>
         </form>
-    </div>
-</div>
+</ModalDialog>
 
 <style>
     .akml-conn-editor { width: min(560px, calc(100vw - 32px)); }
@@ -139,9 +149,26 @@
 
     internal const string StoredPasswordText = "Stored. Leave empty to keep it.";
 
-    /// <summary>Research R12: the warning when the login can change data.</summary>
-    internal static string CanWriteText(string database) =>
-        $"This login can change data in {(string.IsNullOrWhiteSpace(database) ? "its default database" : database)}. A read-only grant is only a safeguard: for read-only users, share a login that cannot change data.";
+    private const string SafeguardText = "A read-only grant is only a safeguard: for read-only users, share a login that cannot change data.";
+
+    private static string DatabaseName(string database) => string.IsNullOrWhiteSpace(database) ? "its default database" : database.Trim();
+
+    /// <summary>
+    /// Research R12: the warning when the login can change data — on the whole database, or (live QA QA-05) through grants on
+    /// some tables or views only, which a database-wide check missed.
+    /// </summary>
+    internal static string CanWriteText(string database, string? scope = null) => scope == LoginWriteScopes.Objects
+        ? $"This login can change data in some tables or views of {DatabaseName(database)}, through permissions granted on them. {SafeguardText}"
+        : $"This login can change data in {DatabaseName(database)}. {SafeguardText}";
+
+    /// <summary>QA-05: a SQL Server login checked and found to hold no write permission. Procedures are not part of the check.</summary>
+    internal static string ReadOnlyLoginText(string database) =>
+        $"This login has no permission to insert, update, delete or alter in {DatabaseName(database)}. Procedures it can run are not checked.";
+
+    /// <summary>QA-05: the check could not answer (or, for PostgreSQL, is not made). Said, never left out.</summary>
+    internal static string UnknownWriteText(string database, bool postgres) => postgres
+        ? $"Sessions of read-only users open read only on PostgreSQL. Whether this login can change data in {DatabaseName(database)} was not checked."
+        : $"Couldn't tell whether this login can change data in {DatabaseName(database)}. {SafeguardText}";
 
     private string _name = string.Empty;
     private string _kind = ConnectionKinds.SqlServer;
@@ -271,6 +298,4 @@
     }
 
     private Task CancelAsync() => OnCancel.InvokeAsync();
-
-    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
 }

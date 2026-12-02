@@ -123,6 +123,41 @@ public sealed class AdminConnectionsPageTests : AdminPageTestBase
         Assert.Null(test.NewPassword);   // the stored password is used; the browser never has it
     }
 
+    [Theory]
+    [InlineData(true, LoginWriteScopes.Database, "admin-connection-canwrite", "This login can change data in Sales.")]
+    [InlineData(true, LoginWriteScopes.Objects, "admin-connection-canwrite", "This login can change data in some tables or views of Sales")]
+    [InlineData(false, null, "admin-connection-readonly-login", "This login has no permission to insert, update, delete or alter in Sales.")]
+    [InlineData(null, null, "admin-connection-canwrite-unknown", "Couldn't tell whether this login can change data in Sales.")]
+    public void Test_says_what_it_found_about_the_login_including_object_grants_and_unknown(bool? canWrite, string? scope, string testId, string text)
+    {
+        // Live QA 2026-12-02 (QA-05): a login writing to one table read as "can't write"; and an unknown answer said nothing.
+        Admin.TestAnswer = new ConnectionTestDto { Ok = true, Message = "SQL Server 16.0", LoginCanWrite = canWrite, LoginWriteScope = scope };
+        var page = Page();
+        page.Find("[data-testid=admin-connection-edit]").Click();
+
+        page.Find("[data-testid=admin-connection-test]").Click();
+
+        page.WaitForAssertion(() => Assert.Contains(text, page.Find($"[data-testid={testId}]").TextContent));
+        var notes = new[] { "admin-connection-canwrite", "admin-connection-readonly-login", "admin-connection-canwrite-unknown" };
+        Assert.All(notes.Where(n => n != testId), n => Assert.Empty(page.FindAll($"[data-testid={n}]")));
+    }
+
+    [Fact]
+    public void A_postgresql_test_says_how_read_only_sessions_are_kept()
+    {
+        Admin.TestAnswer = new ConnectionTestDto { Ok = true, Message = "PostgreSQL 18.0", LoginCanWrite = null };
+        var page = Page();
+        page.Find("[data-testid=admin-connection-add]").Click();
+        page.Find("[data-testid=admin-connection-kind]").Change(ConnectionKinds.PostgreSql);
+        page.Find("[data-testid=admin-connection-server]").Input("pg01");
+        page.Find("[data-testid=admin-connection-login]").Input("dw_reader");
+        page.Find("[data-testid=admin-connection-password]").Input("Warehouse-Pass-1");
+
+        page.Find("[data-testid=admin-connection-test]").Click();
+
+        page.WaitForAssertion(() => Assert.Contains("open read only", page.Find("[data-testid=admin-connection-canwrite-unknown]").TextContent));
+    }
+
     [Fact]
     public void The_grants_editor_saves_roles_and_users_with_their_levels()
     {

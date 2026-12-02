@@ -36,7 +36,7 @@
         </div>
     }
 
-    <table class="akml-table" data-testid="admin-users">
+    <table class="akml-table akml-table--stack" data-testid="admin-users">
         <thead>
             <tr>
                 <th scope="col">Name</th><th scope="col">Username</th><th scope="col">Roles</th><th scope="col">Status</th>
@@ -48,13 +48,13 @@
             {
                 var id = user.Id;
                 <tr data-testid="@($"admin-user-{id}")">
-                    <td>@user.DisplayName@if (user.IsOwner) {<span class="akml-hint"> (owner)</span>}</td>
-                    <td>@user.Username</td>
-                    <td>@RoleNames(user)</td>
-                    <td data-testid="@($"admin-user-status-{id}")">@StatusText(user)</td>
-                    <td>@(user.LastSignInUtc?.ToLocalTime().ToString("g") ?? "Never")</td>
-                    <td>@user.ActiveSessions</td>
-                    <td class="akml-admin-actions">
+                    <td data-label="Name">@user.DisplayName@if (user.IsOwner) {<span class="akml-hint"> (owner)</span>}</td>
+                    <td data-label="Username">@user.Username</td>
+                    <td data-label="Roles">@RoleNames(user)</td>
+                    <td data-label="Status" data-testid="@($"admin-user-status-{id}")">@StatusText(user)</td>
+                    <td data-label="Last sign-in">@(user.LastSignInUtc?.ToLocalTime().ToString("g") ?? "Never")</td>
+                    <td data-label="Sessions">@user.ActiveSessions</td>
+                    <td class="akml-table-actions">
                         <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-edit-{id}")" @onclick="() => OpenEditor(user)">Edit…</button>
                         @if (user.Status == UserStatuses.Disabled)
                         {
@@ -85,10 +85,14 @@
 
     @if (_deleting is { } doomed)
     {
-        <div class="akml-scrim">
-            <div class="akml-dialog akml-dialog-body" role="dialog" aria-modal="true" aria-labelledby="user-delete-title" data-testid="admin-user-delete-dialog">
+        @* Cancel has focus on open and is the Escape target; Delete must be chosen deliberately (FR-005 rule). *@
+        <ModalDialog LabelledBy="user-delete-title" TestId="admin-user-delete-dialog" Class="akml-user-delete"
+                     InitialFocus="[data-testid=admin-user-delete-cancel]" OnEscape="CancelDelete">
+            <div class="akml-dialog-header">
                 <h2 id="user-delete-title" class="akml-dialog-title">Delete @doomed.Username?</h2>
-                <p>The account is removed and its sessions end. Its history stays until retention removes it; it is shown as "@doomed.Username (deleted account)".</p>
+            </div>
+            <div class="akml-dialog-body akml-user-delete-body">
+                <p class="akml-dialog-message">The account is removed and its sessions end. Its history stays until retention removes it; it is shown as "@doomed.Username (deleted account)".</p>
                 @if (LibraryAvailable)
                 {
                     <fieldset class="akml-user-editor-roles">
@@ -97,7 +101,7 @@
                             <input type="radio" name="private-queries" data-testid="admin-user-delete-transfer" checked="@(!_deleteQueries)" @onchange="() => _deleteQueries = false" />
                             Transfer private queries to…
                         </label>
-                        <select class="akml-input" data-testid="admin-user-delete-to" disabled="@_deleteQueries" @bind="_transferTo">
+                        <select class="akml-input" data-testid="admin-user-delete-to" aria-label="Transfer private queries to" disabled="@_deleteQueries" @bind="_transferTo">
                             <option value="">Choose a user</option>
                             @foreach (var u in _users.Where(u => u.Id != doomed.Id && u.Status != UserStatuses.Deleted))
                             {
@@ -114,17 +118,18 @@
                 {
                     <p class="akml-field-error" role="alert" data-testid="admin-user-delete-message">@_deleteMessage</p>
                 }
-                <div class="akml-dialog-actions">
-                    <button type="button" class="akml-btn" data-testid="admin-user-delete-cancel" @onclick="() => _deleting = null">Cancel</button>
-                    <button type="button" class="akml-btn akml-btn--danger" data-testid="admin-user-delete-confirm" @onclick="DeleteAsync">Delete</button>
-                </div>
             </div>
-        </div>
+            <div class="akml-dialog-footer">
+                <button type="button" class="akml-btn" data-testid="admin-user-delete-cancel" @onclick="CancelDelete">Cancel</button>
+                <button type="button" class="akml-btn akml-btn--danger" data-testid="admin-user-delete-confirm" @onclick="DeleteAsync">Delete</button>
+            </div>
+        </ModalDialog>
     }
 </AdminPage>
 
 <style>
-    .akml-admin-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+    .akml-user-delete { width: min(480px, calc(100vw - 32px)); }
+    .akml-user-delete-body { display: grid; gap: var(--akml-scalar-spacing-s); }
     .akml-admin-temporary {
         display: flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-s);
         margin: var(--akml-scalar-spacing-s) 0; padding: var(--akml-scalar-spacing-s);
@@ -133,7 +138,6 @@
     .akml-admin-temporary p { margin: 0; flex-basis: 100%; }
     .akml-admin-temporary-value { font-family: var(--akml-type-editor-family); font-size: 1.1em; user-select: all; overflow-wrap: anywhere; }
     .akml-user-editor-roles { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
-    .akml-dialog-actions { display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-s); }
 </style>
 
 @code {
@@ -254,6 +258,8 @@
         _transferTo = string.Empty;
         _deleteMessage = null;
     }
+
+    private void CancelDelete() => _deleting = null;
 
     private async Task DeleteAsync()
     {

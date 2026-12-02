@@ -12,16 +12,16 @@
     <p class="akml-hint">Shared folders and their owners. Subfolders inherit access from their shared root.</p>
     @if (_message != null)
     { <p class="akml-field-error" role="alert">@_message</p> }
-    <table class="akml-table" data-testid="admin-folders">
+    <table class="akml-table akml-table--stack" data-testid="admin-folders">
         <thead><tr><th scope="col">Folder</th><th scope="col">Owner</th><th scope="col">Grants</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr></thead>
         <tbody>
             @foreach (var root in _folders)
             {
                 var folder = root;
                 <tr data-testid="@($"admin-folder-row-{folder.Id}")">
-                    <td>@folder.Name</td><td>@UserName(folder.OwnerUserId)</td>
-                    <td>@GrantSummary(folder.Id)</td>
-                    <td>
+                    <td data-label="Folder">@folder.Name</td><td data-label="Owner">@UserName(folder.OwnerUserId)</td>
+                    <td data-label="Grants">@GrantSummary(folder.Id)</td>
+                    <td class="akml-table-actions">
                         <a class="akml-btn akml-btn--compact" href="saved-queries">Open Saved queries</a>
                         @if (folder.Access == FolderAccessLevels.Owner)
                         { <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-folder-access" @onclick="() => _editing = folder">Who has access</button> }

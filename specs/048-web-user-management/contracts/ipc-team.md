@@ -232,7 +232,7 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 1 | `SharedConnectionDto[] Connections` | |
 | 2 | `ConnectionGrantDto[] Grants` | |
 | 3 | `Problems` | |
-| 4 | `ConnectionTestDto Test` | 0 `Ok`, 1 `Message`, 2 `bool? LoginCanWrite` (R12) |
+| 4 | `ConnectionTestDto Test` | 0 `Ok`, 1 `Message`, 2 `bool? LoginCanWrite` (R12; null = unknown or not checked), 3 `string? LoginWriteScope` (`database` \| `objects`, only when 2 is true; live QA 2026-12-02, QA-05) |
 | 5 | `Conflict` | |
 | 6 | `Message` | |
 

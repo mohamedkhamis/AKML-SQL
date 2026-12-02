@@ -34,7 +34,7 @@
     }
     else
     {
-        <table class="akml-table" data-testid="admin-connections">
+        <table class="akml-table akml-table--stack" data-testid="admin-connections">
             <thead>
                 <tr><th scope="col">Name</th><th scope="col">Server</th><th scope="col">Databases</th><th scope="col">Sign-in</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
             </thead>
@@ -43,11 +43,11 @@
                 {
                     var c = connection;
                     <tr data-testid="@($"admin-connection-{c.Id}")">
-                        <td>@c.Name <span class="akml-pill akml-pill--neutral">@(c.Kind == ConnectionKinds.PostgreSql ? "PostgreSQL" : "SQL Server")</span></td>
-                        <td>@c.Server@(c.Port is { } port ? $", {port}" : string.Empty)</td>
-                        <td>@(c.AllowedDatabases.Length > 0 ? string.Join(", ", c.AllowedDatabases) : $"Any (default {c.DefaultDatabase})")</td>
-                        <td>@(c.AuthMode == SharedConnectionAuthModes.EngineWindows ? "This server's Windows account" : $"{c.Login}{(c.HasPassword ? " · password stored" : string.Empty)}")</td>
-                        <td class="akml-connections-actions">
+                        <td data-label="Name">@c.Name <span class="akml-pill akml-pill--neutral">@(c.Kind == ConnectionKinds.PostgreSql ? "PostgreSQL" : "SQL Server")</span></td>
+                        <td data-label="Server">@c.Server@(c.Port is { } port ? $", {port}" : string.Empty)</td>
+                        <td data-label="Databases">@(c.AllowedDatabases.Length > 0 ? string.Join(", ", c.AllowedDatabases) : $"Any (default {c.DefaultDatabase})")</td>
+                        <td data-label="Sign-in">@(c.AuthMode == SharedConnectionAuthModes.EngineWindows ? "This server's Windows account" : $"{c.Login}{(c.HasPassword ? " · password stored" : string.Empty)}")</td>
+                        <td class="akml-table-actions">
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-edit" aria-label="@($"Edit {c.Name}")" @onclick="() => Edit(c)">Edit</button>
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-access" aria-label="@($"Who can use {c.Name}")" @onclick="() => Grants(c)">Who can use it</button>
                             <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="admin-connection-delete" aria-label="@($"Delete {c.Name}")" @onclick="() => DeleteAsync(c)">Delete</button>
@@ -65,12 +65,12 @@
 }
 @if (_grantsFor is { } grantsFor)
 {
-    <ConnectionGrantsEditor Connection="grantsFor" LoginCanWrite="@LastCanWrite(grantsFor.Id)" OnSaved="OnGrantsSavedAsync" OnCancel="() => _grantsFor = null" />
+    <ConnectionGrantsEditor Connection="grantsFor" LoginCanWrite="@LastTest(grantsFor.Id)?.LoginCanWrite" LoginWriteScope="@LastTest(grantsFor.Id)?.LoginWriteScope"
+                            OnSaved="OnGrantsSavedAsync" OnCancel="() => _grantsFor = null" />
 }
 
 <style>
     .akml-connections-note { max-width: 72ch; }
-    .akml-connections-actions { display: flex; gap: var(--akml-scalar-spacing-xs); flex-wrap: wrap; }
 </style>
 
 @code {
@@ -81,7 +81,7 @@
     private SharedConnectionDto? _grantsFor;
 
     // The last test of each connection on this page: the grants editor warns when a read-only grant meets a login that writes.
-    private readonly Dictionary<string, bool?> _canWrite = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ConnectionTestDto> _tests = new(StringComparer.Ordinal);
 
     protected override async Task OnInitializedAsync()
     {
@@ -97,7 +97,7 @@
         _message = null;
     }
 
-    private bool? LastCanWrite(string id) => _canWrite.TryGetValue(id, out var v) ? v : null;
+    private ConnectionTestDto? LastTest(string id) => _tests.TryGetValue(id, out var test) ? test : null;
 
     private void Edit(SharedConnectionDto? connection)
     {
@@ -108,7 +108,7 @@
     private async Task OnSavedAsync((SharedConnectionDto Connection, ConnectionTestDto? Test) saved)
     {
         _editing = false;
-        if (saved.Test is { Ok: true } test) _canWrite[saved.Connection.Id] = test.LoginCanWrite;
+        if (saved.Test is { Ok: true } test) _tests[saved.Connection.Id] = test;
         Notifications.Notify($"Saved the connection {saved.Connection.Name}.", NotificationKind.Success);
         await LoadAsync();
         // A new connection is used by no one yet: go straight to who can use it.

@@ -167,4 +167,36 @@ public sealed class SharedConnectionResolverTests : IDisposable
         Assert.True(replaced.Ok);
         Assert.Equal("typed instead", new SqlConnectionStringBuilder(opened).Password);
     }
+
+    [Theory]
+    [InlineData(true, LoginWriteScopes.Database, LoginWriteScopes.Database)]
+    [InlineData(true, LoginWriteScopes.Objects, LoginWriteScopes.Objects)]
+    [InlineData(false, LoginWriteScopes.Objects, null)]
+    [InlineData(null, null, null)]
+    public async Task A_test_reports_where_the_login_can_write_and_says_unknown_as_null(bool? canWrite, string? probed, string? reported)
+    {
+        // Live QA 2026-12-02 (QA-05): a login granted UPDATE on one table read as "can't write" with a database-only check.
+        var id = Create(SharedConnectionStoreTests.Sales());
+        Connections.Resolver.Probe = (_, _, _) => Task.FromResult(new ConnectionProbe("SQL Server 16.0", canWrite, probed));
+
+        var test = await Connections.Resolver.TestAsync(Connections.Shared.Get(id)!.ToDto(), newPassword: null, CancellationToken.None);
+
+        Assert.True(test.Ok);
+        Assert.Equal(canWrite, test.LoginCanWrite);
+        Assert.Equal(reported, test.LoginWriteScope);
+    }
+
+    [Fact]
+    public void The_object_check_reads_tables_and_views_through_has_perms_by_name_without_scalar_name_lookups()
+    {
+        var sql = SharedConnectionResolver.LoginCanWriteObjectsQuery;
+
+        Assert.Contains("o.type IN ('U', 'V')", sql);
+        Assert.Contains("o.is_ms_shipped = 0", sql);
+        Assert.Contains("JOIN sys.schemas", sql);
+        foreach (var permission in new[] { "INSERT", "UPDATE", "DELETE", "ALTER" })
+            Assert.Contains($"HAS_PERMS_BY_NAME(q.name, N'OBJECT', N'{permission}')", sql);
+        Assert.DoesNotContain("OBJECT_NAME(", sql);
+        Assert.DoesNotContain("OBJECT_SCHEMA_NAME(", sql);
+    }
 }

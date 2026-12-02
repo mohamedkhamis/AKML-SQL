@@ -246,8 +246,15 @@ the same editor. The page checks its permission before any request, like the oth
 
 - **Layout.** A left list of pages: the topics of FR-006e, shown per permission. The first allowed page is the
   default.
-- **What a non-administrator sees** at any `/admin` address: `admin-not-available`, "This page is for
-  administrators." No request is sent.
+- **What a non-administrator sees** at any `/admin` address: `admin-not-available`, with the page's title and the
+  permission it needs (`admin-not-available-reason`: "Users needs the **Manage users** permission, which your account
+  does not have."). The Administration pages the user may open stay listed, with `admin-not-available-editor` ("Open the
+  Editor") and `admin-not-available-first` (the first page they may open). No request is sent. A first sign-in that
+  lands on such a page opens the Editor instead and says why in the notification area (live QA 2026-12-02, QA-03).
+- **Dialogs** (`Shared/ModalDialog.razor`; live QA QA-02): every Administration dialog moves focus inside on open, keeps
+  Tab and Shift+Tab inside, closes on Escape and returns focus to its opener. A delete opens on Cancel.
+- **Narrow screens** (live QA QA-01): below 1024 px the Users, Roles, Connections, Shared folders, Activity and Backups
+  tables (`.akml-table--stack`) show one card per row, each value labelled, with the row's buttons on the last line.
 
 | Page | Address | Permission | Content and main test ids |
 | --- | --- | --- | --- |

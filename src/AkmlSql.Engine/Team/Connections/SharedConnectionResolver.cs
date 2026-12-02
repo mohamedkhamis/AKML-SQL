@@ -34,8 +34,11 @@ public sealed record TeamConnectDecision(bool Applies, TeamConnectTarget? Target
     public static TeamConnectDecision Allow(TeamConnectTarget target) => new(true, target, null, null);
 }
 
-/// <summary>What a test of a connection found: the server's version and, for SQL Server, whether the login can change data.</summary>
-public sealed record ConnectionProbe(string ServerVersion, bool? LoginCanWrite);
+/// <summary>
+/// What a test of a connection found: the server's version and, for SQL Server, whether the login can change data (null when
+/// it could not be told) and where that permission comes from (<see cref="LoginWriteScopes"/>).
+/// </summary>
+public sealed record ConnectionProbe(string ServerVersion, bool? LoginCanWrite, string? WriteScope = null);
 
 /// <summary>
 /// Spec 048 (T122, authorization.md §7, research R12, R13): a shared connection for a user. The user must hold a grant on it
@@ -131,7 +134,11 @@ public sealed class SharedConnectionResolver
         try
         {
             var probe = await Probe(connectionString, KindOf(dto.Kind), ct).ConfigureAwait(false);
-            return new ConnectionTestDto { Ok = true, Message = probe.ServerVersion, LoginCanWrite = probe.LoginCanWrite };
+            return new ConnectionTestDto
+            {
+                Ok = true, Message = probe.ServerVersion, LoginCanWrite = probe.LoginCanWrite,
+                LoginWriteScope = probe.LoginCanWrite == true ? probe.WriteScope : null,
+            };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -151,6 +158,20 @@ public sealed class SharedConnectionResolver
         "SELECT CAST(CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'INSERT') = 1 OR HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'UPDATE') = 1 " +
         "OR HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'DELETE') = 1 OR HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'ALTER') = 1 THEN 1 ELSE 0 END AS bit)";
 
+    /// <summary>
+    /// Live QA (QA-05): when the database answer is no, can the login insert, update, delete or alter any user table or view?
+    /// A grant on one table, or on a schema, does not show at database scope. <c>HAS_PERMS_BY_NAME</c> on the object counts
+    /// schema grants and role membership; <c>sys.objects</c> lists only what the login can see, which includes every object
+    /// it holds a permission on. Stops at the first object found.
+    /// </summary>
+    internal const string LoginCanWriteObjectsQuery =
+        "SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id " +
+        "CROSS APPLY (SELECT QUOTENAME(s.name) + N'.' + QUOTENAME(o.name) AS name) AS q " +
+        "WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 " +
+        "AND (HAS_PERMS_BY_NAME(q.name, N'OBJECT', N'INSERT') = 1 OR HAS_PERMS_BY_NAME(q.name, N'OBJECT', N'UPDATE') = 1 " +
+        "OR HAS_PERMS_BY_NAME(q.name, N'OBJECT', N'DELETE') = 1 OR HAS_PERMS_BY_NAME(q.name, N'OBJECT', N'ALTER') = 1)) " +
+        "THEN 1 ELSE 0 END AS bit)";
+
     private static async Task<ConnectionProbe> ProbeAsync(string connectionString, DatabaseKind kind, CancellationToken ct)
     {
         if (kind == DatabaseKind.PostgreSql)
@@ -161,10 +182,40 @@ public sealed class SharedConnectionResolver
 
         await using var conn = new SqlConnection(connectionString);
         await SqlOpen.OpenAsync(conn, ct).ConfigureAwait(false);
+        var version = "SQL Server " + conn.ServerVersion;
+        var (canWrite, scope) = await LoginCanWriteAsync(conn, ct).ConfigureAwait(false);
+        return new ConnectionProbe(version, canWrite, scope);
+    }
+
+    /// <summary>
+    /// The R12 answer on an open SQL Server connection: database scope first, then the tables and views. A failure of the
+    /// object check (a timeout on a very large catalog, say) gives "unknown" (null), never "can't write", and never fails the
+    /// test: the connection itself worked.
+    /// </summary>
+    internal static async Task<(bool? CanWrite, string? Scope)> LoginCanWriteAsync(SqlConnection conn, CancellationToken ct)
+    {
+        try
+        {
+            if (await ScalarBitAsync(conn, LoginCanWriteQuery, 15, ct).ConfigureAwait(false) is not { } database) return (null, null);
+            if (database) return (true, LoginWriteScopes.Database);
+            if (await ScalarBitAsync(conn, LoginCanWriteObjectsQuery, 20, ct).ConfigureAwait(false) is not { } objects) return (null, null);
+            return objects ? (true, LoginWriteScopes.Objects) : (false, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is SqlException or InvalidOperationException && !ct.IsCancellationRequested)
+        {
+            return (null, null);
+        }
+    }
+
+    private static async Task<bool?> ScalarBitAsync(SqlConnection conn, string sql, int timeoutSeconds, CancellationToken ct)
+    {
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = LoginCanWriteQuery;
-        cmd.CommandTimeout = 15;
-        var canWrite = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is bool b ? b : (bool?)null;
-        return new ConnectionProbe("SQL Server " + conn.ServerVersion, canWrite);
+        cmd.CommandText = sql;
+        cmd.CommandTimeout = timeoutSeconds;
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is bool b ? b : null;
     }
 }

@@ -124,6 +124,9 @@ a.akml-btn { text-decoration: none; }
     font-size: var(--akml-type-chrome-size);
     outline: none;
 }
+/* The panel keeps its own width in the scrim's flex row. A panel that is also .akml-dialog-body took that class's
+   flex-grow and spread across the whole window (spec 048 live QA, QA-04: Add user measured 1408 px at 1440). */
+.akml-scrim > .akml-dialog { flex: 0 1 auto; }
 .akml-dialog--wide { width: 760px; }
 .akml-dialog-header {
     display: flex;
@@ -244,6 +247,62 @@ a.akml-btn { text-decoration: none; }
 /* High contrast paints hover with Highlight, so hovered text must switch to HighlightText (FR-091). */
 [data-akml-theme="high-contrast"] .akml-table tbody tr:hover,
 [data-akml-theme="high-contrast"] .akml-list-row:hover { color: var(--akml-text-onaccent); }
+
+/* A row's buttons: one wrapping line in the cell. */
+.akml-table td.akml-table-actions { display: flex; flex-wrap: wrap; gap: var(--akml-scalar-spacing-xs); }
+
+/* Spec 048 live QA (QA-01): a list table whose rows carry actions (.akml-table--stack) becomes one card per row below
+   1024 px, where the Administration tables no longer fit beside the page list. Every cell names its column in
+   data-label, shown on the left; the actions cell (.akml-table-actions) is the card's last line, with buttons large
+   enough to touch. So no button starts off-screen and nothing scrolls sideways. A viewport query, not a container
+   query: a container would become the containing block of the dialogs rendered inside the page. */
+@media (max-width: 1023.98px) {
+    .akml-table--stack,
+    .akml-table--stack tbody,
+    .akml-table--stack tr,
+    .akml-table--stack td { display: block; }
+    .akml-table--stack caption { display: block; }
+    .akml-table--stack thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    .akml-table--stack tr {
+        margin-bottom: var(--akml-scalar-spacing-s);
+        padding: var(--akml-scalar-spacing-xs) 0;
+        background-color: var(--akml-surface-panel);
+        border: 1px solid var(--akml-border-default);
+        border-radius: var(--akml-scalar-radius-s);
+    }
+    .akml-table--stack td {
+        position: relative;
+        min-height: 20px;
+        padding: 4px var(--akml-scalar-spacing-s) 4px calc(min(35%, 120px) + 2 * var(--akml-scalar-spacing-s));
+        border-bottom: none;
+        overflow-wrap: anywhere;
+    }
+    .akml-table--stack td[data-label]::before {
+        content: attr(data-label);
+        position: absolute;
+        top: 4px;
+        left: var(--akml-scalar-spacing-s);
+        width: min(35%, 120px);
+        color: var(--akml-text-secondary);
+        font-weight: var(--akml-type-chrometitle-weight);
+        overflow-wrap: normal;
+    }
+    .akml-table--stack td:not([data-label]) { padding-left: var(--akml-scalar-spacing-s); }
+    .akml-table--stack td.akml-table-actions {
+        margin-top: var(--akml-scalar-spacing-xs);
+        padding-top: var(--akml-scalar-spacing-s);
+        border-top: 1px solid var(--akml-border-subtle);
+    }
+    .akml-table--stack .akml-table-actions .akml-btn { min-height: 32px; padding: 0 var(--akml-scalar-spacing-s); }
+    .akml-table--stack .akml-table-actions:empty { display: none; }
+}
 
 /* ── Empty and loading states (FR-088) ───────────────────────────────────── */
 .akml-empty {

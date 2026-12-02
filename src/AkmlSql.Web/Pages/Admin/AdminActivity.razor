@@ -14,23 +14,25 @@
     @if (_message != null) { <p class="akml-field-error" role="alert">@_message</p> }
     @if (_tab == "audit")
     {
-        <form @onsubmit="FilterAsync" @onsubmit:preventDefault>
-            <div class="akml-form-row">
-                <label>User <select class="akml-select" data-testid="audit-user" @bind="_user"><option value="">All users</option>
+        <form class="akml-audit-filters" @onsubmit="FilterAsync" @onsubmit:preventDefault>
+            <div class="akml-audit-filter-fields">
+                <label class="akml-field"><span class="akml-field-label">User</span> <select class="akml-select" data-testid="audit-user" @bind="_user"><option value="">All users</option>
                     @foreach (var user in _users) { <option value="@user.Id">@Label(user)</option> }
                 </select></label>
-                <label>Events (comma separated) <input class="akml-input" data-testid="audit-events" @bind="_events" /></label>
-                <label>Connection <input class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
-                <label>From (UTC) <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" @bind:format="yyyy-MM-ddTHH:mm" /></label>
-                <label>To (UTC) <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" @bind:format="yyyy-MM-ddTHH:mm" /></label>
-                <label>Statement contains <input class="akml-input" data-testid="audit-text" @bind="_text" /></label>
+                <label class="akml-field"><span class="akml-field-label">Events (comma separated)</span> <input class="akml-input" data-testid="audit-events" @bind="_events" /></label>
+                <label class="akml-field"><span class="akml-field-label">Connection</span> <input class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
+                <label class="akml-field"><span class="akml-field-label">From (UTC)</span> <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" @bind:format="yyyy-MM-ddTHH:mm" /></label>
+                <label class="akml-field"><span class="akml-field-label">To (UTC)</span> <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" @bind:format="yyyy-MM-ddTHH:mm" /></label>
+                <label class="akml-field"><span class="akml-field-label">Statement contains</span> <input class="akml-input" data-testid="audit-text" @bind="_text" /></label>
             </div>
-            <button type="submit" class="akml-btn akml-btn--primary" data-testid="audit-filter" disabled="@_busy">Apply filters</button>
+            <div class="akml-page-actions">
+                <button type="submit" class="akml-btn akml-btn--primary" data-testid="audit-filter" disabled="@_busy">Apply filters</button>
+                <span data-testid="admin-audit-export"><button type="button" class="akml-btn" data-testid="audit-export" aria-describedby="audit-personal-data" disabled="@_busy" @onclick="ExportAsync">Export CSV</button></span>
+                <span class="akml-hint" id="audit-personal-data">Contains personal data</span>
+            </div>
         </form>
-        <p class="akml-hint" id="audit-personal-data">Contains personal data</p>
-        <span data-testid="admin-audit-export"><button type="button" class="akml-btn" data-testid="audit-export" aria-describedby="audit-personal-data" disabled="@_busy" @onclick="ExportAsync">Export CSV</button></span>
         <AuditTable Entries="_result.Entries" Users="_users" />
-        <div class="akml-form-row" aria-label="Audit pages">
+        <div class="akml-page-actions akml-audit-pager" role="group" aria-label="Audit pages">
             <button type="button" class="akml-btn" data-testid="audit-previous" disabled="@(_busy || _offset == 0)" @onclick="PreviousAsync">Previous</button>
             <span role="status">@(_result.Total == 0 ? 0 : _offset + 1)–@(_offset + _result.Entries.Length) of @_result.Total</span>
             <button type="button" class="akml-btn" data-testid="audit-next" disabled="@(_busy || _offset + _result.Entries.Length >= _result.Total)" @onclick="NextAsync">Next</button>
@@ -43,6 +45,15 @@
     }
     </div>
 </AdminPage>
+
+<style>
+    /* Live QA QA-01: labelled fields in a grid that folds to one column on a phone, instead of inline labels that wrapped. */
+    .akml-audit-filters { display: grid; gap: var(--akml-scalar-spacing-s); margin: var(--akml-scalar-spacing-s) 0; }
+    .akml-audit-filter-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); }
+    .akml-audit-filter-fields .akml-field { margin-bottom: 0; min-width: 0; }
+    .akml-audit-filter-fields .akml-input, .akml-audit-filter-fields .akml-select { width: 100%; min-width: 0; box-sizing: border-box; }
+    .akml-audit-pager { margin-top: var(--akml-scalar-spacing-s); }
+</style>
 
 @code {
     private static readonly TabItem[] Tabs = { new("audit", "Audit log", TestId: "activity-tab-audit"), new("history", "History", TestId: "activity-tab-history"), new("saved", "Saved queries", TestId: "activity-tab-saved") };

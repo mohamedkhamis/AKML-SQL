@@ -220,6 +220,9 @@
 
     .akml-status-mismatch { display: inline-flex; color: var(--akml-statustext-warning); }
     .akml-status-pill {
+        /* One line, never squeezed: at 768 px "Live · no SQL" broke over two lines and grew the bar. */
+        flex: 0 0 auto;
+        white-space: nowrap;
         text-decoration: none;
         padding: 1px var(--akml-scalar-spacing-xs);
         border-radius: var(--akml-scalar-radius-xs);

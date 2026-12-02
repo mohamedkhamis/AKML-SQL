@@ -362,6 +362,12 @@ it. Three Team states, stored in `team.db`:
   - Test connection reports whether the login can change data, with one query using `HAS_PERMS_BY_NAME` on the
     default database for INSERT, UPDATE, DELETE and ALTER.
   - The grants editor warns when such a login is granted "read only".
+  - **Amended (live QA 2026-12-02, QA-05).** A database-scope check missed a login granted UPDATE on one table. When
+    the database answer is no, a second query asks `HAS_PERMS_BY_NAME` on each visible user table and view (schema
+    grants and role membership included) and stops at the first hit; the reply names the scope (`database` or
+    `objects`). If that query fails or times out (20 s), the answer is unknown (`null`), and the editor says so
+    rather than saying nothing. A login checked and found without write permission gets a note that procedures are not
+    part of the check.
 
 **Rationale**: the spec states that the check in the app is a guardrail, not a boundary. This adds a real boundary
 where the server offers one, at no cost.

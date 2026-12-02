@@ -1,21 +1,42 @@
 @*
     Spec 048 (T069, contracts/web-ui.md §10): the frame of every Administration page — the list of pages the user may open
-    on the left, the page on the right. Someone without the page's permission sees "This page is for administrators." and
-    the page itself is never rendered, so it sends no request.
+    on the left, the page on the right. Someone without the page's permission sees the refusal and the page itself is never
+    rendered, so it sends no request. The refusal (live QA QA-03) names the permission the page needs, keeps the list of the
+    Administration pages the user may open, and offers the Editor and the first of those pages. A first sign-in that lands
+    on a page the account cannot open goes to the Editor instead, with a notice saying why.
 *@
 @using AkmlSql.Web.Services
 @using AkmlSql.Core.Team
 @using AkmlSql.Core.Ipc.Messages
 @implements IDisposable
 @inject IServiceProvider Services
+@inject NavigationManager Nav
 
 <PageTitle>@(Title is null ? "Administration" : $"{Title} — Administration") — AKML SQL</PageTitle>
 
 @if (!Allowed)
 {
-    <div class="akml-page akml-admin" data-testid="admin-not-available">
-        <h1 class="akml-page-title">Administration</h1>
-        <p>This page is for administrators.</p>
+    var others = Admin.AdminPages.AllowedFor(_team).ToList();
+    <div class="akml-page akml-admin @(others.Count == 0 ? "akml-admin--alone" : null)" data-testid="admin-not-available">
+        @if (others.Count > 0)
+        {
+            <AdminNav Current="@PageId" />
+        }
+        <section class="akml-admin-main akml-admin-refusal" aria-labelledby="admin-title">
+            <h1 class="akml-page-title" id="admin-title">@(Title ?? "Administration")</h1>
+            <p data-testid="admin-not-available-reason">@Reason</p>
+            @if (_team is { IsTeamOn: true })
+            {
+                <p class="akml-hint">Ask an administrator for it if you need this page.</p>
+            }
+            <div class="akml-page-actions">
+                <a class="akml-btn akml-btn--primary" href="editor" data-testid="admin-not-available-editor">Open the Editor</a>
+                @if (others.FirstOrDefault() is { } first)
+                {
+                    <a class="akml-btn" href="@first.Href" data-testid="admin-not-available-first">Open @first.Title</a>
+                }
+            </div>
+        </section>
     </div>
 }
 else
@@ -35,7 +56,10 @@ else
 
 <style>
     .akml-admin { display: grid; grid-template-columns: minmax(160px, 200px) minmax(0, 1fr); gap: var(--akml-scalar-spacing-l); }
+    .akml-admin.akml-admin--alone { grid-template-columns: minmax(0, 1fr); }
     .akml-admin-main { min-width: 0; }
+    .akml-admin-refusal { display: grid; gap: var(--akml-scalar-spacing-s); align-content: start; max-width: 72ch; }
+    .akml-admin-refusal p { margin: 0; }
     @@media (max-width: 640px) { .akml-admin { grid-template-columns: minmax(0, 1fr); } }
 </style>
 
@@ -56,11 +80,50 @@ else
             ? _team.IsAdministrator
             : Admin.AdminPages.AllowedFor(_team).Any(p => p.Id == PageId));
 
+    /// <summary>Why the page is refused, naming the permission it needs.</summary>
+    private RenderFragment Reason => builder =>
+    {
+        if (_team is not { IsTeamOn: true })
+        {
+            builder.AddContent(0, "Administration is part of Team mode, and Team mode is off on this AKML server.");
+            return;
+        }
+        if (Admin.AdminPages.Find(PageId) is { } page)
+        {
+            builder.AddContent(1, $"{page.Title} needs the ");
+            builder.OpenElement(2, "strong");
+            builder.AddContent(3, Admin.AdminPages.PermissionText(page));
+            builder.CloseElement();
+            builder.AddContent(4, " permission, which your account does not have.");
+            return;
+        }
+        builder.AddContent(5, "Administration needs an administration permission, such as ");
+        builder.OpenElement(6, "strong");
+        builder.AddContent(7, TeamPermissions.Label(TeamPermissions.UsersManage));
+        builder.CloseElement();
+        builder.AddContent(8, ". Your account has none.");
+    };
+
     protected override async Task OnInitializedAsync()
     {
         _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
         if (_team != null) _team.Changed += OnChanged;
+        if (LeaveForEditorOnFirstSignIn()) return;
         await RefreshBackupAsync();
+    }
+
+    /// <summary>
+    /// A first sign-in followed a link to a page this account cannot open (an administrator shared the wrong address, say):
+    /// open the Editor rather than a refusal, and say why in the notification area (a polite live region).
+    /// </summary>
+    private bool LeaveForEditorOnFirstSignIn()
+    {
+        if (Allowed || _team is not { IsTeamOn: true, ShowFirstSignInNotice: true }) return false;
+        var where = Title is null ? "Administration" : $"Administration › {Title}";
+        (Services.GetService(typeof(INotificationService)) as INotificationService)?.Notify(
+            $"Your account can't open {where}, so the Editor opened instead.", NotificationKind.Info, TimeSpan.FromSeconds(10));
+        Nav.NavigateTo("editor", replace: true);
+        return true;
     }
 
     private async Task RefreshBackupAsync()

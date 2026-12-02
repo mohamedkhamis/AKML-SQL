@@ -34,4 +34,16 @@ public static class AdminPages
     /// permission sends no request at all (web-ui.md §10).
     /// </summary>
     public static bool Allows(ITeamAccount? team, string pageId) => AllowedFor(team).Any(p => p.Id == pageId);
+
+    public static AdminPageInfo? Find(string? pageId) => pageId == null ? null : All.FirstOrDefault(p => p.Id == pageId);
+
+    /// <summary>
+    /// Live QA (QA-03): the permission a page needs, in the role editor's words — "Manage users", or for a page that any
+    /// administration permission opens, "any administration permission".
+    /// </summary>
+    public static string PermissionText(AdminPageInfo page) =>
+        page.Permissions.Count == 1 ? TeamPermissions.Label(page.Permissions[0])
+        : page.Permissions.OrderBy(p => p, System.StringComparer.Ordinal).SequenceEqual(TeamPermissions.Administration.OrderBy(p => p, System.StringComparer.Ordinal))
+            ? "any administration permission"
+            : string.Join(" or ", page.Permissions.Select(TeamPermissions.Label));
 }

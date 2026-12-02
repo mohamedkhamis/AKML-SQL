@@ -1,26 +1,27 @@
 @*
     Spec 048 (T070, contracts/web-ui.md §10, data-model §1.3): add or edit a user — username, display name, email and roles
     (from RoleAdmin list). A new user gets a temporary password made here, shown once by the page after the save. The
-    engine's problems are listed; a conflict says someone else changed the account.
+    engine's problems are listed; a conflict says someone else changed the account. A form-sized dialog (live QA QA-04) on
+    the shared modal frame (QA-02): Username has focus on open, Tab stays inside, Escape cancels, focus returns to the opener.
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
 @inject ITeamAdminClient Admin
 @inject ITeamAccount Team
-@inject IJSRuntime JS
-@implements IAsyncDisposable
 
-<div class="akml-scrim">
-    <div @ref="_panel" class="akml-dialog akml-dialog-body akml-user-editor" role="dialog" aria-modal="true" aria-labelledby="user-editor-title" data-testid="admin-user-editor"
-         @onkeydown="HandleKeyAsync">
+<ModalDialog LabelledBy="user-editor-title" TestId="admin-user-editor" Class="akml-user-editor"
+             InitialFocus="[data-testid=admin-user-username]" OnEscape="CancelAsync">
+    <div class="akml-dialog-header">
         <h2 id="user-editor-title" class="akml-dialog-title">@(User == null ? "Add user" : $"Edit {User.Username}")</h2>
-        <form @onsubmit="SaveAsync" @onsubmit:preventDefault="true" class="akml-user-editor-form">
+    </div>
+    <form @onsubmit="SaveAsync" @onsubmit:preventDefault="true" class="akml-user-editor-form">
+        <div class="akml-dialog-body akml-user-editor-body">
             <label class="akml-field"><span class="akml-field-label">Username</span>
-                <input @ref="_usernameInput" class="akml-input" data-testid="admin-user-username" @bind="_username" @bind:event="oninput" spellcheck="false" /></label>
+                <input class="akml-input" data-testid="admin-user-username" @bind="_username" @bind:event="oninput" spellcheck="false" autocomplete="off" /></label>
             <label class="akml-field"><span class="akml-field-label">Display name</span>
-                <input class="akml-input" data-testid="admin-user-display" @bind="_display" @bind:event="oninput" /></label>
+                <input class="akml-input" data-testid="admin-user-display" @bind="_display" @bind:event="oninput" autocomplete="off" /></label>
             <label class="akml-field"><span class="akml-field-label">Email (optional)</span>
-                <input class="akml-input" type="email" data-testid="admin-user-email" @bind="_email" @bind:event="oninput" /></label>
+                <input class="akml-input" type="email" data-testid="admin-user-email" @bind="_email" @bind:event="oninput" autocomplete="off" /></label>
 
             <fieldset class="akml-user-editor-roles" data-testid="admin-user-roles">
                 <legend>Roles</legend>
@@ -40,19 +41,21 @@
                     @foreach (var p in _problems) { <li>@p</li> }
                 </ul>
             }
-
-            <div class="akml-dialog-actions">
-                <button type="button" class="akml-btn" data-testid="admin-user-cancel" disabled="@_busy" @onclick="CancelAsync">Cancel</button>
-                <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-user-save" disabled="@_busy">@(User == null ? "Add user" : "Save")</button>
-            </div>
-        </form>
-    </div>
-</div>
+        </div>
+        <div class="akml-dialog-footer">
+            <button type="button" class="akml-btn" data-testid="admin-user-cancel" disabled="@_busy" @onclick="CancelAsync">Cancel</button>
+            <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-user-save" disabled="@_busy">@(User == null ? "Add user" : "Save")</button>
+        </div>
+    </form>
+</ModalDialog>
 
 <style>
-    .akml-user-editor-form { display: grid; gap: var(--akml-scalar-spacing-s); }
+    /* One column of fields: a form's width, not the window's (QA-04). The phone layout is the shell's max-width. */
+    .akml-user-editor { width: min(480px, calc(100vw - 32px)); }
+    .akml-user-editor-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .akml-user-editor-body { display: grid; gap: var(--akml-scalar-spacing-s); }
+    .akml-user-editor-body .akml-field { margin-bottom: 0; }
     .akml-user-editor-roles { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
-    .akml-dialog-actions { display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-s); }
 </style>
 
 @code {
@@ -72,32 +75,6 @@
     private HashSet<string> _roles = new(StringComparer.Ordinal);
     private List<string> _problems = new();
     private bool _busy;
-    private ElementReference _panel, _usernameInput;
-    private IJSObjectReference? _ui;
-    private bool _focusStashed;
-
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (!firstRender) return;
-        _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
-        if (_ui != null)
-        {
-            _focusStashed = await _ui.InvokeAsync<bool>("stashFocus", ".akml-user-editor");
-            await _ui.InvokeVoidAsync("trapTab", _panel);
-        }
-        await _usernameInput.FocusAsync();
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (_ui == null) return;
-        try
-        {
-            if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus");
-            await _ui.DisposeAsync();
-        }
-        catch (JSDisconnectedException) { }
-    }
 
     protected override void OnParametersSet()
     {
@@ -152,6 +129,5 @@
         }
     }
 
-    private Task CancelAsync() => OnCancel.InvokeAsync();
-    private Task HandleKeyAsync(KeyboardEventArgs e) => e.Key == "Escape" && !_busy ? CancelAsync() : Task.CompletedTask;
+    private Task CancelAsync() => _busy ? Task.CompletedTask : OnCancel.InvokeAsync();
 }

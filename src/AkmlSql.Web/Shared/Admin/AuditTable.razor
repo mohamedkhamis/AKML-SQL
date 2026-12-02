@@ -1,21 +1,21 @@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
 
-<table class="akml-table" data-testid="admin-audit">
+<table class="akml-table akml-table--stack" data-testid="admin-audit">
     <thead><tr><th scope="col">Time (UTC)</th><th scope="col">User</th><th scope="col">Event</th><th scope="col">Outcome</th><th scope="col">Connection</th><th scope="col">Detail</th></tr></thead>
     <tbody>
         @foreach (var entry in Entries)
         {
             <tr data-testid="@($"audit-row-{entry.Id}")">
-                <td>@entry.AtUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td><td>@AuditCsv.UserLabel(entry, Users)</td>
-                <td>@entry.Event</td><td>@entry.Outcome</td><td>@entry.ConnectionName</td>
-                <td><button type="button" class="akml-btn akml-btn--compact" data-testid="@($"audit-detail-{entry.Id}")"
+                <td data-label="Time (UTC)">@entry.AtUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td><td data-label="User">@AuditCsv.UserLabel(entry, Users)</td>
+                <td data-label="Event" class="akml-audit-event">@entry.Event</td><td data-label="Outcome">@entry.Outcome</td><td data-label="Connection">@entry.ConnectionName</td>
+                <td class="akml-table-actions"><button type="button" class="akml-btn akml-btn--compact" data-testid="@($"audit-detail-{entry.Id}")"
                     aria-expanded="@(_detail == entry.Id ? "true" : "false")" aria-controls="@($"audit-detail-content-{entry.Id}")"
                     aria-label="@($"Details for {entry.Event} at {entry.AtUtc:O}")" @onclick="() => _detail = _detail == entry.Id ? null : entry.Id">Details</button></td>
             </tr>
             @if (_detail == entry.Id)
             {
-                <tr><td colspan="6"><div id="@($"audit-detail-content-{entry.Id}")" data-testid="@($"audit-detail-content-{entry.Id}")">
+                <tr class="akml-audit-detail-row"><td colspan="6"><div id="@($"audit-detail-content-{entry.Id}")" data-testid="@($"audit-detail-content-{entry.Id}")">
                     <dl><dt>Source address</dt><dd>@entry.SourceAddress</dd><dt>Target</dt><dd>@entry.Target</dd>
                     <dt>Server / database</dt><dd>@entry.Server / @entry.Database</dd><dt>Rows affected</dt><dd>@entry.RowsAffected</dd>
                     <dt>Duration (ms)</dt><dd>@entry.DurationMs</dd></dl>
@@ -28,6 +28,12 @@
     </tbody>
 </table>
 @if (Entries.Length == 0) { <p class="akml-hint">No matching audit entries.</p> }
+
+<style>
+    /* Event names are dotted words with no spaces (connection.grant.changed): let them break at a narrow width. */
+    .akml-audit-event { overflow-wrap: anywhere; }
+    .akml-audit-detail-row dd { margin-left: var(--akml-scalar-spacing-m); overflow-wrap: anywhere; }
+</style>
 
 @code {
     [Parameter] public AuditEntryDto[] Entries { get; set; } = Array.Empty<AuditEntryDto>();

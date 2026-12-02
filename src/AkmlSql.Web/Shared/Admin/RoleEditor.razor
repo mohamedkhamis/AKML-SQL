@@ -8,8 +8,8 @@
 @using AkmlSql.Web.Services
 @inject ITeamAdminClient Admin
 
-<div class="akml-scrim">
-    <div class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="role-editor-title" data-testid="admin-role-editor" @onkeydown="OnKeyDownAsync">
+<ModalDialog LabelledBy="role-editor-title" TestId="admin-role-editor" Class="akml-role-editor"
+             InitialFocus="[data-testid=admin-role-name]:not([disabled])" OnEscape="CancelAsync">
         <div class="akml-dialog-header">
             <h2 id="role-editor-title" class="akml-dialog-title">@Title</h2>
         </div>
@@ -47,10 +47,10 @@
                 }
             </div>
         </form>
-    </div>
-</div>
+</ModalDialog>
 
 <style>
+    .akml-role-editor { width: min(480px, calc(100vw - 32px)); }
     .akml-role-editor-form { display: grid; gap: var(--akml-scalar-spacing-s); }
     .akml-role-editor-group { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
 </style>
@@ -127,7 +127,5 @@
         }
     }
 
-    private Task CancelAsync() => OnCancel.InvokeAsync();
-
-    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
+    private Task CancelAsync() => _busy ? Task.CompletedTask : OnCancel.InvokeAsync();
 }

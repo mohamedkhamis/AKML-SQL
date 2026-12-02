@@ -346,8 +346,25 @@ namespace AkmlSql.Core.Ipc.Messages
 
         [Key(1)] public string? Message { get; set; }
 
-        /// <summary>Research R12: the login can change data on the default database (null when not checked).</summary>
+        /// <summary>Research R12: the login can change data on the default database (null when not checked, or unknown).</summary>
         [Key(2)] public bool? LoginCanWrite { get; set; }
+
+        /// <summary>
+        /// Live QA 2026-12-02 (QA-05): where the write permission comes from when <see cref="LoginCanWrite"/> is true —
+        /// <see cref="LoginWriteScopes.Database"/> or <see cref="LoginWriteScopes.Objects"/> (granted on tables or views only).
+        /// Null otherwise, and from engines before this key.
+        /// </summary>
+        [Key(3)] public string? LoginWriteScope { get; set; }
+    }
+
+    /// <summary>Values of <see cref="ConnectionTestDto.LoginWriteScope"/>.</summary>
+    public static class LoginWriteScopes
+    {
+        /// <summary>INSERT, UPDATE, DELETE or ALTER on the whole database (a database grant or a role such as db_datawriter).</summary>
+        public const string Database = "database";
+
+        /// <summary>INSERT, UPDATE, DELETE or ALTER on some tables or views only (object or schema grants).</summary>
+        public const string Objects = "objects";
     }
 
     /// <summary>Engine → Web (254).</summary>
