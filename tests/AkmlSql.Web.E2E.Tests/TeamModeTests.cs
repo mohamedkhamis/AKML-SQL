@@ -127,12 +127,17 @@ public sealed class TeamModeTests(ITestOutputHelper output)
                         Grants = new[] { new ConnectionGrantDto { PrincipalType = PrincipalTypes.Role, PrincipalId = BuiltInRoles.Analyst, Level = GrantLevels.Read } } })).Ok);
             }
         }
-        await using var session = await BrowserSession.OpenAsync(engine);
+        await using var session = await BrowserSession.OpenAsync(engine, "/signin");
+        var signInForm = session.Page.GetByTestId("signin-page").Locator("form");
+        await Assertions.Expect(signInForm).ToBeVisibleAsync(Slow);
+        var signInWidth = (await signInForm.BoundingBoxAsync())!.Width;
 
         var clock = Stopwatch.StartNew();
         await session.SignInAsync("ana", Temporary);
         var page = session.Page;
         await Assertions.Expect(page.GetByTestId("password-change-page")).ToBeVisibleAsync(Slow);
+        var changeForm = page.GetByTestId("password-change-page").Locator("form");
+        Assert.Equal(signInWidth, (await changeForm.BoundingBoxAsync())!.Width);
 
         await ChangePasswordAsync(page, Temporary, "short");
         await Assertions.Expect(page.GetByTestId("password-problems")).ToContainTextAsync("Use at least 12 characters.");
@@ -145,6 +150,8 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         await Assertions.Expect(page.GetByTestId("first-signin-notice")).ToBeVisibleAsync(Slow);
         await page.GetByTestId("first-signin-ok").ClickAsync();
         await Assertions.Expect(page.GetByTestId("status-account")).ToBeVisibleAsync(Slow);
+        await Assertions.Expect(page.GetByTestId("sql-editor")).ToBeVisibleAsync(Slow);
+        Assert.Equal(0, await page.GetByTestId("signin-page").CountAsync());
         output.WriteLine($"SC-002: first sign-in and password change in {clock.Elapsed.TotalSeconds:0.0} s.");
         if (sharedId != null)
         {
@@ -283,6 +290,48 @@ public sealed class TeamModeTests(ITestOutputHelper output)
     }
 
     // --- V10: the support tool -------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task An_administrator_can_manage_users_by_keyboard_with_a_long_password_policy()
+    {
+        using var bundle = new EngineServedBundle();
+        await using var engine = await SandboxEngine.StartTeamAsync(Owner, OwnerPassword, Passphrase, webRoot: bundle.Root);
+        await using var session = await BrowserSession.OpenAsync(engine, "/signin");
+        await session.SignInAsync(Owner, OwnerPassword);
+        await session.DismissFirstSignInNoticeAsync();
+        var page = session.Page;
+        await Assertions.Expect(page.GetByTestId("sql-editor")).ToBeVisibleAsync(Slow);
+        Assert.Equal("/editor", new Uri(page.Url).AbsolutePath);
+        await page.GotoAsync(session.Origin + "/admin/security");
+        await page.GetByTestId("admin-policy-min-length").FillAsync("24");
+        await page.GetByTestId("admin-policy-save").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("admin-policy-saved")).ToBeVisibleAsync();
+        await page.GotoAsync(session.Origin + "/admin/users");
+        var add = page.GetByTestId("admin-user-add");
+        var name = page.GetByTestId("admin-user-username");
+        var save = page.GetByTestId("admin-user-save");
+        await add.PressAsync("Enter");
+        await Assertions.Expect(name).ToBeFocusedAsync();
+        await page.Keyboard.PressAsync("Shift+Tab");
+        await Assertions.Expect(save).ToBeFocusedAsync();
+        await page.Keyboard.PressAsync("Tab");
+        await Assertions.Expect(name).ToBeFocusedAsync();
+        await page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(add).ToBeFocusedAsync();
+        await add.PressAsync("Enter");
+        await name.FillAsync("erin");
+        await page.GetByTestId("admin-user-role-analyst").CheckAsync();
+        await save.PressAsync("Enter");
+        var password = page.GetByTestId("admin-user-temp-password");
+        await Assertions.Expect(password).ToBeVisibleAsync();
+        var original = await password.InnerTextAsync();
+        Assert.Equal(24, original.Length);
+        await page.GetByTestId("admin-user-temp-done").ClickAsync();
+        await page.GetByRole(AriaRole.Row).Filter(new() { HasTextString = "erin" }).GetByRole(AriaRole.Button, new() { Name = "Reset password" }).ClickAsync();
+        await Assertions.Expect(password).ToBeVisibleAsync();
+        var reset = await password.InnerTextAsync();
+        Assert.True(reset.Length == 24 && reset != original);
+    }
 
     [Fact]
     public async Task V10_the_support_tool_resets_unlocks_and_turns_team_mode_off_while_the_engine_runs()

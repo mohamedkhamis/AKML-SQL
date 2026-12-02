@@ -35,9 +35,12 @@ public sealed class AdminUsersPageTests : AdminPageTestBase
         Assert.Contains("(owner)", cut.Find("[data-testid=admin-user-owner]").TextContent);
     }
 
-    [Fact]
-    public void Adding_a_user_shows_its_temporary_password_once_with_copy()
+    [Theory]
+    [InlineData(12, 16)]
+    [InlineData(128, 128)]
+    public void Adding_a_user_shows_its_temporary_password_once_with_copy(int minimum, int expectedLength)
     {
+        Team.Account!.PasswordMinLength = minimum;
         var cut = Ctx.Render<AdminUsers>();
 
         cut.Find("[data-testid=admin-user-add]").Click();
@@ -47,7 +50,7 @@ public sealed class AdminUsersPageTests : AdminPageTestBase
         cut.Find("[data-testid=admin-user-save]").Click();
 
         var create = Admin.UserRequests.Single(r => r.Action == UserAdminActions.Create);
-        Assert.Equal(16, create.TemporaryPassword!.Length);
+        Assert.Equal(expectedLength, create.TemporaryPassword!.Length);
         Assert.Equal(new[] { BuiltInRoles.Developer }, create.User!.RoleIds);
         cut.WaitForAssertion(() => Assert.Equal(create.TemporaryPassword, cut.Find("[data-testid=admin-user-temp-password]").TextContent.Trim()));
         Assert.NotNull(cut.Find("[data-testid=admin-user-temp-copy]"));
@@ -59,12 +62,14 @@ public sealed class AdminUsersPageTests : AdminPageTestBase
     [Fact]
     public void A_reset_shows_the_new_temporary_password()
     {
+        Team.Account!.PasswordMinLength = 24;
         var cut = Ctx.Render<AdminUsers>();
 
         cut.Find("[data-testid=admin-user-reset-u2]").Click();
 
         var reset = Admin.UserRequests.Single(r => r.Action == UserAdminActions.ResetPassword);
         Assert.Equal("u2", reset.UserId);
+        Assert.Equal(24, reset.TemporaryPassword!.Length);
         cut.WaitForAssertion(() => Assert.Equal(reset.TemporaryPassword, cut.Find("[data-testid=admin-user-temp-password]").TextContent.Trim()));
     }
 

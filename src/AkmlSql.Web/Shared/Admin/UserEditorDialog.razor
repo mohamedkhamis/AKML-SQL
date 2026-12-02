@@ -6,13 +6,17 @@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
 @inject ITeamAdminClient Admin
+@inject ITeamAccount Team
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
 <div class="akml-scrim">
-    <div class="akml-dialog akml-dialog-body akml-user-editor" role="dialog" aria-modal="true" aria-labelledby="user-editor-title" data-testid="admin-user-editor">
+    <div @ref="_panel" class="akml-dialog akml-dialog-body akml-user-editor" role="dialog" aria-modal="true" aria-labelledby="user-editor-title" data-testid="admin-user-editor"
+         @onkeydown="HandleKeyAsync">
         <h2 id="user-editor-title" class="akml-dialog-title">@(User == null ? "Add user" : $"Edit {User.Username}")</h2>
         <form @onsubmit="SaveAsync" @onsubmit:preventDefault="true" class="akml-user-editor-form">
             <label class="akml-field"><span class="akml-field-label">Username</span>
-                <input class="akml-input" data-testid="admin-user-username" @bind="_username" @bind:event="oninput" spellcheck="false" /></label>
+                <input @ref="_usernameInput" class="akml-input" data-testid="admin-user-username" @bind="_username" @bind:event="oninput" spellcheck="false" /></label>
             <label class="akml-field"><span class="akml-field-label">Display name</span>
                 <input class="akml-input" data-testid="admin-user-display" @bind="_display" @bind:event="oninput" /></label>
             <label class="akml-field"><span class="akml-field-label">Email (optional)</span>
@@ -38,7 +42,7 @@
             }
 
             <div class="akml-dialog-actions">
-                <button type="button" class="akml-btn" data-testid="admin-user-cancel" @onclick="CancelAsync">Cancel</button>
+                <button type="button" class="akml-btn" data-testid="admin-user-cancel" disabled="@_busy" @onclick="CancelAsync">Cancel</button>
                 <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-user-save" disabled="@_busy">@(User == null ? "Add user" : "Save")</button>
             </div>
         </form>
@@ -68,6 +72,32 @@
     private HashSet<string> _roles = new(StringComparer.Ordinal);
     private List<string> _problems = new();
     private bool _busy;
+    private ElementReference _panel, _usernameInput;
+    private IJSObjectReference? _ui;
+    private bool _focusStashed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+        if (_ui != null)
+        {
+            _focusStashed = await _ui.InvokeAsync<bool>("stashFocus", ".akml-user-editor");
+            await _ui.InvokeVoidAsync("trapTab", _panel);
+        }
+        await _usernameInput.FocusAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ui == null) return;
+        try
+        {
+            if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus");
+            await _ui.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
 
     protected override void OnParametersSet()
     {
@@ -99,7 +129,7 @@
                 RoleIds = _roles.ToArray(),
                 RowVersion = User?.RowVersion ?? 0,
             };
-            var temporary = User == null ? TemporaryPasswords.Create() : null;
+            var temporary = User == null ? await TemporaryPasswords.CreateAsync(Team, edit.Username) : null;
             var reply = await Admin.UsersAsync(new UserAdminRequest
             {
                 Action = User == null ? UserAdminActions.Create : UserAdminActions.Update,
@@ -123,4 +153,5 @@
     }
 
     private Task CancelAsync() => OnCancel.InvokeAsync();
+    private Task HandleKeyAsync(KeyboardEventArgs e) => e.Key == "Escape" && !_busy ? CancelAsync() : Task.CompletedTask;
 }

@@ -43,6 +43,31 @@
 }
 
 <style>
+    .akml-signin {
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        padding: var(--akml-scalar-spacing-m);
+        background-color: var(--akml-surface-canvas);
+    }
+    .akml-signin-card {
+        display: grid;
+        gap: var(--akml-scalar-spacing-m);
+        width: min(100%, 360px);
+        padding: var(--akml-scalar-spacing-l);
+        background-color: var(--akml-surface-panel);
+        border: 1px solid var(--akml-border-default);
+        border-radius: var(--akml-scalar-radius-s);
+    }
+    .akml-signin-title {
+        margin: 0;
+        font-family: var(--akml-type-chrometitle-family);
+        font-size: var(--akml-type-chrometitle-size);
+        font-weight: var(--akml-type-chrometitle-weight);
+    }
+    .akml-signin-reason { margin: 0; color: var(--akml-text-secondary); }
+    .akml-signin-actions { display: flex; align-items: center; justify-content: space-between; }
+    .akml-signin-help { color: var(--akml-text-link); }
     .akml-team-connecting {
         display: grid;
         place-items: center;

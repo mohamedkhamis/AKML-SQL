@@ -41,6 +41,17 @@ namespace AkmlSql.Core.Ipc.Messages
         public const string Deleted = "deleted";
     }
 
+    public static class LibraryConnectionRefs
+    {
+        public const string Personal = "personal:";
+        public const string Shared = "shared:";
+
+        // Earlier web builds added the personal prefix to the shared picker's already-prefixed ID.
+        public static string? Normalize(string? reference) =>
+            reference != null && reference.StartsWith(Personal + Shared, StringComparison.Ordinal)
+                ? reference.Substring(Personal.Length) : reference;
+    }
+
     /// <summary>Engine → Web (262).</summary>
     [MessagePackObject]
     public class LibraryResponse

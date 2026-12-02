@@ -464,6 +464,24 @@ public sealed class LibraryEditorFlowTests : IDisposable
         Assert.Null(_status.Notice);
     }
 
+    [Theory]
+    [InlineData("shared:nw")]
+    [InlineData("personal:shared:nw")]
+    public async Task A_shared_link_reopens_the_granted_connection_and_saves_its_canonical_reference(string reference)
+    {
+        var (tabs, flow) = await OpenAsync();
+        var row = SaveNorthwind();
+        row.SharedConnectionId = "nw";
+        row.Id = "shared:nw";
+        var saved = _library.Add("Report", "SELECT 1;", connectionRef: reference, database: "Sales");
+        var tab = await flow.OpenAsync(tabs, saved.Id);
+        Assert.Equal("nw", tab!.Session.Binding?.SharedConnectionId);
+        Assert.Equal("Sales", tab.Session.Binding!.Database);
+        Connect(tab, row, "Sales");
+        Assert.True(await flow.SaveToLibraryAsync(tab));
+        Assert.Equal("shared:nw", _library.Sent<LibraryActionRequest>().Single().ConnectionRef);
+    }
+
     [Fact]
     public async Task A_query_whose_connection_cannot_be_used_opens_without_one_and_says_so()
     {

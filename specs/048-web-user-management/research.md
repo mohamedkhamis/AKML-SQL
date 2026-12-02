@@ -176,7 +176,7 @@ it. Three Team states, stored in `team.db`:
   - no composition rules and no expiry, as NIST SP 800-63B advises;
   - an administrator can require a change at next sign-in.
 - **Temporary passwords** (create and reset) must also pass the policy. They set `must_change_password`. The
-  support tool generates them: 16 characters from an unambiguous alphabet.
+  web administrator and support tool generate 16 characters from an unambiguous alphabet, or the configured minimum when it is longer.
 
 **Rationale**:
 

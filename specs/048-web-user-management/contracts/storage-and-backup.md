@@ -129,7 +129,7 @@ AkmlSql.Engine.exe team <verb> [--config "<path to config.json>"]
 | `status` | — | Prints the state, owner, user count, administrators, the last backup and the store path | 0 |
 | `on` | `--owner <name> [--display <name>]`; the password, then the passphrase, on standard input (one line each) | Turns Team mode on (state `never` or `off`, with the same checks as `TeamEnable`); a running engine applies it at its next poll (≤ 5 s) | 0 · 2 (policy problems, printed) · 3 (already on) |
 | `off` | `--yes` | Turns Team mode off and ends every session; a running engine applies it at its next poll (≤ 5 s), with the 30-second grace of amendment A2 | 0 · 3 (already off) |
-| `reset-password` | `--user <name>` | Generates a 16-character temporary password, prints it once, requires a change, ends that user's sessions | 0 · 4 (no such user) |
+| `reset-password` | `--user <name>` | Generates a temporary password of 16 characters or the configured minimum, whichever is longer. Prints it once, requires a change and ends that user's sessions. | 0 · 4 (no such user) |
 | `unlock` | `--user <name>` | Clears the lockout and the failure count | 0 · 4 |
 | `restore` | `--file <path>`; the passphrase on standard input; `--yes` skips the typed confirmation | §5 | 0 · 6 (wrong passphrase or damaged file) · 7 (newer store schema) |
 

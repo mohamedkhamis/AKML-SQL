@@ -16,7 +16,7 @@ public sealed class AdminActivityPageTests : AdminPageTestBase
         Team.As("owner", TeamPermissions.All.ToArray());
         Ctx.Services.AddSingleton<IFileDownloader>(_downloads);
         Admin.DirectoryUsers = new[] { new DirectoryUserDto { Id = "gone", Username = "ana", IsDeleted = true } };
-        Admin.AuditAnswer = r => new() { Total = 201, Entries = Enumerable.Range(r.Offset + 1, Math.Min(100, 201 - r.Offset)).Select(Entry).ToArray() };
+        Admin.AuditAnswer = r => new() { SnapshotId = 321, Total = 201, Entries = Enumerable.Range(r.Offset + 1, Math.Min(100, 201 - r.Offset)).Select(Entry).ToArray() };
     }
     private static AuditEntryDto Entry(int id) => new() { Id = id, UserId = "gone", Username = "ana", Event = "statement.run", Outcome = "succeeded", StatementText = "SELECT 'audit needle';", Details = "{\"rows\":1}" };
     private IRenderedComponent<DynamicComponent> Render()
@@ -39,10 +39,21 @@ public sealed class AdminActivityPageTests : AdminPageTestBase
         var r = Admin.AuditRequests.Last();
         Assert.Equal(("needle", "gone", "Reports"), (r.Text, r.UserId, r.ConnectionName));
         Assert.Equal(new[] { "statement.run" }, r.Events);
+        var serve = Admin.AuditAnswer!;
+        Admin.AuditAnswer = _ => new() { Message = "Temporarily unavailable." };
+        cut.Find("[data-testid=audit-next]").Click();
+        Assert.Contains("Temporarily unavailable.", cut.Markup);
+        Assert.True(cut.Find("[data-testid=audit-previous]").HasAttribute("disabled"));
+        Admin.AuditAnswer = serve;
         cut.Find("[data-testid=audit-next]").Click();
         Assert.Equal(100, Admin.AuditRequests.Last().Offset);
+        Assert.Equal(321L, Admin.AuditRequests.Last().SnapshotId);
         cut.Find("[data-testid=audit-detail-101]").Click();
         Assert.Contains("SELECT 'audit needle';", cut.Find("[data-testid=audit-detail-content-101]").TextContent);
+        cut.Find("[data-testid=audit-previous]").Click();
+        Assert.Equal(321L, Admin.AuditRequests.Last().SnapshotId);
+        cut.Find("[data-testid=audit-filter]").Click();
+        Assert.Null(Admin.AuditRequests.Last().SnapshotId);
     }
     [Fact]
     public void Csv_exports_every_page_and_labels_personal_data_and_deleted_accounts()

@@ -20,7 +20,8 @@ the existing patterns.
 
 The page title is "AKML SQL — Sign in" on the sign-in page.
 
-**Sign-in page** (`Pages/SignIn.razor`, rendered by the gate; `/signin` also routes to it):
+**Sign-in page** (`Pages/SignIn.razor`, rendered by the gate). A direct visit to `/signin` enters `/editor` after
+authentication and any required password change. Signing in from a protected page returns to that page.
 
 | Element | Test id |
 | --- | --- |
@@ -165,8 +166,9 @@ the same editor. The page checks its permission before any request, like the oth
   | Link this connection | `library-save-link` | on when connected |
 
   Buttons `library-save-confirm` and `library-save-cancel`; `library-save-link-detail` names the connection, or says why
-  it cannot be linked (until US5 only one of the user's saved connections can be: "Save this connection in Connect to
-  database to link it."). After a save the status bar notice says "Saved {name} to Saved queries.".
+  it cannot be linked. Shared connections use `shared:{id}` and reopen on their saved database if the user still
+  has a grant. The library also reads the earlier `personal:shared:{id}` format. After a save the status bar notice says
+  "Saved {name} to Saved queries.".
 
 - **A tab opened from or saved to the library** is linked:
   - Its title is the query's name, with a library icon.
@@ -256,8 +258,8 @@ the same editor. The page checks its permission before any request, like the oth
 | Activity | `/admin/activity` | `activity.review` | Tabs: **Audit log** (`admin-audit`: filters user, event, connection, dates, text; paged table, where a deleted account reads "{username} (deleted account)"; row detail; Export CSV `admin-audit-export`, labelled "Contains personal data"); **History** (opens `/history?user={id}`); **Saved queries** (opens `/saved-queries?review={id}`). |
 
 **As built (US7, 2026-11-27).** Activity uses the shared keyboard tab strip. Audit dates are explicitly UTC; the event
-filter accepts comma-separated catalogue names. Apply filters starts a fresh search; Previous/Next use returned
-page lengths. Row details expand inline, keeping SQL/details as escaped text. CSV uses `IFileDownloader`, paged
+filter accepts comma-separated catalogue names. Apply filters starts a fresh snapshot. Previous and Next use
+the same snapshot and the returned page lengths. Row details expand inline, keeping SQL/details as escaped text. CSV uses `IFileDownloader`, paged
 snapshot searches, correct quoting and a leading apostrophe for spreadsheet formula prefixes. A failed page produces
 an error without a partial download. Directory is requested with `IncludeDeleted`, and username snapshots acquire
 the deleted-account suffix in both the table and CSV. The History and Saved queries links apply their query-string

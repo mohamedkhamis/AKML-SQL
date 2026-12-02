@@ -19,8 +19,7 @@ namespace AkmlSql.Web.Services;
 /// <item><b>Open</b> opens a saved query in a new tab, linked, on its linked connection and database when the user can still
 /// use it; otherwise unconnected, with the status-bar notice "Opened without a connection: you no longer have access to …".</item>
 /// </list>
-/// Until US5, a link to the user's own connection is <c>personal:{id}</c> of one of the browser's saved connections (in Team mode
-/// the signed-in user's own browser data); the engine answers whether the user may still use it.
+/// Personal and shared links resolve against the connections available to the current user.
 /// </summary>
 public sealed class LibraryEditorFlow
 {
@@ -232,9 +231,11 @@ public sealed class LibraryEditorFlow
     {
         if (string.IsNullOrEmpty(query.ConnectionRef)) return (null, null);
         SavedSqlConnection? saved = null;
-        if (query.ConnectionRef.StartsWith(PersonalPrefix, StringComparison.Ordinal) && _connections != null)
+        var reference = LibraryConnectionRefs.Normalize(query.ConnectionRef)!;
+        var id = reference.StartsWith(LibraryConnectionRefs.Personal, StringComparison.Ordinal) ? reference[LibraryConnectionRefs.Personal.Length..]
+            : reference.StartsWith(LibraryConnectionRefs.Shared, StringComparison.Ordinal) ? reference : null;
+        if (id != null && _connections != null)
         {
-            var id = query.ConnectionRef[PersonalPrefix.Length..];
             try { saved = await _connections.GetAsync(id).ConfigureAwait(false); }
             catch (Exception) { saved = null; }   // the browser's store could not be read: treated as not held
         }
@@ -247,8 +248,6 @@ public sealed class LibraryEditorFlow
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────
-
-    internal const string PersonalPrefix = "personal:";
 
     /// <summary>The folders a query can be saved in, as paths, the root of My queries first; deleted ones and those the user may
     /// only view are left out.</summary>
@@ -274,8 +273,7 @@ public sealed class LibraryEditorFlow
     }
 
     /// <summary>
-    /// The connection a save can link: the tab's, when it is one of the saved connections (until US5 the only ones a link can
-    /// name). The reason when it cannot be linked.
+    /// The tab's saved connection, or the reason it cannot be linked.
     /// </summary>
     private async Task<(string? Ref, string? Database, string? Description, string? Reason)> LinkableConnectionAsync(QueryTab tab)
     {
@@ -287,11 +285,18 @@ public sealed class LibraryEditorFlow
             try { saved = await _connections.ListAsync().ConfigureAwait(false); }
             catch (Exception) { saved = Array.Empty<SavedSqlConnection>(); }
         }
-        var row = saved.FirstOrDefault(c => c.Id == binding.SavedConnectionId && binding.SameConnectionAs(c))
-                  ?? saved.FirstOrDefault(binding.SameConnectionAs);
+        SavedSqlConnection? row;
+        if (binding.SharedConnectionId != null)
+            row = saved.FirstOrDefault(c => c.SharedConnectionId == binding.SharedConnectionId);
+        else if (binding.PersonalConnectionId != null)
+            row = saved.FirstOrDefault(c => c.PersonalConnectionId == binding.PersonalConnectionId);
+        else
+            row = saved.FirstOrDefault(c => c.Id == binding.SavedConnectionId && binding.SameConnectionAs(c))
+                ?? saved.FirstOrDefault(c => !c.IsShared && binding.SameConnectionAs(c));
         if (row == null) return (null, null, null, "Save this connection in Connect to database to link it.");
         var database = tab.Session.IsConnected && !string.IsNullOrWhiteSpace(tab.Session.Database) ? tab.Session.Database : binding.Database;
-        return (PersonalPrefix + row.Id, database, $"{row.Name} — {database}", null);
+        var reference = row.SharedConnectionId != null ? LibraryConnectionRefs.Shared + row.SharedConnectionId : LibraryConnectionRefs.Personal + row.Id;
+        return (reference, database, $"{row.Name} — {database}", null);
     }
 
     private static string KindOf(QueryTab tab) =>

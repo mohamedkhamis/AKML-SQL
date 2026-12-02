@@ -424,3 +424,19 @@ Provide the normal UI and public help. Observe without hints; record success, re
 elapsed time under anonymous participant ids. Restore a fresh sandbox between participants. SC-012 passes when
 at least nine of ten complete all three administration actions without help. Collect feedback after the timed task;
 do not count coached completions. Participant recruitment and observation remain pending.
+
+### PR 262 Team workflow regressions (2026-12-02)
+
+The Release solution build and the three-theme CSS drift check passed. All 2,565 web tests and 176 engine tests
+for the library, connections, audit and support commands passed. The tests cover 128-character temporary passwords,
+the older shared-link format, and retrying an audit page after a read failure.
+
+Five Chromium scenarios passed against disposable Team engines. Direct sign-in reached the editor both for the
+owner and after a mandatory password change. An administrator created and reset an account under a 24-character
+policy using the keyboard. The Add user dialog took focus, wrapped Tab in both directions and returned focus on
+Escape. A viewer opened and executed a linked saved query on SQL Server in `tempdb`. The real audit log kept
+101 matching events throughout pagination after a new event arrived. Applying the filter again showed 102.
+The existing Activity detail, export, review links and theme checks also passed. A separate Chromium check
+confirmed the password-change card was centered at viewport widths of 1,280 and 375 pixels.
+
+The local test results and the two layout captures are under `artifacts/pr262-ux/`.

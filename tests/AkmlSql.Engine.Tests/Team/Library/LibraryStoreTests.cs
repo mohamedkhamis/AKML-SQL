@@ -301,7 +301,7 @@ public sealed class LibraryStoreTests : IDisposable
     // --- linked connection -------------------------------------------------------------------------------------
 
     [Fact]
-    public void A_link_to_the_accounts_own_connection_is_usable_and_a_shared_one_waits_for_shared_connections()
+    public void Classic_library_resolves_browser_connections_and_leaves_shared_links_disconnected()
     {
         Act(_ana, new LibraryActionRequest
         {
@@ -318,6 +318,27 @@ public sealed class LibraryStoreTests : IDisposable
         Assert.Equal("Sales", queries["Mine"].Database);
         Assert.False(queries["Team"].ConnectionUsable);
         Assert.True(queries["None"].ConnectionUsable);
+    }
+
+    [Theory]
+    [InlineData("shared:", PrincipalTypes.Role)]
+    [InlineData("personal:shared:", PrincipalTypes.User)]
+    public void Shared_query_links_follow_current_grants(string prefix, string principalType)
+    {
+        _kit.SetState(TeamStates.On);
+        var shared = _kit.Services.Connections.Shared;
+        var connection = shared.Create(new() { Name = "Reports", Kind = ConnectionKinds.SqlServer,
+            Server = "localhost", DefaultDatabase = "Sales", AuthMode = SharedConnectionAuthModes.EngineWindows }, null);
+        Assert.True(connection.Ok, connection.Message);
+        var id = connection.Connection!.Id;
+        var principalId = principalType == PrincipalTypes.Role ? BuiltInRoles.Developer : _ana.UserId;
+        Assert.True(shared.SetGrants(id, new[] { new ConnectionGrantDto { PrincipalType = principalType, PrincipalId = principalId } }).Ok);
+        var library = _kit.Services.Library;
+        var saved = library.Act(_ana, new() { Action = LibraryActions.SaveAs, Name = "Report", SqlText = "SELECT 1;", ConnectionRef = prefix + id });
+        Assert.True(saved.Query!.ConnectionUsable);
+        Assert.True(Assert.Single(library.Search(_ana, null, "Report", 0, 10).Queries).ConnectionUsable);
+        Assert.True(shared.SetGrants(id, Array.Empty<ConnectionGrantDto>()).Ok);
+        Assert.False(library.Get(_ana, null, saved.Query.Id).Query!.ConnectionUsable);
     }
 
     // --- search --------------------------------------------------------------------------------------------------

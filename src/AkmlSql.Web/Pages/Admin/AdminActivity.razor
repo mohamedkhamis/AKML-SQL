@@ -66,23 +66,43 @@
     private void SetTab(string id) => _tab = id;
     private async Task FilterAsync()
     {
+        if (_busy) return;
         if (_from > _to) { _message = "From must be before To."; return; }
-        _filter = new() { UserId = Empty(_user), Events = _events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+        var filter = new AuditSearchRequest { UserId = Empty(_user), Events = _events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             ConnectionName = Empty(_connection), Text = Empty(_text), FromUtc = Utc(_from), ToUtc = Utc(_to) };
-        _offset = 0; _previous.Clear(); await LoadAsync();
+        if (await LoadAsync(0, filter)) _previous.Clear();
     }
     private static string? Empty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
     private static DateTimeOffset? Utc(DateTime? value) => value.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)) : null;
-    private AuditSearchRequest Request(int offset, int limit, bool export = false, long? snapshot = null) => new() { UserId = _filter.UserId, Events = _filter.Events,
-        ConnectionName = _filter.ConnectionName, FromUtc = _filter.FromUtc, ToUtc = _filter.ToUtc, Text = _filter.Text, Offset = offset, Limit = limit, ForExport = export, SnapshotId = snapshot };
-    private async Task LoadAsync()
+    private static AuditSearchRequest Request(AuditSearchRequest filter, int offset, int limit, bool export = false, long? snapshot = null) => new() { UserId = filter.UserId, Events = filter.Events,
+        ConnectionName = filter.ConnectionName, FromUtc = filter.FromUtc, ToUtc = filter.ToUtc, Text = filter.Text, Offset = offset, Limit = limit, ForExport = export, SnapshotId = snapshot };
+    private async Task<bool> LoadAsync(int offset = 0, AuditSearchRequest? filter = null)
     {
+        if (_busy) return false;
+        filter ??= _filter;
         _busy = true;
-        try { _result = await Admin.AuditAsync(Request(_offset, 100)); _message = _result.Message; }
+        try
+        {
+            var page = await Admin.AuditAsync(Request(filter, offset, 100, snapshot: filter.SnapshotId));
+            _message = page.Message;
+            if (_message != null) return false;
+            filter.SnapshotId = page.SnapshotId;
+            _filter = filter;
+            _offset = offset;
+            _result = page;
+            return true;
+        }
         finally { _busy = false; }
     }
-    private async Task PreviousAsync() { _offset = _previous.Count > 0 ? _previous.Pop() : 0; await LoadAsync(); }
-    private async Task NextAsync() { _previous.Push(_offset); _offset += _result.Entries.Length; await LoadAsync(); }
+    private async Task PreviousAsync()
+    {
+        if (_previous.TryPeek(out var offset) && await LoadAsync(offset)) _previous.Pop();
+    }
+    private async Task NextAsync()
+    {
+        var previous = _offset;
+        if (await LoadAsync(previous + _result.Entries.Length)) _previous.Push(previous);
+    }
     private async Task ExportAsync()
     {
         _busy = true; _message = null;
@@ -91,7 +111,7 @@
             var entries = new List<AuditEntryDto>(); long? snapshot = null; int total;
             do
             {
-                var page = await Admin.AuditAsync(Request(entries.Count, 1000, entries.Count == 0, snapshot));
+                var page = await Admin.AuditAsync(Request(_filter, entries.Count, 1000, entries.Count == 0, snapshot));
                 if (page.Message != null) { _message = page.Message; return; }
                 total = page.Total; snapshot = page.SnapshotId;
                 if (page.Entries.Length == 0 && entries.Count < total) { _message = "The audit export could not finish. Try again."; return; }

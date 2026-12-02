@@ -48,10 +48,6 @@ public sealed class TeamFoldersTests(ITestOutputHelper output)
         await owner.GetByTestId("folder-grant-user-" + ben.Id).GetByTestId("folder-grant-access").SelectOptionAsync("edit");
         await owner.GetByTestId("folder-grants-save").ClickAsync();
         await Assertions.Expect(owner.GetByTestId("folder-grants-editor")).ToHaveCountAsync(0);
-        var created = await admin.SendAsync<LibraryActionRequest, LibraryActionResponse>(MessageTypes.LibraryActionRequest,
-            new() { Action = LibraryActions.SaveAs, FolderId = folder.Id, Name = "Daily revenue", SqlText = "SELECT 'shared first 048' AS v;" });
-        Assert.True(created.Ok, created.Message);
-        var query = created.Query!;
         string? connectionId = null;
         if (await SandboxEngine.LocalSqlServerAnswersAsync())
         {
@@ -65,6 +61,12 @@ public sealed class TeamFoldersTests(ITestOutputHelper output)
                     Grants = new[] { new ConnectionGrantDto { PrincipalId = BuiltInRoles.Analyst, Level = GrantLevels.Read } } });
             Assert.True(grants.Ok, grants.Message);
         }
+
+        var created = await admin.SendAsync<LibraryActionRequest, LibraryActionResponse>(MessageTypes.LibraryActionRequest,
+            new() { Action = LibraryActions.SaveAs, FolderId = folder.Id, Name = "Daily revenue", SqlText = "SELECT 'shared first 048' AS v;",
+                ConnectionRef = connectionId == null ? null : "shared:" + connectionId, Database = connectionId == null ? null : "tempdb" });
+        Assert.True(created.Ok, created.Message);
+        var query = created.Query!;
 
         await using var viewerBrowser = await EngineServedBrowser.OpenAsync(engine);
         await viewerBrowser.SignInAsync("ana", Password);
@@ -89,10 +91,7 @@ public sealed class TeamFoldersTests(ITestOutputHelper output)
         await refusedSave.GetByTestId("toast-close").ClickAsync();
         if (connectionId != null)
         {
-            await viewer.GetByTestId("status-connection").ClickAsync();
-            await viewer.GetByTestId("conn-shared-" + connectionId).ClickAsync();
-            await viewer.GetByTestId("conn-connect-btn").ClickAsync();
-            await Assertions.Expect(viewer.GetByTestId("connection-manager")).ToHaveCountAsync(0, new() { Timeout = 30_000 });
+            // Opening the saved query already bound this viewer's granted connection and its database.
             await viewerBrowser.TypeInEditorAsync("SELECT 'shared first 048' AS v;");
             await viewer.GetByTestId("execute-button").ClickAsync();
             await Assertions.Expect(viewer.Locator("[data-testid='results-pane'] [data-testid='results-cell-0-0']"))

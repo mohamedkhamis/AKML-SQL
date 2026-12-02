@@ -2,7 +2,7 @@
 
 Last reviewed: **2026-10-05**, Africa/Cairo. Prepared at the owner's request before
 web engine enhancements and SSMS screen fixes. Latest implementation follow-up:
-**2026-12-01**, section 11 and the dated addenda below.
+**2026-12-02**, section 11 and the dated addenda below.
 
 This is a navigation and engineering reference. The review surveyed the solution,
 documentation/spec inventory, build scripts and tests; read the development
@@ -1176,3 +1176,12 @@ file max 143 ms; 20-tab restore 3,175 ms to editor / 3,185 ms to connection. Lar
 The measurement test now waits for Open and New setup completion (30-second setup bound) before its unchanged
 timed swaps, recording that slow setup separately. Initial five-second setup failures and the confirming screenshot
 remain in final artifacts. No product change/redeployment was needed; see the baseline's follow-up evidence.
+
+### 2026-12-02 — Team web workflow corrections
+
+The sign-in gate owns the sign-in and mandatory password-change forms. The dedicated `/signin` route enters
+the editor when the workspace opens. Web administrators and the support tool generate temporary passwords at
+the current policy minimum when it exceeds 16 characters. Shared saved-query links use `shared:{id}` and
+also resolve the earlier `personal:shared:{id}` form against the caller's current grants. Audit browsing keeps
+one snapshot until filters are reapplied. The Add user dialog restores keyboard focus to its opener.
+Build and browser evidence is in the PR 262 regression entry in `specs/048-web-user-management/baseline.md`.

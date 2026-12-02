@@ -106,17 +106,23 @@ public sealed class TeamSupportCommandTests : IDisposable
         Assert.Contains(_kit.Location.Root, text, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Reset_password_prints_a_16_character_temporary_password_once_requires_a_change_and_ends_sessions()
+    [Theory]
+    [InlineData(12, 16)]
+    [InlineData(128, 128)]
+    public async Task Reset_password_respects_policy_requires_a_change_and_ends_sessions(int minimum, int expectedLength)
     {
         var user = _kit.AddUser("carl", BuiltInRoles.Developer);
         var (session, _) = _kit.Services.Sessions.Create(user, null, null);
+
+        var policy = _kit.Services.Policy.Get();
+        policy.PasswordMinLength = minimum;
+        Assert.True(_kit.Services.Policy.Set(policy).Ok);
 
         Assert.Equal(0, await Run("", "reset-password", "--user", "CARL"));
 
         var lines = _out.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var temporary = Assert.Single(lines, l => l.StartsWith("Temporary password: ", StringComparison.Ordinal))["Temporary password: ".Length..];
-        Assert.Equal(16, temporary.Length);
+        Assert.Equal(expectedLength, temporary.Length);
         Assert.DoesNotMatch("[0O1lI]", temporary);
         var after = _kit.Services.Accounts.Get(user)!;
         Assert.True(after.MustChangePassword);

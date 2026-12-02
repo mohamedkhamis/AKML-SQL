@@ -14,6 +14,38 @@ namespace AkmlSql.Web.E2E.Tests;
 public sealed class TeamAuditTests(ITestOutputHelper output)
 {
     [Fact]
+    public async Task Paging_an_audit_search_stays_on_the_same_snapshot_until_filters_are_applied_again()
+    {
+        using var bundle = new EngineServedBundle();
+        await using var engine = await SandboxEngine.StartTeamAsync("khamis", "owner violet harbor lamp", "backup passphrase long enough", webRoot: bundle.Root);
+        await using var admin = await TeamTestClient.SignInAsync(engine.Port, "khamis", "owner violet harbor lamp");
+        async Task RecordExportAsync()
+        {
+            var response = await admin.SendAsync<AuditSearchRequest, AuditSearchResponse>(MessageTypes.AuditSearchRequest, new() { ForExport = true, Limit = 1 });
+            Assert.Null(response.Message);
+        }
+        for (int i = 0; i < 101; i++) await RecordExportAsync();
+        await using var browser = await EngineServedBrowser.OpenAsync(engine, "/admin/activity");
+        await browser.SignInAsync("khamis", "owner violet harbor lamp");
+        await browser.DismissFirstSignInNoticeAsync();
+        var page = browser.Page;
+        await page.GetByTestId("audit-events").FillAsync("audit.exported");
+        var apply = page.GetByTestId("audit-filter");
+        await apply.ClickAsync();
+        await Assertions.Expect(page.GetByText("1–100 of 101", new() { Exact = true })).ToBeVisibleAsync();
+        var rows = page.Locator("tr[data-testid^='audit-row-']");
+        var last = await rows.Last.GetAttributeAsync("data-testid");
+        await RecordExportAsync();
+        await page.GetByTestId("audit-next").ClickAsync();
+        await Assertions.Expect(rows).ToHaveCountAsync(1);
+        Assert.NotEqual(last, await rows.First.GetAttributeAsync("data-testid"));
+        await page.GetByTestId("audit-previous").ClickAsync();
+        await Assertions.Expect(rows.Last).ToHaveAttributeAsync("data-testid", last!);
+        await apply.ClickAsync();
+        await Assertions.Expect(page.GetByText("1–100 of 102", new() { Exact = true })).ToBeVisibleAsync();
+    }
+
+    [Fact]
     public async Task V22_audit_filters_detail_export_and_review_tabs_work_on_the_real_engine_in_three_themes()
     {
         using var bundle = new EngineServedBundle();

@@ -18,7 +18,7 @@ namespace AkmlSql.Web.Services;
 internal sealed class TeamSavedSqlConnectionStore : ISavedSqlConnectionStore
 {
     /// <summary>The id a shared row has in the dialog, so it never meets a personal id.</summary>
-    internal const string SharedPrefix = "shared:";
+    internal const string SharedPrefix = LibraryConnectionRefs.Shared;
 
     internal const string ManagedByAdministrator = "Shared connections are managed by your administrator.";
 

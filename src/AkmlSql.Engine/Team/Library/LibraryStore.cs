@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Team.Audit;
+using AkmlSql.Engine.Team.Connections;
 using Microsoft.Data.Sqlite;
 
 namespace AkmlSql.Engine.Team.Library;
@@ -66,16 +67,6 @@ public sealed partial class LibraryStore
         _isTeamOn = isTeamOn ?? (() => false);
     }
 
-    /// <summary>
-    /// Whether the caller can still use a query's linked connection. TeamConnections supplies the account's own connections
-    /// and shared-connection grants; classic mode also checks the browser's saved connections.
-    /// </summary>
-    public Func<string?, string, bool> ConnectionUsable { get; set; } = (connectionRef, _) =>
-        connectionRef == null || connectionRef.StartsWith(PersonalRefPrefix, StringComparison.Ordinal);
-
-    /// <summary>The prefix of a link to one of the account's own connections.</summary>
-    public const string PersonalRefPrefix = "personal:";
-
     // ======================================================================================================== reads
 
     public LibraryResponse Tree(LibraryCaller caller, string? forUserId)
@@ -133,11 +124,12 @@ public sealed partial class LibraryStore
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
-                var header = ReadHeader(reader, caller.UserId);
+                var header = ReadHeader(reader);
                 header.Excerpt = reader.IsDBNull(HeaderColumns) ? null : reader.GetString(HeaderColumns);
                 headers.Add(header);
             }
         }
+        SetConnectionAccess(headers, conn, null, caller.UserId);
         return new LibraryResponse { Ok = true, Queries = headers.ToArray(), Total = total };
     }
 
@@ -611,12 +603,32 @@ public sealed partial class LibraryStore
                           where + " ORDER BY q.name COLLATE NOCASE";
         foreach (var (name, value) in args) cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
         var list = new List<QueryHeaderDto>();
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read()) list.Add(ReadHeader(reader, callerId));
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read()) list.Add(ReadHeader(reader));
+        SetConnectionAccess(list, conn, tx, callerId);
         return list;
     }
 
-    private QueryHeaderDto ReadHeader(SqliteDataReader reader, string callerId)
+    private void SetConnectionAccess(List<QueryHeaderDto> headers, SqliteConnection conn, SqliteTransaction? tx, string callerId)
+    {
+        IReadOnlyDictionary<string, string>? grants = null;
+        foreach (var header in headers)
+        {
+            var reference = LibraryConnectionRefs.Normalize(header.ConnectionRef);
+            if (reference != null && reference.StartsWith(LibraryConnectionRefs.Shared, StringComparison.Ordinal))
+            {
+                grants ??= _isTeamOn() ? SharedConnectionStore.LevelsFor(conn, tx, callerId) : new Dictionary<string, string>();
+                header.ConnectionUsable = grants.ContainsKey(reference[LibraryConnectionRefs.Shared.Length..]);
+            }
+            else
+            {
+                // The browser resolves a personal link in the current account's saved connections.
+                header.ConnectionUsable = reference == null || reference.StartsWith(LibraryConnectionRefs.Personal, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    private static QueryHeaderDto ReadHeader(SqliteDataReader reader)
     {
         var connectionRef = reader.IsDBNull(4) ? null : reader.GetString(4);
         return new QueryHeaderDto
@@ -631,7 +643,6 @@ public sealed partial class LibraryStore
             ModifiedUtc = TeamStore.ParseIso(reader.GetValue(7)) ?? DateTimeOffset.MinValue,
             ModifiedBy = reader.IsDBNull(8) ? null : reader.GetString(8),
             Version = reader.GetInt32(9),
-            ConnectionUsable = ConnectionUsable(connectionRef, callerId),
         };
     }
 

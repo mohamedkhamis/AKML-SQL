@@ -10,10 +10,10 @@
 @using AkmlSql.Web.Shared.Admin
 @implements IAsyncDisposable
 @inject ITeamAdminClient Admin
+@inject ITeamAccount Team
 @inject IDialogService Dialogs
 @inject IEngineBridge Bridge
 @inject IJSRuntime JS
-@inject IServiceProvider Services
 
 <AdminPage PageId="users" Title="Users">
     <div class="akml-page-actions">
@@ -68,7 +68,7 @@
                         {
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-unlock-{id}")" @onclick="() => RunAsync(UserAdminActions.Unlock, user)">Unlock</button>
                         }
-                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-reset-{id}")" @onclick="() => ResetAsync(user)">Reset password</button>
+                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-reset-{id}")" disabled="@_resetting" @onclick="() => ResetAsync(user)">Reset password</button>
                         <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-require-{id}")" @onclick="() => RunAsync(UserAdminActions.RequirePasswordChange, user)">Require password change</button>
                         <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-signout-{id}")" @onclick="() => RunAsync(UserAdminActions.SignOutEverywhere, user)">Sign out everywhere</button>
                         <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="@($"admin-user-delete-{id}")" @onclick="() => OpenDelete(user)">Delete…</button>
@@ -131,7 +131,7 @@
         border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs);
     }
     .akml-admin-temporary p { margin: 0; flex-basis: 100%; }
-    .akml-admin-temporary-value { font-family: var(--akml-type-editor-family); font-size: 1.1em; user-select: all; }
+    .akml-admin-temporary-value { font-family: var(--akml-type-editor-family); font-size: 1.1em; user-select: all; overflow-wrap: anywhere; }
     .akml-user-editor-roles { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
     .akml-dialog-actions { display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-s); }
 </style>
@@ -142,6 +142,7 @@
     private string? _message;
     private (string Username, string Password)? _temporary;
     private bool _copied;
+    private bool _resetting;
     private bool _editing;
     private UserDto? _editUser;
     private UserDto? _deleting;
@@ -154,7 +155,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "users")) return;
+        if (!AdminPages.Allows(Team, "users")) return;
         var roles = await Admin.RolesAsync();
         _roles = roles.Roles;
         await LoadAsync();
@@ -216,8 +217,14 @@
 
     private async Task ResetAsync(UserDto user)
     {
-        var temporary = TemporaryPasswords.Create();
-        if (await RunAsync(UserAdminActions.ResetPassword, user, temporary)) ShowTemporary(user.Username, temporary);
+        if (_resetting) return;
+        _resetting = true;
+        try
+        {
+            var temporary = await TemporaryPasswords.CreateAsync(Team, user.Username);
+            if (await RunAsync(UserAdminActions.ResetPassword, user, temporary)) ShowTemporary(user.Username, temporary);
+        }
+        finally { _resetting = false; }
     }
 
     private void ShowTemporary(string username, string password)

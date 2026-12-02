@@ -209,7 +209,13 @@ public sealed class SharedConnectionStore
     public IReadOnlyDictionary<string, string> LevelsFor(string userId)
     {
         using var conn = _store.Open();
+        return LevelsFor(conn, null, userId);
+    }
+
+    internal static IReadOnlyDictionary<string, string> LevelsFor(SqliteConnection conn, SqliteTransaction? tx, string userId)
+    {
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText =
             "SELECT g.connection_id, g.level FROM connection_grants g WHERE (g.principal_type = 'user' AND g.principal_id = $u) " +
             "OR (g.principal_type = 'role' AND g.principal_id IN (SELECT role_id FROM user_roles WHERE user_id = $u))";

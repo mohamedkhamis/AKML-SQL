@@ -288,12 +288,13 @@ public sealed class TeamSupportCommand
     {
         if (FindUser(team, options) is not { } user) return 4;
 
+        var minimum = PasswordPolicy.EffectiveMinLength(team.Policy.Get().PasswordMinLength);
         string temporary;
         do
         {
-            temporary = new string(Enumerable.Range(0, 16).Select(_ => TemporaryAlphabet[RandomNumberGenerator.GetInt32(TemporaryAlphabet.Length)]).ToArray());
+            temporary = RandomNumberGenerator.GetString(TemporaryAlphabet, Math.Max(16, minimum));
         }
-        while (PasswordPolicy.Check(temporary, user.Username, team.Policy.Get().PasswordMinLength).Count > 0);
+        while (PasswordPolicy.Check(temporary, user.Username, minimum).Count > 0);
 
         var result = team.Accounts.ResetPassword(user.Id, temporary, TeamModeService.SupportActor);
         if (!result.Ok)
