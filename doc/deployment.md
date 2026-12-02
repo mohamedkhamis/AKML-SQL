@@ -158,6 +158,10 @@ Output: `src/AkmlSql.Installer/Output/AKMLSQLSetup.exe`
 
 ### Release publishing & the update manifest (spec 036)
 
+The **AKML 3 - Build then Deploy Site** desktop shortcut runs `scripts/build-then-deploy-site.ps1` as administrator.
+It builds with `-SkipTests`, verifies the new installer, then runs the IIS deployment. Each run writes a transcript
+under `artifacts/build-then-deploy/`. Run the script with `-WhatIf` to check its paths and preview both steps.
+
 `scripts/deploy-site-iis.ps1` stages a release and publishes the product site. As part of the
 staging block (before the site publish step) it now writes **two** files from the same in-memory
 release entry — one computation of version and SHA-256, two consumers (FR-036):
