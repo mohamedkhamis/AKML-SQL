@@ -1,7 +1,7 @@
 {
-    "version":  "1.26.1202.0114",
-    "downloadUrl":  "https://github.com/mohamedkhamis/AKML-SQL/releases/download/v1.26.1202.0114/AKMLSQLSetup-1.26.1202.0114.exe",
+    "version":  "1.26.1202.1047",
+    "downloadUrl":  "https://github.com/mohamedkhamis/AKML-SQL/releases/download/v1.26.1202.1047/AKMLSQLSetup-1.26.1202.1047.exe",
     "releaseNotesUrl":  "https://github.com/mohamedkhamis/AKML-SQL/releases",
     "minimumOsVersion":  "10.0.17763",
-    "sha256Hash":  "7bba45beb1a61bcdaadf332c10677b26bc88024fef2096dd38d0ff43b93dffd1"
+    "sha256Hash":  "760b4a57dd5818d4502205c9f62aab5889fc94d5c7b0e10857c51dd8688bcce5"
 }
