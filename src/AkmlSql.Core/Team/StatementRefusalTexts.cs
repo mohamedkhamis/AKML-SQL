@@ -23,6 +23,22 @@ namespace AkmlSql.Core.Team
         public const string ApplyNotPermitted =
             "Editing data needs the Edit data in the results grid and Run data-change statements permissions on this connection.";
 
+        /// <summary>Live QA cycle 2 (M2): the words that mark a refusal of a script AKML could not read.</summary>
+        public const string SyntaxMarker = "AKML could not read this script";
+
+        /// <summary>Live QA cycle 2 (M2): a script that does not parse, for a role that can't run what it can't check. The
+        /// parser's own words and place come first, so the line is the one to fix.</summary>
+        public static string SyntaxError(int line, int column, string message) =>
+            $"Line {line}{(column > 0 ? $", column {column}" : string.Empty)}: {message.TrimEnd()} {SyntaxMarker} to check it. {NothingRunSuffix}";
+
+        /// <summary>A refusal line is about a script that could not be read (the old unclassifiable text or <see cref="SyntaxError"/>).</summary>
+        public static bool IsSyntaxText(string? text) =>
+            text != null && (string.Equals(text, Unclassifiable, StringComparison.Ordinal) || text.Contains(SyntaxMarker));
+
+        /// <summary>Live QA cycle 2 (M3): a statement that reaches a database outside the shared connection's list.</summary>
+        public static string DatabaseReached(int line, string verb, string database, string connectionName, IEnumerable<string> allowed) =>
+            $"Line {line}: {verb} reaches the database {database} — {connectionName} is limited to {string.Join(", ", allowed)}. {NothingRunSuffix}";
+
         /// <summary>The role does not hold the permission a class needs.</summary>
         public static string MissingPermission(int line, string verb, string statementClass) =>
             $"Line {line}: {verb} needs the \"{TeamPermissions.Label(StatementClasses.PermissionFor(statementClass))}\" permission. {NothingRunSuffix}";

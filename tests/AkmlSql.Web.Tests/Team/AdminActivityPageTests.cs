@@ -32,7 +32,8 @@ public sealed class AdminActivityPageTests : AdminPageTestBase
         Assert.Contains(true, Admin.DirectoryIncludeDeleted);
         Assert.Contains("ana (deleted account)", cut.Markup);
         cut.Find("[data-testid=audit-text]").Change("needle");
-        cut.Find("[data-testid=audit-events]").Change("statement.run");
+        cut.Find("[data-testid='audit-event-statement.run']").Change(true);
+        Assert.Equal("Statement run", cut.Find("[data-testid=audit-events]").TextContent.Trim());
         cut.Find("[data-testid=audit-user]").Change("gone");
         cut.Find("[data-testid=audit-connection]").Change("Reports");
         cut.Find("[data-testid=audit-filter]").Click();

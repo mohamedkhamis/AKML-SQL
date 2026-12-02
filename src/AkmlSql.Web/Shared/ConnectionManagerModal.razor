@@ -74,11 +74,10 @@
                                         <button type="button" class="akml-connmgr-rowbtn" data-testid="conn-row-pick"
                                                 aria-current="@(row.Id == _selectedId ? "true" : null)">
                                             <span class="akml-connmgr-row-name">@row.Name</span>
-                                            <span class="akml-connmgr-row-sub">@row.Server · @LevelLabel(row.GrantLevel)</span>
-                                            @if (row.AllowedDatabases.Length > 0)
-                                            {
-                                                <span class="akml-connmgr-row-sub" data-testid="conn-shared-allowed">@string.Join(", ", row.AllowedDatabases)</span>
-                                            }
+                                            @* Live QA cycle 2 (M5): one line under the name. Two spans in the one "sub" grid cell were drawn
+                                               on top of each other. *@
+                                            <span class="akml-connmgr-row-sub">@row.Server · @LevelLabel(row.GrantLevel)@if (row.AllowedDatabases.Length > 0)
+                                            {<text> · </text><span data-testid="conn-shared-allowed">@string.Join(", ", row.AllowedDatabases)</span>}</span>
                                             <span class="akml-connmgr-row-badge" title="@(row.Kind == DatabaseKind.PostgreSql ? "PostgreSQL" : "SQL Server")">@(row.Kind == DatabaseKind.PostgreSql ? "PG" : "SQL")</span>
                                         </button>
                                     </li>
@@ -167,6 +166,19 @@
                                 }
                             </div>
                         </fieldset>
+                    }
+                    else if (ChooseSharedOnly)
+                    {
+                        @* Live QA cycle 2 (M4): a role without "Add personal connections" connects through a shared connection
+                           only, so the pane says that instead of offering a form whose Connect is refused. *@
+                        <div class="akml-connmgr-choose" data-testid="conn-choose-shared">
+                            <p class="akml-connmgr-choose-lead">
+                                @(_saved.Any(c => c.IsShared)
+                                    ? "Choose a shared connection on the left to connect."
+                                    : "No connection is shared with you yet. Ask an administrator to share one.")
+                            </p>
+                            <p class="akml-connmgr-hint">Your role can't add your own connections.</p>
+                        </div>
                     }
                     else
                     {
@@ -467,21 +479,26 @@
             }
 
             <div class="akml-connmgr-footer">
+                @if (!ChooseSharedOnly)
+                {
                 <button type="button" class="akml-btn" @onclick="TestAsync"
                         disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-test-btn">Test</button>
+                }
                 @if (_sharedSelected == null && CanAddConnection)
                 {
                 <button type="button" class="akml-btn" @onclick="SaveAsync"
                         disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-save-btn">Save</button>
                 }
-                @if (_sharedSelected == null)
+                @if (_sharedSelected == null && !ChooseSharedOnly)
                 {
                 <button type="button" class="akml-btn" @onclick="DeleteAsync"
                         disabled="@(_busy || string.IsNullOrEmpty(_selectedId))" title="@(_busy ? "Wait for the current connection operation" : string.IsNullOrEmpty(_selectedId) ? "Select a saved connection to delete" : null)" data-testid="conn-delete-btn">Delete</button>
                 }
                 <span class="akml-connmgr-footer-spacer"></span>
                 <button type="button" class="akml-btn akml-btn--primary" @onclick="ConnectAsync"
-                        disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-connect-btn">Connect</button>
+                        disabled="@(_busy || ChooseSharedOnly)"
+                        title="@(_busy ? "Wait for the current connection operation" : ChooseSharedOnly ? "Choose a shared connection first" : null)"
+                        data-testid="conn-connect-btn">Connect</button>
             </div>
         </div>
     </div>
@@ -681,7 +698,23 @@
         background-color: var(--akml-surface-sidebar);
     }
     .akml-connmgr-footer-spacer { flex: 1 1 auto; }
-    .akml-connmgr-grouphead { font-size: var(--akml-type-chrome-size); font-weight: 600; margin: var(--akml-scalar-spacing-s) 0 var(--akml-scalar-spacing-xs); color: var(--akml-text-secondary); }
+    /* Aligned with the rows' text (the headings sat flush against the pane edge). */
+    .akml-connmgr-grouphead { font-size: var(--akml-type-chrome-size); font-weight: 600; margin: var(--akml-scalar-spacing-s) 0 var(--akml-scalar-spacing-xs); padding: 0 var(--akml-scalar-spacing-m); color: var(--akml-text-secondary); }
+    .akml-connmgr-choose { display: flex; flex-direction: column; gap: var(--akml-scalar-spacing-xs); margin: auto 0; text-align: center; }
+    .akml-connmgr-choose-lead { margin: 0; color: var(--akml-text-primary); }
+    .akml-connmgr-choose .akml-connmgr-hint { font-style: normal; }
+
+    /* Live QA cycle 2 (M6): a phone-width window stacks the list above the form, each scrolling on its own, and the paired
+       fields go one to a row, so nothing is cut off and nothing runs off the screen. */
+    @@media (max-width: 600px) {
+        .akml-connmgr-panel { width: calc(100vw - 16px); height: calc(100vh - 16px); }
+        .akml-connmgr-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+        .akml-connmgr-list-pane { overflow-y: auto; }
+        .akml-connmgr-form-pane { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); }
+        .akml-connmgr-grid, .akml-connmgr-grid--hostport { grid-template-columns: minmax(0, 1fr); }
+        .akml-connmgr-kind { flex-wrap: wrap; }
+        .akml-connmgr-footer { flex-wrap: wrap; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); }
+    }
     .akml-connmgr-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); margin: 0 0 var(--akml-scalar-spacing-s); }
     .akml-connmgr-facts dt { color: var(--akml-text-secondary); }
     .akml-connmgr-facts dd { margin: 0; }
@@ -697,6 +730,9 @@
 
     /// <summary>Adding a connection of one's own: always without Team mode; with it, for <c>connections.personal</c>.</summary>
     private bool CanAddConnection => !TeamOn || TeamConnectionList?.CanAddPersonal == true;
+
+    /// <summary>Live QA cycle 2 (M4): Team mode, no right to add a connection, and nothing picked — only a shared one can be used.</summary>
+    private bool ChooseSharedOnly => TeamOn && !CanAddConnection && _sharedSelected == null && string.IsNullOrEmpty(_selectedId);
 
     /// <summary>FR-032: in Team mode Windows authentication of one's own is for a browser on the AKML server only.</summary>
     private bool WindowsAuthOffered => !TeamOn || TeamAccount?.CanManageTeamHere == true;

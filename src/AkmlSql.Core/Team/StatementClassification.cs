@@ -10,7 +10,7 @@ namespace AkmlSql.Core.Team
     public sealed class ClassifiedStatement
     {
         public ClassifiedStatement(int batchIndex, int line, int batchLine, string verb, IReadOnlyList<string> classes,
-            IReadOnlyList<string>? databases = null)
+            IReadOnlyList<string>? databases = null, string? reason = null)
         {
             BatchIndex = batchIndex;
             Line = line;
@@ -18,6 +18,7 @@ namespace AkmlSql.Core.Team
             Verb = verb ?? string.Empty;
             Classes = classes ?? Array.Empty<string>();
             Databases = databases ?? Array.Empty<string>();
+            Reason = reason;
         }
 
         /// <summary>The GO batch (0-based) the statement is in; 0 for PostgreSQL.</summary>
@@ -37,16 +38,49 @@ namespace AkmlSql.Core.Team
 
         /// <summary>The databases it names (<c>USE db</c>, three-part names); checked against a shared connection's list.</summary>
         public IReadOnlyList<string> Databases { get; }
+
+        /// <summary>Live QA cycle 2 (M3): what in the statement needs administration or a schema change when its verb alone does
+        /// not say so ("dynamic SQL", "OPENROWSET", "a linked server", "sp_addrolemember"), so a refusal names it; else null.</summary>
+        public string? Reason { get; }
+    }
+
+    /// <summary>Live QA cycle 2 (M2): where and why a script could not be read.</summary>
+    public sealed class StatementSyntaxError
+    {
+        public StatementSyntaxError(int line, int column, string message)
+        {
+            Line = line;
+            Column = column;
+            Message = message ?? string.Empty;
+        }
+
+        /// <summary>The line in the script (1-based).</summary>
+        public int Line { get; }
+
+        /// <summary>The column (1-based); 0 when not known.</summary>
+        public int Column { get; }
+
+        /// <summary>The parser's words, as SQL Server would say them where it can ("Incorrect syntax near 'FRM'.").</summary>
+        public string Message { get; }
     }
 
     /// <summary>A whole script: its statements, or <see cref="Parseable"/> false when a part of it could not be read.</summary>
     public sealed class StatementClassification
     {
-        public StatementClassification(bool parseable, IReadOnlyList<ClassifiedStatement> statements)
+        public StatementClassification(bool parseable, IReadOnlyList<ClassifiedStatement> statements,
+            IReadOnlyList<StatementSyntaxError>? syntaxErrors = null)
         {
             Parseable = parseable;
             Statements = statements ?? Array.Empty<ClassifiedStatement>();
+            SyntaxErrors = syntaxErrors ?? Array.Empty<StatementSyntaxError>();
         }
+
+        /// <summary>When <see cref="Parseable"/> is false: what the parser could not read, first first; may be empty.</summary>
+        public IReadOnlyList<StatementSyntaxError> SyntaxErrors { get; }
+
+        /// <summary>A script that could not be read, with the parser's errors.</summary>
+        public static StatementClassification UnparseableWith(IReadOnlyList<StatementSyntaxError> errors) =>
+            new StatementClassification(false, Array.Empty<ClassifiedStatement>(), errors);
 
         /// <summary>False: the script (a batch of it) does not parse, so it cannot be checked (statement-classes.md §4).</summary>
         public bool Parseable { get; }

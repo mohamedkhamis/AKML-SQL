@@ -248,8 +248,10 @@ a.akml-btn { text-decoration: none; }
 [data-akml-theme="high-contrast"] .akml-table tbody tr:hover,
 [data-akml-theme="high-contrast"] .akml-list-row:hover { color: var(--akml-text-onaccent); }
 
-/* A row's buttons: one wrapping line in the cell. */
-.akml-table td.akml-table-actions { display: flex; flex-wrap: wrap; gap: var(--akml-scalar-spacing-xs); }
+/* A row's buttons wrap inside the cell. The cell stays a table cell (live QA cycle 2, L7): display:flex on a <td> stops it
+   stretching to the row's height, so its bottom border was drawn mid-row. The gap is each button's own margin. */
+.akml-table td.akml-table-actions > * { margin: 1px var(--akml-scalar-spacing-xs) 1px 0; vertical-align: middle; }
+.akml-table td.akml-table-actions > :last-child { margin-right: 0; }
 
 /* Spec 048 live QA (QA-01): a list table whose rows carry actions (.akml-table--stack) becomes one card per row below
    1024 px, where the Administration tables no longer fit beside the page list. Every cell names its column in

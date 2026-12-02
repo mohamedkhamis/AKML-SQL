@@ -124,6 +124,14 @@
 
     protected override void OnParametersSet()
     {
+        // Live QA cycle 2 (L1): once Team mode is on, its settings live in Administration › Team mode. The address used to turn
+        // it on goes there (for whoever may open that page) instead of quietly showing General.
+        if (string.Equals(Section, SettingsCatalog.TeamMode, StringComparison.OrdinalIgnoreCase)
+            && TeamAccount is { IsTeamOn: true } team && !VisibleSections.Any(s => s.Id == SettingsCatalog.TeamMode))
+        {
+            Nav.NavigateTo(Shared.Admin.AdminPages.Allows(team, "team-mode") ? "admin/team-mode" : "settings/account", replace: true);
+            return;
+        }
         var path = Nav.ToBaseRelativePath(Nav.Uri);
         int cut = path.IndexOfAny(new[] { '?', '#' });
         if (cut >= 0) path = path.Substring(0, cut);

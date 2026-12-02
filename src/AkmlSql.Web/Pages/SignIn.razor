@@ -35,6 +35,13 @@
         @if (!string.IsNullOrEmpty(_error))
         {
             <p class="akml-field-error" data-testid="signin-error" role="alert">@_error</p>
+            @if (_failures >= LockoutHintAfter)
+            {
+                @* Live QA cycle 2 (L4): the engine's one sentence never says whether the account is locked (so a name can't be
+                   probed); after a few failures here, say what may be going on and what to do. *@
+                <p class="akml-hint" data-testid="signin-lockout-hint">After several failed attempts an account is locked for a few
+                    minutes, and even the right password is refused until then. Wait, or ask an administrator to unlock it.</p>
+            }
         }
 
         <div class="akml-signin-actions">
@@ -55,6 +62,11 @@
     private string? _error;
     private bool _busy;
 
+    /// <summary>Failed sign-ins in this page since it opened (live QA cycle 2, L4).</summary>
+    private int _failures;
+
+    internal const int LockoutHintAfter = 3;
+
     private async Task SubmitAsync()
     {
         if (_busy || Unreachable) return;
@@ -73,6 +85,7 @@
             {
                 _error = result.Message;
                 _password = string.Empty;
+                _failures++;
             }
         }
         finally

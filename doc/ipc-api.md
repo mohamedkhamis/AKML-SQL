@@ -1250,6 +1250,12 @@ base columns in result order) and `CrudCellDto.TypeName` (key 6, the column's ty
 to), and `CrudEditResult.Row` (key 5, the written row as the server stored it, in `ReturnColumns` order, from `RETURNING`; null for
 a delete).
 
+`CrudEditDto.OriginalCells` (key 3; spec 048 live QA cycle 2, H3) carries, for an UPDATE, the values the grid fetched for the
+columns in `SetCells`. The engine adds them to the WHERE (SQL Server `[c] = @oN` or `IS NULL`, skipping text, ntext, image, xml,
+CLR types and sql_variant; PostgreSQL `c IS NOT DISTINCT FROM $n::type`, skipping json, xml and the geometric types). An
+UPDATE that then touches no row fails with `CrudTexts.RowChanged` ("This row was changed by someone else since you loaded it…")
+instead of overwriting another user's change. Null (an older web bundle) checks the key only.
+
 `CrudEditResult.Column` (key 6; UI scan 2026-11-03, W3) names the base column of the cell the failed edit stumbled on, when the
 engine knows it: on SQL Server the cell whose text could not be converted to its column's type (`SqlScalarEncoder.Decode` threw a
 `FormatException` or `OverflowException` — `CrudCellException`), on PostgreSQL the column the server named (`PostgresException.ColumnName`,

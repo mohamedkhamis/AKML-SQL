@@ -77,7 +77,12 @@ public sealed class StatementGuard : IStatementGate
         if (!classification.Parseable)
         {
             if (effective.Contains(StatementClasses.Admin, StringComparer.Ordinal)) return null;
-            refusals.Add(new StatementRefusal(0, 0, 0, StatementRefusalTexts.Unclassifiable, StatementClasses.Admin, string.Empty));
+            // Live QA cycle 2 (M2): say what the parser could not read and where, so a typo reads as a typo.
+            if (classification.SyntaxErrors.Count == 0)
+                refusals.Add(new StatementRefusal(0, 0, 0, StatementRefusalTexts.Unclassifiable, StatementClasses.Admin, string.Empty));
+            foreach (var error in classification.SyntaxErrors.Take(MaxSyntaxErrors))
+                refusals.Add(new StatementRefusal(0, error.Line, error.Line,
+                    StatementRefusalTexts.SyntaxError(error.Line, error.Column, error.Message), StatementClasses.Admin, string.Empty));
         }
         else
         {
@@ -86,6 +91,7 @@ public sealed class StatementGuard : IStatementGate
             {
                 var classes = new List<string>(statement.Classes);
                 string? databaseRefusal = null;
+                string? reached = null;
                 if (allowedDatabases != null)
                 {
                     foreach (var database in statement.Databases)
@@ -94,7 +100,11 @@ public sealed class StatementGuard : IStatementGate
                         // USE of an unlisted database is refused by name; a three-part name reaching one is administration (§5).
                         if (statement.Verb == "USE")
                             databaseRefusal = StatementRefusalTexts.DatabaseNotAllowed(statement.Line, database, ConnectionName(session!), allowedDatabases);
-                        else if (!classes.Contains(StatementClasses.Admin)) classes.Add(StatementClasses.Admin);
+                        else if (!classes.Contains(StatementClasses.Admin))
+                        {
+                            classes.Add(StatementClasses.Admin);
+                            reached ??= database;
+                        }
                     }
                 }
                 if (databaseRefusal != null)
@@ -104,9 +114,21 @@ public sealed class StatementGuard : IStatementGate
                 }
                 var missing = StatementClassification.Order(classes).FirstOrDefault(c => !effective.Contains(c, StringComparer.Ordinal));
                 if (missing == null) continue;
+                // Live QA cycle 2 (M3): when only a reach outside the database list made it administration, say so by name.
+                if (missing == StatementClasses.Admin && reached != null)
+                {
+                    refusals.Add(new StatementRefusal(statement.BatchIndex, statement.BatchLine, statement.Line,
+                        StatementRefusalTexts.DatabaseReached(statement.Line, statement.Verb, reached, ConnectionName(session!), allowedDatabases!),
+                        missing, statement.Verb));
+                    continue;
+                }
+                // …and name what made it administration or a schema change when the verb alone doesn't (dynamic SQL, sp_rename).
+                var verb = statement.Reason != null && missing is StatementClasses.Admin or StatementClasses.Schema
+                    ? $"{statement.Verb} ({statement.Reason})"
+                    : statement.Verb;
                 var text = level != null && role.Contains(missing, StringComparer.Ordinal)
-                    ? StatementRefusalTexts.NotOnConnection(statement.Line, statement.Verb, ConnectionName(session!), level)
-                    : StatementRefusalTexts.MissingPermission(statement.Line, statement.Verb, missing);
+                    ? StatementRefusalTexts.NotOnConnection(statement.Line, verb, ConnectionName(session!), level)
+                    : StatementRefusalTexts.MissingPermission(statement.Line, verb, missing);
                 refusals.Add(new StatementRefusal(statement.BatchIndex, statement.BatchLine, statement.Line, text, missing, statement.Verb));
             }
         }
@@ -127,6 +149,9 @@ public sealed class StatementGuard : IStatementGate
     }
 
     private const int MaxAuditedText = 64 * 1024;
+
+    /// <summary>How many parse errors a refusal lists (the first is the one to fix; later ones often follow from it).</summary>
+    private const int MaxSyntaxErrors = 3;
 
     private void Audit(string userId, SessionState? session, string sql, IReadOnlyList<StatementRefusal> refusals)
     {

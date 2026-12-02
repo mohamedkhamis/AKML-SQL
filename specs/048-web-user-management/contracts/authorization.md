@@ -40,6 +40,26 @@ Named-pipe (SSMS) requests never pass through any of this (FR-053).
 Permission ids and the three built-in roles are in [data-model.md](../data-model.md) §1.4. Effective permissions are
 the union over a user's roles, read from an in-memory snapshot rebuilt on any change (FR-021).
 
+### 2a. Delegation: nobody hands out more than they hold (live QA cycle 2, C1–C3)
+
+`TeamDelegation` (Core) holds the rules; the engine enforces them in `UserAdmin`, `RoleAdmin` and `SessionEnd`
+(`DelegationGuard`), and the Users and Roles pages ask the same questions to offer only what would be accepted
+(`AdminReach`). A refusal is audited with the outcome `refused`.
+
+- **Giving a role** (create, update): the actor must hold every permission of each role added. The text names the role and
+  the missing permissions: "You can't give the role Analyst: it has permissions you don't have (Run read statements, Use AI
+  assistance)." So a user-management delegate who creates Analyst accounts holds Manage users plus the Analyst's permissions.
+- **Acting on an account** (update, reset password, require a change, sign out everywhere, disable, delete): the actor must
+  hold every permission the account holds ("… has permissions you don't have, so you can't change this account."). Enable and
+  Unlock only give back access the account already had and are not checked.
+- **The owner's account**: only the owner acts on it ("Only the owner can change the owner's account."). The support tool on
+  the server stays the way back.
+- **One's own account**: no change of one's own roles, no disable, delete or reset of oneself here (Settings › Account changes
+  one's own password). A rename is allowed.
+- **Roles** (create, update, copy, delete): the actor must hold every permission the role has before and after ("You can only
+  give a role permissions you have yourself. You don't have: …"; "This role has permissions you don't have, so you can't change
+  or delete it."). An unknown permission id is still the store's to answer.
+
 ## 3. TeamAccessMap: the rule for every message type
 
 **The rules:**

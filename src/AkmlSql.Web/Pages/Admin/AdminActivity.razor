@@ -19,7 +19,36 @@
                 <label class="akml-field"><span class="akml-field-label">User</span> <select class="akml-select" data-testid="audit-user" @bind="_user"><option value="">All users</option>
                     @foreach (var user in _users) { <option value="@user.Id">@Label(user)</option> }
                 </select></label>
-                <label class="akml-field"><span class="akml-field-label">Events (comma separated)</span> <input class="akml-input" data-testid="audit-events" @bind="_events" /></label>
+                @* Live QA cycle 2 (M10): events are chosen by name, in groups, instead of typed as comma-separated ids. *@
+                <div class="akml-field akml-audit-events-field">
+                    <span class="akml-field-label" id="audit-events-label">Events</span>
+                    <details class="akml-audit-events" data-testid="audit-events-picker" open="@_eventsOpen">
+                        @* The page owns the open state (a native toggle would be undone by the next render). *@
+                        <summary class="akml-input akml-audit-events-summary" data-testid="audit-events" aria-describedby="audit-events-label"
+                                 @onclick="() => _eventsOpen = !_eventsOpen" @onclick:preventDefault="true"><span>@EventsSummary</span><Icon Name="chevron-down" Size="12" /></summary>
+                        <div class="akml-audit-events-panel" role="group" aria-labelledby="audit-events-label">
+                            @foreach (var group in AuditLabels.Groups)
+                            {
+                                <fieldset class="akml-audit-events-group">
+                                    <legend>@group.Title</legend>
+                                    @foreach (var (id, label) in group.Events)
+                                    {
+                                        var eventId = id;
+                                        <label class="akml-field-inline">
+                                            <input type="checkbox" data-testid="@($"audit-event-{eventId}")" checked="@_events.Contains(eventId)"
+                                                   @onchange="e => ToggleEvent(eventId, e.Value is true)" />
+                                            @label
+                                        </label>
+                                    }
+                                </fieldset>
+                            }
+                            <div class="akml-audit-events-actions">
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="audit-events-clear" disabled="@(_events.Count == 0)" @onclick="() => _events.Clear()">All events</button>
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="audit-events-done" @onclick="() => _eventsOpen = false">Done</button>
+                            </div>
+                        </div>
+                    </details>
+                </div>
                 <label class="akml-field"><span class="akml-field-label">Connection</span> <input class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
                 <label class="akml-field"><span class="akml-field-label">From (UTC)</span> <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" @bind:format="yyyy-MM-ddTHH:mm" /></label>
                 <label class="akml-field"><span class="akml-field-label">To (UTC)</span> <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" @bind:format="yyyy-MM-ddTHH:mm" /></label>
@@ -53,11 +82,40 @@
     .akml-audit-filter-fields .akml-field { margin-bottom: 0; min-width: 0; }
     .akml-audit-filter-fields .akml-input, .akml-audit-filter-fields .akml-select { width: 100%; min-width: 0; box-sizing: border-box; }
     .akml-audit-pager { margin-top: var(--akml-scalar-spacing-s); }
+    .akml-audit-events { position: relative; }
+    .akml-audit-events-summary { display: flex; align-items: center; justify-content: space-between; gap: var(--akml-scalar-spacing-xs); cursor: pointer; list-style: none; }
+    .akml-audit-events-summary > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .akml-audit-events-summary::-webkit-details-marker { display: none; }
+    .akml-audit-events-panel {
+        position: absolute; z-index: 20; top: calc(100% + 4px); left: 0;
+        width: min(560px, calc(100vw - 32px)); max-height: min(420px, 60vh); overflow-y: auto;
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: var(--akml-scalar-spacing-s);
+        padding: var(--akml-scalar-spacing-s); background-color: var(--akml-surface-panel);
+        border: 1px solid var(--akml-border-strong); border-radius: var(--akml-scalar-radius-xs);
+    }
+    .akml-audit-events-group { display: grid; gap: 2px; margin: 0; padding: 0 0 var(--akml-scalar-spacing-xs); border: 0; min-width: 0; }
+    .akml-audit-events-group > legend { padding: 0; margin-bottom: 2px; font-weight: 600; color: var(--akml-text-secondary); }
+    .akml-audit-events-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-xs); }
 </style>
 
 @code {
     private static readonly TabItem[] Tabs = { new("audit", "Audit log", TestId: "activity-tab-audit"), new("history", "History", TestId: "activity-tab-history"), new("saved", "Saved queries", TestId: "activity-tab-saved") };
-    private string _tab = "audit", _user = "", _events = "", _connection = "", _text = "";
+    private string _tab = "audit", _user = "", _connection = "", _text = "";
+    private readonly HashSet<string> _events = new(StringComparer.Ordinal);
+    private bool _eventsOpen;
+
+    private string EventsSummary => _events.Count switch
+    {
+        0 => "All events",
+        1 => AuditLabels.Event(_events.First()),
+        _ => $"{_events.Count} events",
+    };
+
+    private void ToggleEvent(string id, bool on)
+    {
+        if (on) _events.Add(id);
+        else _events.Remove(id);
+    }
     private DateTime? _from, _to;
     private string? _message;
     private int _offset;
@@ -79,7 +137,7 @@
     {
         if (_busy) return;
         if (_from > _to) { _message = "From must be before To."; return; }
-        var filter = new AuditSearchRequest { UserId = Empty(_user), Events = _events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+        var filter = new AuditSearchRequest { UserId = Empty(_user), Events = _events.ToArray(),
             ConnectionName = Empty(_connection), Text = Empty(_text), FromUtc = Utc(_from), ToUtc = Utc(_to) };
         if (await LoadAsync(0, filter)) _previous.Clear();
     }

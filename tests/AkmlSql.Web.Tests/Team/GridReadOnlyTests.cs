@@ -72,6 +72,29 @@ public sealed class GridReadOnlyTests : IDisposable
     }
 
     [Fact]
+    public void A_downgrade_with_an_unapplied_edit_drops_it_and_says_so()
+    {
+        // Live QA cycle 2 (M1): the typed value stayed on screen with no Apply or Discard after the grant became read only.
+        _team.As("dev", TeamPermissions.RunRead, TeamPermissions.RunData, TeamPermissions.GridEdit);
+        var session = new SqlSessionState("tab-1") { SharedConnectionId = "s1", GrantLevel = GrantLevels.ReadWrite };
+        var grid = _host.Context.Render<AkmlSql.Web.Shared.ResultSetGrid>(p => p
+            .Add(x => x.Set, Set()).Add(x => x.SetIndex, 0).Add(x => x.Session, session));
+        grid.Find("[data-testid=results-cell-0-1]").DoubleClick();
+        grid.Find("[data-testid=results-cell-input]").Change("Anabel");
+        Assert.True(grid.Instance.HasPendingEdits);
+
+        session.GrantLevel = GrantLevels.Read;
+        _team.RaiseChanged();
+
+        grid.WaitForAssertion(() => Assert.False(grid.Instance.HasPendingEdits));
+        Assert.Equal("Ana", grid.Find("[data-testid=results-cell-0-1]").TextContent.Trim());
+        Assert.Empty(grid.FindAll("[data-testid=results-applybar]"));
+        var note = Assert.Single(_host.Notes.Sent);
+        Assert.Equal("This result is now read-only (your access to this shared connection is read only). 1 unapplied change was discarded.", note.Text);
+        Assert.Equal(NotificationKind.Warning, note.Kind);
+    }
+
+    [Fact]
     public void Without_team_mode_an_editable_result_stays_editable()
     {
         var grid = _host.Render(Set());

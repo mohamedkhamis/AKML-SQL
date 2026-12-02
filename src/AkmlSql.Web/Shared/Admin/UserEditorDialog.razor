@@ -23,15 +23,24 @@
             <label class="akml-field"><span class="akml-field-label">Email (optional)</span>
                 <input class="akml-input" type="email" data-testid="admin-user-email" @bind="_email" @bind:event="oninput" autocomplete="off" /></label>
 
-            <fieldset class="akml-user-editor-roles" data-testid="admin-user-roles">
+            <fieldset class="akml-user-editor-roles" data-testid="admin-user-roles" aria-describedby="@(Self || HasOutOfReach ? "user-editor-roles-note" : null)">
                 <legend>Roles</legend>
                 @foreach (var role in Roles)
                 {
-                    <label class="akml-field-inline">
+                    var refusal = RoleRefusal(role);
+                    <label class="akml-field-inline @(refusal != null ? "akml-field-inline--off" : null)" title="@refusal">
                         <input type="checkbox" data-testid="@($"admin-user-role-{role.Id}")" checked="@_roles.Contains(role.Id)"
-                               @onchange="e => ToggleRole(role.Id, (bool)(e.Value ?? false))" />
+                               disabled="@(refusal != null)" @onchange="e => ToggleRole(role.Id, (bool)(e.Value ?? false))" />
                         @role.Name
                     </label>
+                }
+                @if (Self)
+                {
+                    <p class="akml-hint" id="user-editor-roles-note" data-testid="admin-user-roles-note">You can't change your own roles. Ask another administrator.</p>
+                }
+                else if (HasOutOfReach)
+                {
+                    <p class="akml-hint" id="user-editor-roles-note" data-testid="admin-user-roles-note">Roles with permissions you don't have can't be given here.</p>
                 }
             </fieldset>
 
@@ -56,6 +65,8 @@
     .akml-user-editor-body { display: grid; gap: var(--akml-scalar-spacing-s); }
     .akml-user-editor-body .akml-field { margin-bottom: 0; }
     .akml-user-editor-roles { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
+    .akml-user-editor-roles .akml-hint { margin: var(--akml-scalar-spacing-xs) 0 0; }
+    .akml-field-inline--off { color: var(--akml-text-secondary); }
 </style>
 
 @code {
@@ -75,9 +86,28 @@
     private HashSet<string> _roles = new(StringComparer.Ordinal);
     private List<string> _problems = new();
     private bool _busy;
+    private AdminReach? _reach;
+
+    /// <summary>The account being edited is the signed-in administrator's own: its roles are fixed here (live QA C1).</summary>
+    private bool Self => User != null && _reach?.IsSelf(User) == true;
+
+    private bool HasOutOfReach => Roles.Any(r => RoleRefusal(r) != null && !(User?.RoleIds.Contains(r.Id) ?? false));
+
+    /// <summary>Why this role's box is off: the actor's own account, or a role above them they may not give. A role the account
+    /// already holds stays removable when it is within reach of the account itself (the engine checks the account first).</summary>
+    private string? RoleRefusal(RoleDto role)
+    {
+        if (_reach == null) return null;
+        if (Self) return DelegationTextsOwnRoles;
+        var held = User?.RoleIds.Contains(role.Id, StringComparer.Ordinal) == true;
+        return held ? null : _reach.GrantRefusal(role);
+    }
+
+    private const string DelegationTextsOwnRoles = AkmlSql.Core.Team.DelegationTexts.OwnRoles;
 
     protected override void OnParametersSet()
     {
+        _reach = new AdminReach(Team, Roles);
         if (User == null) return;
         _username = User.Username;
         _display = User.DisplayName;

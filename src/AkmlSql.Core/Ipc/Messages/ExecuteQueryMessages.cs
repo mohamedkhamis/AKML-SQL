@@ -164,7 +164,8 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>
         /// Spec 042 (FR-130): why a PostgreSQL set cannot be edited - it joins tables, is a view, has no primary key or leaves part of
-        /// it out. Null when editable, and for SQL Server sets. The grid says it where it would otherwise only say "can't be edited".
+        /// it out. Live QA cycle 2 (L3): a SQL Server set read from tables says it too when it joins tables or has no key. Null when
+        /// editable, and for a computed result. The grid says it where it would otherwise only say "can't be edited".
         /// </summary>
         [Key(12)]
         public string? ReadOnlyReason { get; set; }
@@ -423,6 +424,21 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Key columns for the WHERE clause (UPDATE/DELETE). Empty for Insert.</summary>
         [Key(2)]
         public CrudCellDto[] KeyCells { get; set; } = System.Array.Empty<CrudCellDto>();
+
+        /// <summary>
+        /// Live QA cycle 2 (H3): for an UPDATE, the values the grid fetched for the columns in <see cref="SetCells"/>. The row
+        /// must still hold them, or the edit fails with <see cref="CrudTexts.RowChanged"/> instead of overwriting another user's
+        /// change. Null (an older web bundle) checks the key only.
+        /// </summary>
+        [Key(3)]
+        public CrudCellDto[]? OriginalCells { get; set; }
+    }
+
+    /// <summary>Live QA cycle 2 (H3): the words of an apply that found the row changed since it was fetched.</summary>
+    public static class CrudTexts
+    {
+        public const string RowChanged =
+            "This row was changed by someone else since you loaded it. Run the query again to see the current values, then edit it again.";
     }
 
     /// <summary>Browser → Engine: apply a batch of grid edits against one base table, one transaction.</summary>

@@ -97,6 +97,53 @@ public sealed class ConnectDialogTeamTests : BunitContext
     }
 
     [Fact]
+    public async Task The_server_level_and_allowed_databases_are_one_line_under_the_name()
+    {
+        // Live QA cycle 2 (M5): two lines in one grid cell were drawn on top of each other.
+        _account.As("ana", TeamPermissions.RunRead);
+        var cut = await OpenAsync();
+
+        var row = cut.WaitForElement("[data-testid=conn-shared-s1]");
+        var sub = Assert.Single(row.QuerySelectorAll(".akml-connmgr-row-sub"));
+        Assert.Equal("sql01 · Read only · Sales, SalesArchive", System.Text.RegularExpressions.Regex.Replace(sub.TextContent, @"\s+", " ").Trim());
+    }
+
+    [Fact]
+    public async Task Without_personal_connections_the_form_is_replaced_by_choose_a_shared_connection()
+    {
+        // Live QA cycle 2 (M4): the full new-connection form (with Test and Connect) was shown to a role that can't use it.
+        _team.CanAddPersonal = false;
+        _team.PersonalList.Clear();
+        _account.As("ana", TeamPermissions.RunRead);
+        var cut = await OpenAsync();
+
+        cut.WaitForElement("[data-testid=conn-choose-shared]");
+        Assert.Contains("Choose a shared connection on the left to connect.", cut.Find("[data-testid=conn-choose-shared]").TextContent);
+        Assert.Empty(cut.FindAll("[data-testid=conn-server-input]"));
+        Assert.Empty(cut.FindAll("[data-testid=conn-test-btn]"));
+        Assert.True(cut.Find("[data-testid=conn-connect-btn]").HasAttribute("disabled"));
+
+        cut.Find("[data-testid=conn-shared-s1]").Click();
+        cut.WaitForElement("[data-testid=conn-shared-pane]");
+        Assert.Empty(cut.FindAll("[data-testid=conn-choose-shared]"));
+        Assert.False(cut.Find("[data-testid=conn-connect-btn]").HasAttribute("disabled"));
+        Assert.NotNull(cut.Find("[data-testid=conn-test-btn]"));
+    }
+
+    [Fact]
+    public async Task With_nothing_shared_the_pane_says_to_ask_an_administrator()
+    {
+        _team.CanAddPersonal = false;
+        _team.SharedList.Clear();
+        _team.PersonalList.Clear();
+        _account.As("ana", TeamPermissions.RunRead);
+        var cut = await OpenAsync();
+
+        cut.WaitForAssertion(() => Assert.Contains("No connection is shared with you yet. Ask an administrator to share one.",
+            cut.Find("[data-testid=conn-choose-shared]").TextContent));
+    }
+
+    [Fact]
     public async Task A_shared_connection_has_no_credential_fields_and_offers_only_its_databases()
     {
         _account.As("ana", TeamPermissions.RunRead);

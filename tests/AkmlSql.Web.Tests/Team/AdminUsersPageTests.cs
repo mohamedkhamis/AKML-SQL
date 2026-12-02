@@ -94,7 +94,8 @@ public sealed class AdminUsersPageTests : AdminPageTestBase
         Admin.UserAnswer = r => r.Action == UserAdminActions.Disable ? new UserAdminResponse { Ok = false, Message = text } : null;
         var cut = Ctx.Render<AdminUsers>();
 
-        cut.Find("[data-testid=admin-user-disable-owner]").Click();
+        // Live QA cycle 2 (C2): the owner's row offers nothing to another administrator, so the refusal is shown for Dana's.
+        cut.Find("[data-testid=admin-user-disable-u2]").Click();
 
         cut.WaitForAssertion(() => Assert.Equal(text, cut.Find("[data-testid=admin-users-message]").TextContent.Trim()));
     }

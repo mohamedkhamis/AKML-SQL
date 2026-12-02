@@ -164,6 +164,10 @@ public sealed class SessionEndHandler(TeamServices team) : TeamHandlerBase(team)
         var byAdmin = target != me.UserId;
         if (byAdmin && !Holds(me.UserId, TeamPermissions.UsersManage))
             return Task.FromResult(new SessionEndResponse { Ok = false, Message = NoPermissionText("end another user's sessions") });
+        // Live QA cycle 2 (C2): the same reach as Users › Sign out everywhere.
+        if (byAdmin && AkmlSql.Engine.Team.Accounts.DelegationGuard.CheckUserAction(Team, UserAdminActions.SignOutEverywhere, me.UserId,
+                target, null) is { } refusal)
+            return Task.FromResult(new SessionEndResponse { Ok = false, Message = refusal });
 
         var reason = byAdmin ? "ended_by_admin" : "signed_out";
         var own = Team.Sessions.ListOf(target).Select(s => s.SessionId).ToHashSet(StringComparer.Ordinal);

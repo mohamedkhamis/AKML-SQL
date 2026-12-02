@@ -39,29 +39,38 @@
             {
                 var r = role;
                 <tr data-testid="@($"admin-role-{r.Id}")">
-                    <td data-label="Role">
+                    <td data-label="Role" class="akml-roles-name">
                         @r.Name
                         @if (r.IsBuiltIn) { <span class="akml-pill akml-pill--neutral" data-testid="admin-role-builtin">Built in</span> }
                     </td>
                     <td data-label="Permissions" class="akml-roles-permissions">@PermissionsText(r)</td>
                     <td data-label="Users">@r.MemberCount</td>
                     <td class="akml-table-actions">
+                        @{ var above = Reach?.RoleRefusal(r); var copyRefusal = Reach == null ? null : CopyRefusal(r); }
                         @if (r.IsBuiltIn)
                         {
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-view" @onclick="() => Open(r)"
                                     aria-label="@($"View {r.Name}")">View</button>
                         }
-                        else
+                        else if (above == null)
                         {
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-edit" @onclick="() => Open(r)"
                                     aria-label="@($"Edit {r.Name}")">Edit</button>
                         }
-                        <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-copy" @onclick="() => CopyAsync(r)"
-                                aria-label="@($"Copy {r.Name}")">Copy</button>
-                        @if (!r.IsBuiltIn)
+                        @if (copyRefusal == null)
                         {
-                            <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="admin-role-delete"
-                                    @onclick="() => DeleteAsync(r)" aria-label="@($"Delete {r.Name}")">Delete</button>
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-copy" @onclick="() => CopyAsync(r)"
+                                    aria-label="@($"Copy {r.Name}")">Copy</button>
+                        }
+                        @if (!r.IsBuiltIn && above == null)
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="admin-role-delete"
+                                    @onclick="() => DeleteAsync(r)" aria-label="@($"Delete {r.Name}")">Delete…</button>
+                        }
+                        @if (above != null || (r.IsBuiltIn && copyRefusal != null))
+                        {
+                            @* Live QA cycle 2 (C3): a role above this administrator offers nothing that would be refused. *@
+                            <span class="akml-hint" title="@(above ?? copyRefusal)" data-testid="admin-role-above">Has permissions you don't have.</span>
                         }
                     </td>
                 </tr>
@@ -78,6 +87,8 @@
 <style>
     .akml-roles-note { display: flex; gap: var(--akml-scalar-spacing-xs); align-items: flex-start; max-width: 72ch; }
     .akml-roles-permissions { color: var(--akml-text-secondary); max-width: 48ch; }
+    /* Live QA cycle 2 (L8): the badge keeps its distance from the name. */
+    .akml-roles-name .akml-pill { margin-left: var(--akml-scalar-spacing-xs); }
 </style>
 
 @code {
@@ -85,6 +96,13 @@
     private string? _message;
     private bool _editing;
     private RoleDto? _editRole;
+    private AdminReach? _reach;
+
+    /// <summary>What the signed-in administrator may do with each role (live QA cycle 2, C3); null outside Team mode.</summary>
+    private AdminReach? Reach => _reach ??= Services.GetService(typeof(ITeamAccount)) is ITeamAccount team ? new AdminReach(team, _roles) : null;
+
+    private string? CopyRefusal(RoleDto role) =>
+        Reach is { } reach && role.Permissions.Any(p => !reach.CanGivePermission(p)) ? reach.GrantRefusal(role) : null;
 
     protected override async Task OnInitializedAsync()
     {
@@ -97,6 +115,7 @@
         var reply = await Admin.RolesAsync();
         if (!reply.Ok) { _message = reply.Message ?? "The roles could not be read."; return; }
         _roles = reply.Roles;
+        _reach = null;
         _message = null;
     }
 
@@ -129,10 +148,18 @@
 
     private async Task DeleteAsync(RoleDto role)
     {
+        // Live QA cycle 2 (M7): a role in use can't be deleted (the engine refuses it), so say who holds it instead of asking.
+        if (role.MemberCount > 0)
+        {
+            _message = role.MemberCount == 1
+                ? $"1 account holds {role.Name}. Remove the role from it in Users, then delete the role."
+                : $"{role.MemberCount} accounts hold {role.Name}. Remove the role from them in Users, then delete the role.";
+            return;
+        }
         var sure = await Dialogs.ConfirmAsync(new DialogRequest
         {
-            Title = "Delete role",
-            Message = $"Delete the role {role.Name}?",
+            Title = $"Delete the role {role.Name}?",
+            Message = "No account holds it. Deleting it can't be undone, and connection and folder grants to it are removed.",
             ConfirmLabel = "Delete role",
             Destructive = true,
             DialogId = "admin-role-delete",

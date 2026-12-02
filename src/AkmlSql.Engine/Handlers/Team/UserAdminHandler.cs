@@ -23,6 +23,7 @@ public sealed class UserAdminHandler(TeamServices team) : TeamHandlerBase(team),
     {
         if (SignedIn is not { } me) return Task.FromResult(new UserAdminResponse { Ok = false, Message = NotSignedInText });
         var id = request.UserId ?? string.Empty;
+        if (Delegation(request, me.UserId, id) is { } refusal) return Task.FromResult(Refuse(request.Action, me.UserId, id, refusal));
         return Task.FromResult(request.Action switch
         {
             UserAdminActions.List => new UserAdminResponse { Ok = true, Users = Team.Accounts.List().Select(u => TeamDtos.User(Team, u)).ToArray() },
@@ -40,6 +41,37 @@ public sealed class UserAdminHandler(TeamServices team) : TeamHandlerBase(team),
                 new UserDeletionChoice(me.UserId, request.TransferQueriesToUserId, request.DeletePrivateQueries)), id),
             _ => new UserAdminResponse { Ok = false, Message = "Unknown action." },
         });
+    }
+
+    /// <summary>Live QA cycle 2 (C1, C2): <see cref="DelegationGuard"/> before anything changes.</summary>
+    private string? Delegation(UserAdminRequest request, string actorId, string id)
+    {
+        var action = request.Action ?? string.Empty;
+        if (action is UserAdminActions.List or UserAdminActions.Get) return null;
+        IReadOnlyList<string>? newRoles = action is UserAdminActions.Create or UserAdminActions.Update ? request.User?.RoleIds : null;
+        return DelegationGuard.CheckUserAction(Team, action, actorId, id, newRoles);
+    }
+
+    private UserAdminResponse Refuse(string? action, string actor, string id, string refusal)
+    {
+        Team.Audit.Write(new AuditEvent
+        {
+            Event = action switch
+            {
+                UserAdminActions.Create => AuditEvents.UserCreated,
+                UserAdminActions.Disable => AuditEvents.UserDisabled,
+                UserAdminActions.Delete => AuditEvents.UserDeleted,
+                UserAdminActions.ResetPassword => AuditEvents.PasswordReset,
+                UserAdminActions.RequirePasswordChange => AuditEvents.PasswordChangeRequired,
+                UserAdminActions.SignOutEverywhere => AuditEvents.SessionEnded,
+                _ => AuditEvents.UserUpdated,
+            },
+            Outcome = AuditOutcomes.Refused,
+            UserId = actor,
+            Target = id.Length > 0 ? "user:" + id : null,
+            Details = JsonSerializer.Serialize(new { action, reason = refusal }),
+        });
+        return new UserAdminResponse { Ok = false, Message = refusal, Problems = new[] { refusal } };
     }
 
     private UserAdminResponse Update(string id, UserEditDto? dto, string actor)

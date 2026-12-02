@@ -680,7 +680,17 @@
         StateHasChanged();
     });
 
-    private string ConnLabel => SqlConn.IsConnected ? $"{SqlConn.Server}/{SqlConn.Database}" : "Connect";
+    private string ConnLabel => !SqlConn.IsConnected ? "Connect"
+        : SharedName is { } shared ? $"{shared} · {SqlConn.Database}"
+        : $"{SqlConn.Server}/{SqlConn.Database}";
+
+    /// <summary>Live QA cycle 2 (L10): a shared connection is known to its users by its name, not by the server behind it.</summary>
+    private string? SharedName =>
+        SqlConn.ActiveSession?.SharedConnectionId is { } id
+        && Services.GetService(typeof(ITeamConnections)) is ITeamConnections team
+        && team.FindShared(id) is { } summary && !string.IsNullOrWhiteSpace(summary.Name)
+            ? summary.Name
+            : null;
 
     /// <summary>Spec 041 (R65): the web app and the engine are different builds (build metadata aside).</summary>
     private bool VersionsDiffer =>

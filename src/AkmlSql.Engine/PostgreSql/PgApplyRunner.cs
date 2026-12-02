@@ -129,6 +129,8 @@ public sealed class PgApplyRunner
 
         // A keyed write must touch exactly one row. Any other count means the key did not identify a single row, and writing on
         // regardless would change several rows or silently none.
+        if (affected == 0 && edit.Op == CrudOp.Update && edit.OriginalCells is { Length: > 0 })
+            throw new InvalidOperationException(CrudTexts.RowChanged);   // live QA cycle 2 (H3)
         if (affected != 1)
         {
             var verb = edit.Op switch { CrudOp.Delete => "DELETE", CrudOp.Insert => "INSERT", _ => "UPDATE" };

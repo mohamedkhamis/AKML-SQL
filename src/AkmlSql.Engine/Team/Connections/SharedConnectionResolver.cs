@@ -146,9 +146,26 @@ public sealed class SharedConnectionResolver
         }
         catch (Exception ex)
         {
-            // The driver's words name the server and login, never the password.
-            return new ConnectionTestDto { Ok = false, Message = ex.Message };
+            // The driver's words name the server and login, never the password. Live QA cycle 2 (L2): a network failure leads with
+            // what it means for this server; the driver's words follow, for whoever needs the detail.
+            return new ConnectionTestDto { Ok = false, Message = TestFailureText(ex, dto.Server) };
         }
+    }
+
+    /// <summary>Live QA cycle 2 (L2): the words of a failed Test. A server that can't be reached says so first.</summary>
+    internal static string TestFailureText(Exception ex, string? server)
+    {
+        var name = string.IsNullOrWhiteSpace(server) ? "the server" : server.Trim();
+        var unreachable = ex switch
+        {
+            Microsoft.Data.SqlClient.SqlException sql => sql.Number is -2 or -1 or 2 or 53 or 11001 or 10060 or 10061 || sql.Class == 20,
+            Npgsql.NpgsqlException { InnerException: System.Net.Sockets.SocketException or TimeoutException } => true,
+            System.Net.Sockets.SocketException => true,
+            _ => false,
+        };
+        return unreachable
+            ? $"Can't reach {name}. Check the server name and port, and that it accepts connections from the AKML server. ({ex.Message})"
+            : ex.Message;
     }
 
     internal static DatabaseKind KindOf(string kind) => kind == ConnectionKinds.PostgreSql ? DatabaseKind.PostgreSql : DatabaseKind.SqlServer;

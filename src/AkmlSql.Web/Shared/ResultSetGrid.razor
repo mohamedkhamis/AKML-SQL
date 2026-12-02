@@ -223,7 +223,9 @@
     [Parameter] public int SetIndex { get; set; }
 
     /// <summary>Raised after a successful Apply so the page can re-run the query to refresh the grid.</summary>
-    [Parameter] public EventCallback OnApplied { get; set; }
+    /// <summary>An Apply succeeded; the argument is what was saved, in words ("Applied 1 change."), for the status bar (live QA
+    /// cycle 2, M9: the page re-runs the query after an Apply, which replaces this grid and its message).</summary>
+    [Parameter] public EventCallback<string> OnApplied { get; set; }
 
     /// <summary>The document the result came from; names the files Save results writes.</summary>
     [Parameter] public string? DocumentName { get; set; }
@@ -443,7 +445,12 @@
     // Spec 048 (T111): a permissions change re-renders the grid, read-only or editable, without a reload.
     private ITeamAccount? _teamWatched;
 
-    private void OnTeamChanged() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
+    private void OnTeamChanged() => _ = InvokeAsync(() =>
+    {
+        if (_disposed) return;
+        DropEditsIfNoLongerEditable();   // live QA cycle 2 (M1)
+        StateHasChanged();
+    });
 
     protected override void OnInitialized()
     {
@@ -453,6 +460,7 @@
 
     protected override void OnParametersSet()
     {
+        DropEditsIfNoLongerEditable();
         if (ReferenceEquals(Set, _boundSet)) return;
         _boundSet = Set;
         _unconfirmed = UnconfirmedRows.GetOrCreateValue(Set);
@@ -492,6 +500,27 @@
     private const string UnconfirmedExportMessage = "Some inserted rows could not be read back. Run a SELECT query before copying or saving those rows.";
 
     private bool IsUnconfirmed(int row) => _unconfirmed.ContainsKey(row);
+
+    /// <summary>Whether the set was editable at the last render; a change of access is told by the pane's re-render.</summary>
+    private bool _wasEditable;
+
+    /// <summary>
+    /// Live QA cycle 2 (M1): when the user's access changes (a role or a shared connection's grant) and this result stops being
+    /// editable, its unapplied edits can no longer be applied or discarded here. They are dropped, the fetched values come back
+    /// and the user is told, instead of a typed value staying on screen as if it were saved.
+    /// </summary>
+    private void DropEditsIfNoLongerEditable()
+    {
+        var editable = Editable;
+        if (_wasEditable && !editable && ReferenceEquals(Set, _boundSet) && HasPendingEdits && !_applying)
+        {
+            int n = PendingEditCount;
+            ResetEditState();
+            Notify($"This result is now read-only ({ReadOnlyText?.TrimEnd('.') ?? "your access changed"}). " +
+                   $"{Plural(n, "unapplied change")} {(n == 1 ? "was" : "were")} discarded.", NotificationKind.Warning);
+        }
+        _wasEditable = editable;
+    }
 
     private void ResetEditState()
     {
@@ -1989,7 +2018,7 @@
                         ? " 1 new row could not be read back — use a SELECT query to check what was stored."
                         : $" {notReadBack} new rows could not be read back — use a SELECT query to check what was stored.";
                 // Caller may re-run the query to refresh; we surface the success and clear tints.
-                await OnApplied.InvokeAsync();
+                await OnApplied.InvokeAsync(_applyMessage);
             }
             else
             {
@@ -2112,6 +2141,12 @@
                 Op = CrudOp.Update,
                 SetCells = setCells,
                 KeyCells = keyProv.Select(p => KeyCell(set, kv.Key, p)).ToArray(),
+                // Live QA cycle 2 (H3): the values fetched for the edited columns, so the engine refuses to overwrite a row
+                // another user changed in between.
+                OriginalCells = kv.Value.Cells.Keys
+                    .Where(c => IsUpdatable(set.Provenance[c]))
+                    .Select(c => KeyCell(set, kv.Key, set.Provenance[c]))
+                    .ToArray(),
             });
             _applyTargets.Add((CrudOp.Update, kv.Key));
         }
@@ -2207,6 +2242,14 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_disposed) return;
+        // Live QA cycle 2 (M1): a grant changed on the session (a re-render without new parameters) is caught here too.
+        if (_wasEditable && !Editable && HasPendingEdits && !_applying)
+        {
+            DropEditsIfNoLongerEditable();
+            StateHasChanged();
+            return;
+        }
+        _wasEditable = Editable;
         if (HasPendingEdits != _reportedPending)
         {
             _reportedPending = HasPendingEdits;

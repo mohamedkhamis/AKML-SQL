@@ -40,10 +40,18 @@ public sealed class RefusalStatusTests
     }
 
     [Fact]
-    public void An_unreadable_script_counts_as_a_refusal_too()
+    public void An_unreadable_script_counts_as_a_refusal_and_says_syntax_error()
     {
+        // Live QA cycle 2 (M2): a typo is a syntax problem, not a permission one; the engine names the line and the error.
+        var typo = Refused(StatementRefusalTexts.SyntaxError(1, 7, "Incorrect syntax near 'FRM'."));
+        Assert.True(StatementRefusalTexts.IsRefusal(typo));
+        Assert.Equal("Not run: syntax error", RunSnapshot.Of(typo).Outcome);
+        Assert.Equal("Line 1, column 7: Incorrect syntax near 'FRM'. AKML could not read this script to check it. Nothing in the script was run.",
+            typo.MessageDetails![0].Text);
+
+        // An older engine's text still counts, and reads the same way.
         Assert.True(StatementRefusalTexts.IsRefusal(Refused(StatementRefusalTexts.Unclassifiable)));
-        Assert.Equal("Not run: permission", RunSnapshot.Of(Refused(StatementRefusalTexts.Unclassifiable)).Outcome);
+        Assert.Equal("Not run: syntax error", RunSnapshot.Of(Refused(StatementRefusalTexts.Unclassifiable)).Outcome);
     }
 
     [Fact]

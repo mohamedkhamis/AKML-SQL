@@ -199,6 +199,10 @@ namespace AkmlSql.Engine.Execution
                             // SET NOCOUNT ON (which ExecuteNonQuery's return value is NOT — it yields -1).
                             var countScalar = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
                             int affected = (countScalar is null or DBNull) ? 0 : Convert.ToInt32(countScalar);
+                            // Live QA cycle 2 (H3): the key still matches but a fetched value no longer does — another user
+                            // changed the row in between. Say so instead of reporting a key problem.
+                            if (affected == 0 && edit.Op == CrudOp.Update && edit.OriginalCells is { Length: > 0 })
+                                throw new InvalidOperationException(CrudTexts.RowChanged);
                             if (affected != 1)
                             {
                                 // A keyed UPDATE/DELETE must touch EXACTLY one row. Any other count means

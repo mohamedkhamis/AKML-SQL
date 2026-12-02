@@ -29,7 +29,8 @@ public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team),
             return Task.FromResult(new RoleAdminResponse { Ok = false, Message = NoPermissionText("manage roles") });
 
         var before = request.RoleId is { Length: > 0 } id ? Team.Roles.Get(id) : null;
-        var result = request.Action switch
+        var refusal = Delegation(request, me.UserId, before);
+        var result = refusal != null ? RoleResult.Refused(refusal) : request.Action switch
         {
             RoleAdminActions.Create => Team.Roles.Create(request.Role?.Name, request.Role?.Permissions),
             RoleAdminActions.Update => Team.Roles.Update(request.RoleId ?? request.Role?.Id ?? string.Empty, request.Role?.Name,
@@ -75,6 +76,26 @@ public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team),
             Ok = true,
             Roles = result.Role == null ? Array.Empty<RoleDto>() : new[] { Role(result.Role) },
         });
+    }
+
+    /// <summary>Live QA cycle 2 (C3): an actor creates, changes, copies or deletes only roles within their own permissions.</summary>
+    private string? Delegation(RoleAdminRequest request, string actorId, RoleRecord? before)
+    {
+        switch (request.Action)
+        {
+            case RoleAdminActions.Create:
+                return DelegationGuard.CheckRoleChange(Team, actorId, null, request.Role?.Permissions ?? Array.Empty<string>());
+            case RoleAdminActions.Update:
+                return before == null || before.IsBuiltIn ? null
+                    : DelegationGuard.CheckRoleChange(Team, actorId, before.Permissions, request.Role?.Permissions ?? Array.Empty<string>());
+            case RoleAdminActions.Copy:
+                var source = Team.Roles.Get(request.CopyFromRoleId ?? request.RoleId ?? string.Empty);
+                return source == null ? null : DelegationGuard.CheckRoleChange(Team, actorId, null, source.Permissions);
+            case RoleAdminActions.Delete:
+                return before == null || before.IsBuiltIn ? null : DelegationGuard.CheckRoleChange(Team, actorId, before.Permissions, null);
+            default:
+                return null;
+        }
     }
 
     internal static RoleDto Role(RoleRecord r) => new()

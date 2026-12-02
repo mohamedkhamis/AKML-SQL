@@ -108,11 +108,14 @@ public sealed class StatementGuardTests : IDisposable
     {
         // (SELEC 1; would be a call of a procedure named SELEC in T-SQL; this one cannot be read.)
         var reporting = _reporting;
+        // Live QA cycle 2 (M2): the refusal carries the parser's words and place, so a typo reads as a typo.
         var refused = Assert.Single(Check(reporting, "SELECT FROM WHERE;")!);
-        Assert.Equal(StatementRefusalTexts.Unclassifiable, refused.Text);
         Assert.Equal(
-            "AKML could not read this script, so it cannot check it, and your role cannot run administration statements. Nothing was run.",
+            "Line 1, column 8: Incorrect syntax near 'FROM'. AKML could not read this script to check it. Nothing in the script was run.",
             refused.Text);
+        Assert.True(StatementRefusalTexts.IsSyntaxText(refused.Text));
+        Assert.True(StatementRefusalTexts.IsRefusalText(refused.Text));
+        Assert.Equal(1, refused.Line);
 
         var admin = _kit.AddUser("root", BuiltInRoles.Administrator);
         Assert.Null(Check(admin, "SELECT FROM WHERE;"));
@@ -147,10 +150,64 @@ public sealed class StatementGuardTests : IDisposable
         Assert.Empty(Check(_developer, "USE Sales;\nSELECT * FROM Reports.dbo.T;")!);
         Assert.Equal("Line 1: USE Archive — Sales (prod) is limited to Sales, Reports. Nothing in the script was run.",
             Assert.Single(Check(_developer, "USE Archive;")!).Text);
-        // A three-part name outside the list is administration: refused for the analyst, who cannot run it.
-        Assert.Equal("Line 1: SELECT needs the \"Run administration statements\" permission. Nothing in the script was run.",
+        // A three-part name outside the list is administration: refused for the analyst, who cannot run it, naming the
+        // database it reaches (live QA cycle 2, M3).
+        Assert.Equal("Line 1: SELECT reaches the database Archive — Sales (prod) is limited to Sales, Reports. Nothing in the script was run.",
             Assert.Single(Check(_analyst, "SELECT * FROM Archive.dbo.T;")!).Text);
         Assert.Empty(Check(_analyst, "SELECT * FROM Sales.dbo.T;")!);
+    }
+
+    [Fact]
+    public void A_syntax_error_in_a_later_batch_names_its_script_line()
+    {
+        var refused = Assert.Single(Check(_reporting, "SELECT 1;\nGO\nSELECT 2;\nSELEC * FRM dbo.T WHERE;")!);
+
+        Assert.StartsWith("Line 4, column ", refused.Text);
+        Assert.Equal(4, refused.Line);
+    }
+
+    [Theory]
+    [InlineData("DECLARE @t TABLE (x int);\nINSERT @t (x) OUTPUT inserted.x INTO dbo.Log (x) VALUES (1);")]
+    [InlineData("DECLARE @t TABLE (x int);\nUPDATE @t SET x = 2 OUTPUT inserted.x INTO dbo.Log (x);")]
+    [InlineData("CREATE TABLE #t (x int);\nDELETE #t OUTPUT deleted.x INTO dbo.Log (x);")]
+    [InlineData("CREATE TABLE #t (x int);\nMERGE #t AS t USING (SELECT 1 AS x) s ON t.x = s.x WHEN MATCHED THEN DELETE OUTPUT deleted.x INTO dbo.Log (x);")]
+    public void Output_into_a_permanent_table_is_a_data_change_even_from_scratch_space(string sql)
+    {
+        // Live QA cycle 2 (H1): a read-only user wrote rows to dbo.AkmlQa2_Log this way.
+        var refused = Assert.Single(Check(_analyst, sql)!);
+
+        Assert.Equal(2, refused.Line);
+        Assert.EndsWith("needs the \"Run data-change statements\" permission. Nothing in the script was run.", refused.Text);
+        Assert.Empty(Check(_analyst, "DECLARE @t TABLE (x int);\nDECLARE @o TABLE (x int);\nINSERT @t (x) OUTPUT inserted.x INTO @o (x) VALUES (1);")!);
+    }
+
+    [Fact]
+    public void System_procedures_need_what_they_do_and_the_refusal_names_them()
+    {
+        // Live QA cycle 2 (H2, M3): a "Read and change data" grant ran sp_addrolemember and sp_rename as procedures.
+        _sessions["s1"].SharedConnectionId = "c1";
+        _sessions["s1"].GrantLevel = GrantLevels.ReadWrite;
+
+        Assert.Equal("Line 1: EXEC (sp_addrolemember) is not allowed on Sales (prod), which is shared with you as read and change data. Nothing in the script was run.",
+            Assert.Single(Check(_developer, "EXEC sp_addrolemember N'db_datawriter', N'reader';")!).Text);
+        Assert.Equal("Line 1: EXEC (sp_rename) is not allowed on Sales (prod), which is shared with you as read and change data. Nothing in the script was run.",
+            Assert.Single(Check(_developer, "EXEC sp_rename N'dbo.T.a', N'b', N'COLUMN';")!).Text);
+        Assert.Empty(Check(_developer, "EXEC sp_help N'dbo.T';\nEXEC dbo.usp_Report;")!);
+
+        _sessions["s1"].GrantLevel = GrantLevels.Full;
+        Assert.Empty(Check(_developer, "EXEC sp_rename N'dbo.T.a', N'b', N'COLUMN';")!);
+    }
+
+    [Fact]
+    public void Dynamic_sql_and_execute_as_are_named_in_the_refusal()
+    {
+        _sessions["s1"].SharedConnectionId = "c1";
+        _sessions["s1"].GrantLevel = GrantLevels.ReadWrite;
+
+        Assert.Equal("Line 1: INSERT (dynamic SQL) is not allowed on Sales (prod), which is shared with you as read and change data. Nothing in the script was run.",
+            Assert.Single(Check(_developer, "INSERT dbo.Log (x) EXEC (N'SELECT 1');")!).Text);
+        Assert.StartsWith("Line 1: EXECUTE AS is not allowed on Sales (prod)",
+            Check(_developer, "EXECUTE AS USER = 'dbo';\nREVERT;")!.First().Text);
     }
 
     [Fact]

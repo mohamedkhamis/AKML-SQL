@@ -236,8 +236,8 @@
     /// <summary>Spec 042: a PostgreSQL error was clicked (Messages or Problems): its line and column.</summary>
     [Parameter] public EventCallback<DocumentPosition> OnNavigateToPosition { get; set; }
 
-    /// <summary>A set's Apply succeeded (the page may re-run the query).</summary>
-    [Parameter] public EventCallback OnApplied { get; set; }
+    /// <summary>A set's Apply succeeded (the page may re-run the query); the argument says what was saved.</summary>
+    [Parameter] public EventCallback<string> OnApplied { get; set; }
 
     [Parameter] public string? DocumentName { get; set; }
     [Parameter] public bool ShowColumnTypes { get; set; }

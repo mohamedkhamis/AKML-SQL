@@ -7,6 +7,7 @@
 @using AkmlSql.Core.Team
 @using AkmlSql.Web.Services
 @inject ITeamAdminClient Admin
+@inject IServiceProvider Services
 
 <ModalDialog LabelledBy="role-editor-title" TestId="admin-role-editor" Class="akml-role-editor"
              InitialFocus="[data-testid=admin-role-name]:not([disabled])" OnEscape="CancelAsync">
@@ -23,13 +24,19 @@
                     <legend>@group.Title</legend>
                     @foreach (var permission in group.Permissions)
                     {
-                        <label class="akml-field-inline">
+                        var beyond = Beyond(permission);
+                        <label class="akml-field-inline @(beyond ? "akml-field-inline--off" : null)" title="@(beyond ? BeyondText : null)">
                             <input type="checkbox" data-testid="@($"admin-role-permission-{permission}")" checked="@_permissions.Contains(permission)"
-                                   disabled="@ReadOnly" @onchange="e => Toggle(permission, e.Value is true)" />
+                                   disabled="@(ReadOnly || beyond)" @onchange="e => Toggle(permission, e.Value is true)" />
                             @TeamPermissions.Label(permission)
                         </label>
                     }
                 </fieldset>
+            }
+
+            @if (!ReadOnly && TeamPermissions.All.Any(Beyond))
+            {
+                <p class="akml-hint" data-testid="admin-role-beyond-note">@BeyondText</p>
             }
 
             @if (_problems.Count > 0)
@@ -53,6 +60,7 @@
     .akml-role-editor { width: min(480px, calc(100vw - 32px)); }
     .akml-role-editor-form { display: grid; gap: var(--akml-scalar-spacing-s); }
     .akml-role-editor-group { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
+    .akml-role-editor .akml-field-inline--off { color: var(--akml-text-secondary); }
 </style>
 
 @code {
@@ -80,10 +88,19 @@
 
     private bool ReadOnly => Role is { IsBuiltIn: true };
 
+    /// <summary>Live QA cycle 2 (C3): the signed-in administrator's permissions; a role gets only these. Null outside Team mode.</summary>
+    private HashSet<string>? _held;
+
+    private const string BeyondText = "Permissions you don't have can't be given to a role.";
+
+    private bool Beyond(string permission) => _held != null && !_held.Contains(permission) && !_permissions.Contains(permission);
+
     private string Title => Role == null ? "Add role" : ReadOnly ? $"{Role.Name} (built in)" : $"Edit {Role.Name}";
 
     protected override void OnInitialized()
     {
+        if (Services.GetService(typeof(ITeamAccount)) is ITeamAccount { Account: { } account })
+            _held = new HashSet<string>(account.Permissions, StringComparer.Ordinal);
         _name = Role?.Name ?? string.Empty;
         _permissions = new HashSet<string>(Role?.Permissions ?? Array.Empty<string>(), StringComparer.Ordinal);
     }

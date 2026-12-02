@@ -12,6 +12,7 @@
     @if (_status is { } status)
     {
         <div data-testid="admin-backup-status" role="status">
+            <p class="akml-hint">Times are in your local time.</p>
             <p>Last success: @Stamp(status.LastSuccessUtc)</p>
             <p>Last failure: @Stamp(status.LastFailureUtc) @status.LastError</p>
             <p>Next due: @Stamp(status.NextDueUtc)</p>
@@ -34,10 +35,10 @@
         <p class="akml-hint">Backups run daily after 02:00 on the server. The newest 14 backups are kept.</p>
         <table class="akml-table akml-table--stack" data-testid="admin-backup-list">
             <caption class="akml-backup-caption">Available backups</caption>
-            <thead><tr><th scope="col">Name</th><th scope="col">Created</th><th scope="col">Kind</th><th scope="col">Bytes</th><th scope="col">Download</th></tr></thead>
+            <thead><tr><th scope="col">Name</th><th scope="col">Created (local time)</th><th scope="col">Kind</th><th scope="col">Bytes</th><th scope="col">Download</th></tr></thead>
             <tbody>@foreach (var file in _files)
             {
-                <tr><td data-label="Name" class="akml-backup-name">@file.Name</td><td data-label="Created">@Stamp(file.CreatedUtc)</td><td data-label="Kind">@file.Kind</td><td data-label="Bytes">@file.SizeBytes.ToString("N0")</td>
+                <tr><td data-label="Name" class="akml-backup-name">@file.Name</td><td data-label="Created (local time)">@Stamp(file.CreatedUtc)</td><td data-label="Kind">@file.Kind</td><td data-label="Bytes">@file.SizeBytes.ToString("N0")</td>
                     <td class="akml-table-actions"><button type="button" class="akml-btn" data-testid="@($"admin-backup-download-{file.Name}")" aria-label="@($"Download {file.Name}")" @onclick="() => DownloadAsync(file)" disabled="@_busy">Download</button></td></tr>
             }</tbody>
         </table>

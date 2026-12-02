@@ -199,4 +199,15 @@ public sealed class SharedConnectionResolverTests : IDisposable
         Assert.DoesNotContain("OBJECT_NAME(", sql);
         Assert.DoesNotContain("OBJECT_SCHEMA_NAME(", sql);
     }
+
+    [Fact]
+    public void A_server_that_cannot_be_reached_is_said_first_and_other_failures_keep_the_drivers_words()
+    {
+        // Live QA cycle 2 (L2): the unreachable-host test showed only SqlClient's long provider sentence.
+        var unreachable = SharedConnectionResolver.TestFailureText(new System.Net.Sockets.SocketException(11001), "no-such-host");
+        Assert.StartsWith("Can't reach no-such-host. Check the server name and port, and that it accepts connections from the AKML server. (", unreachable);
+
+        Assert.Equal("Login failed for user 'reader'.",
+            SharedConnectionResolver.TestFailureText(new InvalidOperationException("Login failed for user 'reader'."), "localhost"));
+    }
 }

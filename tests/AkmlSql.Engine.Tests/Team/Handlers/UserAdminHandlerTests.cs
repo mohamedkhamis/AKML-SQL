@@ -122,18 +122,20 @@ public sealed class UserAdminHandlerTests : IDisposable
     }
 
     [Fact]
-    public void The_last_administrator_cannot_be_disabled_deleted_or_demoted()
+    public void The_owner_cannot_disable_delete_or_demote_themselves()
     {
+        // Live QA cycle 2 (C2): self-actions are refused before the last-administrator rule (AccountStoreTests keeps that one).
         var owner = Assert.Single(Admin(new UserAdminRequest { Action = UserAdminActions.Get, UserId = TeamStore.OwnerUserId }).Users);
 
-        Assert.Equal(AccountTexts.LastAdministrator, Admin(new UserAdminRequest { Action = UserAdminActions.Disable, UserId = owner.Id }).Message);
-        Assert.Equal(AccountTexts.LastAdministrator, Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = owner.Id }).Message);
+        Assert.Equal(DelegationTexts.DisableSelf, Admin(new UserAdminRequest { Action = UserAdminActions.Disable, UserId = owner.Id }).Message);
+        Assert.Equal(DelegationTexts.DeleteSelf, Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = owner.Id }).Message);
         var demote = Admin(new UserAdminRequest
         {
             Action = UserAdminActions.Update, UserId = owner.Id,
             User = new UserEditDto { Username = owner.Username, DisplayName = owner.DisplayName, RoleIds = new[] { BuiltInRoles.Developer }, RowVersion = owner.RowVersion },
         });
-        Assert.Contains(AccountTexts.LastAdministrator, demote.Problems);
+        Assert.Contains(DelegationTexts.OwnRoles, demote.Problems);
+        Assert.Equal(new[] { BuiltInRoles.Administrator }, _h.Team.Accounts.Get(owner.Id)!.RoleIds);
     }
 
     [Fact]

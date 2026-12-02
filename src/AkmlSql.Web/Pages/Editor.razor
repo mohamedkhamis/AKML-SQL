@@ -257,7 +257,7 @@
                                               OnJumpToIssue="OnJumpToIssueAsync" OnSuppressLine="OnSuppressLineAsync" OnSuppressGlobal="OnSuppressGlobalAsync"
                                               SelectionStartLine="t.SelectionStartLine" SelectionStartColumn="t.SelectionStartColumn" ReceivedAt="t.ResultReceivedAt"
                                               OnNavigateToLine="OnNavigateToLineAsync" OnNavigateToPosition="OnNavigateToPositionAsync"
-                                              OnApplied="@(() => OnAppliedReExecuteAsync(t))" DocumentName="@t.Name"
+                                              OnApplied="@((string saved) => OnAppliedReExecuteAsync(t, saved))" DocumentName="@t.Name"
                                               ShowColumnTypes="_showColumnTypes" RetainLineBreaksOnCopy="_retainLineBreaksOnCopy"
                                               HasPendingEditsChanged="@(pending => OnGridPendingEditsChanged(t, pending))" />
                     </div>
@@ -1491,7 +1491,18 @@
         await QueryExec.CancelAsync(tab.Session, qid, CancellationToken.None);
     }
 
-    private async Task OnAppliedReExecuteAsync(QueryTab tab)
+    private async Task OnAppliedReExecuteAsync(QueryTab tab, string? saved = null)
+    {
+        try { await RefreshAfterApplyAsync(tab); }
+        finally
+        {
+            // Live QA cycle 2 (M9): the re-run replaces the grid and its "Applied…" line, and a run clears the notice, so the
+            // status bar says what was saved after it. Only the tab on screen speaks there.
+            if (!string.IsNullOrEmpty(saved) && ReferenceEquals(tab, QueryTabs.Active)) ActionNotice = saved;
+        }
+    }
+
+    private async Task RefreshAfterApplyAsync(QueryTab tab)
     {
         if (string.IsNullOrWhiteSpace(tab.LastExecutedSql) || !tab.Session.IsConnected || tab.IsClosing) return;
 

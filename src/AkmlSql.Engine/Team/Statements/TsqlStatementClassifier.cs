@@ -21,13 +21,18 @@ public sealed class TsqlStatementClassifier
     public StatementClassification Classify(string? sql)
     {
         var split = _parser.SplitBatches(sql ?? string.Empty);
-        if (split.SeparatorError != null) return StatementClassification.Unparseable;
+        if (split.SeparatorError != null)
+            return StatementClassification.UnparseableWith(new[] { new StatementSyntaxError(1, 0, split.SeparatorError) });
         var statements = new List<ClassifiedStatement>();
         foreach (var batch in split.Batches)
         {
             if (string.IsNullOrWhiteSpace(batch.Text)) continue;
             var script = _parser.Parse(batch.Text, out var errors);
-            if (script == null || errors.Count > 0) return StatementClassification.Unparseable;
+            // Live QA cycle 2 (M2): the parser's errors travel with the refusal, at their script lines.
+            if (script == null || errors.Count > 0)
+                return StatementClassification.UnparseableWith(errors
+                    .Select(e => new StatementSyntaxError(batch.StartLine + Math.Max(1, e.Line) - 1, Math.Max(0, e.Column), e.Message))
+                    .ToArray());
             foreach (var parsed in script.Batches)
             foreach (var statement in parsed.Statements)
                 Walk(statement, batch, statements);
@@ -82,13 +87,22 @@ public sealed class TsqlStatementClassifier
     {
         var batchLine = Math.Max(1, statement.StartLine);
         return new ClassifiedStatement(batch.Index, batch.StartLine + batchLine - 1, batchLine, VerbOf(statement),
-            StatementClassification.Order(found.Classes), found.Databases.Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+            StatementClassification.Order(found.Classes), found.Databases.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), found.Reason);
     }
 
     private sealed class Found
     {
         public HashSet<string> Classes { get; } = new(StringComparer.Ordinal);
         public List<string> Databases { get; } = new();
+
+        /// <summary>What needs administration or a schema change when the verb doesn't say so (live QA cycle 2, M3).</summary>
+        public string? Reason { get; set; }
+
+        public void Because(string @class, string reason)
+        {
+            Classes.Add(@class);
+            Reason ??= reason;
+        }
     }
 
     // ── one statement ────────────────────────────────────────────────────────────────────────────────────
@@ -119,22 +133,26 @@ public sealed class TsqlStatementClassifier
                 break;
             case InsertStatement insert:
                 c.Add(IsScratch(insert.InsertSpecification?.Target) ? StatementClasses.Read : StatementClasses.Data);
-                if (insert.InsertSpecification?.InsertSource is ExecuteInsertSource exec) ExecClasses(exec.Execute, c);
+                OutputInto(insert.InsertSpecification, c);
+                if (insert.InsertSpecification?.InsertSource is ExecuteInsertSource exec) ExecClasses(exec.Execute, found);
                 break;
             case UpdateStatement update:
                 c.Add(IsScratch(update.UpdateSpecification?.Target) ? StatementClasses.Read : StatementClasses.Data);
+                OutputInto(update.UpdateSpecification, c);
                 break;
             case DeleteStatement delete:
                 c.Add(IsScratch(delete.DeleteSpecification?.Target) ? StatementClasses.Read : StatementClasses.Data);
+                OutputInto(delete.DeleteSpecification, c);
                 break;
             case MergeStatement merge:
                 c.Add(IsScratch(merge.MergeSpecification?.Target) ? StatementClasses.Read : StatementClasses.Data);
+                OutputInto(merge.MergeSpecification, c);
                 break;
             case BulkInsertStatement or InsertBulkStatement or UpdateTextStatement or WriteTextStatement:
                 c.Add(StatementClasses.Data);
                 break;
             case ExecuteStatement execute:
-                ExecClasses(execute.ExecuteSpecification, c);
+                ExecClasses(execute.ExecuteSpecification, found);
                 break;
             case TriggerStatementBody trigger when trigger.TriggerObject?.TriggerScope == TriggerScope.AllServer:
                 c.Add(StatementClasses.Admin);
@@ -157,28 +175,82 @@ public sealed class TsqlStatementClassifier
     }
 
     /// <summary><c>EXEC proc</c> runs a procedure; <c>EXEC('…')</c>, <c>EXEC(@sql)</c>, <c>sp_executesql</c>, a procedure held in a
-    /// variable and anything on a linked server are administration (their text is not checked).</summary>
-    private static void ExecClasses(ExecuteSpecification? spec, HashSet<string> c)
+    /// variable and anything on a linked server are administration (their text is not checked). Live QA cycle 2 (H2): a system
+    /// procedure is classed by what it does (<see cref="SystemProcedures"/>), not as "run procedures".</summary>
+    private static void ExecClasses(ExecuteSpecification? spec, Found found)
     {
-        if (spec == null) { c.Add(StatementClasses.Admin); return; }
-        if (spec.LinkedServer != null) { c.Add(StatementClasses.Admin); return; }
+        if (spec == null) { found.Because(StatementClasses.Admin, "dynamic SQL"); return; }
+        if (spec.LinkedServer != null) { found.Because(StatementClasses.Admin, "a linked server"); return; }
         switch (spec.ExecutableEntity)
         {
             case ExecutableProcedureReference procedure:
             {
                 var name = procedure.ProcedureReference?.ProcedureReference?.Name;
-                if (procedure.AdHocDataSource != null || procedure.ProcedureReference?.ProcedureVariable != null || name == null
-                    || name.ServerIdentifier != null
-                    || string.Equals(name.BaseIdentifier?.Value, "sp_executesql", StringComparison.OrdinalIgnoreCase))
-                    c.Add(StatementClasses.Admin);
-                else
-                    c.Add(StatementClasses.Procedures);
+                if (procedure.AdHocDataSource != null) { found.Because(StatementClasses.Admin, "OPENDATASOURCE"); break; }
+                if (procedure.ProcedureReference?.ProcedureVariable != null || name == null)
+                {
+                    found.Because(StatementClasses.Admin, "a procedure named in a variable");
+                    break;
+                }
+                if (name.ServerIdentifier != null) { found.Because(StatementClasses.Admin, "a linked server"); break; }
+                var system = SystemProcedures.ClassOf(name);
+                if (system == null) found.Classes.Add(StatementClasses.Procedures);
+                else found.Because(system, name.BaseIdentifier!.Value.ToLowerInvariant());
                 break;
             }
             default:
-                c.Add(StatementClasses.Admin);
+                found.Because(StatementClasses.Admin, "dynamic SQL");
                 break;
         }
+    }
+
+    /// <summary>
+    /// Live QA cycle 2 (H2): system procedures by what they do. <c>xp_*</c>, <c>sp_executesql</c> and every <c>sp_*</c> that is not
+    /// a known catalog reader or a known object change are administration: they change logins, users, roles or server settings,
+    /// run SQL text, or do something not known here, and SQL Server resolves them in master first. The ones that rename or change
+    /// objects (<see cref="Schema"/>) are a schema change; the catalog readers (<see cref="ReadOnly"/>) stay "run procedures".
+    /// A user procedure named <c>sp_*</c> with its own schema (<c>dbo.sp_Report</c>) runs as a procedure.
+    /// </summary>
+    internal static class SystemProcedures
+    {
+        internal static readonly HashSet<string> ReadOnly = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "sp_help", "sp_helptext", "sp_helpindex", "sp_helpconstraint", "sp_helpdb", "sp_helpfile", "sp_helpfilegroup",
+            "sp_helpuser", "sp_helprole", "sp_helprolemember", "sp_helprotect", "sp_helpstats", "sp_helptrigger", "sp_helpsort",
+            "sp_helplanguage", "sp_who", "sp_who2", "sp_lock", "sp_spaceused", "sp_columns", "sp_columns_ex", "sp_tables",
+            "sp_stored_procedures", "sp_sproc_columns", "sp_pkeys", "sp_fkeys", "sp_statistics", "sp_special_columns",
+            "sp_table_privileges", "sp_column_privileges", "sp_databases", "sp_datatype_info", "sp_server_info", "sp_depends",
+            "sp_describe_first_result_set", "sp_describe_undeclared_parameters", "sp_monitor", "sp_set_session_context",
+        };
+
+        internal static readonly HashSet<string> Schema = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "sp_rename", "sp_changeobjectowner", "sp_addtype", "sp_droptype", "sp_bindrule", "sp_unbindrule", "sp_bindefault",
+            "sp_unbindefault", "sp_addextendedproperty", "sp_updateextendedproperty", "sp_dropextendedproperty", "sp_recompile",
+            "sp_refreshview", "sp_refreshsqlmodule", "sp_createstats", "sp_updatestats", "sp_autostats", "sp_tableoption",
+            "sp_indexoption", "sp_settriggerorder",
+        };
+
+        /// <summary>The class a system procedure needs, or null for a user procedure or a catalog reader ("run procedures").</summary>
+        internal static string? ClassOf(SchemaObjectName name)
+        {
+            var proc = name.BaseIdentifier?.Value ?? string.Empty;
+            var schema = name.SchemaIdentifier?.Value;
+            var system = schema == null || schema.Equals("sys", StringComparison.OrdinalIgnoreCase);
+            if (proc.StartsWith("xp_", StringComparison.OrdinalIgnoreCase)) return StatementClasses.Admin;
+            if (proc.Equals("sp_executesql", StringComparison.OrdinalIgnoreCase)) return StatementClasses.Admin;
+            if (!proc.StartsWith("sp_", StringComparison.OrdinalIgnoreCase) || !system) return null;
+            if (ReadOnly.Contains(proc)) return null;
+            return Schema.Contains(proc) ? StatementClasses.Schema : StatementClasses.Admin;
+        }
+    }
+
+    /// <summary>Live QA cycle 2 (H1): <c>OUTPUT … INTO</c> a permanent table writes to it, whatever the statement's own target.</summary>
+    private static void OutputInto(DataModificationSpecification? spec, HashSet<string> c)
+    {
+        if (spec?.OutputIntoClause?.IntoTable is not { } into || IsScratch(into)) return;
+        c.Remove(StatementClasses.Read);   // the scratch target made it "read"; the OUTPUT table makes it a data change
+        c.Add(StatementClasses.Data);
     }
 
     private static bool IsTemp(SchemaObjectName? name) =>
@@ -245,19 +317,27 @@ public sealed class TsqlStatementClassifier
         {
             switch (fragment)
             {
-                case OpenRowsetTableReference or BulkOpenRowset or OpenQueryTableReference or AdHocTableReference or AdHocDataSource
-                    or OpenXmlTableReference:
-                    found.Classes.Add(StatementClasses.Admin);
+                case OpenQueryTableReference:
+                    found.Because(StatementClasses.Admin, "OPENQUERY");
+                    break;
+                case OpenXmlTableReference:
+                    found.Because(StatementClasses.Admin, "OPENXML");
+                    break;
+                case AdHocTableReference or AdHocDataSource:
+                    found.Because(StatementClasses.Admin, "OPENDATASOURCE");
+                    break;
+                case OpenRowsetTableReference or BulkOpenRowset:
+                    found.Because(StatementClasses.Admin, "OPENROWSET");
                     break;
                 case SchemaObjectName name:
-                    if (name.ServerIdentifier != null) found.Classes.Add(StatementClasses.Admin);
+                    if (name.ServerIdentifier != null) found.Because(StatementClasses.Admin, "a linked server");
                     else if (name.DatabaseIdentifier?.Value is { Length: > 0 } db) found.Databases.Add(db);
                     break;
                 case NextValueForExpression:
                     found.Classes.Add(StatementClasses.Data);
                     break;
                 default:
-                    if (fragment.GetType().Name.Contains("OpenRowset", StringComparison.Ordinal)) found.Classes.Add(StatementClasses.Admin);
+                    if (fragment.GetType().Name.Contains("OpenRowset", StringComparison.Ordinal)) found.Because(StatementClasses.Admin, "OPENROWSET");
                     break;
             }
             base.Visit(fragment);
@@ -298,6 +378,8 @@ public sealed class TsqlStatementClassifier
                 _ => "SELECT",
             };
         }
+        // Live QA cycle 2 (M3): EXECUTE AS changes who the session is; it is not a procedure call.
+        if (statement is ExecuteAsStatement) return "EXECUTE AS";
         if (first is "EXEC" or "EXECUTE") return "EXEC";
         if (first == "UPDATE" && words.Count > 1 && words[1] == "STATISTICS") return "UPDATE STATISTICS";
         if (!TwoWordVerbs.Contains(first) || words.Count < 2) return first;

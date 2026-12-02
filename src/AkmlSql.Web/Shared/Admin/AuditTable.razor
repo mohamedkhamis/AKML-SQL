@@ -8,10 +8,11 @@
         {
             <tr data-testid="@($"audit-row-{entry.Id}")">
                 <td data-label="Time (UTC)">@entry.AtUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td><td data-label="User">@AuditCsv.UserLabel(entry, Users)</td>
-                <td data-label="Event" class="akml-audit-event">@entry.Event</td><td data-label="Outcome">@entry.Outcome</td><td data-label="Connection">@entry.ConnectionName</td>
+                @* Live QA cycle 2 (M10): the event and outcome in words; the id stays in the tooltip and the CSV. *@
+                <td data-label="Event" class="akml-audit-event" title="@entry.Event">@AuditLabels.Event(entry.Event)</td><td data-label="Outcome">@AuditLabels.Outcome(entry.Outcome)</td><td data-label="Connection">@entry.ConnectionName</td>
                 <td class="akml-table-actions"><button type="button" class="akml-btn akml-btn--compact" data-testid="@($"audit-detail-{entry.Id}")"
                     aria-expanded="@(_detail == entry.Id ? "true" : "false")" aria-controls="@($"audit-detail-content-{entry.Id}")"
-                    aria-label="@($"Details for {entry.Event} at {entry.AtUtc:O}")" @onclick="() => _detail = _detail == entry.Id ? null : entry.Id">Details</button></td>
+                    aria-label="@($"Details for {AuditLabels.Event(entry.Event)} at {entry.AtUtc.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC")" @onclick="() => _detail = _detail == entry.Id ? null : entry.Id">Details</button></td>
             </tr>
             @if (_detail == entry.Id)
             {

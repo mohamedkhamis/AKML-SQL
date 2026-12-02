@@ -155,7 +155,9 @@ public sealed class TeamConnectionFlowTests : IDisposable
 
         Assert.Equal("Line 1: USE HR — Sales (prod) is limited to Sales, SalesArchive. Nothing in the script was run.",
             Assert.Single(use.MessageDetails, m => m.Kind == ExecuteMessageKind.Error).Text);
-        Assert.Contains("\"Run administration statements\"", Assert.Single(threePart.MessageDetails, m => m.Kind == ExecuteMessageKind.Error).Text);
+        // Live QA cycle 2 (M3): a three-part name outside the list names the database it reaches.
+        Assert.Equal("Line 1: SELECT reaches the database HR — Sales (prod) is limited to Sales, SalesArchive. Nothing in the script was run.",
+            Assert.Single(threePart.MessageDetails, m => m.Kind == ExecuteMessageKind.Error).Text);
         Assert.False(StatementRefusalTexts.IsRefusal(allowed));
     }
 

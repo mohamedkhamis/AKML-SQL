@@ -284,7 +284,7 @@ else if (_selected == null)
 
     <!-- Status strip -->
     <div class="akml-hist-status">
-        <span>@_total entries</span>
+        <span>@(_total == 1 ? "1 entry" : $"{_total:N0} entries")</span>
         <span class="akml-hist-spacer"></span>
         @if (_loading) { <span class="akml-hist-loading">Loading…</span> }
     </div>
@@ -323,6 +323,15 @@ else if (_selected == null)
     .akml-hist-spacer { flex: 1 1 auto; }
     .akml-hist-header { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-xs); }
     .akml-hist-body { flex: 1 1 auto; display: grid; grid-template-columns: 42% 1fr; min-height: 0; }
+    /* Live QA cycle 2 (M11): at a phone's width the filters wrap and the preview sits under the list, each scrolling on its
+       own, instead of two 150 px columns and filters running off the screen. */
+    @@media (max-width: 640px) {
+        .akml-hist-top { flex-wrap: wrap; }
+        .akml-hist-search { flex: 1 1 100%; }
+        .akml-hist-select { flex: 1 1 calc(50% - var(--akml-scalar-spacing-s)); min-width: 0; }
+        .akml-hist-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+        .akml-hist-left { border-right: 0; border-bottom: 1px solid var(--akml-border-default); }
+    }
     .akml-hist-left { display: grid; grid-template-rows: 1fr auto; min-height: 0;
         border-right: 1px solid var(--akml-border-default); }
     .akml-hist-list { overflow: auto; background-color: var(--akml-surface-panel); }

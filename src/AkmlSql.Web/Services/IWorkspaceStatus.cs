@@ -129,12 +129,18 @@ public sealed record RunSnapshot(ExecutionPhase Phase, DateTimeOffset? StartedAt
             _ => ExecutionPhase.Failed,
         };
         // Spec 048 (T111, web-ui.md §7): a script refused before anything ran says so in the status bar.
-        var outcome = AkmlSql.Core.Team.StatementRefusalTexts.IsRefusal(result) ? NotRunPermission : null;
+        // Live QA cycle 2 (M2): a script refused because it could not be read is a syntax problem, not a permission one.
+        var outcome = !AkmlSql.Core.Team.StatementRefusalTexts.IsRefusal(result) ? null
+            : (result.MessageDetails ?? Array.Empty<ExecuteMessageDto>()).Any(m => m.Kind == ExecuteMessageKind.Error
+                && AkmlSql.Core.Team.StatementRefusalTexts.IsSyntaxText(m.Text)) ? NotRunSyntax : NotRunPermission;
         return new(phase, startedAt, result.ElapsedMs, rows, phase == ExecutionPhase.Succeeded ? null : result.ErrorMessage, outcome);
     }
 
     /// <summary>Spec 048: the status bar's outcome for a script the user's role may not run.</summary>
     public const string NotRunPermission = "Not run: permission";
+
+    /// <summary>Live QA cycle 2 (M2): the status bar's outcome for a script AKML could not read, so could not check.</summary>
+    public const string NotRunSyntax = "Not run: syntax error";
 }
 
 /// <summary>A result as the editor page showed it: the reply, the connection generation it was read under, where the executed text

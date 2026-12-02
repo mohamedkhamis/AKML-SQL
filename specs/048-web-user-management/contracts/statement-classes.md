@@ -31,7 +31,10 @@ The check runs on every statement of every batch the existing GO split produced.
 | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE TABLE`, `BULK INSERT`, `UPDATETEXT`/`WRITETEXT`, `SELECT NEXT VALUE FOR` | data change |
 | `SELECT … INTO dbo.T` (permanent) | schema change + data change |
 | `CREATE`/`ALTER`/`DROP` of table, view, procedure, function, trigger, type, synonym, sequence, index, statistics, schema, constraint, XML/fulltext index; `ENABLE`/`DISABLE TRIGGER`; `UPDATE STATISTICS`; `ALTER INDEX`; `sp_rename` as a procedure call is run procedures (named procedure) | schema change |
-| `EXEC[UTE] schema.proc …`, `INSERT … EXEC proc` (also data change), calls of system procedures by name (`sp_help`, `sp_who`, …) | run procedures |
+| `EXEC[UTE] schema.proc …`, `INSERT … EXEC proc` (also data change), the catalog-reading system procedures (`sp_help`, `sp_who`, `sp_columns`, … — `SystemProcedures.ReadOnly`) | run procedures |
+| System procedures by what they do (live QA cycle 2, H2): `sp_rename`, `sp_changeobjectowner`, `sp_addextendedproperty`, `sp_refreshview`, … (`SystemProcedures.Schema`) | schema change |
+| `xp_*`, and every other `sp_*` named without a schema or in `sys` (`sp_addrolemember`, `sp_configure`, `sp_MSforeachtable`, …) | administration |
+| `INSERT`/`UPDATE`/`DELETE`/`MERGE` on scratch space with `OUTPUT … INTO` a permanent table (live QA cycle 2, H1) | data change |
 | `EXEC('…')`, `EXEC (@sql)`, `sp_executesql` | administration (text not checked) |
 | `OPENROWSET`, `OPENQUERY`, `OPENDATASOURCE`, `OPENXML` with a file, four-part names to linked servers | administration |
 | `GRANT`, `DENY`, `REVOKE`, `CREATE`/`ALTER`/`DROP` `LOGIN`/`USER`/`ROLE`/`APPLICATION ROLE`/`CERTIFICATE`/`KEY`/`CREDENTIAL`, `ALTER ROLE … ADD MEMBER`, `ALTER AUTHORIZATION`, `EXECUTE AS`, `REVERT`, `SETUSER` | administration |
@@ -66,7 +69,9 @@ Each top-level statement of `PgParser.Parse` is classed by its parse node.
 | --- | --- |
 | Missing permission | `Line {n}: {VERB} needs the "{permission label}" permission. Nothing in the script was run.` |
 | Allowed for the role, not on this connection | `Line {n}: {VERB} is not allowed on {connection name}, which is shared with you as {level label}. Nothing in the script was run.` |
-| Unclassifiable script | `AKML could not read this script, so it cannot check it, and your role cannot run administration statements. Nothing was run.` |
+| Unclassifiable script (live QA cycle 2, M2) | `Line {n}, column {c}: {parser message} AKML could not read this script to check it. Nothing in the script was run.` — one line per parse error (up to 3); the status bar says "Not run: syntax error". The old text is kept for a script without errors to report. |
+| A three-part name outside the list (live QA cycle 2, M3) | `Line {n}: {VERB} reaches the database {db} — {connection name} is limited to {list}. Nothing in the script was run.` |
+| A class the verb doesn't show (M3) | `{VERB} ({reason})`: `INSERT (dynamic SQL)`, `EXEC (sp_addrolemember)`, `SELECT (OPENROWSET)`; `EXECUTE AS` is its own verb. |
 | Database not allowed | `Line {n}: USE {db} — {connection name} is limited to {list}. Nothing in the script was run.` |
 
 **Labels**:

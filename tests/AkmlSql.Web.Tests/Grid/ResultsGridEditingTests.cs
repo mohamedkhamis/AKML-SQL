@@ -224,6 +224,10 @@ public sealed class ResultsGridEditingTests : IDisposable
         var key = Assert.Single(edit.KeyCells);
         Assert.Equal("id", key.BaseColumnName);
         Assert.Equal("1", key.Value);
+        // Live QA cycle 2 (H3): the value fetched for the edited column goes too, so a row changed in between is not overwritten.
+        var original = Assert.Single(edit.OriginalCells!);
+        Assert.Equal("name", original.BaseColumnName);
+        Assert.Equal("alpha", original.Value);
         cut.WaitForAssertion(() => Assert.Contains("Applied 1 change.", cut.Find("[data-testid=results-apply-message]").TextContent));
     }
 

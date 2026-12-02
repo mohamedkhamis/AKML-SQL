@@ -29,7 +29,7 @@ public sealed class TeamAuditTests(ITestOutputHelper output)
         await browser.SignInAsync("khamis", "owner violet harbor lamp");
         await browser.DismissFirstSignInNoticeAsync();
         var page = browser.Page;
-        await page.GetByTestId("audit-events").FillAsync("audit.exported");
+        await page.GetByTestId("audit-events").ClickAsync(); await page.GetByTestId("audit-event-audit.exported").CheckAsync(); await page.GetByTestId("audit-events-done").ClickAsync();
         var apply = page.GetByTestId("audit-filter");
         await apply.ClickAsync();
         await Assertions.Expect(page.GetByText("1–100 of 101", new() { Exact = true })).ToBeVisibleAsync();
@@ -69,10 +69,10 @@ public sealed class TeamAuditTests(ITestOutputHelper output)
             await page.Locator("#setting-theme-control").SelectOptionAsync(theme);
             await page.GotoAsync(browser.Origin + "/admin/activity");
             await Assertions.Expect(page.GetByTestId("admin-audit")).ToBeVisibleAsync(new() { Timeout = 60_000 });
-            await page.GetByTestId("audit-events").FillAsync("user.created");
+            await page.GetByTestId("audit-events").ClickAsync(); await page.GetByTestId("audit-event-user.created").CheckAsync(); await page.GetByTestId("audit-events-done").ClickAsync();
             await page.GetByTestId("audit-from").FillAsync(DateTime.UtcNow.AddHours(-1).ToString("yyyy-MM-ddTHH:mm"));
             await page.GetByTestId("audit-filter").ClickAsync();
-            await Assertions.Expect(page.GetByTestId("admin-audit")).ToContainTextAsync("user.created");
+            await Assertions.Expect(page.GetByTestId("admin-audit")).ToContainTextAsync("User added");
             await page.Locator("[data-testid^=audit-detail-]").First.ClickAsync();
             await Assertions.Expect(page.Locator("[data-testid^=audit-detail-content-]")).ToContainTextAsync("ana");
             var axe = await page.RunAxe(new AxeRunOptions { RunOnly = new RunOnlyOptions { Type = "tag", Values = new List<string> { "wcag2a", "wcag2aa", "best-practice" } } });
@@ -94,7 +94,7 @@ public sealed class TeamAuditTests(ITestOutputHelper output)
             }
         }
         await page.GetByTestId("activity-tab-audit").ClickAsync();
-        await page.GetByTestId("audit-events").FillAsync("sign_in");
+        await page.GetByTestId("audit-events").ClickAsync(); await page.GetByTestId("audit-event-sign_in").CheckAsync(); await page.GetByTestId("audit-events-done").ClickAsync();
         await page.GetByTestId("audit-user").SelectOptionAsync(user.Id);
         await page.GetByTestId("audit-filter").ClickAsync();
         await Assertions.Expect(page.GetByTestId("admin-audit")).ToContainTextAsync("ana (deleted account)");
