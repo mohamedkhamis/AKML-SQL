@@ -246,3 +246,109 @@ What worked: Theme tokens: no hardcoded light surface in dark or high-contrast o
 | PS8 | Settings search cannot find Team mode | by design: The behaviour is real: 'team', 'passphrase' and 'administrator' each give 'No setting matches ...' while the nav still lists Team mode. |
 | TM13 | 'Save to Saved queries…' and 'Open saved query…' are only in the View menu | by design: What the tester describes is accurate; I saw it as t_reader in dark. View menu items in order: Navigation bar, Schema panel, Results pane, AI panel, Maximise results, Next pane, Reset layout, Save as…, Save to Saved quer… |
 
+---
+
+## 3. Fix round (2026-12-03)
+
+Every finding above was fixed in order of severity, each with a test that was run before its fix and failed for the
+expected reason. The work was split into fix groups (engine security, accounts and mode switching, audit, backups and
+support tool, and six web UI groups), each in its own clone; a second reviewer then removed each engine fix, watched its
+test fail and restored it. The groups were merged by hand into the branch; the result is commit `866f8008` plus the
+small follow-ups listed under "After the commit". The "Fix status" columns above say what was done for each finding.
+
+### Owner's decisions applied
+
+- **R14:** an editor may still permanently delete single recycled queries in a shared folder; only the folder itself
+  is limited to its owner and administrators.
+- **TH8 (and IT12, TM15):** in high contrast the dialog backdrop is see-through
+  (`color-mix(in srgb, Canvas 70%, transparent)`), so the page stays visible behind a dialog.
+
+### Tests on the merged tree
+
+| Suite | Result |
+| --- | --- |
+| Core | 1,752 passed, 1 skipped |
+| Engine | 3,757 passed, 137 skipped, 2 failed: `PerformanceBaselineTests.Capture_or_compare_M0_baseline` (known to fail on this machine on an untouched HEAD, CLAUDE.md) and `WebSocketTransportTests.Handler_returning_null_keeps_socket_open_with_no_response` (passed 5/5 when re-run alone: load) |
+| Web (bUnit) | 2,865 passed |
+| PostgreSQL (live server on 55432) | 2,285 passed |
+| Installer (`Category!=InstallerSmoke`) | 164 passed, 2 skipped |
+| Site, Formatting, Analysis, IntelliSense, AI | 925, 1,951, 10, 26, 122 passed |
+| JS (`node --test`) | 381 passed |
+| Theme drift gates (Web and Site) | OK |
+
+### Live check of the merged build
+
+A Release publish of the merged engine and web bundle, on a fresh classic sandbox (47430) and a fresh Team sandbox
+(47431), driven headless against Northwind. Write-up: `artifacts/standalone-1203/ui/final/RESULT.md` (local).
+
+- **The fix groups' own browser checks, re-run:** 125 steps, 124 passed. The one failure was a new defect, D1 below,
+  since fixed.
+- **axe** (wcag2a, wcag2aa, best-practice): 130 runs, **0 violations**. They covered the editor with 50 rows of
+  `dbo.Customers`, Settings, Saved queries, History, Snippets, Styles and all nine admin pages, in light, dark and
+  high contrast, at 1440×900 and 1024×768. A dialog open in high contrast shows the page through its backdrop.
+- **R03:** Parse was tried with 8 scripts that would run something, by the owner on a Full shared connection, a
+  Developer and an Analyst on read-only ones, and in classic mode. Each was answered by the engine ("the server was
+  not asked"); sqlcmd showed no row written. Execute of an INSERT on the same connection did write.
+- **R01, R05:** Backup, user-admin and audit requests from a classic browser get "Team mode is off."; from an Analyst
+  they get "You don't have permission …"; the admin pages say they are for administrators.
+- **S1, S2:** 19 write forms each, for an Analyst and for a Developer granted Read only, were all refused. They
+  included the alias and CTE forms, nested DML, `OUTPUT … INTO`, `SELECT INTO` ("SELECT INTO needs …"), `EXEC('…')`,
+  `sp_executesql` and `USE`. sqlcmd showed no change.
+- **R06:** a member sent the user-admin request every 20 ms while the owner turned Team mode off. Nothing was served
+  after the turn-off, and the connection closed with 1008 "team mode turned off" after 519 ms.
+- **R04:** partly exercised. A tab opened from a shared-connection tab reconnects by the shared connection's id and
+  never asks for a password copy, and the Connect dialog offers none. The copy of a SQL login's password itself was
+  not exercised (no SQL login on this server).
+
+### After the commit
+
+- **Security review of `866f8008`:**
+  - Parse no longer sends a batch holding U+0000, as for U+FFFF. The PARSEONLY word search also skips control
+    characters, so they cannot split the word.
+  - The common-password search is skipped above the 128-character maximum. A 400,000-character password used to hang
+    the check.
+- **D1 (found by the live check, low):** a very long display name widened the History user picker to 606 px, so
+  /history scrolled sideways at 800 px. The picker is now capped at 16rem (224 px) and has a control-coloured edge;
+  re-checked live, with no sideways scroll at 800, 1024 or 1440 px.
+
+### Still open
+
+- **Product decisions:**
+  - **R09:** which literals the audit hides.
+    - Option A (current): a literal assigned to a name that ends like a secret is hidden, even when it holds dynamic SQL.
+    - Option B: keywords plus a list of parameter names.
+  - **R21:** `users.manage` amounts to administrator. Options:
+    - (a) document it;
+    - (b) refuse to assign roles, or to change accounts, holding permissions the actor lacks;
+    - (c) also require `roles.manage` when roles change.
+  - **R14 follow-up:** an editor can move a shared query into My queries and permanently delete it there. Options:
+    - restrict query purge in shared folders to the owner and administrators;
+    - also refuse moving a query out of a shared folder into a private one.
+  - **TM14:** may a role without personal connections reach the same server through a personal connection?
+  - **TA7:** plain-language labels for audit event and outcome codes.
+  - **TA4:** a row menu, sorting and paging on Users.
+  - **TA12:** Copy creates the role before the editor's Cancel (delete it on Cancel, or create it on Save).
+  - **IT3:** a visible overflow control on the query tab strip (chevrons, a "more tabs" menu, or neither).
+  - **IT7:** one unreadable statement among good ones still reports "Formatted." Options:
+    - count it as a failure;
+    - add "N statements could not be read".
+  - **PS9:** confirm the maxima chosen for Wait after typing (5,000 ms) and Most requests (10).
+  - **First-sign-in notice:** Escape now dismisses it, as OK does.
+  - **Self-deletion:** the engine does not refuse an administrator deleting their own account; only the page hides it.
+  - **O4:** when Team mode is turned off, a member's open tab reloads into the classic workspace without being told its
+    session ended.
+- **Smaller items left:**
+  - **EG12:** a "capped" indicator in the status bar, and the engine's timeout wording.
+  - **Status bar:** its texts overlap at 800 px; this was there before the PR.
+  - **Keyboard-opened menus:** the editor's View menu and the database selector still open at the pointer position,
+    not under their button.
+  - **TV12:** Users rows are tall at 1024 px.
+  - **Dark theme:** secondary and link text on the hover fill read about 4.04:1, and the fix would change shared tokens.
+  - **O1:** a Parse refused for PARSEONLY or U+FFFF reports "Parse failed: 1 syntax error." in the status bar, though
+    Messages gives the right reason.
+  - **O3:** the SELECT INTO refusal names only the data-change permission, though both are needed.
+  - **D2:** a 0.3 s "Something went wrong" flash while that reload happens.
+  - **TeamLoadTests:** sign-in p95 measured at 2,013 ms against a 2,000 ms limit on a busy machine. It passed in the
+    merged run; re-check on a quiet machine.
+- **Not done in this run:** a live SSMS run, the installer smoke test on a disposable VM, and the hallway study.
+- **IIS:** the installed IIS site still runs 1.26.1202.1047. It was not redeployed.

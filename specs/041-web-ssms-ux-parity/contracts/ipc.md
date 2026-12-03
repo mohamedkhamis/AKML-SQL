@@ -184,13 +184,14 @@ So before the session's connection is touched every batch is read with ScriptDom
 and the script is answered by the engine, with nothing sent (not even `SET PARSEONLY ON`), when a batch:
 
 - holds U+FFFF, or was not read to its last character (ScriptDom takes U+FFFF for the end of the
-  text; the server reads on): an Error on that line;
+  text; the server reads on): an Error on that line. U+0000 is refused the same way, since the two
+  parsers need not agree on where text holding it ends (security review, 2026-12-03);
 - does not parse: its ScriptDom errors, as Msg 102, Level 15 on their lines. The server reads the
   option's name in spellings ScriptDom does not (it ignores some characters inside the name and
   takes some letters for others); none of them parses in the engine;
 - holds a statement, nested ones included, that sets `PARSEONLY`: an Error on that statement's line;
-- holds the word `PARSEONLY` anywhere else (a comment, a string, a name; characters outside ASCII
-  between its letters ignored): answered as parsed, with the System line
+- holds the word `PARSEONLY` anywhere else (a comment, a string, a name; control characters and
+  characters outside ASCII between its letters ignored): answered as parsed, with the System line
   "Checked in the engine; the server was not asked, because the script holds the word PARSEONLY."
 
 The reply keeps its shape (batches, `BatchIndex`, batch-relative `Line`); a reply with a finding

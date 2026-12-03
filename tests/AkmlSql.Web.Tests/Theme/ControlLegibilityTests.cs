@@ -191,6 +191,18 @@ public sealed class ControlLegibilityTests
     }
 
     [Fact]
+    public void The_history_pickers_are_capped_and_have_a_control_edge()
+    {
+        // Final check 2026-12-03, D1: the user picker grew to a long display name (606 px) and /history scrolled sideways
+        // at 800 px. EG6: a select's edge is a control boundary.
+        var text = File.ReadAllText(Path.Combine(Web, "Pages", "History.razor"));
+        var rule = Regex.Match(text, @"\.akml-hist-select\s*\{([^{}]*)\}").Groups[1].Value;
+
+        Assert.Matches(@"max-width\s*:", rule);
+        Assert.Contains("var(--akml-border-control)", rule);
+    }
+
+    [Fact]
     public void In_high_contrast_a_string_and_a_number_do_not_look_like_a_comment()
     {
         var tokens = Tokens("high-contrast");

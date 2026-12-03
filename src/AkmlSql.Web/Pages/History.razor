@@ -318,9 +318,11 @@ else if (_selected == null)
     .akml-hist-search { flex: 1 1 auto; min-width: 120px; background-color: var(--akml-surface-input);
         color: var(--akml-text-primary); border: 1px solid var(--akml-border-default);
         border-radius: var(--akml-scalar-radius-xs); padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); }
+    /* A long display name in the user picker widened the page at 800 px (final check 2026-12-03, D1): capped, and the
+       full name stays in the option list. */
     .akml-hist-select { background-color: var(--akml-surface-input); color: var(--akml-text-primary);
-        border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs);
-        padding: 2px var(--akml-scalar-spacing-xs); }
+        border: 1px solid var(--akml-border-control); border-radius: var(--akml-scalar-radius-xs);
+        padding: 2px var(--akml-scalar-spacing-xs); min-width: 0; max-width: 16rem; text-overflow: ellipsis; }
     .akml-hist-spacer { flex: 1 1 auto; }
     .akml-hist-header { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-xs); }
     /* UI review 2026-12-03 (PS10, IT4): both columns may shrink below their content (minmax(0, ...)), so a long name or the

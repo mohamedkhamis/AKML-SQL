@@ -48,6 +48,19 @@ public class PasswordPolicyTests
     }
 
     [Fact]
+    public void A_huge_password_is_refused_for_its_length_without_searching_the_list()
+    {
+        // Security review of 866f8008: digits around a letter made the common-list search try lead x trail substrings.
+        var huge = new string('1', 200_000) + "a" + new string('2', 200_000);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var problems = PasswordPolicy.Check(huge, "alice");
+
+        Assert.True(watch.ElapsedMilliseconds < 1000, $"took {watch.ElapsedMilliseconds} ms");
+        Assert.Contains("Use at most 128 characters.", problems);
+    }
+
+    [Fact]
     public void At_most_128_characters()
     {
         Assert.Empty(PasswordPolicy.Check(new string('q', 128), "alice"));

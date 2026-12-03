@@ -36,7 +36,9 @@ public static class PasswordPolicy
         if (password.Length > MaxLength) problems.Add(TooLongText);
         if (!string.IsNullOrEmpty(username) && password.Contains(username, StringComparison.OrdinalIgnoreCase))
             problems.Add(ContainsUsernameText);
-        if (password.Length > 0 && IsCommon(password)) problems.Add(TooCommonText);
+        // Past the maximum the password is refused already; the list search below tries up to (letters' lead x trail)
+        // substrings, which a huge password would make unbounded (security review of 866f8008).
+        if (password.Length is > 0 and <= MaxLength && IsCommon(password)) problems.Add(TooCommonText);
         if (currentPassword != null && string.Equals(password, currentPassword, StringComparison.Ordinal))
             problems.Add(SameAsCurrentText);
 

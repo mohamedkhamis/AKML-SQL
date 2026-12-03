@@ -118,6 +118,9 @@ public sealed class ParseScriptGuardTests
     [InlineData("-- set PaRsE\u200Donly off")]
     [InlineData("SELECT 'PARSEONLY';")]
     [InlineData("SELECT 1 AS [parseonly];")]
+    [InlineData("-- PARSE\u0000ONLY")]           // security review of 866f8008: a control character kept the word hidden
+    [InlineData("-- PARSE\u007FONLY")]
+    [InlineData("-- PARSE\u001FONLY")]
     public void The_word_is_found_whatever_stands_inside_it_and_wherever_it_is(string sql)
     {
         Assert.True(ParseScriptGuard.MentionsParseOnly(sql));
@@ -131,6 +134,18 @@ public sealed class ParseScriptGuardTests
     public void A_text_without_the_word_does_not_mention_it(string sql)
     {
         Assert.False(ParseScriptGuard.MentionsParseOnly(sql));
+    }
+
+    [Theory]
+    [InlineData("SELECT 1; -- note\u0000", 1)]
+    [InlineData("SELECT 1;\n/* a\u0000 */ SELECT 2;", 2)]
+    public void A_batch_holding_U0000_is_not_sent(string sql, int line)
+    {
+        // The engine's parser and the server need not agree on where text holding U+0000 ends (like U+FFFF), so it is not sent.
+        var error = Assert.Single(Errors(Answer(sql)));
+
+        Assert.Equal(line, error.Line);
+        Assert.Contains("U+0000", error.Text, StringComparison.Ordinal);
     }
 
     [Fact]

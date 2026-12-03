@@ -45,6 +45,10 @@ namespace AkmlSql.Engine.Execution
         internal const string StopsReading =
             "Parse cannot read past the character U+FFFF on this line. Remove it and parse again.";
 
+        /// <summary>The error on the line that holds U+0000.</summary>
+        internal const string HoldsNul =
+            "Parse does not check a script that holds the character U+0000 on this line. Remove it and parse again.";
+
         internal const string NotReadToTheEnd = "Parse could not read this batch to its end.";
 
         // The server's number and level for "Incorrect syntax near …", which is what an error of the engine's parser stands
@@ -98,6 +102,13 @@ namespace AkmlSql.Engine.Execution
             if (stop >= 0)
             {
                 findings.Add(new Finding(LineAt(text, stop), StopsReading, Syntax: false));
+                return findings;
+            }
+            // U+0000 likewise: the two parsers need not agree on where text holding it ends (security review of 866f8008).
+            int nul = text.IndexOf('\0');
+            if (nul >= 0)
+            {
+                findings.Add(new Finding(LineAt(text, nul), HoldsNul, Syntax: false));
                 return findings;
             }
 
@@ -161,15 +172,17 @@ namespace AkmlSql.Engine.Execution
         }
 
         /// <summary>
-        /// Whether the text holds the word PARSEONLY anywhere, in any case, ignoring every character outside ASCII (the
-        /// server ignores many of them inside a name: a zero-width joiner, a tatweel, letters newer than its sort table).
+        /// Whether the text holds the word PARSEONLY anywhere, in any case, ignoring every character outside printable ASCII
+        /// (the server ignores many of them inside a name: a zero-width joiner, a tatweel, letters newer than its sort table).
         /// </summary>
         internal static bool MentionsParseOnly(string text)
         {
             int matched = 0;
             foreach (char c in text)
             {
-                if (c > 0x7F) continue;
+                // Control characters are skipped too, so the word cannot be split by one (fails closed: security review
+                // of 866f8008). A false match only means the server is not asked.
+                if (c > 0x7E || c < 0x20) continue;
                 char upper = c is >= 'a' and <= 'z' ? (char)(c - 32) : c;
                 // 'P' is only the word's first letter, so a mismatch can restart the word at most at this character.
                 if (upper == Word[matched]) { if (++matched == Word.Length) return true; }
