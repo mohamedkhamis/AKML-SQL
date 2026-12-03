@@ -148,6 +148,22 @@ public sealed class AiAssistanceSectionTests : BunitContext
         Assert.Single(_vault.ListAsync().Result);
     }
 
+    [Fact]
+    public void Typing_a_key_clears_the_key_required_message_and_leaves_the_others()
+    {
+        // UI review 2026-12-03 (PS12): "API key is required." stayed under Save after the key was typed.
+        var cut = Render<AiAssistanceSection>();
+        Fill(cut, "azure", endpoint: "https://x.openai.azure.com/");
+        Submit(cut);
+        cut.WaitForAssertion(() => Assert.Contains("API key is required.", cut.Markup));
+        Assert.Contains("Model is required.", cut.Markup);
+
+        cut.Find("form input[type=password]").Change("k");
+
+        Assert.DoesNotContain("API key is required.", cut.Markup);
+        Assert.Contains("Model is required.", cut.Markup);
+    }
+
     // ── Details and Edit ────────────────────────────────────────────────────────────
 
     [Fact]

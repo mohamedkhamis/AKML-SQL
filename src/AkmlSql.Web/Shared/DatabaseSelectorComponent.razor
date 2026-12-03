@@ -14,7 +14,7 @@
 
 <span class="akml-db-selector">
     <button type="button" class="akml-btn" data-testid="db-selector" disabled="@Disabled" title="@Title"
-            aria-haspopup="menu" aria-label="@($"Database: {Current}")" @onclick="OpenAsync">
+            aria-busy="@(_busy ? "true" : null)" aria-haspopup="menu" aria-label="@($"Database: {Current}")" @onclick="OpenAsync">
         <Icon Name="database" Size="14" />
         <span class="akml-db-selector-name">@Current</span>
         <Icon Name="chevron-down" Size="12" />
@@ -57,7 +57,9 @@
     // Spec 043 (T055): the active tab's run, wherever it was started from (the page passes IsRunning; the tab's session knows too).
     private bool Busy => IsRunning || Sql.ActiveSession?.IsBusy == true;
 
-    private bool Disabled => !Sql.IsConnected || !Sql.CanChangeDatabase || Busy || _busy;
+    // UI review 2026-12-03, EG14: not disabled while the list loads or a switch runs (_busy): a disabled button drops focus to
+    // the page body, and the menu's Escape then handed focus back to the body. A press meanwhile does nothing (OpenAsync).
+    private bool Disabled => !Sql.IsConnected || !Sql.CanChangeDatabase || Busy;
 
     private bool IsPostgres => Sql.Kind == DatabaseKind.PostgreSql;
 
@@ -79,7 +81,7 @@
 
     private async Task OpenAsync(Microsoft.AspNetCore.Components.Web.MouseEventArgs e)
     {
-        if (Disabled) return;
+        if (Disabled || _busy) return;
         _error = null;
         _busy = true;
         _x = e.ClientX;

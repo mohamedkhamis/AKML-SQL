@@ -39,6 +39,18 @@ until `activated_utc` is set:
 3. Revoke every pairing token (`BearerTokenStore`).
 4. Set `activated_utc`.
 
+**Who runs steps 1 and 2.** They read the profile of the Windows account that runs them, so only the engine that
+hosts the store runs them. The support tool (§4) never does: it runs as whoever started it. Each step is recorded once
+it has run (`metadata` key `activation:{name}`).
+
+- A turn-on made in the browser runs them inside the engine, before the state changes.
+- A first `team on` from the support tool sets up the owner and the state and leaves the steps owed. The engine runs
+  the owed steps right after it applies the change at its next poll, or when it starts.
+- A step that fails there does not hold back the others, and never delays the transition's side effects. The engine
+  logs a warning and tries the step again at the next poll, then after waits that double from 10 seconds up to
+  10 minutes, until it has succeeded.
+- No other verb of the tool, and nothing that only opens the store, runs a step.
+
 **Upgrade with Team mode never used** (SC-010): nothing is created until the library is first used. Only
 `team.db` is created then.
 
@@ -46,8 +58,9 @@ until `activated_utc` is set:
 
 `CopyClassicContentStep` is an idempotent activation step named `copy-classic-content`. It copies classic custom
 styles (including SQL Prompt JSON sidecars) and personal snippets into the owner's folders without replacing
-existing files. A previously activated web store also runs this pending step on startup, so upgrading from US7
-does not require toggling Team mode. Never-activated and named-pipe content routing stays classic.
+existing files. The engine that hosts a previously activated web store also runs this pending step when it starts
+(the support tool, which opens the same store, does not), so upgrading from US7 does not require toggling Team mode.
+Never-activated and named-pipe content routing stays classic.
 
 `UserContent` holds at most 50 per-user formatter/snippet instances in an LRU. Reads create no user directories;
 publishing invalidates the cache so the next request sees shared changes. Account deletion removes that user's
@@ -105,7 +118,9 @@ chunk*                           uint32 big-endian ciphertext length L, cipherte
 - Kept: the newest 14 `*.akmlbackup` files in the folder. Deletion happens only after a new backup succeeds.
 
 **Folder.** Must be absolute and pass a `Path.GetFullPath` canonical check, must not be inside the web root or the
-Team store, and must pass a write test. The default is `team\backups\`.
+Team store, and must pass a write test. The default is `team\backups\`. The web root is the configured
+`bridge.webRoot` and also the install's public bundle, `<engine folder>\..\Web`: IIS and "Don't host" installs
+publish the page from it while `bridge.webRoot` is empty.
 
 **Failures** go to `backup_status` in `team.db` and are shown to administrators until a later success (FR-006d).
 
@@ -121,13 +136,28 @@ AkmlSql.Engine.exe team <verb> [--config "<path to config.json>"]
 - **Access.** Every verb opens the Team store. When Windows denies access, the tool exits with code 5 and prints
   "Run this from an elevated command prompt on the AKML server." On the installed server the folder ACL admits only
   an elevated administrator.
+  - The tool asks the ACL before it reads the state: the nearest folder that exists, from `team\` upwards, must be
+    listable. Windows reports a `team.db` the caller may not read as missing, and that must not be taken for state
+    `never` (exit codes 0, 3 or 4 instead of 5).
+  - The check only reads. `status` on a store that was never used still creates nothing.
+  - `restore` asks the ACL of its destination in the same way, before it asks for the passphrase. Without elevation
+    its answer is 5 whatever is typed, never 6 for a passphrase that was mistyped.
+  - A word that is not a verb prints the usage (exit code 1) and opens nothing: asking how the tool is used needs no
+    elevation.
+- **Standard input.** A secret is one line. Input that comes from a pipe or a file is read as UTF-8, whatever the
+  console's code page, and a byte-order mark at its start is skipped: PowerShell 5.1 and "UTF-8 with BOM" files send
+  one, and it is not part of the password. Bytes that are not UTF-8 are refused with exit code 1 and change nothing.
+  A mark never selects another encoding: a UTF-16 file that starts with its own mark (PowerShell 5.1's `>` writes
+  those) is refused too. UTF-16 without a mark (`cmd /u`) is valid UTF-8 byte for byte, with U+0000 between the
+  letters, so a secret that holds U+0000 is refused in the same way. Nothing else is trimmed, because a secret may
+  begin or end with a space.
 - Every verb writes `support.{verb}` to the audit log, with the Windows account that ran it, and bumps
   `store_epoch`.
 
 | Verb | Arguments | Does | Exit codes |
 | --- | --- | --- | --- |
 | `status` | — | Prints the state, owner, user count, administrators, the last backup and the store path | 0 |
-| `on` | `--owner <name> [--display <name>]`; the password, then the passphrase, on standard input (one line each) | Turns Team mode on (state `never` or `off`, with the same checks as `TeamEnable`); a running engine applies it at its next poll (≤ 5 s) | 0 · 2 (policy problems, printed) · 3 (already on) |
+| `on` | `--owner <name> [--display <name>]`; the password, then the passphrase, on standard input (one line each) | Turns Team mode on (state `never` or `off`, with the same checks as `TeamEnable`); a running engine applies it at its next poll (≤ 5 s). The first time, the copies of §1 are left to the engine. | 0 · 2 (policy problems, printed) · 3 (already on) |
 | `off` | `--yes` | Turns Team mode off and ends every session; a running engine applies it at its next poll (≤ 5 s), with the 30-second grace of amendment A2 | 0 · 3 (already off) |
 | `reset-password` | `--user <name>` | Generates a temporary password of 16 characters or the configured minimum, whichever is longer. Prints it once, requires a change and ends that user's sessions. | 0 · 4 (no such user) |
 | `unlock` | `--user <name>` | Clears the lockout and the failure count | 0 · 4 |
@@ -158,9 +188,12 @@ AkmlSql.Engine.exe team <verb> [--config "<path to config.json>"]
 6. Extract the backup, protect the master key with this machine's DPAPI, and end every session row
    (`restored`).
 7. Insert `backup.restored` into `audit.db`.
-8. Start the service.
+8. Move the previous folder's `backups\` (the default backup folder, §3) into the restored `team\`.
+9. Start the service.
 
-The old folder is kept for the administrator to remove.
+The old folder is kept for the administrator to remove. It holds the previous databases, keys and files, and no
+backups: the archives of the default folder are in the restored store's `team\backups\`, listed and under the
+14-file retention as before. A custom backup folder is outside the store and is not touched.
 
 ### As built (Backups, 2026-11-30)
 
@@ -204,3 +237,28 @@ The old folder is kept for the administrator to remove.
   the turn-on instructions; an existing Team store instead gets an explicit kept-store message. Uninstall always
   keeps machine data and names the Team folder, matching §1. The old optional delete-all-data prompt was removed
   because it also deleted the Team store. These are installer behavior corrections, not a new storage location.
+
+### As built (review fixes, 2026-12-03)
+
+- **Restore keeps the default folder's archives (R11).** The default backup folder is inside the folder a restore
+  moves aside, and the restored status points at the new store's default. As its last step restore renames the
+  previous folder's `backups\` into the restored `team\` (an archive never contains a `backups` folder, so nothing
+  can be in the way). A failed restore rolls back as before, with the archives where they were. The previous folder
+  then holds no backups, so removing it loses none.
+- **The web root of every host (R27).** `bridge.webRoot` is empty for IIS and "Don't host" installs, although
+  `{app}\Web` is public there too and is removed by uninstall. The folder rule therefore also refuses the engine
+  folder's sibling `Web`, the folder the page manifest is looked up in (ipc-team.md §2.4). The engine derives it
+  from its own location; it reads no registry value and setup writes no new setting. A sibling that cannot be
+  canonicalised (a junction above an engine run by hand) is compared as written instead of failing every backup.
+- **The install summary names the Team state (R30).** `team.db` exists on a classic install from the first saved
+  query (§1), so its presence is not the state. Setup runs `AkmlSql.Engine.exe team status --config
+  "%ProgramData%\AKML SQL Web\config.json"` through `Support\web-team-state.ps1` and words the line by its `State:`
+  line. This replaces the kept-store message of 2026-12-01:
+  - `on`: Team mode is on and the store was kept;
+  - `off`: Team mode is off, the store of its earlier use was kept, and how to turn it on again;
+  - `never`: the turn-on instructions, also when the library has created `team.db`;
+  - anything else (the tool could not run, was refused or did not answer in 30 s): the line says setup could not
+    read the state and points to Settings and `team status`.
+
+  The verb reads only. On an activated store it writes its usual `support.status` audit entry (§4), under the
+  account that ran setup; on a never-activated store it writes nothing.

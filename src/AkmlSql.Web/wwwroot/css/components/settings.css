@@ -201,6 +201,21 @@
 .akml-pill--warn { color: var(--akml-statustext-warning); }
 .akml-pill--neutral { color: var(--akml-text-secondary); }
 .akml-pill--active { color: var(--akml-text-link); font-weight: 600; }
+/* UI review 2026-12-03 (PS2/TH2): on the hover and selection fill the secondary text and the link blue read 4.04:1 and
+   4.07:1 in dark, so the meta line and the quiet pills take the primary text colour there (the status pills keep theirs). */
+.akml-agents__item:hover .akml-agents__meta,
+.akml-agents__item[aria-current="true"] .akml-agents__meta,
+.akml-agents__item:hover .akml-pill--neutral,
+.akml-agents__item[aria-current="true"] .akml-pill--neutral,
+.akml-agents__item:hover .akml-pill--active,
+.akml-agents__item[aria-current="true"] .akml-pill--active { color: var(--akml-text-primary); }
+/* UI review 2026-12-03 (PS2): high contrast fills hover and selection with CanvasText, so the agent's name, meta line and
+   pills invert, as the section list above does (they were black on black, the meta line 4.06:1). */
+[data-akml-theme="high-contrast"] .akml-agents__item:hover,
+[data-akml-theme="high-contrast"] .akml-agents__item[aria-current="true"],
+[data-akml-theme="high-contrast"] .akml-agents__item:hover *,
+[data-akml-theme="high-contrast"] .akml-agents__item[aria-current="true"] * { color: var(--akml-text-onaccent); }
+[data-akml-theme="high-contrast"] .akml-agents__item[aria-current="true"] { box-shadow: none; }
 
 .akml-agents__detail {
     display: flex;

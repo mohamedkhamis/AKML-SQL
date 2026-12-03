@@ -21,17 +21,20 @@
                 <tr data-testid="@($"admin-folder-row-{folder.Id}")">
                     <td>@folder.Name</td><td>@UserName(folder.OwnerUserId)</td>
                     <td>@GrantSummary(folder.Id)</td>
-                    <td>
+                    <td><div class="akml-admin-row-actions">
                         <a class="akml-btn akml-btn--compact" href="saved-queries">Open Saved queries</a>
                         @if (folder.Access == FolderAccessLevels.Owner)
                         { <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-folder-access" @onclick="() => _editing = folder">Who has access</button> }
-                    </td>
+                    </div></td>
                 </tr>
             }
         </tbody>
     </table>
     @if (_folders.Length == 0)
-    { <p class="akml-hint" data-testid="admin-folders-empty">No shared folders.</p> }
+    {
+        @* UI review 2026-12-03, TA15: the empty state said what is missing but not where shared folders are made. *@
+        <p class="akml-hint" data-testid="admin-folders-empty">No shared folders yet. Create one in Saved queries with New shared folder, then choose who has access here or there. <a href="saved-queries" data-testid="admin-folders-open-library">Open Saved queries</a></p>
+    }
 </AdminPage>
 
 @if (_editing is { } editing)

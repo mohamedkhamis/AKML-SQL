@@ -238,6 +238,61 @@ public sealed class TeamConnectionFlowTests : IDisposable
         Assert.Equal(DialectErrors.PasswordRequired, reply.ErrorCode);
     }
 
+    // Review of PR #262 (R04): the engine signs in for a shared connection, and its session holds the stored password. That
+    // password stays there — a request that names the session as its password source gets nothing, so no session without the
+    // grant's level, its allowed databases and its revocation ever runs on the shared login.
+    [Fact]
+    public void The_stored_password_of_a_shared_connection_is_never_copied_into_another_session()
+    {
+        var (_, dev, _) = _h.SignedInUser("dev", BuiltInRoles.Developer);
+        Connections.Shared.SetGrants(_sales, new[]
+        {
+            new ConnectionGrantDto { PrincipalType = PrincipalTypes.Role, PrincipalId = BuiltInRoles.Developer, Level = GrantLevels.Read },
+        });
+        Connect(dev, SharedConnect("shared-tab"));
+        var shared = Session("shared-tab")!;
+        Assert.Equal((_sales, Secret), (shared.SharedConnectionId, new SqlConnectionStringBuilder(shared.ConnectionString).Password));
+
+        // The shared connection's own server, login and security options, with no password and a database outside its list.
+        var builder = new SqlConnectionStringBuilder(shared.ConnectionString) { InitialCatalog = "HR" };
+        builder.Remove("Password");
+        var typed = builder.ConnectionString;
+
+        _h.SendRaw(dev, MessageTypes.ConnectionChanged,
+            new ConnectionInfo { SessionId = "copy-tab", ConnectionString = typed, DatabaseName = "HR", CopyPasswordFromSessionId = "shared-tab" },
+            afterBind: () => SamePageAs("shared-tab"));
+        var test = _h.Send<TestSqlConnectionRequest, TestSqlConnectionResponse>(dev, MessageTypes.TestSqlConnection,
+            new TestSqlConnectionRequest { ConnectionString = typed, CopyPasswordFromSessionId = "shared-tab" }, afterBind: () => SamePageAs("shared-tab"))!;
+        var list = _h.Send<ListDatabasesRequest, ListDatabasesResponse>(dev, MessageTypes.ListDatabases,
+            new ListDatabasesRequest { ConnectionString = typed, CopyPasswordFromSessionId = "shared-tab" }, afterBind: () => SamePageAs("shared-tab"))!;
+
+        Assert.DoesNotContain(Secret, Session("copy-tab")?.ConnectionString ?? string.Empty);
+        Assert.False(Session("copy-tab")?.IsConnected ?? false);
+        Assert.Equal((false, DialectErrors.PasswordRequired), (test.Ok, test.ErrorCode));
+        Assert.Equal((false, DialectErrors.PasswordRequired), (list.Ok, list.ErrorCode));
+    }
+
+    // The user's own connection keeps the spec 043 behavior: a new tab takes the password of the tab it was opened from.
+    [Fact]
+    public void A_tab_password_of_the_users_own_connection_is_still_copied()
+    {
+        var (devId, dev, _) = _h.SignedInUser("dev", BuiltInRoles.Developer);
+        const string target = "Server=nowhere.invalid;Database=Scratch;User ID=own_sql;Encrypt=true;TrustServerCertificate=false";
+        Connect(dev, new ConnectionInfo { SessionId = "dev-tab", ConnectionString = target + ";Password=Dev-Tab-Pass", DatabaseName = "Scratch" });
+        Assert.Null(Session("dev-tab")!.SharedConnectionId);
+
+        _h.SendRaw(dev, MessageTypes.ConnectionChanged,
+            new ConnectionInfo { SessionId = "dev-tab-2", ConnectionString = target, DatabaseName = "Scratch", CopyPasswordFromSessionId = "dev-tab" },
+            afterBind: () => SamePageAs("dev-tab"));
+
+        Assert.Equal("Dev-Tab-Pass", new SqlConnectionStringBuilder(Session("dev-tab-2")!.ConnectionString).Password);
+        _ = devId;
+    }
+
+    // The harness opens a bridge connection for every request, and a password is only ever copied within one web page
+    // (SessionPasswordCopy): this makes the request in flight come from the page that connected the source tab.
+    private void SamePageAs(string sourceSessionId) => Session(sourceSessionId)!.BridgeOrigin = AkmlSql.Engine.Pairing.BridgeConnection.Current;
+
     [Fact]
     public void The_connections_list_gives_the_granted_shared_connections_with_their_level_and_no_secret()
     {

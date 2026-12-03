@@ -126,7 +126,8 @@ public sealed class SavedQueriesPageTests : IDisposable
         page.Find($"[data-testid=library-folder-{sales.Id}]").Click();
         page.WaitForAssertion(() => Assert.Equal("This folder is empty.", page.Find("[data-testid=library-empty]").TextContent.Trim()));
         page.Find("[data-testid=library-node-shared]").Click();
-        page.WaitForAssertion(() => Assert.Equal("No shared folders.", page.Find("[data-testid=library-empty]").TextContent.Trim()));
+        // UI review 2026-12-03, PS11: the empty text also says why and what to do (SavedQueriesReviewFixTests).
+        page.WaitForAssertion(() => Assert.StartsWith("No shared folders.", page.Find("[data-testid=library-empty]").TextContent.Trim()));
         page.Find("[data-testid=library-node-deleted]").Click();
         page.WaitForAssertion(() => Assert.Equal("Nothing was deleted in the last 30 days.", page.Find("[data-testid=library-empty]").TextContent.Trim()));
         Assert.Equal("Items here are removed for good after 30 days.", page.Find("[data-testid=library-deleted-note]").TextContent.Trim());

@@ -462,8 +462,10 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
         if (AtTabLimit) return null;
         var tab = await AddAsync(inheritFrom?.Session.Binding, text ?? string.Empty, name).ConfigureAwait(false);
         // Spec 043 follow-up: as SSMS's New Query, the tab opens on the connection that is open — the engine takes the password
-        // from that tab's session, so a SQL login or a PostgreSQL password is not asked for again.
-        if (inheritFrom?.Session is { IsConnected: true } source) tab.Session.CopyPasswordFrom = source.SessionId;
+        // from that tab's session, so a SQL login or a PostgreSQL password is not asked for again. Review of PR #262 (R04): a
+        // tab on a shared connection of Team mode has no password to give (the engine signed in for it and refuses the copy);
+        // the new tab inherits its binding, and so connects by the shared connection's id, under the same grant.
+        if (inheritFrom?.Session is { IsConnected: true, SharedConnectionId: null } source) tab.Session.CopyPasswordFrom = source.SessionId;
         Activate(tab);
         await SaveSetAsync().ConfigureAwait(false);
         Changed?.Invoke();

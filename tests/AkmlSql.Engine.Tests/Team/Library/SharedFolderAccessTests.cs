@@ -1,6 +1,8 @@
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Team;
+using AkmlSql.Engine.Team.Accounts;
+using AkmlSql.Engine.Team.Audit;
 using AkmlSql.Engine.Team.Library;
 using Xunit;
 
@@ -142,6 +144,49 @@ public sealed class SharedFolderAccessTests : IDisposable
         Assert.Empty(_library.Deleted(Who("owner"), null).Folders);
     }
 
+    /// <summary>
+    /// Review R14 (data-model §1.8, FR-039): an edit grant recycles and restores. Removing a shared folder for good, with its
+    /// queries, their versions and the grants, is for the root's owner and administrators.
+    /// </summary>
+    [Theory]
+    [InlineData(Shared)]
+    [InlineData(Child)]
+    public void An_editor_recycles_and_restores_a_shared_folder_but_cannot_remove_it_for_good(string folderId)
+    {
+        Assert.True(Act("editor", new() { Action = LibraryActions.DeleteFolder, FolderId = folderId }).Ok);
+
+        var refused = Act("editor", new() { Action = LibraryActions.Purge, FolderId = folderId });
+
+        Assert.False(refused.Ok);
+        Assert.Equal(LibraryStatuses.Refused, refused.Status);
+        Assert.Equal(LibraryTexts.SharedPurgeNeeded, refused.Message);
+        Assert.Contains(_library.Deleted(Who("owner"), null).Folders, f => f.Id == folderId);
+        Assert.True(Act("editor", new() { Action = LibraryActions.Restore, FolderId = folderId }).Ok);
+        Assert.True(_library.Get(Who("viewer"), null, Query).Ok);   // the query and the role's view grant are still there
+        Assert.Equal(2, _library.Grants(Who("owner"), new() { FolderId = Shared, Action = "get" }).Grants.Length);
+    }
+
+    [Theory]
+    [InlineData("owner", Shared)]
+    [InlineData("admin", Shared)]
+    [InlineData("owner", Child)]
+    [InlineData("admin", Child)]
+    public void The_owner_and_an_administrator_remove_a_recycled_shared_folder_for_good_and_it_is_audited(string who, string folderId)
+    {
+        var audit = new TeamTestKit.CapturingAuditLog();
+        _kit.Services.Audit = audit;
+        Assert.True(Act("editor", new() { Action = LibraryActions.DeleteFolder, FolderId = folderId }).Ok);
+
+        var purged = Act(who, new() { Action = LibraryActions.Purge, FolderId = folderId });
+
+        Assert.True(purged.Ok, purged.Message);
+        Assert.DoesNotContain(_library.Deleted(Who("owner"), null).Folders, f => f.Id == folderId);
+        var entry = Assert.Single(audit.Of(AuditEvents.FolderDeleted), e => e.Details!.Contains("\"permanent\":true"));
+        Assert.Equal(Who(who).UserId, entry.UserId);
+        Assert.Equal("folder:" + folderId, entry.Target);
+        Assert.Equal(AuditOutcomes.Succeeded, entry.Outcome);
+    }
+
     [Fact]
     public void A_viewer_can_copy_into_my_queries_but_cannot_move_or_write_into_the_shared_folder()
     {
@@ -179,6 +224,67 @@ public sealed class SharedFolderAccessTests : IDisposable
         Assert.True(_library.Get(Who("viewer"), null, Query).Ok);
         Assert.Equal(Who("admin").UserId, _library.Deleted(Who("admin"), null).Folders.Single(f => f.Id == recycledId).OwnerUserId);
         Assert.True(Act("admin", new LibraryActionRequest { Action = LibraryActions.Restore, FolderId = recycledId }).Ok);
+    }
+
+    /// <summary>Holds a deletion after its tombstone, before any other step, until the test lets it go on.</summary>
+    private sealed class PauseStep(ManualResetEventSlim reached, ManualResetEventSlim release) : ITeamUserDeletionStep
+    {
+        public void Run(TeamServices team, UserRecord user, UserDeletionChoice choice)
+        {
+            reached.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+        }
+    }
+
+    /// <summary>
+    /// Review R36: the recipient of a private library is checked before the tombstone, and the library moves after it, in
+    /// separate transactions. A second deletion in between could delete the recipient, and the library then went under a
+    /// root that no account can open. Deletions run one at a time, so the recipient is an account until the library is there.
+    /// </summary>
+    [Fact]
+    public void The_recipient_of_a_private_library_cannot_be_deleted_while_that_library_is_on_its_way()
+    {
+        var (leaver, recipient, admin) = (Who("none"), Who("editor"), Who("admin"));
+        var saved = Act("none", new() { Action = LibraryActions.SaveAs, Name = "Mine", SqlText = "SELECT 1;" });
+        Assert.True(saved.Ok, saved.Message);
+        using var tombstoned = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        AccountResult? first = null, second = null;
+        var failures = new Exception?[2];
+        var moving = new Thread(() =>
+        {
+            try
+            {
+                first = TeamUserDeletion.Delete(_kit.Services, leaver.UserId, new UserDeletionChoice(admin.UserId, recipient.UserId, false),
+                    new ITeamUserDeletionStep[] { new PauseStep(tombstoned, release) }.Concat(TeamUserDeletion.DefaultSteps));
+            }
+            catch (Exception ex) { failures[0] = ex; }
+        }) { IsBackground = true };
+        var deleting = new Thread(() =>
+        {
+            try { second = TeamUserDeletion.Delete(_kit.Services, recipient.UserId, new UserDeletionChoice(admin.UserId, admin.UserId, false)); }
+            catch (Exception ex) { failures[1] = ex; }
+        }) { IsBackground = true };
+
+        moving.Start();
+        Assert.True(tombstoned.Wait(TimeSpan.FromSeconds(30)));   // the leaver is a tombstone; its library has not moved yet
+        deleting.Start();
+        var deletedMeanwhile = deleting.Join(TimeSpan.FromMilliseconds(1500));
+        release.Set();
+        Assert.True(moving.Join(TimeSpan.FromSeconds(60)));
+        Assert.True(deleting.Join(TimeSpan.FromSeconds(60)));
+
+        Assert.All(failures, Assert.Null);
+        Assert.False(deletedMeanwhile);
+        Assert.True(first!.Ok);
+        Assert.True(second!.Ok);
+        // The library reached the recipient while it was an account, and then went on with the recipient's own library.
+        using var conn = _kit.Store.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT u.status FROM queries q JOIN folders f ON f.id = q.folder_id JOIN users u ON u.id = f.owner_user_id WHERE q.id = $q";
+        cmd.Parameters.AddWithValue("$q", saved.Query!.Id);
+        Assert.Equal(UserStatuses.Active, cmd.ExecuteScalar() as string);
+        Assert.Contains(_library.Tree(admin, null).Queries, q => q.Id == saved.Query.Id);
     }
 
     [Fact]

@@ -87,7 +87,11 @@ public sealed class TeamHistory : IHistoryScopes, IDisposable
         });
     }
 
-    /// <summary>Starts retention on the Team history database (once it is in use), with the engine's history settings.</summary>
+    /// <summary>
+    /// Starts retention on the Team history database (once it is in use), with the engine's history settings. The age limit
+    /// applies to every user's rows; the entry cap counts each user's rows, never the team's total (review R35,
+    /// <see cref="HistoryDatabase.PurgeExpiredEntriesAsync"/>).
+    /// </summary>
     public async Task StartRetentionAsync(HistorySettings settings)
     {
         if (!IsActivated || _retention != null || settings is not { Enabled: true }) return;

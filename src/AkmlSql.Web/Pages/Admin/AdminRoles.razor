@@ -3,6 +3,8 @@
     Spec 048 (T109, contracts/web-ui.md §10, FR-019–FR-021, FR-024): Administration › Roles. The built-in roles are listed
     first, read-only, with Copy; custom roles can be edited, copied and deleted. A change applies to the holders' next action.
     The note says the statement check is a safeguard and the real data permissions belong to each connection's SQL login.
+    UI review 2026-12-03: a role in use says so instead of asking and then refusing (TA12); the name and its pill are apart
+    (TA12); the row buttons sit in a box inside the cell (TA4) and Delete is the quiet destructive style (TV15 item 4).
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
@@ -40,12 +42,11 @@
                 var r = role;
                 <tr data-testid="@($"admin-role-{r.Id}")">
                     <td>
-                        @r.Name
-                        @if (r.IsBuiltIn) { <span class="akml-pill akml-pill--neutral" data-testid="admin-role-builtin">Built in</span> }
+                        <span class="akml-admin-name">@r.Name</span>@if (r.IsBuiltIn) { @(" ")<span class="akml-pill akml-pill--neutral" data-testid="admin-role-builtin">Built in</span>}
                     </td>
                     <td class="akml-roles-permissions">@PermissionsText(r)</td>
                     <td>@r.MemberCount</td>
-                    <td class="akml-roles-actions">
+                    <td><div class="akml-admin-row-actions">
                         @if (r.IsBuiltIn)
                         {
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-view" @onclick="() => Open(r)"
@@ -60,10 +61,10 @@
                                 aria-label="@($"Copy {r.Name}")">Copy</button>
                         @if (!r.IsBuiltIn)
                         {
-                            <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="admin-role-delete"
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="admin-role-delete"
                                     @onclick="() => DeleteAsync(r)" aria-label="@($"Delete {r.Name}")">Delete</button>
                         }
-                    </td>
+                    </div></td>
                 </tr>
             }
         </tbody>
@@ -78,7 +79,6 @@
 <style>
     .akml-roles-note { display: flex; gap: var(--akml-scalar-spacing-xs); align-items: flex-start; max-width: 72ch; }
     .akml-roles-permissions { color: var(--akml-text-secondary); max-width: 48ch; }
-    .akml-roles-actions { display: flex; gap: var(--akml-scalar-spacing-xs); flex-wrap: wrap; }
 </style>
 
 @code {
@@ -130,6 +130,13 @@
 
     private async Task DeleteAsync(RoleDto role)
     {
+        // The row already knows who holds the role: say so now rather than ask and then pass on the engine's refusal (TA12).
+        if (role.MemberCount > 0)
+        {
+            _message = $"{role.Name} is held by {role.MemberCount} {(role.MemberCount == 1 ? "user" : "users")}. Take it away from them on the Users page, then delete it.";
+            return;
+        }
+        _message = null;
         var sure = await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = "Delete role",

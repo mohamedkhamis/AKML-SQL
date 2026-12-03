@@ -246,7 +246,7 @@ public sealed class ResultsGridEditingTests : IDisposable
 
         cut.Find("[data-testid=results-apply]").Click();
 
-        cut.WaitForAssertion(() => Assert.Equal("Conversion failed when converting date.",
+        cut.WaitForAssertion(() => Assert.Equal("Conversion failed when converting date. " + AkmlSql.Web.Shared.ResultSetGrid.NothingSavedNote,
             cut.Find("[data-testid=results-apply-message]").TextContent.Trim()));
         Assert.Equal("ALPHA", Cell(cut, 0, 1).TextContent.Trim());
         Assert.NotNull(cut.Find("[data-testid=results-applybar]"));

@@ -164,7 +164,8 @@ public sealed class TeamSyncTests(ITestOutputHelper output)
             foreach (var theme in new[] { "light", "dark", "high-contrast" })
             { await ApplyThemeAsync(page, theme); await ScanAsync(page, theme, "Legacy import"); }
             await page.GetByTestId("legacy-import-accept").ClickAsync();
-            await Assertions.Expect(page.GetByTestId("legacy-import-result")).ToHaveTextAsync("Imported 5 items; 0 skipped.");
+            // UI review 2026-12-03, R48: the result is a notification, not a row under the status bar.
+            await Assertions.Expect(page.GetByTestId("toast").Filter(new() { HasText = "Imported 5 items; 0 skipped." })).ToBeVisibleAsync();
             await page.GotoAsync(browser.Origin + "/styles");
             await Assertions.Expect(page.Locator("[data-testid=style-row][data-style='Legacy browser style']")).ToBeVisibleAsync(new() { Timeout = 60000 });
             await page.GotoAsync(browser.Origin + "/snippets");

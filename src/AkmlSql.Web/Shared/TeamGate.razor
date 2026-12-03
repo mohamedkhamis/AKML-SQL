@@ -4,6 +4,12 @@
     change-password page only; otherwise the workspace as before. While the engine has not answered and Team mode is likely
     (the page manifest, or remembered for this engine), a "Connecting…" panel for up to two seconds, then the sign-in page
     saying the server is out of reach. Without Team mode nothing changes.
+
+    UI review 2026-12-03: a link drop after the workspace was open (R17) keeps the workspace mounted, so pending grid edits
+    and other page state survive, and covers it with the reconnect state; the workspace is inert meanwhile, so nothing in it
+    can be used until the engine answers again. Only the engine's answer that the session ended (SignInRequired) unmounts
+    it. Until the page-engine probe answers (R46) the gate shows Connecting, not a workspace the answer would replace. The
+    legacy import result (R48) is a notification, not a paragraph in the app grid.
 *@
 @using AkmlSql.Web.Services
 @using AkmlSql.Web.Pages
@@ -28,17 +34,33 @@
         <main><ChangePassword /></main>
         break;
     default:
-        @ChildContent
-        @if (Team.ShowFirstSignInNotice)
+        @* display: contents, so header, main and footer stay the rows of the app grid; inert while the link is down. *@
+        <div class="akml-team-workspace" data-testid="team-workspace" inert="@Reconnecting">
+            @ChildContent
+            @if (Team.ShowFirstSignInNotice)
+            {
+                <FirstSignInNotice />
+            }
+            else if (_offer != null)
+            {
+                <LegacyImportDialog Offer="_offer" OnFinished="ImportedAsync" />
+            }
+        </div>
+        @if (Reconnecting)
         {
-            <FirstSignInNotice />
+            <div class="akml-scrim akml-team-reconnecting">
+                <div class="akml-dialog akml-dialog-body" role="status" data-testid="team-reconnecting">
+                    @if (Bridge.State is BridgeState.Failed or BridgeState.Disconnected)
+                    {
+                        <p>Can't reach the AKML server. Your work on this page is kept; reload the page when the server is available.</p>
+                    }
+                    else
+                    {
+                        <p>Reconnecting to the AKML server… Your work on this page is kept.</p>
+                    }
+                </div>
+            </div>
         }
-        else if (_offer != null)
-        {
-            <LegacyImportDialog Offer="_offer" OnFinished="ImportedAsync" />
-        }
-        @if (_importResult is { } result)
-        { <p role="status" class="akml-hint" data-testid="legacy-import-result">Imported @result.Imported items; @result.Skipped skipped.</p> }
         break;
 }
 
@@ -68,6 +90,8 @@
     .akml-signin-reason { margin: 0; color: var(--akml-text-secondary); }
     .akml-signin-actions { display: flex; align-items: center; justify-content: space-between; }
     .akml-signin-help { color: var(--akml-text-link); }
+    .akml-team-workspace { display: contents; }
+    .akml-team-reconnecting .akml-dialog p { margin: 0; }
     .akml-team-connecting {
         display: grid;
         place-items: center;
@@ -88,10 +112,11 @@
 
     private DateTimeOffset _started;
     private bool _pageEngineKnown;
+    private bool _pageEngineAnswered;
+    private bool _workspaceWasOpen;
     private Timer? _timer;
     private bool _preparing, _syncChecked;
     private LegacyImportOffer? _offer;
-    private LegacyImportResult? _importResult;
     private IPreferencesSync? Sync => Services.GetService(typeof(IPreferencesSync)) as IPreferencesSync;
 
     internal GateView View
@@ -107,10 +132,20 @@
                 return GateView.Workspace;
             }
 
+            if (Reconnecting) return GateView.Workspace;
             var waiting = DateTimeOffset.UtcNow - _started < ConnectingWindow;
             if (Team.IsTeamKnown) return waiting ? GateView.Connecting : GateView.Unreachable;
-            return waiting && _pageEngineKnown ? GateView.Connecting : GateView.Workspace;
+            return waiting && (_pageEngineKnown || !_pageEngineAnswered) ? GateView.Connecting : GateView.Workspace;
         }
+    }
+
+    /// <summary>R17: the signed-in workspace was shown and the link is down now (not ended by the engine).</summary>
+    private bool Reconnecting => _workspaceWasOpen && Team.IsTeamKnown && Bridge.State is not (BridgeState.Open or BridgeState.SignInRequired);
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (View == GateView.Workspace && Bridge.State == BridgeState.Open && Team.IsTeamOn && Team.Account != null) _workspaceWasOpen = true;
+        else if (Bridge.State == BridgeState.SignInRequired) _workspaceWasOpen = false;
     }
 
     protected override async Task OnInitializedAsync()
@@ -129,6 +164,7 @@
         {
             _pageEngineKnown = false;
         }
+        _pageEngineAnswered = true;
         await PrepareAsync();
     }
 
@@ -146,7 +182,12 @@
         }
         finally { _preparing = false; }
     }
-    private void ImportedAsync(LegacyImportResult? result) { _offer = null; _importResult = result; }
+    private void ImportedAsync(LegacyImportResult? result)
+    {
+        _offer = null;
+        if (result != null && Services.GetService(typeof(INotificationService)) is INotificationService notes)
+            notes.Notify($"Imported {result.Imported} items; {result.Skipped} skipped.", NotificationKind.Success);
+    }
 
     public void Dispose()
     {

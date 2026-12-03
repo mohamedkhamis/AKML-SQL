@@ -19,13 +19,23 @@ namespace AkmlSql.Core.Team
         {
             var directory = users.ToArray();
             var csv = new StringBuilder("Id,AtUtc,Event,User,Source,Outcome,Target,Connection,Server,Database,Statement,Shortened,RowsAffected,DurationMs,Details\r\n");
+            // UI review 2026-12-03, TA14: every line ends with CRLF. AppendLine wrote Environment.NewLine, which is LF in the
+            // browser, after a header written with CRLF. The number columns are written as numbers: the formula guard is for
+            // text, and it turned the -1 of a statement without a row count into the text '-1.
             foreach (var e in entries)
-                csv.AppendLine(string.Join(",", new[] { e.Id.ToString(CultureInfo.InvariantCulture), e.AtUtc.ToString("O"), e.Event,
-                    UserLabel(e, directory), e.SourceAddress, e.Outcome, e.Target, e.ConnectionName, e.Server, e.Database,
-                    e.StatementText, e.Shortened ? "true" : "false", e.RowsAffected?.ToString(CultureInfo.InvariantCulture),
-                    e.DurationMs?.ToString(CultureInfo.InvariantCulture), e.Details }.Select(Cell)));
+            {
+                csv.Append(string.Join(",", new[] { Number(e.Id), Cell(e.AtUtc.ToString("O")), Cell(e.Event),
+                    Cell(UserLabel(e, directory)), Cell(e.SourceAddress), Cell(e.Outcome), Cell(e.Target), Cell(e.ConnectionName),
+                    Cell(e.Server), Cell(e.Database), Cell(e.StatementText), Cell(e.Shortened ? "true" : "false"),
+                    Number(e.RowsAffected), Number(e.DurationMs), Cell(e.Details) }));
+                csv.Append("\r\n");
+            }
             return csv.ToString();
         }
+        /// <summary>A number column, quoted like every cell but never guarded: it holds digits and a sign, not text.</summary>
+        private static string Number(long? value) =>
+            "\"" + (value?.ToString(CultureInfo.InvariantCulture) ?? "") + "\"";
+
         private static string Cell(string? value)
         {
             value = value ?? "";

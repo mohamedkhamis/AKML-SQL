@@ -134,9 +134,12 @@ public sealed class ConnectionBinding
     /// server's choice counts. PostgreSQL: the TLS mode (none is <c>prefer</c>), the root certificate path as typed (trimmed, any
     /// case; sent whatever the mode, as <see cref="SqlConnectionService.ParsePostgresTarget"/> does) and the user name with its
     /// case, which the engine compares exactly. A password is never offered where the engine would refuse to copy it.
+    /// Review of PR #262 (R04): and never from a tab on a shared connection of Team mode — the engine signed in for that one
+    /// and gives its stored password to no other session; such a tab's new tab connects by the connection's id.
     /// </summary>
     public bool CopiesPasswordTo(ConnectionTarget target)
     {
+        if (SharedConnectionId != null) return false;
         if (!SameSignInAs(target)) return false;
         if (Kind == DatabaseKind.SqlServer)   // Windows authentication has no password to copy
             return !WindowsAuth && EffectiveTrust(Server, TrustServerCertificate) == EffectiveTrust(target.Server, target.TrustServerCertificate);

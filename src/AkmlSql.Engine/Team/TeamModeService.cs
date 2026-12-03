@@ -55,6 +55,10 @@ public static class TeamModeTexts
     public const string AlreadyOn = "Team mode is already on.";
     public const string NotOn = "Team mode is not on.";
     public const string OwnerPasswordWrong = "The owner password is not correct.";
+
+    /// <summary>Review R24: the owner is locked after too many wrong passwords (at sign-in or here).</summary>
+    public const string OwnerLocked =
+        "The owner account is locked after too many wrong passwords. Wait a few minutes, or unlock it with the support tool.";
     public const string NeedsTeamManage = "You don't have permission to turn off Team mode. Ask an administrator.";
     public const string ConfirmRequired = "Type TURN OFF to confirm.";
     public const string GraceNote = "Running statements get 30 seconds to finish.";
@@ -74,12 +78,19 @@ public static class TeamModeTexts
 ///
 /// <para>The support tool changes the store from outside the engine and bumps <c>store_epoch</c>; <see cref="Poll"/> notices,
 /// reloads sessions and permissions, and when the state changed runs the same side effects — writing no audit entry, because
-/// the tool wrote its own (SC-009).</para>
+/// the tool wrote its own (SC-009). The tool never runs the activation steps: they copy the engine account's classic data, so
+/// the engine runs the ones still owed itself (<see cref="RunPendingActivation"/>).</para>
 /// </summary>
 public sealed class TeamModeService : IDisposable
 {
     /// <summary>How the support tool is named in audit entries (SC-009).</summary>
     public const string SupportActor = "support";
+
+    /// <summary>
+    /// The longest an owed activation step waits for its next try. A step that failed is tried again at the next poll; after
+    /// that the wait doubles from 10 seconds up to this.
+    /// </summary>
+    public static readonly TimeSpan ActivationRetryLimit = TimeSpan.FromMinutes(10);
 
     private readonly TeamStore _store;
     private readonly TeamServices? _team;
@@ -89,6 +100,11 @@ public sealed class TeamModeService : IDisposable
     private string _state = TeamStates.Never;
     private bool _activated;
     private long _epoch;
+    private int _activationSettled;   // 1 once this process has seen every activation step recorded
+    // Under _transition: the tries in a row that left a step owed, when the last one was and when the next is due (store clock).
+    private int _activationFailures;
+    private DateTimeOffset _activationTried;
+    private DateTimeOffset _activationDue;
 
     public TeamModeService(TeamStore store, TeamServices? team = null)
     {
@@ -156,28 +172,105 @@ public sealed class TeamModeService : IDisposable
     /// <summary>The engine changed the store itself: take the new values without raising <see cref="Reloaded"/>.</summary>
     public void NoteOwnWrite() => Refresh();
 
-    /// <summary>Polls <c>store_epoch</c> (every 5 s in the engine).</summary>
+    /// <summary>
+    /// Polls <c>store_epoch</c> (every 5 s in the engine). Only the engine that hosts the store polls it, so this is also where
+    /// that engine first runs the activation steps it still owes — before it serves a request, unless a step fails.
+    /// </summary>
     public void StartPolling(TimeSpan interval)
     {
         _poll?.Dispose();
+        RunPendingActivation();
         _poll = new Timer(_ => Poll(), null, interval, interval);
     }
 
-    /// <summary>One poll: applies a change someone else made to the store.</summary>
+    /// <summary>One poll: applies a change someone else made to the store, then runs the activation steps still owed.</summary>
     public void Poll()
     {
         try
         {
             var previous = State;
-            if (!Refresh()) return;
-            var current = State;
-            ApplyOutsideChange(previous, current);
-            Reloaded?.Invoke(previous, current);
+            if (Refresh())
+            {
+                var current = State;
+                ApplyOutsideChange(previous, current);
+                Reloaded?.Invoke(previous, current);
+            }
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "TeamModeService: could not read the Team store's state");
         }
+
+        // After the transition's side effects, so a slow or failing copy never delays closing the connections.
+        RunPendingActivation();
+    }
+
+    /// <summary>
+    /// Spec 048 (research R4, storage-and-backup.md §1): runs the activation steps not yet recorded, in this process — so with
+    /// this process's Windows account, whose classic history, styles and snippets they copy. Only the engine that hosts the
+    /// store calls it, when it starts polling and at each poll until every step is recorded. The support tool never does: it
+    /// runs as whoever started it, and its first <c>team on</c> leaves the steps to the engine (review R02).
+    ///
+    /// <para>A step that fails does not hold back the others: the copies do not depend on each other. It is tried again at
+    /// the next poll, and after that less and less often (<see cref="ActivationRetryWait"/>), so a classic database that
+    /// cannot be read costs one try and one warning every ten minutes, not every poll. Returns false while a step is still
+    /// owed: a transition is running, a step failed, or the next try is not due yet.</para>
+    /// </summary>
+    public bool RunPendingActivation()
+    {
+        if (_team is not { WebMode: true } team || !IsActivated) return false;
+        if (Volatile.Read(ref _activationSettled) == 1) return true;
+        // One at a time: timer ticks may overlap a long copy, and an in-app turn-on runs the steps itself.
+        if (!_transition.Wait(0)) return false;
+        try
+        {
+            var now = _store.Now();
+            // Waiting after a failure. A clock that was set back does not make the wait longer.
+            if (_activationFailures > 0 && now >= _activationTried && now < _activationDue) return false;
+
+            var owed = 0;
+            foreach (var step in team.ActivationSteps.ToArray())
+            {
+                try
+                {
+                    TeamActivation.RunPendingAsync(team, new[] { step }).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    owed++;
+                    Log.Warning(ex, "TeamModeService: the activation step {Step} failed", step.Name);
+                }
+            }
+
+            if (owed == 0)
+            {
+                _activationFailures = 0;
+                Volatile.Write(ref _activationSettled, 1);
+                return true;
+            }
+
+            var wait = ActivationRetryWait(++_activationFailures);
+            _activationTried = now;
+            _activationDue = now + wait;
+            Log.Warning("TeamModeService: {Owed} activation step(s) still owed; the next try is {When}", owed,
+                wait == TimeSpan.Zero ? "at the next poll" : $"in {wait.TotalSeconds:0} s");
+            return false;
+        }
+        finally
+        {
+            _transition.Release();
+        }
+    }
+
+    /// <summary>
+    /// How long an owed step waits after <paramref name="failures"/> tries in a row failed: nothing after the first (the next
+    /// poll), then 10 s, 20 s, 40 s … up to <see cref="ActivationRetryLimit"/>.
+    /// </summary>
+    internal static TimeSpan ActivationRetryWait(int failures)
+    {
+        if (failures <= 1) return TimeSpan.Zero;
+        var seconds = 5d * Math.Pow(2, Math.Min(failures - 1, 30));
+        return seconds >= ActivationRetryLimit.TotalSeconds ? ActivationRetryLimit : TimeSpan.FromSeconds(seconds);
     }
 
     // ---------------------------------------------------------------- transitions
@@ -196,9 +289,15 @@ public sealed class TeamModeService : IDisposable
             if (IsOn) return TeamTransitionResult.Refused(TeamModeTexts.AlreadyOn);
             var firstTime = State == TeamStates.Never;
 
-            var refusal = firstTime ? SetUpOwner(team, args) : CheckOwnerPassword(team, args.OwnerPassword);
+            var refusal = firstTime ? SetUpOwner(team, args) : CheckOwnerPassword(team, args);
             if (refusal != null) return refusal;
-            if (firstTime) await TeamActivation.RunPendingAsync(team, team.ActivationSteps).ConfigureAwait(false);
+            // The steps copy the classic data of the engine account (storage-and-backup.md §1). The support tool runs as
+            // whoever started it, so it leaves them owed: the engine runs them at its next poll, or when it starts (review R02).
+            if (firstTime && !args.BySupport)
+            {
+                await TeamActivation.RunPendingAsync(team, team.ActivationSteps).ConfigureAwait(false);
+                Volatile.Write(ref _activationSettled, 1);
+            }
 
             WriteState(TeamStates.On);
             team.Audit.Write(new AuditEvent
@@ -299,12 +398,41 @@ public sealed class TeamModeService : IDisposable
         return backup.Count > 0 ? TeamTransitionResult.Refused(backup) : null;
     }
 
-    private static TeamTransitionResult? CheckOwnerPassword(TeamServices team, string? password)
+    /// <summary>
+    /// Turning on again needs the owner's password. Review R24: under the sign-in throttle of the caller's address, refused
+    /// while the owner is locked, and a wrong password counts towards the owner's lock like a failed sign-in; every refusal
+    /// is audited as a failed <c>team.enabled</c>.
+    /// </summary>
+    private static TeamTransitionResult? CheckOwnerPassword(TeamServices team, TeamEnableArgs args)
     {
+        if (team.Throttle.IsThrottled(args.SourceAddress))
+            return RefusedTurnOn(team, args, "throttled", Accounts.SignInService.ThrottledText);
         var owner = team.Accounts.Get(TeamStore.OwnerUserId);
-        return owner != null && team.Hasher.Verify(password ?? string.Empty, owner.PasswordHash) != PasswordVerification.Failed
-            ? null
-            : TeamTransitionResult.Refused(TeamModeTexts.OwnerPasswordWrong);
+        if (owner != null && owner.IsLocked(team.Store.Now()))
+        {
+            team.Throttle.RecordFailure(args.SourceAddress);
+            return RefusedTurnOn(team, args, "locked", TeamModeTexts.OwnerLocked);
+        }
+        if (owner != null && team.Hasher.Verify(args.OwnerPassword ?? string.Empty, owner.PasswordHash) != PasswordVerification.Failed)
+            return null;
+
+        team.Throttle.RecordFailure(args.SourceAddress);
+        if (owner != null) team.Accounts.CountWrongPassword(owner, args.SourceAddress);
+        return RefusedTurnOn(team, args, "wrong_owner_password", TeamModeTexts.OwnerPasswordWrong);
+    }
+
+    private static TeamTransitionResult RefusedTurnOn(TeamServices team, TeamEnableArgs args, string reason, string text)
+    {
+        team.Audit.Write(new AuditEvent
+        {
+            Event = AuditEvents.TeamEnabled,
+            Outcome = AuditOutcomes.Failed,
+            UserId = args.BySupport ? null : TeamStore.OwnerUserId,
+            Username = args.BySupport ? SupportActor : null,
+            SourceAddress = args.SourceAddress,
+            Details = JsonSerializer.Serialize(new { reason }),
+        });
+        return TeamTransitionResult.Refused(text);
     }
 
     private void WriteState(string state)

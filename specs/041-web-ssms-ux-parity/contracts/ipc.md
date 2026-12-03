@@ -176,6 +176,28 @@ Payloads: `ExecuteQueryRequest` / `ExecuteQueryResult` (same classes). Registere
 and reports `ConnectionWasReset`). `Status` Ok → the web prints
 "Commands completed successfully."; errors carry batch-relative lines mapped as for execute.
 
+**Parse runs nothing** (review of PR #262, R03; `Execution/ParseScriptGuard`). `PARSEONLY` is the
+session's setting and it is set while a batch is *parsed*: a batch that holds `SET PARSEONLY OFF`
+anywhere (inside `IF 1 = 0`, in an option list, before or after a syntax error) switches it off
+for the whole of itself and for every later batch, which then run (SQL Server 2019, 2026-12-03).
+So before the session's connection is touched every batch is read with ScriptDom (`TSql170Parser`),
+and the script is answered by the engine, with nothing sent (not even `SET PARSEONLY ON`), when a batch:
+
+- holds U+FFFF, or was not read to its last character (ScriptDom takes U+FFFF for the end of the
+  text; the server reads on): an Error on that line;
+- does not parse: its ScriptDom errors, as Msg 102, Level 15 on their lines. The server reads the
+  option's name in spellings ScriptDom does not (it ignores some characters inside the name and
+  takes some letters for others); none of them parses in the engine;
+- holds a statement, nested ones included, that sets `PARSEONLY`: an Error on that statement's line;
+- holds the word `PARSEONLY` anywhere else (a comment, a string, a name; characters outside ASCII
+  between its letters ignored): answered as parsed, with the System line
+  "Checked in the engine; the server was not asked, because the script holds the word PARSEONLY."
+
+The reply keeps its shape (batches, `BatchIndex`, batch-relative `Line`); a reply with a finding
+starts with the System line "Checked in the engine; the server was not asked." `SET NOEXEC` and
+`SET FMTONLY` are sent: under `PARSEONLY` they are not executed, so they neither run anything nor
+stay set. Live tests: `ExecuteQueryIntegrationTests.Parse_runs_nothing_when_the_script_switches_PARSEONLY_off`.
+
 ---
 
 ## Documentation

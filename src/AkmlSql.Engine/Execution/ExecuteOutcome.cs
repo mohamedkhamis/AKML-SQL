@@ -370,6 +370,19 @@ namespace AkmlSql.Engine.Execution
         public void AddEngineError(string text) =>
             Add(new ExecuteMessageDto { Kind = ExecuteMessageKind.Error, Text = text ?? string.Empty });
 
+        /// <summary>
+        /// An error of the engine's own on a line of the current batch (Parse refusing a statement, <see cref="ParseScriptGuard"/>):
+        /// it has no server number, points at its line as a server message does, and marks its batch.
+        /// </summary>
+        public void AddEngineError(string text, int line)
+        {
+            Add(new ExecuteMessageDto { Kind = ExecuteMessageKind.Error, Text = text ?? string.Empty, Line = Math.Max(0, line) });
+            if (_currentBatch < 0) return;
+            var batch = _batches[_currentBatch];
+            batch.ErrorCount++;
+            if (batch.Status == ExecuteStatus.Ok) batch.Status = ExecuteStatus.Error;
+        }
+
         private void Add(ExecuteMessageDto message)
         {
             message.BatchIndex = Math.Max(0, _currentBatch);

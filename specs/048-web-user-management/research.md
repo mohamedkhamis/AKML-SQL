@@ -172,7 +172,10 @@ it. Three Team states, stored in `team.db`:
   - at least 12 characters, configurable from 8 to 128;
   - must not contain the username (case-insensitive);
   - must not be on a list of common passwords: the 10,000-entry list from SecLists (MIT licence), embedded as a
-    gzip resource of about 30 KB and compared case-insensitively;
+    gzip resource of about 30 KB and compared case-insensitively. Only 10 of its entries reach the default 12
+    characters, so an entry with digits, spaces or symbols added before or after it (`password12345`, `Password123!`)
+    is refused too; an entry inside other words is not, and a password with no letters is compared only as a whole
+    (UI review 2026-12-03, TM5). A larger list was the alternative; it would grow the engine;
   - no composition rules and no expiry, as NIST SP 800-63B advises;
   - an administrator can require a change at next sign-in.
 - **Temporary passwords** (create and reset) must also pass the policy. They set `must_change_password`. The
@@ -201,6 +204,14 @@ it. Three Team states, stored in `team.db`:
   - A success resets the count.
 - **Per source address.** A sliding window, kept in memory in the same shape as `PairingService`'s
   `AttemptHistory`: after 10 failures in 5 minutes, that address gets `throttled` for 5 minutes.
+- **Attempts in flight (review R07, R22, 2026-12-03).** One address's sign-ins take turns: at most half the derivation
+  slots at once, the rest wait asynchronously and are judged against the throttle when their turn comes. One account
+  never has more attempts tested at once than its failures left before the lock (an excess attempt costs the same
+  derivation and fails, reason `attempts_in_flight`), and an attempt is judged on the account row as it is after the
+  derivation. Counting a failure never removes a lock. Derivations leave one processor free.
+- **Other password checks (review R24, 2026-12-03).** The current password of a password change and the owner's
+  password when Team mode is turned on again count like failed sign-ins: the account lock, the address throttle, and a
+  failed audit entry (`password.changed` / `team.enabled`). A locked account is refused before the check.
 - **No global breaker.** A global breaker would let one source lock everyone out (denial of service), and the
   per-account lockout already protects each account.
 - **One message for every failure:** "The username or password is not correct, or the account cannot sign in now."
@@ -337,7 +348,8 @@ it. Three Team states, stored in `team.db`:
 - **Other paths.**
   - Grid Apply needs `grid.edit` plus *data change* on the session.
   - Refactorings and generated scripts are text until run, so the same guard covers them at Execute (FR-023).
-  - Parse (219) runs nothing, so it needs only sign-in.
+  - Parse (219) runs nothing, so it needs only sign-in. That is the engine's to keep: a script that could switch
+    `PARSEONLY` off is answered without the server (`ParseScriptGuard`; spec 041 `contracts/ipc.md` › ExecuteParse).
 - **The corpus** (`tests/fixtures/statement-classes/`, T-SQL and PostgreSQL) is the SC-004 gate at 100%.
 
 **Rationale**:
@@ -357,6 +369,11 @@ it. Three Team states, stored in `team.db`:
 - **PostgreSQL.** A session whose effective rights are read-only (a read-only grant, or a role with only *read*)
   opens with `Options=-c default_transaction_read_only=on`. The server then refuses writes the guard could not see,
   for example a volatile function called from `SELECT`. R11 makes lifting that setting an administration statement.
+  The setting is a session default, so code the guard cannot read (a function whose body calls `set_config`) could
+  switch it off for the statements after it. The runner therefore sends `SET default_transaction_read_only = on`
+  before every statement of such a session (review 2026-12-03, S3): each statement outside a transaction block starts
+  its own transaction, and a transaction takes its mode from the default when it starts. Inside a block the mode is
+  already fixed and cannot be changed after the block's first query.
 - **SQL Server.** SQL Server has no session read-only switch (`ApplicationIntent=ReadOnly` only routes to
   secondaries). The administrator is guided instead (FR-024):
   - Test connection reports whether the login can change data, with one query using `HAS_PERMS_BY_NAME` on the
@@ -489,8 +506,8 @@ editor's text-with-baseline model (spec 041).
   - Retention is purged daily (default 365 days, 30–3650).
   - Search is paged, with filters on user, event, connection and dates. The export is CSV, built in the browser
     from paged searches and labelled as personal data (FR-049). Each export is itself audited.
-- **No secrets.** Details never hold passwords, tokens or connection strings. A sanitizer strips `Password=` /
-  `PWD=` from anything recorded as text.
+- **No secrets.** Details never hold passwords, tokens or connection strings. A sanitizer removes the value after a password name
+  from anything recorded as text; statement text keeps all SQL around it (review 2026-12-03, R09; contracts/ipc-team.md §6).
 
 **Rationale**:
 
@@ -694,7 +711,9 @@ single-user IIS install whose engine is down would then lose its offline formatt
 - **Applying changes.** `on`, `off`, `reset-password` and `unlock` only write the store and bump `store_epoch`. A
   running engine applies them at its next poll (≤ 5 s), with the same side effects as a transition made in the
   browser, the 30-second grace included. The tool writes the audit entries (`support.{verb}`, and `team.enabled` /
-  `team.disabled` by `support`), and the engine adds none, so each event is recorded once.
+  `team.disabled` by `support`), and the engine adds none, so each event is recorded once. A first `on` leaves the R4
+  copies (classic history, styles, snippets) to the engine: they read the profile of the account that runs them, and
+  the tool runs as whoever started it (contracts/storage-and-backup.md §1).
 - **Restarts.** Only `restore` stops and starts the `AkmlSqlWebEngine` service, and only when `--config` resolves to
   the service's own config (`%ProgramData%\AKML SQL Web\config.json`, compared canonically). A sandbox store never
   touches an installed service.

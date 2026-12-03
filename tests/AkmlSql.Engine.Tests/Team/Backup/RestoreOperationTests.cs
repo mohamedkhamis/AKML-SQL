@@ -124,10 +124,41 @@ public sealed class RestoreOperationTests : IDisposable
     public void Applying_a_verified_backup_rolls_back_if_the_local_key_protector_fails()
     {
         var file = Snapshot(); Directory.CreateDirectory(Location.Root); File.WriteAllText(Location.TeamDbPath, "damaged old store");
+        var kept = SeedDefaultFolder(file, "AKML-Team-20261125-020000-scheduled.akmlbackup");
         using var prepared = RestoreOperation.Prepare(Location, file, BackupArchiveTests.Phrase);
         Assert.Throws<CryptographicException>(() => prepared.Apply(new FailingProtector(), new OtherMachine(), BackupArchiveTests.Phrase, "tester"));
         Assert.Equal("damaged old store", File.ReadAllText(Location.TeamDbPath));
         Assert.Empty(Directory.GetDirectories(_destination, "team.before-restore-*"));
+        Assert.True(File.Exists(kept));
+    }
+
+    /// <summary>Review R11: the default backup folder is <c>team\backups</c>, inside the folder a restore replaces.</summary>
+    [Fact]
+    public async Task Archives_of_the_default_folder_stay_in_the_restored_stores_default_folder()
+    {
+        var file = Snapshot();
+        Directory.CreateDirectory(Location.Root); File.WriteAllText(Path.Combine(Location.Root, "old-marker.txt"), "old store");
+        var earlier = SeedDefaultFolder(file, "AKML-Team-20261125-020000-scheduled.akmlbackup");
+        var restoredFrom = SeedDefaultFolder(file, "AKML-Team-20261126-090000-manual.akmlbackup");
+
+        Assert.Equal(0, await Run(restoredFrom, BackupArchiveTests.Phrase));
+
+        var old = Assert.Single(Directory.GetDirectories(_destination, "team.before-restore-*"));
+        Assert.Equal("old store", File.ReadAllText(Path.Combine(old, "old-marker.txt")));
+        // The previous folder is the one the administrator removes: it must not be where the backups are.
+        Assert.False(Directory.Exists(Path.Combine(old, "backups")));
+        Assert.Empty(Directory.GetFiles(old, "*.akmlbackup", SearchOption.AllDirectories));
+        Assert.True(File.Exists(earlier)); Assert.True(File.Exists(restoredFrom));
+        using var restored = TeamServices.Create(Location, true, keyProtector: new OtherMachine(), clock: () => _source.Kit.Now, kdfIterations: 1000);
+        Assert.Equal(Location.DefaultBackupFolder, restored.Backups.Status().Folder);
+        Assert.Equal(new[] { Path.GetFileName(earlier), Path.GetFileName(restoredFrom) },
+            restored.Backups.List().Select(f => f.Name).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    private string SeedDefaultFolder(string archive, string name)
+    {
+        Directory.CreateDirectory(Location.DefaultBackupFolder);
+        var path = Path.Combine(Location.DefaultBackupFolder, name); File.Copy(archive, path); return path;
     }
     private sealed class FailingProtector : IKeyProtector
     {

@@ -140,12 +140,17 @@ else
                 <input type="checkbox" checked="@_aiSettings.GhostTextEnabled" @onchange="OnGhostEnabledChanged" />
                 Enable ghost text
             </label>
-            <label class="akml-field">Wait after typing (ms)
-                <input class="akml-input" type="number" min="100" step="50" value="@_aiSettings.GhostTextDelayMs" @onchange="OnGhostDelayChanged" />
-            </label>
-            <label class="akml-field">Most requests per 3 seconds
-                <input class="akml-input" type="number" min="1" value="@_aiSettings.GhostTextMaxRequestsPer3s" @onchange="OnGhostRateChanged" />
-            </label>
+            @* UI review 2026-12-03 (PS9): refused values say so and the box shows what is saved; the wait has an upper limit. *@
+            <div class="akml-field">
+                <label for="setting-ai-ghost-delay-control">Wait after typing (ms)</label>
+                <SettingNumber InputId="setting-ai-ghost-delay-control" Value="@_aiSettings.GhostTextDelayMs" Min="100" Max="@MaxGhostDelayMs" Step="50"
+                               Name="Wait after typing" Unit="ms" ShowUnit="false" TestId="ai-ghost-delay" OnSave="OnGhostDelayChanged" />
+            </div>
+            <div class="akml-field">
+                <label for="setting-ai-ghost-rate-control">Most requests per 3 seconds</label>
+                <SettingNumber InputId="setting-ai-ghost-rate-control" Value="@_aiSettings.GhostTextMaxRequestsPer3s" Min="1" Max="@MaxGhostRequests"
+                               Name="Most requests per 3 seconds" TestId="ai-ghost-rate" OnSave="OnGhostRateChanged" />
+            </div>
         }
     </SettingRow>
 }
@@ -421,7 +426,7 @@ else
             @if (RequiresApiKey(_form.ProviderId))
             {
                 <label class="akml-field">API key
-                    <input class="akml-input" type="password" @bind="_form.ApiKey" autocomplete="new-password"
+                    <input class="akml-input" type="password" @bind="_form.ApiKey" @bind:after="OnApiKeyChanged" autocomplete="new-password"
                            placeholder="@(keepsKey ? "Stored. Leave empty to keep it." : "Enter or paste your key (stored wrapped)")" />
                 </label>
                 @if (editing != null && editing.HasKey && !keepsKey)
@@ -478,6 +483,14 @@ else
             }
         </form>
     };
+
+    /// <summary>UI review 2026-12-03 (PS12): once a key is typed, "API key is required." no longer stands under Save.</summary>
+    private void OnApiKeyChanged()
+    {
+        if (!string.IsNullOrEmpty(_form.ApiKey)) _errors.Remove(ApiKeyRequired);
+    }
+
+    private const string ApiKeyRequired = "API key is required.";
 
     private void StartAdd()
     {
@@ -566,7 +579,7 @@ else
         if (name.Length > 40) _errors.Add("Name must be 40 characters or fewer.");
         if (_configs!.Any(c => c.Id != editing?.Id && string.Equals(c.DisplayName.Trim(), name, StringComparison.OrdinalIgnoreCase)))
             _errors.Add($"Another agent is already named \"{name}\".");
-        if (RequiresApiKey(_form.ProviderId) && !newKey && !keepsKey) _errors.Add("API key is required.");
+        if (RequiresApiKey(_form.ProviderId) && !newKey && !keepsKey) _errors.Add(ApiKeyRequired);
         if (newKey && !_secureStorage)
             _errors.Add("This page was opened over plain HTTP from another computer, so the key cannot be stored. Open the site's HTTPS address.");
         if (RequiresEndpoint(_form.ProviderId) && string.IsNullOrWhiteSpace(_form.Endpoint))
@@ -818,17 +831,23 @@ else
         StateHasChanged();
     }
 
-    private async Task OnGhostDelayChanged(ChangeEventArgs e)
+    /// <summary>UI review 2026-12-03 (PS9): the longest wait (5 s) and the most requests per 3 s ghost text takes. Before, any
+    /// number was accepted (999999 ms switched ghost text off in effect, with a success toast).</summary>
+    internal const int MaxGhostDelayMs = 5000;
+    internal const int MaxGhostRequests = 10;
+
+    // SettingNumber hands over a whole number within the range only.
+    private async Task OnGhostDelayChanged(int v)
     {
-        if (_aiSettings == null || !int.TryParse(e.Value?.ToString(), out var v) || v < 100) return;
+        if (_aiSettings == null) return;
         _aiSettings.GhostTextDelayMs = v;
         await FeatureSettings.SetAsync(_aiSettings);
         Notifications.Notify($"Ghost text waits {v} ms.", NotificationKind.Success);
     }
 
-    private async Task OnGhostRateChanged(ChangeEventArgs e)
+    private async Task OnGhostRateChanged(int v)
     {
-        if (_aiSettings == null || !int.TryParse(e.Value?.ToString(), out var v) || v < 1) return;
+        if (_aiSettings == null) return;
         _aiSettings.GhostTextMaxRequestsPer3s = v;
         await FeatureSettings.SetAsync(_aiSettings);
         Notifications.Notify($"Ghost text: at most {v} requests per 3 seconds.", NotificationKind.Success);

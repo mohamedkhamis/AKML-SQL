@@ -77,6 +77,13 @@ public interface IProfileStore
     event Action? StylesChanged;
 
     /// <summary>
+    /// Spec 048 (review R15): raised when the active style was chosen or reset, the one Format value that follows the
+    /// account (R18). Unlike <see cref="StylesChanged"/> it is never raised because the engine came or went, so the
+    /// settings synchronization can tell the user's change from a reconnect.
+    /// </summary>
+    event Action? ActiveStyleChanged { add { } remove { } }
+
+    /// <summary>
     /// The style as a SQL Prompt document — what the style editor edits. A style written in
     /// AKML's own model comes back as its closest SQL Prompt reading.
     /// </summary>
@@ -156,6 +163,7 @@ internal sealed class ProfileStore : IProfileStore
     }
 
     public event Action? StylesChanged;
+    public event Action? ActiveStyleChanged;
 
     public string EngineStylesGroupName => EngineStylesGroupNameFor(_bridge?.EngineHostKind);
 
@@ -291,12 +299,14 @@ internal sealed class ProfileStore : IProfileStore
     {
         if (IsTeam && id != null && _teamIds.TryGetValue(id, out var engineId)) id = engineId;
         await _store.SetAsync(StoreNames.Profiles, ActiveIdKey, id ?? DefaultActiveId).ConfigureAwait(false);
+        ActiveStyleChanged?.Invoke();
         StylesChanged?.Invoke();
     }
 
     public async Task ResetActiveAsync()
     {
         await _store.DeleteAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false);
+        ActiveStyleChanged?.Invoke();
         StylesChanged?.Invoke();
     }
 

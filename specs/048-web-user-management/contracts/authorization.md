@@ -9,6 +9,23 @@ every bridge request behaves as today, with three exceptions:
 - The account, session and administration messages answer "Team mode is off".
 - The library serves the owner.
 
+**As built (review of PR #262, R01/R05/R12).** "Team mode is off." is the access guard's answer, given before the
+handler runs and before anything reads the store, as the router's error envelope. It is given to every caller: a
+browser that has not shaken hands, the owner a classic handshake binds, and a connection that still carries a
+session from before the turn-off. Which requests get it is a mark on the access map's row (`TeamOnly`), not a
+range of numbers:
+
+| While Team mode is `never` or `off` | Requests |
+| --- | --- |
+| Served | `SignIn` 231 (its own typed answer, status `failed`, "Team mode is not on."), `TeamStatus` 243, `TeamEnable` 245 (from the server only), `Library` 261 and `LibraryAction` 263 (the owner's library) |
+| Refused with "Team mode is off." | every other request that exists only for Team mode: 233–241 (account and sessions), 247 `TeamDisable`, 249–259 (administration, backups, audit), 265 `FolderGrants`, 267 `ConnectionsList`, 269 `PersonalConnection`, 271 `Preferences`, 273 `TeamContent`, 275 `Directory` |
+| As before Team mode existed | every other request, including the ones a permission guards in Team mode (206, 215, 223) — except on a connection that still carries a Team sign-in session (the moment between the turn-off and the engine closing it): that request gets the session-ended text and the connection closes with `1008 team mode turned off` (review R06, 2026-12-03) |
+
+A new Team request is refused in these states unless its row is left unmarked on purpose
+(`TeamOffStateAccessTests` lists the served ones and fails otherwise). The handlers do not lean on the guard:
+each checks for itself that the caller is signed in to a Team mode that is on (and holds the permission), so
+`Backup` and `AuditSearch` answer nobody else even when called directly.
+
 Named-pipe (SSMS) requests never pass through any of this (FR-053).
 
 ## 1. Order of checks for one bridge request (Team mode on)
@@ -16,7 +33,8 @@ Named-pipe (SSMS) requests never pass through any of this (FR-053).
 1. **Transport gate** ([ipc-team.md](./ipc-team.md) §2.2): before authentication, only 200 and 231.
 2. **Access guard** (`RpcRouter.AccessGuard`, before `DialectGuard`):
    1. The connection has a principal, and its sign-in session is still valid. Otherwise the error is "Your session
-      has ended. Sign in again." and the socket closes with 1008.
+      has ended. Sign in again." and the socket closes with 1008. The text that tells a browser why its session ended
+      says "Ask an administrator." instead when the account was disabled or deleted (UI review 2026-12-03, TM12).
    2. If a password change is due, only 235, 237 and 233 are allowed.
    3. The message type's rule (§3) is checked against the principal's effective permissions. A type with no rule
       is refused.
@@ -80,7 +98,7 @@ the union over a user's roles, read from an in-memory snapshot rebuilt on any ch
 | 70–76 | engine-side AI (TextToSql, Explain, Fix, Optimize, IndexAnalysis, Chat, GhostText) | ✗ | the web calls providers from the browser (amendment A1) |
 | 77 · 78 | AiProviderTest · AiStreamCancel | ✗ | engine-side AI configuration |
 | 80 | SchemaStatusRequest | S+ | own session |
-| 90 | FindInvalidObjects | S+ | own session; reads only |
+| 90 | FindInvalidObjects | S+ | own session; reads only; on a shared connection the database it names must be one the connection allows, and the grant must still be there (the check of ChangeDatabase) |
 | 91 · 92 | FindUnusedVariables · EncryptedObjectDecryption | ✗ | stubs |
 | 93 | TestSqlConnection | S+ | §7 (shared: grant; personal: `connections.personal`) |
 | 94 | ListDatabases | S+ | §7; filtered to the allowed databases |
@@ -89,9 +107,9 @@ the union over a user's roles, read from an in-memory snapshot rebuilt on any ch
 | 206 | EngineLogTail | `team.manage` | the log names every user's activity |
 | 212 | ExecuteQuery | S+ | own session; statement classes |
 | 214 | ExecuteCancel | S+ | own session |
-| 215 | ApplyChanges | `grid.edit` + S+ | own session, and `run.data` effective on it |
+| 215 | ApplyChanges | `grid.edit` + S+ | own session, and `run.data` effective on it; on a shared connection the database the grid names (`BaseCatalog`) must be an allowed one (§7) |
 | 217 | ChangeDatabase | S+ | own session; allowed databases |
-| 219 | ExecuteParse | S+ | own session; runs nothing |
+| 219 | ExecuteParse | S+ | own session; runs nothing (a script that sets `PARSEONLY` is not sent: `ParseScriptGuard`) |
 | 221 | CredentialRequest | S+ | the user's own remembered PostgreSQL passwords (Team vault) |
 | 223 | RedactRequest | `ai.use` | amendment A1 |
 | 225 | SessionDisconnect | S+ | own session |
@@ -126,6 +144,9 @@ Library and folder access follows the table in data-model §1.8.
 - **Changing another user's private query**: refused for everyone.
 - **Creating a shared root**: needs `folders.share`.
 - **Grants on a shared folder**: changed by its owner and by administrators (any administration permission).
+- **Removing a shared folder for good** (`purge` of a recycled root or subfolder): its root's owner and administrators.
+  A user with only an `edit` grant is refused with a reason; they delete it into Recently deleted and restore it
+  (review R14, 2026-12-03).
 
 **As built (US6, 2026-11-27).** The owner explicitly chose the spec's broader administrator rule: every permission
 in `TeamPermissions.Administration` grants full shared-folder management. A private-library review remains read-only.
@@ -150,7 +171,10 @@ create another shared root.
   The message implements Core `ISessionScoped`, or the raw handler calls `SessionAccess.Allows`. A foreign session
   is never named or confirmed.
 - **Copying a password** (`CopyPasswordFromSessionId`, keys in `ConnectionInfo`, `TestSqlConnectionRequest` and
-  `ListDatabasesRequest`) also needs the same owner, besides the existing same-page rule.
+  `ListDatabasesRequest`) also needs the same owner, besides the existing same-page rule. A session on a shared
+  connection is never a source (`SessionPasswordCopy.MayCopyFrom`): its password is the one the engine stored, and
+  another session would run on it without the grant's level, the allowed databases and the revocation of §7. A new
+  tab opened from such a tab sends the shared connection's id and is resolved again.
 - **Ratchet test:** every request DTO in `AkmlSql.Core.Ipc.Messages` with a `SessionId` property implements
   `ISessionScoped`.
 - **Cross-user matrix test (SC-003):** user B sends every S+ message type with user A's session id and is refused

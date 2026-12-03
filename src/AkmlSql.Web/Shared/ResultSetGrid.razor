@@ -72,14 +72,16 @@
      aria-label="@($"Result {SetIndex + 1}")" aria-multiselectable="true"
      aria-readonly="@(Editable && CanMutate ? null : "true")"
      aria-rowcount="@(set.Rows.Length + 1 + _inserts.Count)" aria-colcount="@(colCount + 1)"
-     aria-activedescendant="@ActiveDescendantId"
+     aria-activedescendant="@ActiveDescendantId" data-active-id="@ActiveDescendantId"
      style="@($"--akml-grid-cols:{_layout.ToCssTracks()}")"
      @ref="_root" @onkeydown="OnGridKeyDownAsync">
     @* Header row (aria-rowindex 1; data rows start at 2). *@
     <div class="akml-results-row akml-results-headerrow" role="row" aria-rowindex="1">
+        @* UI review 2026-12-03 (EG7, TH7): the corner was a column header with no text (axe empty-table-header); the words are for
+           assistive technology. *@
         <div class="akml-results-cell akml-results-rowmarker akml-results-corner @(_selection.IsAll ? "akml-cell-selected" : null)"
              role="columnheader" data-testid="results-corner" title="Select all"
-             @onmousedown="OnCornerMouseDown"></div>
+             @onmousedown="OnCornerMouseDown"><span class="akml-visually-hidden">Select all</span></div>
         @for (int c = 0; c < colCount; c++)
         {
             var col = c;
@@ -154,14 +156,12 @@
 
 @* Footer: row count + truncation banner + apply result message. *@
 <div class="akml-results-footer">
-    <span class="akml-results-stat" data-testid="results-rowcount">
-        showing @set.Rows.Length row@(set.Rows.Length == 1 ? "" : "s")
-    </span>
+    @* UI review 2026-12-03 (EG12): the number format of the set header and the status bar, and the omitted count as exact as the
+       engine knows it (ResultsFooterText). *@
+    <span class="akml-results-stat" data-testid="results-rowcount">@ResultsFooterText.Showing(set.Rows.Length)</span>
     @if (set.Truncated)
     {
-        <span class="akml-results-truncated" data-testid="results-truncated">
-            result capped (~@(set.RowsOmitted)+ rows omitted) — raise rows in the toolbar to fetch more
-        </span>
+        <span class="akml-results-truncated" data-testid="results-truncated">@ResultsFooterText.Capped(set.RowsOmitted)</span>
     }
     @* The apply result message lives HERE, not in the apply-bar: a SUCCESSFUL apply clears the pending
        edits, which removes the apply-bar entirely, so the confirmation must render in the always-present
@@ -222,8 +222,23 @@
     /// <summary>The set's position in its batch (0-based).</summary>
     [Parameter] public int SetIndex { get; set; }
 
-    /// <summary>Raised after a successful Apply so the page can re-run the query to refresh the grid.</summary>
-    [Parameter] public EventCallback OnApplied { get; set; }
+    /// <summary>
+    /// Raised after a successful Apply so the page can re-run the query to refresh the grid, with the confirmation ("Applied 4
+    /// changes."). UI review 2026-12-03 (EG1): the re-run replaces this set and with it the footer's message, so the page says it
+    /// in the status bar.
+    /// </summary>
+    [Parameter] public EventCallback<string> OnApplied { get; set; }
+
+    /// <summary>UI review 2026-12-03 (EG11): raised after a rejected Apply with the footer's message (the page marks it in the
+    /// status bar, beside the last run's outcome).</summary>
+    [Parameter] public EventCallback<string> OnApplyFailed { get; set; }
+
+    /// <summary>UI review 2026-12-03 (EG11): the engine applies a grid's changes in one transaction, so a rejected Apply wrote none of
+    /// them — the valid ones included. Said after the failed edit's message.</summary>
+    public const string NothingSavedNote = "Nothing was saved: Apply writes all the changes or none.";
+
+    /// <summary>UI review 2026-12-03 (EG15): the room an invalid cell's alert mark takes (12 px icon and its 2 px margin).</summary>
+    public const int InvalidGlyphPx = 14;
 
     /// <summary>The document the result came from; names the files Save results writes.</summary>
     [Parameter] public string? DocumentName { get; set; }
@@ -733,6 +748,18 @@
     private bool IsCutByWidth(string text, int c) =>
         text.Length > 0 && GridColumnLayout.EstimatePx(text) + GridColumnLayout.CellPaddingPx + GridColumnLayout.CellBorderPx > _layout.WidthPx(c);
 
+    /// <summary>UI review 2026-12-03 (EG3): a fetched row's cell that holds a pending value.</summary>
+    private bool IsPendingCell(int row, int col) => _edits.TryGetValue(row, out var pending) && pending.Cells.ContainsKey(col);
+
+    /// <summary>A changed cell's tooltip: the value it replaces, after what the cell would say anyway (its whole text). An invalid or
+    /// refused cell keeps only its reason, which is what the user has to act on.</summary>
+    private string ChangedCellTitle(int row, int col, string? title)
+    {
+        var original = Set.Rows[row].ElementAtOrDefault(col);
+        string was = original == null ? GridTextFormats.NullText : GridCellText.Tooltip(Format(original, col, false).Text);
+        return (string.IsNullOrEmpty(title) ? string.Empty : title + "\n") + "Changed; was: " + was;
+    }
+
     private string? CellTitle(DisplayValue v, int c, string? invalidReason)
     {
         if (invalidReason != null) return invalidReason;
@@ -850,8 +877,11 @@
                 var v = CellDisplay(r, col);
                 string? reason = ShownEditReason(r, col);
                 bool invalid = reason != null;
+                // UI review 2026-12-03 (EG3): the changed cell itself is marked, not only its row (Apply runs at once, unconfirmed).
+                bool changed = IsPendingCell(r, col);
                 string cellClass = "akml-results-cell"
                     + (editable ? " akml-cell-editable" : string.Empty)
+                    + (changed ? " akml-cell-edited" : string.Empty)
                     + (v.IsNull ? " akml-cell-null" : string.Empty)
                     + (v.IsEmptyString ? " akml-cell-empty" : string.Empty)
                     + (v.IsEngineCut ? " akml-cell-cut" : string.Empty)
@@ -862,7 +892,8 @@
                 {
                     <div id="@CellId(d, col)" class="@cellClass" role="gridcell" aria-selected="@(selected ? "true" : "false")"
                          aria-invalid="@(invalid ? "true" : null)" aria-describedby="@(focus && tooltip != null ? TooltipId : null)"
-                         title="@CellTitle(v, col, reason)" data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col"
+                         title="@(changed && !invalid ? ChangedCellTitle(r, col, CellTitle(v, col, reason)) : CellTitle(v, col, reason))"
+                         data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col"
                          @ondblclick="() => OnCellDoubleClick(d, col)">
                         @if (invalid)
                         {
@@ -1792,11 +1823,7 @@
             rowEdits.Set(col, value, reason);
             // A value longer than its column widens it, so the edit is not shown cut short ("beta ed…"). A width the user
             // set stays: WidthPx keeps returning it.
-            if (value != null)
-            {
-                int px = GridColumnLayout.Fit(GridColumnLayout.EstimatePx(ColumnLabel(col)), GridColumnLayout.EstimatePx(FormatEdited(value, col, reason != null, false).Text));
-                if (px > _layout.WidthPx(col)) _layout.ApplyFit(col, px);
-            }
+            if (value != null) WidenToShow(col, FormatEdited(value, col, reason != null, false).Text, reason != null);
         }
         else if (_edits.TryGetValue(row, out var rowEdits))
         {
@@ -1810,8 +1837,23 @@
     {
         if (RefuseWhileLocked()) return;
         if (insIdx < 0 || insIdx >= _inserts.Count) return;
-        _inserts[insIdx].Set(col, ToWire(value, col), Judge(col, value));
+        var reason = Judge(col, value);
+        var wire = ToWire(value, col);
+        _inserts[insIdx].Set(col, wire, reason);
         _rejected.Remove((CrudOp.Insert, insIdx, col));
+        WidenToShow(col, FormatEdited(wire, col, reason != null, false).Text, reason != null);
+    }
+
+    /// <summary>
+    /// A value longer than its column widens it, so an edit is not shown cut short ("beta ed…"); a width the user set stays (WidthPx
+    /// keeps returning it). UI review 2026-12-03 (EG15): an invalid value also needs room for its alert mark, which took its last
+    /// characters ("99999999…"), and a new row's cells for their placeholders ("(not s…").
+    /// </summary>
+    private void WidenToShow(int col, string text, bool withAlertMark)
+    {
+        int px = GridColumnLayout.Fit(GridColumnLayout.EstimatePx(ColumnLabel(col)), GridColumnLayout.EstimatePx(text))
+            + (withAlertMark ? InvalidGlyphPx : 0);
+        if (px > _layout.WidthPx(col)) _layout.ApplyFit(col, Math.Min(px, GridColumnLayout.MaxColumnPx));
     }
 
     private void ToggleDelete(int row)
@@ -1830,6 +1872,11 @@
     {
         if (RefuseWhileLocked()) return;
         _inserts.Add(new PendingRow());
+        for (int c = 0; c < ColumnCount; c++)
+        {
+            string? placeholder = IsAutoIncrement(c) ? "(auto)" : HasDefault(c) ? "(default)" : DefaultUnknown(c) ? "(not set)" : null;
+            if (placeholder != null) WidenToShow(c, placeholder, withAlertMark: false);
+        }
     }
 
     private void RemoveInsert(int insIdx)
@@ -1989,7 +2036,7 @@
                         ? " 1 new row could not be read back — use a SELECT query to check what was stored."
                         : $" {notReadBack} new rows could not be read back — use a SELECT query to check what was stored.";
                 // Caller may re-run the query to refresh; we surface the success and clear tints.
-                await OnApplied.InvokeAsync();
+                await OnApplied.InvokeAsync(_applyMessage);
             }
             else
             {
@@ -2004,6 +2051,9 @@
                 _applyMessage = failed != null ? DescribeFailure(req, failed) : result.ErrorMessage ?? "Apply failed.";
                 if (result.ConnectionWasReset)
                     _applyMessage += " (connection was reset — #temp/SET state lost.)";
+                // UI review 2026-12-03 (EG11): the message named the refused edit but not that the valid ones were not written either.
+                _applyMessage = _applyMessage.TrimEnd() + " " + NothingSavedNote;
+                await OnApplyFailed.InvokeAsync(_applyMessage);
             }
         }
         finally

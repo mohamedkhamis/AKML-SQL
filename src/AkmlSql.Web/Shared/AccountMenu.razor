@@ -2,27 +2,45 @@
     Spec 048 (T067, contracts/web-ui.md §2): the signed-in account in the status bar, and its menu. Shown only with Team mode
     on. "Sign out and remove this browser's data" asks first. The segment gives way after the passing message and before the
     versions when the bar runs out of room (the 2026-11-23 rule).
+
+    UI review 2026-12-03 (TM3, TV11, R49, R19): the menu behaves as the shared ContextMenu does and uses its classes
+    (.akml-menu, .akml-menu-item, .akml-menu-scrim in shell.css, which carry the high-contrast item colours): it opens with
+    focus on its first item, Up/Down/Home/End move, Escape (on the button or in the menu) closes it and hands focus back to
+    the button, and a click elsewhere or another page closes it. It stays anchored above the button (ContextMenu places a
+    menu at a pointer position, which a keyboard-opened button does not have).
 *@
 @using AkmlSql.Web.Services
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.JSInterop
 @implements IDisposable
 @inject IServiceProvider Services
 @inject NavigationManager Nav
 
 @if (Team?.IsTeamOn == true && Team.Account is { } account)
 {
-    <span class="akml-status-text akml-status-account">
+    <span class="akml-status-text akml-status-account" @onkeydown="OnKeyAsync">
         <button type="button" class="akml-status-account-button" data-testid="status-account"
                 aria-haspopup="menu" aria-expanded="@(_open ? "true" : "false")" title="@($"Signed in as {account.Username}")"
-                @onclick="Toggle">
+                @ref="_button" @onclick="ToggleAsync">
             <span class="akml-status-account-name">@account.DisplayName</span>
         </button>
         @if (_open)
         {
-            <span class="akml-account-menu" role="menu" data-testid="account-menu" @onkeydown="OnMenuKey">
-                <button type="button" role="menuitem" class="akml-account-menu-item" data-testid="account-menu-settings" @onclick="OpenSettings">Account settings</button>
-                <button type="button" role="menuitem" class="akml-account-menu-item" data-testid="account-menu-signout" @onclick="SignOutAsync">Sign out</button>
-                <button type="button" role="menuitem" class="akml-account-menu-item" data-testid="account-menu-signout-remove" @onclick="SignOutAndRemoveAsync">Sign out and remove this browser's data</button>
-            </span>
+            <span class="akml-menu-scrim" @onclick="CloseAsync"></span>
+            <ul class="akml-menu akml-account-menu" role="menu" aria-label="Account" data-testid="account-menu">
+                @for (var i = 0; i < Items.Length; i++)
+                {
+                    var index = i;
+                    var item = Items[index];
+                    <li role="none">
+                        <button type="button" role="menuitem" class="akml-menu-item" data-testid="@item.TestId"
+                                tabindex="@(_focused == index ? 0 : -1)" @ref="_itemRefs[index]"
+                                @onclick="() => RunAsync(item.Run)">
+                            <span class="akml-menu-label">@item.Label</span>
+                        </button>
+                    </li>
+                }
+            </ul>
         }
     </span>
 }
@@ -42,34 +60,22 @@
         cursor: pointer;
     }
     .akml-status-account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .akml-account-menu {
-        position: absolute;
-        bottom: 100%;
-        right: 0;
-        display: grid;
-        min-width: 240px;
-        padding: var(--akml-scalar-spacing-xs) 0;
-        background-color: var(--akml-surface-panel);
-        border: 1px solid var(--akml-border-default);
-        border-radius: var(--akml-scalar-radius-xs);
-        z-index: 50;
-    }
-    .akml-account-menu-item {
-        padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m);
-        border: 0;
-        background: transparent;
-        color: var(--akml-text-primary);
-        font: inherit;
-        text-align: left;
-        cursor: pointer;
-    }
-    .akml-account-menu-item:hover, .akml-account-menu-item:focus { background-color: var(--akml-surface-hover); }
+    /* Colours, border, shadow and item states come from .akml-menu / .akml-menu-item (shell.css); only the anchor is ours. */
+    .akml-status .akml-account-menu { position: absolute; bottom: 100%; right: 0; min-width: 240px; max-width: none; }
+    .akml-account-menu .akml-menu-label { overflow: visible; }
 </style>
 
 @code {
+    private sealed record AccountItem(string Label, string TestId, Func<Task> Run);
+
     private ITeamAccount? Team;
     private IDialogService? _dialogs;
     private bool _open;
+    private int _focused;
+    private bool _focusPending;
+    private ElementReference _button;
+    private readonly ElementReference[] _itemRefs = new ElementReference[3];
+    private AccountItem[] Items = Array.Empty<AccountItem>();
 
     protected override void OnInitialized()
     {
@@ -77,30 +83,95 @@
         Team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
         _dialogs = Services.GetService(typeof(IDialogService)) as IDialogService;
         if (Team != null) Team.Changed += OnChanged;
+        Nav.LocationChanged += OnLocationChanged;
+        Items = new[]
+        {
+            new AccountItem("Account settings", "account-menu-settings", OpenSettings),
+            new AccountItem("Sign out", "account-menu-signout", SignOutAsync),
+            new AccountItem("Sign out and remove this browser's data", "account-menu-signout-remove", SignOutAndRemoveAsync),
+        };
     }
 
-    private void Toggle() => _open = !_open;
+    private Task ToggleAsync() => _open ? CloseAsync() : OpenAsync();
 
-    private void OnMenuKey(KeyboardEventArgs e)
+    private Task OpenAsync()
     {
-        if (e.Key == "Escape") _open = false;
+        _open = true;
+        _focused = 0;
+        _focusPending = true;
+        return Task.CompletedTask;
     }
 
-    private void OpenSettings()
+    /// <summary>Close the menu and hand focus back to the account button.</summary>
+    private async Task CloseAsync()
     {
+        if (!_open) return;
         _open = false;
+        StateHasChanged();
+        try { await _button.FocusAsync(); }
+        catch (JSException) { /* the page is going away */ }
+        catch (JSDisconnectedException) { }
+    }
+
+    private async Task OnKeyAsync(KeyboardEventArgs e)
+    {
+        if (!_open)
+        {
+            if (e.Key is "ArrowDown" or "ArrowUp") { await OpenAsync(); _focused = e.Key == "ArrowUp" ? Items.Length - 1 : 0; }
+            return;
+        }
+        switch (e.Key)
+        {
+            case "Escape": await CloseAsync(); return;
+            case "ArrowDown": Move((_focused + 1) % Items.Length); break;
+            case "ArrowUp": Move((_focused - 1 + Items.Length) % Items.Length); break;
+            case "Home": Move(0); break;
+            case "End": Move(Items.Length - 1); break;
+        }
+    }
+
+    private void Move(int index)
+    {
+        _focused = index;
+        _focusPending = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_open || !_focusPending) return;
+        _focusPending = false;
+        try { await _itemRefs[_focused].FocusAsync(); }
+        catch (JSException) { /* the page is going away */ }
+        catch (JSDisconnectedException) { }
+    }
+
+    private async Task RunAsync(Func<Task> run)
+    {
+        // Focus goes back to the button BEFORE the command runs, so a dialog it opens returns focus there too.
+        await CloseAsync();
+        await run();
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        if (!_open) return;
+        _open = false;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private Task OpenSettings()
+    {
         Nav.NavigateTo("settings/account");
+        return Task.CompletedTask;
     }
 
     private async Task SignOutAsync()
     {
-        _open = false;
         if (Team != null) await Team.SignOutAsync();
     }
 
     private async Task SignOutAndRemoveAsync()
     {
-        _open = false;
         if (Team == null) return;
         var confirmed = _dialogs == null || await _dialogs.ConfirmAsync(new DialogRequest
         {
@@ -118,5 +189,6 @@
     public void Dispose()
     {
         if (Team != null) Team.Changed -= OnChanged;
+        Nav.LocationChanged -= OnLocationChanged;
     }
 }

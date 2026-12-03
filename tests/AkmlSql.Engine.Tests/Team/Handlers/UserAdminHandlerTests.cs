@@ -206,6 +206,76 @@ public sealed class UserAdminHandlerTests : IDisposable
         Assert.DoesNotContain(Admin(new UserAdminRequest { Action = UserAdminActions.List }).Users, u => u.Id == userId);
     }
 
+    private long Count(string sql, params (string Name, object? Value)[] args)
+    {
+        using var conn = _h.Kit.Store.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var (name, value) in args) cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
+    /// <summary>
+    /// Review R36 (data-model §1.3 "Delete"): the private library goes to another account that exists and is not deleted.
+    /// Any other recipient refuses the deletion before the tombstone, so nothing has changed and the library is not left
+    /// under a root nobody can open.
+    /// </summary>
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("deleted")]
+    [InlineData("itself")]
+    [InlineData("itself in upper case")]   // ids compare exactly, so this is no account at all
+    public void Delete_is_refused_whole_when_the_recipient_of_the_private_queries_is_not_another_live_account(string kind)
+    {
+        var (userId, principal, _) = _h.SignedInUser("ines", BuiltInRoles.Developer);
+        var saved = _h.Send<LibraryActionRequest, LibraryActionResponse>(principal, MessageTypes.LibraryActionRequest,
+            new() { Action = LibraryActions.SaveAs, Name = "Mine", SqlText = "SELECT 1;" })!;
+        Assert.True(saved.Ok, saved.Message);
+        var gone = CreateUser("karl");
+        Assert.True(Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = gone.Id, DeletePrivateQueries = true }).Ok);
+        var recipient = kind switch
+        {
+            "missing" => "no-such-account",
+            "deleted" => gone.Id,
+            "itself in upper case" => userId.ToUpperInvariant(),
+            _ => userId,
+        };
+
+        var reply = Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = userId, TransferQueriesToUserId = recipient });
+
+        Assert.False(reply.Ok);
+        Assert.Equal(TeamUserDeletion.RecipientUnavailable, reply.Message);
+        Assert.Equal(UserStatuses.Active, _h.Team.Accounts.Get(userId)!.Status);
+        Assert.True(_h.Team.Sessions.Check(principal.SessionId!, userId).IsValid);
+        // No root was made for a recipient that is not there, and the query is still in its owner's own root.
+        Assert.Equal(0, Count("SELECT COUNT(*) FROM folders WHERE owner_user_id = $u AND $u <> $me", ("$u", recipient), ("$me", userId)));
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM queries q JOIN folders f ON f.id = q.folder_id " +
+                              "WHERE q.id = $q AND f.owner_user_id = $me AND f.parent_id IS NULL", ("$q", saved.Query!.Id), ("$me", userId)));
+    }
+
+    [Fact]
+    public void Delete_transfers_the_private_queries_to_a_disabled_account_and_ignores_a_recipient_when_they_are_deleted()
+    {
+        var (first, firstPrincipal, _) = _h.SignedInUser("ines", BuiltInRoles.Developer);
+        var (second, secondPrincipal, _) = _h.SignedInUser("omar", BuiltInRoles.Developer);
+        foreach (var principal in new[] { firstPrincipal, secondPrincipal })
+            Assert.True(_h.Send<LibraryActionRequest, LibraryActionResponse>(principal, MessageTypes.LibraryActionRequest,
+                new() { Action = LibraryActions.SaveAs, Name = "Mine", SqlText = "SELECT 1;" })!.Ok);
+        var resting = CreateUser("rest");
+        Assert.True(Admin(new UserAdminRequest { Action = UserAdminActions.Disable, UserId = resting.Id }).Ok);
+
+        // A disabled account can be enabled again, so it may receive a library (the dialog offers it too).
+        Assert.True(Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = first, TransferQueriesToUserId = resting.Id }).Ok);
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM folders WHERE owner_user_id = $u AND name = 'From ines'", ("$u", resting.Id)));
+
+        // "Delete them" wins over a recipient sent with it: nothing is validated or moved.
+        Assert.True(Admin(new UserAdminRequest
+        {
+            Action = UserAdminActions.Delete, UserId = second, DeletePrivateQueries = true, TransferQueriesToUserId = "no-such-account",
+        }).Ok);
+        Assert.Equal(0, Count("SELECT COUNT(*) FROM folders WHERE owner_user_id IN ($u, 'no-such-account')", ("$u", second)));
+    }
+
     // --- RoleAdmin list and Directory -------------------------------------------------------------------
 
     [Fact]

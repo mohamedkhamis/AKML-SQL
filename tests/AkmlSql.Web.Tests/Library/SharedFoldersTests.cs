@@ -153,4 +153,16 @@ public sealed class SharedFoldersTests : AdminPageTestBase
             Assert.Empty(Admin.Calls);
         }
     }
+
+    // UI review 2026-12-03, TA15: "No shared folders." gave no hint where shared folders are made.
+    [Fact]
+    public void Administration_without_shared_folders_says_where_they_are_made()
+    {
+        Team.As("admin", TeamPermissions.UsersManage);
+        var page = Ctx.Render<AdminFolders>();
+
+        var empty = page.WaitForElement("[data-testid=admin-folders-empty]");
+        Assert.Contains("New shared folder", empty.TextContent);
+        Assert.Equal("saved-queries", page.Find("[data-testid=admin-folders-open-library]").GetAttribute("href"));
+    }
 }

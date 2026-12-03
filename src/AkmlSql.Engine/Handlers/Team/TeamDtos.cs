@@ -54,7 +54,10 @@ public static class TeamDtos
             "restored" => "the Team data was restored from a backup",
             _ => null,
         };
-        return why == null ? "Your session has ended. Sign in again." : $"Your session has ended because {why}. Sign in again.";
+        if (why == null) return "Your session has ended. Sign in again.";
+        // An account that was disabled or deleted cannot sign in again: say who can help (UI review 2026-12-03, TM12).
+        var next = reason is "disabled" or "deleted" ? "Ask an administrator." : "Sign in again.";
+        return $"Your session has ended because {why}. {next}";
     }
 
     public const string SignInToContinueText = "Sign in to continue.";

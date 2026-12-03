@@ -4,6 +4,10 @@
     on one: add, edit, disable or enable, unlock, reset the password (the temporary password is shown once, with Copy),
     require a password change, sign out everywhere, delete. The engine's refusals — the last administrator above all — are
     shown in place.
+    UI review 2026-12-03: a box finds a user and the list is in name order (TA4); Reset password and Sign out everywhere ask
+    first, and every action says what it did (TA5); times are UTC in one format (TA13); the delete dialog is a dialog of its
+    own width that takes the keyboard (TA2, TV1), names its list (TV14), chooses nothing for the private queries until the
+    administrator does and is not offered on your own row (TA10).
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
@@ -12,12 +16,17 @@
 @inject ITeamAdminClient Admin
 @inject ITeamAccount Team
 @inject IDialogService Dialogs
+@inject INotificationService Notifications
 @inject IEngineBridge Bridge
 @inject IJSRuntime JS
 
 <AdminPage PageId="users" Title="Users">
     <div class="akml-page-actions">
-        <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-user-add" @onclick="() => OpenEditor(null)">Add user…</button>
+        <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-user-add" @onclick="() => OpenEditor(null)">
+            <Icon Name="plus" /><span>Add user</span>
+        </button>
+        <input type="search" class="akml-input akml-admin-search" data-testid="admin-user-search" aria-label="Find a user"
+               placeholder="Find a user" autocomplete="off" spellcheck="false" @bind="_search" @bind:event="oninput" />
     </div>
 
     @if (_message != null)
@@ -30,53 +39,64 @@
         <div class="akml-admin-temporary" role="status" data-testid="admin-user-temp">
             <p>Temporary password for <strong>@temp.Username</strong> — shown only now. They must change it when they sign in.</p>
             <code class="akml-admin-temporary-value" data-testid="admin-user-temp-password">@temp.Password</code>
-            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-user-temp-copy" @onclick="CopyAsync">Copy</button>
+            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-user-temp-copy" @ref="_tempCopy" @onclick="CopyAsync">Copy</button>
             <button type="button" class="akml-btn akml-btn--compact akml-btn--ghost" data-testid="admin-user-temp-done" @onclick="() => _temporary = null">Done</button>
             @if (_copied) { <span class="akml-hint">Copied.</span> }
         </div>
     }
 
-    <table class="akml-table" data-testid="admin-users">
-        <thead>
-            <tr>
-                <th scope="col">Name</th><th scope="col">Username</th><th scope="col">Roles</th><th scope="col">Status</th>
-                <th scope="col">Last sign-in</th><th scope="col">Sessions</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th>
-            </tr>
-        </thead>
-        <tbody>
-            @foreach (var user in _users)
-            {
-                var id = user.Id;
-                <tr data-testid="@($"admin-user-{id}")">
-                    <td>@user.DisplayName@if (user.IsOwner) {<span class="akml-hint"> (owner)</span>}</td>
-                    <td>@user.Username</td>
-                    <td>@RoleNames(user)</td>
-                    <td data-testid="@($"admin-user-status-{id}")">@StatusText(user)</td>
-                    <td>@(user.LastSignInUtc?.ToLocalTime().ToString("g") ?? "Never")</td>
-                    <td>@user.ActiveSessions</td>
-                    <td class="akml-admin-actions">
-                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-edit-{id}")" @onclick="() => OpenEditor(user)">Edit…</button>
-                        @if (user.Status == UserStatuses.Disabled)
-                        {
-                            <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-enable-{id}")" @onclick="() => RunAsync(UserAdminActions.Enable, user)">Enable</button>
-                        }
-                        else
-                        {
-                            <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-disable-{id}")" @onclick="() => DisableAsync(user)">Disable</button>
-                        }
-                        @if (user.LockedUntilUtc != null)
-                        {
-                            <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-unlock-{id}")" @onclick="() => RunAsync(UserAdminActions.Unlock, user)">Unlock</button>
-                        }
-                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-reset-{id}")" disabled="@_resetting" @onclick="() => ResetAsync(user)">Reset password</button>
-                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-require-{id}")" @onclick="() => RunAsync(UserAdminActions.RequirePasswordChange, user)">Require password change</button>
-                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-signout-{id}")" @onclick="() => RunAsync(UserAdminActions.SignOutEverywhere, user)">Sign out everywhere</button>
-                        <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="@($"admin-user-delete-{id}")" @onclick="() => OpenDelete(user)">Delete…</button>
-                    </td>
+    <div class="akml-admin-table-wrap">
+        <table class="akml-table" data-testid="admin-users">
+            <thead>
+                <tr>
+                    <th scope="col">Name</th><th scope="col">Username</th><th scope="col">Roles</th><th scope="col">Status</th>
+                    <th scope="col">Last sign-in (@AdminTime.Zone)</th><th scope="col">Sessions</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th>
                 </tr>
-            }
-        </tbody>
-    </table>
+            </thead>
+            <tbody>
+                @foreach (var user in Visible)
+                {
+                    var id = user.Id;
+                    <tr data-testid="@($"admin-user-{id}")">
+                        <td>@user.DisplayName@if (user.IsOwner) {<span class="akml-hint"> (owner)</span>}</td>
+                        <td class="akml-admin-break">@user.Username</td>
+                        <td>@RoleNames(user)</td>
+                        <td data-testid="@($"admin-user-status-{id}")">@StatusText(user)</td>
+                        <td class="akml-admin-nowrap">@AdminTime.Stamp(user.LastSignInUtc)</td>
+                        <td>@user.ActiveSessions</td>
+                        <td>
+                            <div class="akml-admin-row-actions">
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-edit-{id}")" @onclick="() => OpenEditor(user)">Edit…</button>
+                                @if (user.Status == UserStatuses.Disabled)
+                                {
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-enable-{id}")" @onclick="() => RunAsync(UserAdminActions.Enable, user)">Enable</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-disable-{id}")" @onclick="() => DisableAsync(user)">Disable</button>
+                                }
+                                @if (user.LockedUntilUtc != null)
+                                {
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-unlock-{id}")" @onclick="() => RunAsync(UserAdminActions.Unlock, user)">Unlock</button>
+                                }
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-reset-{id}")" disabled="@_resetting" @onclick="() => ResetAsync(user)">Reset password</button>
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-require-{id}")" @onclick="() => RunAsync(UserAdminActions.RequirePasswordChange, user)">Require password change</button>
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-signout-{id}")" @onclick="() => SignOutAsync(user)">Sign out everywhere</button>
+                                @if (!IsMe(user) && !user.IsOwner)
+                                {
+                                    <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="@($"admin-user-delete-{id}")" @onclick="() => OpenDelete(user)">Delete…</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (_users.Length > 0 && !Visible.Any())
+    {
+        <p class="akml-hint" role="status" data-testid="admin-users-nomatch">No user matches “@_search.Trim()”.</p>
+    }
 
     @if (_editing)
     {
@@ -86,36 +106,43 @@
     @if (_deleting is { } doomed)
     {
         <div class="akml-scrim">
-            <div class="akml-dialog akml-dialog-body" role="dialog" aria-modal="true" aria-labelledby="user-delete-title" data-testid="admin-user-delete-dialog">
-                <h2 id="user-delete-title" class="akml-dialog-title">Delete @doomed.Username?</h2>
-                <p>The account is removed and its sessions end. Its history stays until retention removes it; it is shown as "@doomed.Username (deleted account)".</p>
-                @if (LibraryAvailable)
-                {
-                    <fieldset class="akml-user-editor-roles">
-                        <legend>Their private saved queries</legend>
-                        <label class="akml-field-inline">
-                            <input type="radio" name="private-queries" data-testid="admin-user-delete-transfer" checked="@(!_deleteQueries)" @onchange="() => _deleteQueries = false" />
-                            Transfer private queries to…
-                        </label>
-                        <select class="akml-input" data-testid="admin-user-delete-to" disabled="@_deleteQueries" @bind="_transferTo">
-                            <option value="">Choose a user</option>
-                            @foreach (var u in _users.Where(u => u.Id != doomed.Id && u.Status != UserStatuses.Deleted))
-                            {
-                                <option value="@u.Id">@u.DisplayName (@u.Username)</option>
-                            }
-                        </select>
-                        <label class="akml-field-inline">
-                            <input type="radio" name="private-queries" data-testid="admin-user-delete-queries" checked="@_deleteQueries" @onchange="() => _deleteQueries = true" />
-                            Delete them
-                        </label>
-                    </fieldset>
-                }
-                @if (_deleteMessage != null)
-                {
-                    <p class="akml-field-error" role="alert" data-testid="admin-user-delete-message">@_deleteMessage</p>
-                }
-                <div class="akml-dialog-actions">
-                    <button type="button" class="akml-btn" data-testid="admin-user-delete-cancel" @onclick="() => _deleting = null">Cancel</button>
+            <div @ref="_deletePanel" class="akml-dialog akml-admin-delete" role="dialog" aria-modal="true" aria-labelledby="user-delete-title"
+                 aria-describedby="user-delete-text" tabindex="-1" data-testid="admin-user-delete-dialog" @onkeydown="DeleteKeyAsync">
+                <div class="akml-dialog-header">
+                    <h2 id="user-delete-title" class="akml-dialog-title">Delete @doomed.Username?</h2>
+                </div>
+                <div class="akml-dialog-body">
+                    <p id="user-delete-text" class="akml-admin-dialog-text">The account is removed and its sessions end. This cannot be undone. Its history stays until retention removes it; it is shown as "@doomed.Username (deleted account)".</p>
+                    @if (LibraryAvailable)
+                    {
+                        <fieldset class="akml-admin-choice" data-testid="admin-user-delete-choice">
+                            <legend>Their private saved queries</legend>
+                            <label class="akml-field-inline">
+                                <input type="radio" name="private-queries" data-testid="admin-user-delete-transfer" checked="@(_queryChoice == QueryChoice.Transfer)" @onchange="() => _queryChoice = QueryChoice.Transfer" />
+                                Transfer private queries to…
+                            </label>
+                            <select class="akml-select" data-testid="admin-user-delete-to" aria-label="Transfer private queries to" disabled="@(_queryChoice == QueryChoice.Delete)"
+                                    value="@_transferTo" @onchange="ChooseRecipient">
+                                <option value="">Choose a user</option>
+                                @foreach (var u in _users.Where(u => u.Id != doomed.Id && u.Status != UserStatuses.Deleted))
+                                {
+                                    <option value="@u.Id">@u.DisplayName (@u.Username)</option>
+                                }
+                            </select>
+                            <label class="akml-field-inline">
+                                <input type="radio" name="private-queries" data-testid="admin-user-delete-queries" checked="@(_queryChoice == QueryChoice.Delete)" @onchange="() => _queryChoice = QueryChoice.Delete" />
+                                Delete them
+                            </label>
+                            <span class="akml-hint">Deleted queries cannot be recovered.</span>
+                        </fieldset>
+                    }
+                    @if (_deleteMessage != null)
+                    {
+                        <p class="akml-field-error" role="alert" data-testid="admin-user-delete-message">@_deleteMessage</p>
+                    }
+                </div>
+                <div class="akml-dialog-footer">
+                    <button type="button" class="akml-btn" data-testid="admin-user-delete-cancel" @ref="_deleteCancel" @onclick="CloseDelete">Cancel</button>
                     <button type="button" class="akml-btn akml-btn--danger" data-testid="admin-user-delete-confirm" @onclick="DeleteAsync">Delete</button>
                 </div>
             </div>
@@ -123,20 +150,9 @@
     }
 </AdminPage>
 
-<style>
-    .akml-admin-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-    .akml-admin-temporary {
-        display: flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-s);
-        margin: var(--akml-scalar-spacing-s) 0; padding: var(--akml-scalar-spacing-s);
-        border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs);
-    }
-    .akml-admin-temporary p { margin: 0; flex-basis: 100%; }
-    .akml-admin-temporary-value { font-family: var(--akml-type-editor-family); font-size: 1.1em; user-select: all; overflow-wrap: anywhere; }
-    .akml-user-editor-roles { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
-    .akml-dialog-actions { display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-s); }
-</style>
-
 @code {
+    private enum QueryChoice { None, Transfer, Delete }
+
     private UserDto[] _users = Array.Empty<UserDto>();
     private IReadOnlyList<RoleDto> _roles = Array.Empty<RoleDto>();
     private string? _message;
@@ -146,12 +162,36 @@
     private bool _editing;
     private UserDto? _editUser;
     private UserDto? _deleting;
-    private bool _deleteQueries = true;
+    private QueryChoice _queryChoice;
     private string _transferTo = string.Empty;
     private string? _deleteMessage;
+    // Not a disabled attribute: a focused button that is disabled drops the focus to the page, and with it Escape and the
+    // Tab trap (TA3 part C). The flag alone stops a second click.
+    private bool _deleteBusy;
+    private string _search = string.Empty;
     private IJSObjectReference? _ui;
+    private ElementReference _tempCopy, _deletePanel, _deleteCancel;
+    private bool _focusTemporary, _deleteOpened, _deleteClosed, _deleteStashed;
 
     private bool LibraryAvailable => Bridge.Advertises("library.v1");
+
+    /// <summary>The signed-in administrator's own row: Delete is not offered there (TA10).</summary>
+    private bool IsMe(UserDto user) => Team.Account?.UserId is { } me && string.Equals(me, user.Id, StringComparison.Ordinal);
+
+    /// <summary>The users in name order, narrowed by the box to those whose name, username, email or role holds its text (TA4).</summary>
+    private IEnumerable<UserDto> Visible
+    {
+        get
+        {
+            var ordered = _users.OrderBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase).ThenBy(u => u.Username, StringComparer.OrdinalIgnoreCase);
+            var text = _search.Trim();
+            return text.Length == 0 ? ordered : ordered.Where(u =>
+                u.DisplayName.Contains(text, StringComparison.CurrentCultureIgnoreCase)
+                || u.Username.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || (u.Email?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false)
+                || RoleNames(u).Contains(text, StringComparison.CurrentCultureIgnoreCase));
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -159,6 +199,42 @@
         var roles = await Admin.RolesAsync();
         _roles = roles.Roles;
         await LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusTemporary && _temporary != null)
+        {
+            // The once-only password is above the table: focusing its Copy button brings it into view (TA5).
+            _focusTemporary = false;
+            try { await _tempCopy.FocusAsync(); } catch (InvalidOperationException) { }
+        }
+        if (_deleteOpened && _deleting != null)
+        {
+            _deleteOpened = false;
+            if (await UiAsync() is { } ui)
+            {
+                _deleteStashed = await ui.InvokeAsync<bool>("stashFocus", ".akml-admin-delete");
+                await ui.InvokeVoidAsync("trapTab", _deletePanel);
+            }
+            // Cancel takes the focus: the destructive button is clicked deliberately (FR-005).
+            try { await _deleteCancel.FocusAsync(); } catch (InvalidOperationException) { }
+        }
+        if (_deleteClosed)
+        {
+            _deleteClosed = false;
+            if (_deleteStashed && _ui != null)
+            {
+                _deleteStashed = false;
+                try { await _ui.InvokeVoidAsync("restoreFocus"); } catch (JSDisconnectedException) { }
+            }
+        }
+    }
+
+    private async Task<IJSObjectReference?> UiAsync()
+    {
+        try { return _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js"); }
+        catch (JSException) { return null; }
     }
 
     private async Task LoadAsync()
@@ -172,7 +248,7 @@
         string.Join(", ", user.RoleIds.Select(id => _roles.FirstOrDefault(r => r.Id == id)?.Name ?? id));
 
     private static string StatusText(UserDto user) => user.LockedUntilUtc != null
-        ? $"Locked until {user.LockedUntilUtc.Value.ToLocalTime():t}"
+        ? $"Locked until {AdminTime.StampWithZone(user.LockedUntilUtc)}"
         : user.Status switch
         {
             UserStatuses.Disabled => "Disabled",
@@ -190,17 +266,30 @@
     {
         _editing = false;
         if (saved.TemporaryPassword != null) ShowTemporary(saved.User.Username, saved.TemporaryPassword);
+        else Notifications.Notify($"Saved {saved.User.Username}.", NotificationKind.Success);
         await LoadAsync();
     }
 
+    /// <summary>Runs one action; on success says what happened (TA5), on a refusal shows the engine's words in place.</summary>
     private async Task<bool> RunAsync(string action, UserDto user, string? temporary = null)
     {
         _message = null;
         var reply = await Admin.UsersAsync(new UserAdminRequest { Action = action, UserId = user.Id, TemporaryPassword = temporary });
         if (!reply.Ok) _message = reply.Message ?? reply.Problems.FirstOrDefault();
+        else if (Done(action, user, reply) is { } done) Notifications.Notify(done, NotificationKind.Success);
         await LoadAsync();
         return reply.Ok;
     }
+
+    private static string? Done(string action, UserDto user, UserAdminResponse reply) => action switch
+    {
+        UserAdminActions.Enable => $"Enabled {user.Username}.",
+        UserAdminActions.Disable => $"Disabled {user.Username}. They are signed out.",
+        UserAdminActions.Unlock => $"Unlocked {user.Username}.",
+        UserAdminActions.RequirePasswordChange => $"{user.Username} must change their password at the next sign-in.",
+        UserAdminActions.SignOutEverywhere => $"Signed out {user.Username} everywhere." + (reply.Message is { Length: > 0 } m ? " " + m : string.Empty),
+        _ => null, // Reset password shows its temporary password instead.
+    };
 
     private async Task DisableAsync(UserDto user)
     {
@@ -215,9 +304,31 @@
         if (confirmed) await RunAsync(UserAdminActions.Disable, user);
     }
 
+    private async Task SignOutAsync(UserDto user)
+    {
+        var confirmed = await Dialogs.ConfirmAsync(new DialogRequest
+        {
+            Title = $"Sign out {user.Username} everywhere?",
+            Message = "Every session of the account ends now, and its running queries are stopped. They can sign in again.",
+            ConfirmLabel = "Sign out everywhere",
+            Destructive = true,
+            ConfirmTestId = "admin-user-signout-confirm",
+        });
+        if (confirmed) await RunAsync(UserAdminActions.SignOutEverywhere, user);
+    }
+
     private async Task ResetAsync(UserDto user)
     {
         if (_resetting) return;
+        var confirmed = await Dialogs.ConfirmAsync(new DialogRequest
+        {
+            Title = $"Reset the password of {user.Username}?",
+            Message = "Their password stops working at once and their sessions end. You get a temporary password to give them; they must change it when they sign in.",
+            ConfirmLabel = "Reset password",
+            Destructive = true,
+            ConfirmTestId = "admin-user-reset-confirm",
+        });
+        if (!confirmed) return;
         _resetting = true;
         try
         {
@@ -231,6 +342,7 @@
     {
         _temporary = (username, password);
         _copied = false;
+        _focusTemporary = true;
     }
 
     private async Task CopyAsync()
@@ -238,8 +350,7 @@
         if (_temporary is not { } temp) return;
         try
         {
-            _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
-            _copied = await _ui.InvokeAsync<bool>("copyText", temp.Password);
+            _copied = await UiAsync() is { } ui && await ui.InvokeAsync<bool>("copyText", temp.Password);
         }
         catch (JSException)
         {
@@ -250,33 +361,62 @@
     private void OpenDelete(UserDto user)
     {
         _deleting = user;
-        _deleteQueries = true;
+        // No choice is made for the administrator: deleting the private queries cannot be undone (TA10, spec.md, web-ui.md §10).
+        _queryChoice = QueryChoice.None;
         _transferTo = string.Empty;
         _deleteMessage = null;
+        _deleteOpened = true;
+    }
+
+    private void CloseDelete()
+    {
+        _deleting = null;
+        _deleteClosed = true;
+    }
+
+    private void DeleteKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && !_deleteBusy) CloseDelete();
+    }
+
+    private void ChooseRecipient(ChangeEventArgs e)
+    {
+        _transferTo = e.Value?.ToString() ?? string.Empty;
+        if (_transferTo.Length > 0) _queryChoice = QueryChoice.Transfer;
     }
 
     private async Task DeleteAsync()
     {
-        if (_deleting is not { } user) return;
-        if (LibraryAvailable && !_deleteQueries && string.IsNullOrEmpty(_transferTo))
+        if (_deleting is not { } user || _deleteBusy) return;
+        if (LibraryAvailable && (_queryChoice == QueryChoice.None || (_queryChoice == QueryChoice.Transfer && string.IsNullOrEmpty(_transferTo))))
         {
             _deleteMessage = "Choose who receives the private queries, or choose to delete them.";
             return;
         }
-        var reply = await Admin.UsersAsync(new UserAdminRequest
+        _deleteBusy = true;
+        try
         {
-            Action = UserAdminActions.Delete,
-            UserId = user.Id,
-            DeletePrivateQueries = !LibraryAvailable || _deleteQueries,
-            TransferQueriesToUserId = LibraryAvailable && !_deleteQueries ? _transferTo : null,
-        });
-        if (!reply.Ok)
-        {
-            _deleteMessage = reply.Message ?? reply.Problems.FirstOrDefault();
-            return;
+            var reply = await Admin.UsersAsync(new UserAdminRequest
+            {
+                Action = UserAdminActions.Delete,
+                UserId = user.Id,
+                DeletePrivateQueries = !LibraryAvailable || _queryChoice == QueryChoice.Delete,
+                TransferQueriesToUserId = LibraryAvailable && _queryChoice == QueryChoice.Transfer ? _transferTo : null,
+            });
+            if (!reply.Ok)
+            {
+                _deleteMessage = reply.Message ?? reply.Problems.FirstOrDefault();
+                // The chosen recipient may have been deleted since the list was read (TeamUserDeletion.RecipientUnavailable,
+                // merged fix d1): read the list again so it leaves the choice, and the stale choice with it.
+                await LoadAsync();
+                if (_transferTo.Length > 0 && !_users.Any(u => u.Id == _transferTo && u.Status != UserStatuses.Deleted)) _transferTo = string.Empty;
+                return;
+            }
+            CloseDelete();
+            Notifications.Notify($"Deleted {user.Username}.", NotificationKind.Success);
+            await LoadAsync();
         }
-        _deleting = null;
-        await LoadAsync();
+        finally { _deleteBusy = false; }
     }
 
     public async ValueTask DisposeAsync()

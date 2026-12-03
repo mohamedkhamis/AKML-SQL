@@ -39,6 +39,7 @@ Source: "web-hosting-check.ps1"; DestDir: "{app}\Support"; Flags: ignoreversion;
 Source: "web-iis-remove.ps1"; DestDir: "{app}\Support"; Flags: ignoreversion; Components: web
 Source: "web-hosting-repair.ps1"; DestDir: "{app}\Support"; Flags: ignoreversion; Components: web
 Source: "web-engine-manifest.ps1"; DestDir: "{app}\Support"; Flags: ignoreversion; Components: web
+Source: "web-team-state.ps1"; DestDir: "{app}\Support"; Flags: ignoreversion; Components: web
 
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Support\web-tls-setup.ps1"" -Port {code:GetBridgePort} -PfxPath ""{commonappdata}\AKML SQL Web\certs\bridge.pfx"""; Check: IsLanExposed; Components: web; Flags: runhidden
@@ -189,6 +190,39 @@ begin
   Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\Support\') +
     Name + '" ' + Args, '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+end;
+
+{ Spec 048 (review R30): the summary's Team line, by the Team state the support tool reports. The presence of
+  team\team.db says nothing: a classic install creates it at its first saved query. Any other value means the state
+  was not read, and the line then claims nothing about it. }
+function Web_TeamSummaryLine(TeamState: String): String;
+begin
+  if TeamState = 'on' then
+    Result := 'Team mode: on. The Team store was kept. Manage it from Settings or Administration in the browser.'
+  else if TeamState = 'off' then
+    Result := 'Team mode: off. The Team store from its earlier use was kept. Turn it on again from Settings ' + #8250 +
+      ' Team mode in a browser on this computer, or with AkmlSql.Engine.exe team on.'
+  else if TeamState = 'never' then
+    Result := 'Team mode: off. Turn it on from Settings ' + #8250 +
+      ' Team mode in a browser on this computer, or with AkmlSql.Engine.exe team on.'
+  else
+    Result := 'Team mode: setup could not read its state. See Settings ' + #8250 +
+      ' Team mode in the browser, or run AkmlSql.Engine.exe team status.';
+end;
+
+{ Asks the installed engine: web-team-state.ps1 runs "team status" on the service's config and leaves on, off, never or
+  unknown. It reads only; an activated store records the tool's support.status entry, as for any use of that verb. }
+function Web_ReadTeamState(StateDir: String): String;
+var Code: Integer; OutPath: String;
+begin
+  OutPath := StateDir + '\team-state.txt';
+  DeleteFile(OutPath);
+  Web_Support('web-team-state.ps1', '-EnginePath "' + ExpandConstant('{app}\Engine\AkmlSql.Engine.exe') +
+    '" -ConfigPath "' + StateDir + '\config.json" -OutPath "' + OutPath + '"', Code);
+  Result := Trim(ReadHostingText(OutPath));
+  DeleteFile(OutPath);
+  if Result = '' then Result := 'unknown';
+  Log('Team state for the summary: ' + Result);
 end;
 
 function WebHostIsService(): Boolean;
@@ -635,10 +669,7 @@ begin
     if WebHost = 'Service' then Summary.Add('Bridge port: ' + IntToStr(WebBridgePort) + ' (the same address serves the pages)')
     else Summary.Add('Bridge port: ' + IntToStr(WebBridgePort));
     if WebHost = 'None' then Summary.Add('Files only: ' + ExpandConstant('{app}\Web'));
-    if FileExists(State + '\team\team.db') then
-      Summary.Add('Team mode: existing store kept. Manage it from Settings or Administration in the browser.')
-    else
-      Summary.Add('Team mode: off. Turn it on from Settings › Team mode in a browser on this computer, or with AkmlSql.Engine.exe team on.');
+    Summary.Add(Web_TeamSummaryLine(Web_ReadTeamState(State)));
     if Exposure = 'Lan' then
     begin
       Summary.Add('Pairing PIN: ' + PairingPin); Summary.Add('TLS thumb:   ' + TlsThumbprint);

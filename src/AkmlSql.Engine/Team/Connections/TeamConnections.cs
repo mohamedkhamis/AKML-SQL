@@ -133,6 +133,21 @@ public sealed class TeamConnections
             null, null, false, personal?.Id, personal?.Name, Array.Empty<string>(), typed != null));
     }
 
+    /// <summary>
+    /// Review of PR #262 (GA1, R32), FR-027: why a request on <paramref name="sessionId"/> may not work in
+    /// <paramref name="database"/>; null when it may. A request that names its database itself — the grid's Apply
+    /// (<c>ApplyChangesRequest.BaseCatalog</c>), Find Invalid Objects (<c>DatabaseName</c>) — runs on the session's login, so a
+    /// session on a shared connection keeps to the databases the connection allows and needs its grant still: the check of a
+    /// database switch (<see cref="ChangeDatabaseHandler.TeamCheck"/>). Any other session, a request with no signed-in user and
+    /// an empty name are not checked here.
+    /// </summary>
+    public static string? SharedDatabaseRefusal(RpcContext? ctx, string sessionId, string? database)
+    {
+        if (ctx == null || string.IsNullOrEmpty(database)) return null;
+        var session = ctx.Sessions.GetSession(sessionId);
+        return session?.SharedConnectionId == null ? null : ChangeDatabaseHandler.TeamCheck(session, database!, ctx).Refusal;
+    }
+
     /// <summary>Notes on the session which shared connection and level it is on (null for anything else).</summary>
     public static void Stamp(SessionState? session, TeamConnectTarget target)
     {

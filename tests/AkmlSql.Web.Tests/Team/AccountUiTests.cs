@@ -91,6 +91,81 @@ public sealed class AccountUiTests : IDisposable
         Assert.Equal((false, true), _team.SignOuts.Last());
     }
 
+    // UI review 2026-12-03, TM3 / TV11 / R49 / R19: the account menu is the shared ContextMenu (scrim for an outside click,
+    // Escape, arrow keys, focus in and back, high-contrast item colours from .akml-menu-item).
+    [Fact]
+    public void The_account_menu_is_the_shared_keyboard_menu()
+    {
+        _team.As("alice");
+        var cut = _ctx.Render<AccountMenu>();
+
+        cut.Find("[data-testid=status-account]").Click();
+
+        var menu = cut.Find("[data-testid=account-menu]");
+        Assert.Equal("menu", menu.GetAttribute("role"));
+        Assert.Equal("Account", menu.GetAttribute("aria-label"));
+        Assert.Contains("akml-menu", menu.ClassList);
+        Assert.All(cut.FindAll("[role=menuitem]"), item => Assert.Contains("akml-menu-item", item.ClassList));
+        Assert.NotNull(cut.Find(".akml-menu-scrim"));
+        Assert.Equal("true", cut.Find("[data-testid=status-account]").GetAttribute("aria-expanded"));
+        _ctx.JSInterop.VerifyFocusAsyncInvoke();
+    }
+
+    [Fact]
+    public void Escape_closes_the_account_menu_and_hands_focus_back()
+    {
+        _team.As("alice");
+        var cut = _ctx.Render<AccountMenu>();
+        var buttonRef = cut.Find("[data-testid=status-account]").GetAttribute("blazor:elementReference");
+        cut.Find("[data-testid=status-account]").Click();
+
+        // Escape on the button (the TM3 / TV11 case: focus had not moved into the menu) closes it too.
+        cut.Find("[data-testid=status-account]").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Escape" });
+
+        Assert.Empty(cut.FindAll("[data-testid=account-menu]"));
+        Assert.Equal("false", cut.Find("[data-testid=status-account]").GetAttribute("aria-expanded"));
+        var focused = _ctx.JSInterop.Invocations["Blazor._internal.domWrapper.focus"].Last().Arguments[0];
+        Assert.False(string.IsNullOrEmpty(buttonRef));
+        Assert.Equal(buttonRef, ((ElementReference)focused!).Id);
+    }
+
+    [Fact]
+    public void Arrow_keys_move_between_the_account_menu_items()
+    {
+        _team.As("alice");
+        var cut = _ctx.Render<AccountMenu>();
+        cut.Find("[data-testid=status-account]").Click();
+
+        cut.Find("[data-testid=account-menu-settings]").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "ArrowDown" });
+
+        Assert.Equal("0", cut.Find("[data-testid=account-menu-signout]").GetAttribute("tabindex"));
+        Assert.Equal("-1", cut.Find("[data-testid=account-menu-settings]").GetAttribute("tabindex"));
+    }
+
+    [Fact]
+    public void A_click_elsewhere_closes_the_account_menu()
+    {
+        _team.As("alice");
+        var cut = _ctx.Render<AccountMenu>();
+        cut.Find("[data-testid=status-account]").Click();
+
+        cut.Find(".akml-menu-scrim").Click();
+
+        Assert.Empty(cut.FindAll("[data-testid=account-menu]"));
+    }
+
+    [Fact]
+    public void Going_to_another_page_closes_the_account_menu()
+    {
+        _team.As("alice");
+        var cut = _ctx.Render<AccountMenu>();
+        cut.Find("[data-testid=status-account]").Click();
+
+        _ctx.Services.GetRequiredService<NavigationManager>().NavigateTo("history");
+
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=account-menu]")));
+    }
+
     // --- Settings › Account -------------------------------------------------------------------------------
 
     [Fact]

@@ -33,13 +33,26 @@ public interface IBrowserUserData
     /// <summary>The raw session token for <paramref name="engineId"/> (the active engine when null), or null.</summary>
     Task<string?> GetSessionTokenAsync(string? engineId = null);
 
+    /// <summary>
+    /// Review R41: whether a sign-in survives the reload that follows it, which needs the token stored wrapped. False on a
+    /// page that is not a secure context (plain HTTP by a name other than localhost): there the token lives in memory only.
+    /// </summary>
+    Task<bool> CanKeepSignInAsync() => Task.FromResult(true);
+
     /// <summary>Remembers a successful sign-in; the page reloads afterwards, which selects the user's database.</summary>
     Task SaveSignInAsync(string engineId, string userId, string username, string token);
 
-    /// <summary>Forgets the token (sign-out, or a session the engine ended); the user name is kept to prefill the next sign-in.</summary>
+    /// <summary>
+    /// Forgets the token (sign-out, or a session the engine ended); the user name is kept to prefill the next sign-in. A
+    /// record that another account signed in to since this page started (another tab) is left as it is (review R16).
+    /// </summary>
     Task ClearSignInAsync(string? engineId = null);
 
-    /// <summary>"Remove this browser's data": deletes the signed-in user's database and the user fields of the record.</summary>
+    /// <summary>
+    /// "Remove this browser's data": deletes the database this page uses (its user's) and, while the record is still that
+    /// user's, the user fields of the record. Another account's database and sign-in are never touched (review R16). The
+    /// record is cleared first: another tab of this user starts again when it hears of the removal (review R45).
+    /// </summary>
     Task RemoveThisBrowsersDataAsync();
 
     /// <summary>Remembers whether <paramref name="engineId"/> runs Team mode (from each handshake).</summary>
@@ -177,6 +190,8 @@ public sealed class BrowserUserData : IBrowserUserData
         }
     }
 
+    public Task<bool> CanKeepSignInAsync() => _crypto.IsSecureStorageAvailableAsync();
+
     public async Task SaveSignInAsync(string engineId, string userId, string username, string token)
     {
         if (string.IsNullOrEmpty(engineId)) throw new ArgumentException("An engine id is required.", nameof(engineId));
@@ -210,29 +225,49 @@ public sealed class BrowserUserData : IBrowserUserData
         if (string.IsNullOrEmpty(engineId)) return;
         _memoryTokens.TryRemove(engineId!, out _);
         var record = await GetRecordAsync(engineId!).ConfigureAwait(false);
-        if (record == null) return;
+        if (record == null || NamesAnotherAccount(engineId!, record)) return;
         record.WrappedToken = null;
         await SaveRecordAsync(engineId!, record).ConfigureAwait(false);
     }
 
     public async Task RemoveThisBrowsersDataAsync()
     {
+        // Review R16: the database this page uses, chosen at start-up; never the record's, which names whoever signed in
+        // last from any tab of this browser.
+        var userDb = _db.SelectedUserDatabase;
+
+        // Review R45: the record first, the database after it. Another tab of this user starts again the moment it hears
+        // of the removal, and a record that still named the user would make that start select, and so create again, the
+        // database being deleted.
         var engineId = ActiveEngineId;
-        var record = string.IsNullOrEmpty(engineId) ? null : await GetRecordAsync(engineId!).ConfigureAwait(false);
-
-        var userDb = record?.UserDb ?? _db.SelectedUserDatabase;
-        if (StoreNames.IsUserDatabaseName(userDb)) await _db.DeleteUserDatabaseAsync(userDb!).ConfigureAwait(false);
-
-        if (record != null && engineId != null)
+        if (!string.IsNullOrEmpty(engineId))
         {
-            _memoryTokens.TryRemove(engineId, out _);
-            record.WrappedToken = null;
-            record.UserId = null;
-            record.Username = null;
-            record.UserDb = null;
-            await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+            _memoryTokens.TryRemove(engineId!, out _);
+            var record = await GetRecordAsync(engineId!).ConfigureAwait(false);
+            // The record is cleared only while it is still this page's account: another account's sign-in is left as it is.
+            if (record != null && string.Equals(record.UserDb ?? string.Empty, userDb ?? string.Empty, StringComparison.Ordinal))
+            {
+                record.WrappedToken = null;
+                record.UserId = null;
+                record.Username = null;
+                record.UserDb = null;
+                await SaveRecordAsync(engineId!, record).ConfigureAwait(false);
+            }
         }
+
+        if (StoreNames.IsUserDatabaseName(userDb)) await _db.DeleteUserDatabaseAsync(userDb!).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Review R16: the record is one per engine and names whoever signed in last from any tab of this browser, while this
+    /// page keeps the database it chose at start-up. True when the active engine's record now belongs to another account
+    /// than this page's, so signing out here must not touch it.
+    /// </summary>
+    private bool NamesAnotherAccount(string engineId, TeamAuthRecord record) =>
+        string.Equals(engineId, ActiveEngineId, StringComparison.Ordinal)
+        && _db.SelectedUserDatabase is { Length: > 0 } mine
+        && record.UserDb is { Length: > 0 } theirs
+        && !string.Equals(mine, theirs, StringComparison.Ordinal);
 
     public async Task RememberTeamModeAsync(string engineId, bool teamMode)
     {

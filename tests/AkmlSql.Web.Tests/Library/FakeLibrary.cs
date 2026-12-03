@@ -97,7 +97,8 @@ internal sealed class FakeLibrary : ILibraryService
             LibraryReadActions.Deleted => new()
             {
                 Ok = true,
-                Folders = Folders.Where(f => Deleted.Contains(f.Id)).Select(f => new FolderDto { Id = f.Id, Name = f.Name, ParentId = f.ParentId, DeletedUtc = DateTimeOffset.UtcNow }).ToArray(),
+                // The engine's Deleted listing keeps a folder's kind and the caller's access (an administrator reads Owner).
+                Folders = Folders.Where(f => Deleted.Contains(f.Id)).Select(f => new FolderDto { Id = f.Id, Name = f.Name, ParentId = f.ParentId, Kind = f.Kind, OwnerUserId = f.OwnerUserId, Access = f.Access, DeletedUtc = DateTimeOffset.UtcNow }).ToArray(),
                 Queries = Queries.Where(q => Deleted.Contains(q.Id)).Select(q => Header(q)).ToArray(),
             },
             _ => new() { Ok = false, Message = "Unknown." },

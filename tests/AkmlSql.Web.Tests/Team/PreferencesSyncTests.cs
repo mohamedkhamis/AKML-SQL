@@ -2,7 +2,9 @@ using System.Text.Json;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Web.Services;
 using AkmlSql.Web.Services.Settings;
+using AkmlSql.Web.Tests.Bridge;
 using AkmlSql.Web.Tests.Settings;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace AkmlSql.Web.Tests.Team;
@@ -66,6 +68,260 @@ public sealed class PreferencesSyncTests
         Assert.Single(admin.PreferenceRequests, r => r.Action == "get");
         await host.Queries.SetAsync(new() { MaxRows = 17 }); clock.Advance(TimeSpan.FromSeconds(2));
         Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+    }
+
+    private static string ServerDocument(int fontSize) =>
+        "{\"format\":\"akmlsql-web-settings\",\"sections\":{\"editor\":{\"fontSize\":" + fontSize + "}}}";
+    private static int PushedFontSize(PreferencesRequest request)
+    {
+        using var doc = JsonDocument.Parse(request.Json!);
+        return doc.RootElement.GetProperty("sections").GetProperty("editor").GetProperty("fontSize").GetInt32();
+    }
+
+    // Review R15: the profile store raises StylesChanged whenever the engine comes or goes. That is not a settings change:
+    // a page whose copy may be hours old must not write it over what another browser saved since.
+    [Fact]
+    public async Task A_bridge_that_reconnects_pushes_nothing_and_a_chosen_style_still_does()
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var bridge = new FakeEngineBridge(); var profiles = new ProfileStore(host.Db, bridge);
+        using var sync = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, profiles, clock);
+        await sync.StartAsync();
+        foreach (var state in new[] { BridgeState.Reconnecting, BridgeState.Connecting, BridgeState.Open })
+        {
+            bridge.SetState(state); clock.Advance(TimeSpan.FromSeconds(3));
+        }
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Single(admin.PreferenceRequests, r => r.Action == "get");
+
+        await profiles.SetActiveIdAsync("builtin.collapsed"); clock.Advance(TimeSpan.FromSeconds(2));
+        var request = Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+        using var doc = JsonDocument.Parse(request.Json!);
+        Assert.Equal("builtin.collapsed", doc.RootElement.GetProperty("sections").GetProperty("format").GetProperty("activeStyleId").GetString());
+    }
+
+    // Review R42: one failed read used to turn the synchronization off until the page was reloaded.
+    [Fact]
+    public async Task A_first_read_that_fails_is_tried_again_and_a_change_made_meanwhile_is_sent_not_overwritten()
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var reachable = false;
+        admin.PreferenceAnswer = r => !reachable ? new() { Ok = false }
+            : new() { Ok = true, Json = r.Action == "set" ? r.Json : ServerDocument(20), UpdatedUtc = clock.GetUtcNow() };
+        using var sync = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
+        await sync.StartAsync();
+        Assert.NotNull(sync.Error);
+
+        await host.Editor.SetAsync(new() { FontSize = 22 });
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+        reachable = true;
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        var request = Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal(22, PushedFontSize(request));
+        Assert.Equal(22, (await host.Editor.GetAsync()).FontSize);
+        Assert.Null(sync.Error);
+    }
+
+    [Fact]
+    public async Task A_first_read_that_fails_is_tried_again_and_with_no_change_here_the_server_document_is_applied()
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var reachable = false;
+        admin.PreferenceAnswer = r => !reachable ? new() { Ok = false }
+            : new() { Ok = true, Json = r.Action == "set" ? r.Json : ServerDocument(20), UpdatedUtc = clock.GetUtcNow() };
+        using var sync = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
+        await sync.StartAsync();
+        Assert.NotNull(sync.Error);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.NotNull(sync.Error);
+        var failedReads = admin.PreferenceRequests.Count(r => r.Action == "get");
+        Assert.True(failedReads > 1, "the read is tried again while it fails");
+
+        reachable = true;
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        Assert.Null(sync.Error);
+        Assert.Equal(20, (await host.Editor.GetAsync()).FontSize);
+        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal(failedReads + 1, admin.PreferenceRequests.Count(r => r.Action == "get"));
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(failedReads + 1, admin.PreferenceRequests.Count(r => r.Action == "get"));
+    }
+
+    [Fact]
+    public async Task A_save_that_fails_is_tried_again_until_the_server_takes_it()
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var saves = true;
+        admin.PreferenceAnswer = r => r.Action != "set" ? new() { Ok = true }
+            : saves ? new() { Ok = true, Json = r.Json, UpdatedUtc = clock.GetUtcNow() } : new() { Ok = false };
+        using var sync = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
+        await sync.StartAsync();
+        saves = false;
+        await host.Editor.SetAsync(new() { FontSize = 23 }); clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.NotNull(sync.Error);
+
+        saves = true;
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        Assert.Equal(2, admin.PreferenceRequests.Count(r => r.Action == "set"));
+        Assert.Equal(23, PushedFontSize(admin.PreferenceRequests.Last(r => r.Action == "set")));
+        Assert.Null(sync.Error);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(2, admin.PreferenceRequests.Count(r => r.Action == "set"));
+    }
+
+    // UI review 2026-12-03, TM11: a change is sent after two seconds of quiet, so a reload within them lost it. This browser
+    // kept the new value and the account the old one, for good. A page is modelled as one PreferencesSync over the browser's
+    // stores; the first is disposed (the reload) before its timer fires.
+    [Fact]
+    public async Task A_change_left_unsent_by_a_reload_is_sent_by_the_next_page_when_the_account_has_not_moved()
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var saved = clock.GetUtcNow();
+        admin.PreferenceAnswer = r => new() { Ok = true, Json = r.Action == "set" ? r.Json : ServerDocument(20), UpdatedUtc = r.Action == "set" ? clock.GetUtcNow() : saved };
+        using (var page = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock))
+        {
+            await page.StartAsync();
+            await host.Editor.SetAsync(new() { FontSize = 22 });
+            clock.Advance(TimeSpan.FromMilliseconds(400));
+        }
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+
+        using var next = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
+        await next.StartAsync();
+
+        var request = Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal(22, PushedFontSize(request));
+        Assert.Equal(22, (await host.Editor.GetAsync()).FontSize);
+
+        // Once sent, nothing is owed: the page after that sends nothing.
+        using var third = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
+        await third.StartAsync();
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+    }
+
+    // TM11: a change made while a save is on its way is owed after that save; its mark must not stay on the stamp from before
+    // the save, or the next page would read "the account moved" and drop it without importing anything.
+    [Fact]
+    public async Task A_change_made_while_a_save_is_on_its_way_and_left_by_a_reload_is_sent_by_the_next_page()
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var saved = clock.GetUtcNow(); var server = ServerDocument(20); Func<Task>? duringSave = null;
+        admin.PreferenceAnswer = r =>
+        {
+            if (r.Action != "set") return new() { Ok = true, Json = server, UpdatedUtc = saved };
+            duringSave?.Invoke().GetAwaiter().GetResult(); duringSave = null;
+            server = r.Json!; saved = clock.GetUtcNow();
+            return new() { Ok = true, Json = server, UpdatedUtc = saved };
+        };
+        using (var page = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock))
+        {
+            await page.StartAsync();
+            clock.Advance(TimeSpan.FromMinutes(1));
+            await host.Editor.SetAsync(new() { FontSize = 22 });
+            duringSave = () => host.Editor.SetAsync(new() { FontSize = 24 });
+            clock.Advance(TimeSpan.FromSeconds(2));   // sends 22; 24 is made while it is on its way
+            Assert.True(SpinWait.SpinUntil(() => admin.PreferenceRequests.Any(r => r.Action == "set"), 1000));
+        }
+
+        using var next = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
+        await next.StartAsync();
+
+        Assert.Equal(2, admin.PreferenceRequests.Count(r => r.Action == "set"));
+        Assert.Equal(24, PushedFontSize(admin.PreferenceRequests.Last(r => r.Action == "set")));
+        Assert.Equal(24, (await host.Editor.GetAsync()).FontSize);
+    }
+
+    // TM11, guard for R15: the account changed elsewhere after this browser's unsent change was based on it. The page does not
+    // write its old document over the newer one; it takes the account's, so the browsers agree again.
+    [Fact]
+    public async Task A_change_left_unsent_by_a_reload_gives_way_to_a_newer_account_document()
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var stamp = clock.GetUtcNow(); var fontSize = 20;
+        admin.PreferenceAnswer = r => new() { Ok = true, Json = r.Action == "set" ? r.Json : ServerDocument(fontSize), UpdatedUtc = stamp };
+        using (var page = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock))
+        {
+            await page.StartAsync();
+            await host.Editor.SetAsync(new() { FontSize = 22 });
+        }
+        clock.Advance(TimeSpan.FromMinutes(1));
+        stamp = clock.GetUtcNow(); fontSize = 30;   // another browser saved since
+
+        using var next = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
+        await next.StartAsync();
+        clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal(30, (await host.Editor.GetAsync()).FontSize);
+    }
+
+    // TM11, guard: a browser that never read the account (its first read failed, so it has no stamp) and changed a setting
+    // does not, after a reload, push its document over an account that has one.
+    [Fact]
+    public async Task A_change_made_before_the_account_was_ever_read_does_not_overwrite_the_account_after_a_reload()
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var reachable = false;
+        admin.PreferenceAnswer = r => !reachable ? new() { Ok = false }
+            : new() { Ok = true, Json = r.Action == "set" ? r.Json : ServerDocument(20), UpdatedUtc = clock.GetUtcNow() };
+        using (var page = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock))
+        {
+            await page.StartAsync();
+            await host.Editor.SetAsync(new() { FontSize = 22 });
+        }
+        reachable = true;
+
+        using var next = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
+        await next.StartAsync();
+        clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal(20, (await host.Editor.GetAsync()).FontSize);
+    }
+
+    // Review R42: nothing read Error. Registered as Program.cs registers it, the service says a failure once in the status
+    // bar and raises Changed for a page that shows it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failure_is_said_once_in_the_status_bar_and_announced_until_the_server_answers(bool manualClock)
+    {
+        var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
+        var status = new WorkspaceStatus(); var reachable = false;
+        admin.PreferenceAnswer = _ => new() { Ok = reachable };
+        var services = new ServiceCollection();
+        services.AddSingleton<ITeamAdminClient>(admin).AddSingleton<ISettingsPortability>(host.Portability).AddSingleton<IIndexedDbAdapter>(host.Db)
+            .AddSingleton<IThemeService>(host.Theme).AddSingleton<IEditorSettingsStore>(host.Editor).AddSingleton<IExecutionSettingsStore>(host.Queries)
+            .AddSingleton<IAnalysisSettingsStore>(host.Analysis).AddSingleton<IProfileStore>(host.Profiles).AddSingleton<IWorkspaceStatus>(status);
+        if (manualClock) services.AddSingleton<TimeProvider>(clock);   // Program.cs registers none: the system clock is used
+        services.AddSingleton<IPreferencesSync, PreferencesSync>();
+        using var provider = services.BuildServiceProvider();
+        var sync = provider.GetRequiredService<IPreferencesSync>();
+        var changes = 0; sync.Changed += () => changes++;
+
+        await sync.StartAsync();
+
+        Assert.Equal("Your settings could not be read from the AKML server. Changes you make stay in this browser and are sent when it answers.", sync.Error);
+        Assert.Equal(sync.Error, status.Notice);
+        Assert.Equal(1, changes);
+        if (!manualClock) return;
+
+        status.SetNotice(null);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Null(status.Notice);
+        Assert.Equal(1, changes);
+        reachable = true;
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Null(sync.Error);
+        Assert.Equal(2, changes);
     }
 }
 

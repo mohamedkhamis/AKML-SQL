@@ -46,7 +46,7 @@ public sealed class PgStatementClassCorpusTests
         foreach (var name in new[]
                  {
                      "001-read", "002-data-modifying-cte", "003-dml-copy", "004-ddl", "005-temp-tables", "006-call-execute",
-                     "007-do-block", "008-admin", "009-read-only-lifting", "010-dollar-quoted", "011-unparseable",
+                     "007-do-block", "008-admin", "009-read-only-lifting", "010-dollar-quoted", "011-unparseable", "012-set-config", "013-scratch-by-name",
                  })
             Assert.Contains(name, names);
     }
@@ -57,6 +57,7 @@ public sealed class PgStatementClassCorpusTests
     [InlineData("CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1';", "CREATE FUNCTION")]
     [InlineData("WITH x AS (SELECT 1 AS a) DELETE FROM orders;", "DELETE")]
     [InlineData("DO $$ BEGIN END $$;", "DO")]
+    [InlineData("SELECT * INTO copy FROM orders;", "SELECT INTO")]                // UI review TM12: the refusal names it
     public void The_verb_is_the_first_one_or_two_keywords_in_capitals(string sql, string verb)
     {
         Assert.Equal(verb, Assert.Single(PgStatementClassifier.Classify(sql).Statements).Verb);

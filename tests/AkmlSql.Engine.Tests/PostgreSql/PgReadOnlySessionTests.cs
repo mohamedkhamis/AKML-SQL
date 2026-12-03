@@ -58,6 +58,10 @@ public sealed class PgReadOnlySessionTests : IDisposable
     [InlineData("SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE;")]
     [InlineData("BEGIN READ WRITE;")]
     [InlineData("RESET ALL;")]
+    // The function form of SET, and a function that runs text as SQL, are no way round it (review 2026-12-03, S3).
+    [InlineData("SELECT set_config('default_transaction_read_only', 'off', false);")]
+    [InlineData("SELECT query_to_xml('select set_config(''default_transaction_read_only'', ''off'', false)', false, false, '');")]
+    [InlineData("SELECT count(*) FROM ts_stat('select to_tsvector(set_config(''default_transaction_read_only'', ''off'', false))');")]
     public void Lifting_the_option_is_refused_before_it_runs(string sql)
     {
         var ana = _kit.AddUser("ana", BuiltInRoles.Analyst);
@@ -75,6 +79,57 @@ public sealed class PgReadOnlySessionTests : IDisposable
         var only = Assert.Single(refusals!);
         Assert.Equal(StatementClasses.Admin, only.MissingClass);
         Assert.EndsWith(StatementRefusalTexts.NothingRunSuffix, only.Text);
+    }
+
+    /// <summary>
+    /// Review 2026-12-03 (S3): the statement check reads the script, not the functions it calls. A function that switches
+    /// the session default off is an ordinary SELECT to it. The runner therefore sets the default again before every statement
+    /// of a read-only session, so the next statement still starts a read-only transaction.
+    /// </summary>
+    [SkippableFact]
+    [Trait("Category", "LivePostgres")]
+    public async Task A_read_only_session_stays_read_only_after_a_function_switches_the_setting_off()
+    {
+        await using var database = await PgTestServer.CreateDatabaseAsync(
+            "CREATE TABLE audit_trail (id int);" +
+            "CREATE FUNCTION lift() RETURNS text LANGUAGE sql VOLATILE AS $$ SELECT set_config('default_transaction_read_only', 'off', false) $$;");
+        await using var connection = PgConnectionFactory.Create(PgConnectionFactory.WithReadOnly(database.ConnectionString, readOnly: true));
+        await connection.OpenAsync();
+
+        var result = await new PgExecuteRunner().RunAsync(connection, "SELECT lift(); INSERT INTO audit_trail VALUES (1);",
+            TransactionState.None, maxRows: 100, commandTimeoutSeconds: 30, scriptLimit: TimeSpan.FromMinutes(1), CancellationToken.None);
+
+        var error = Assert.Single(result.MessageDetails, m => m.Kind == ExecuteMessageKind.Error);
+        Assert.Contains("read-only transaction", error.Text);
+        await using var check = PgConnectionFactory.Create(database.ConnectionString);
+        await check.OpenAsync();
+        await using var count = new NpgsqlCommand("SELECT count(*) FROM audit_trail;", check);
+        Assert.Equal(0L, await count.ExecuteScalarAsync());
+    }
+
+    [SkippableFact]
+    [Trait("Category", "LivePostgres")]
+    public async Task Keeping_a_session_read_only_leaves_a_transaction_block_as_the_user_wrote_it()
+    {
+        await using var database = await PgTestServer.CreateDatabaseAsync("CREATE TABLE audit_trail (id int);");
+        await using var connection = PgConnectionFactory.Create(PgConnectionFactory.WithReadOnly(database.ConnectionString, readOnly: true));
+        await connection.OpenAsync();
+        var runner = new PgExecuteRunner();
+
+        // SET TRANSACTION must come before any query of the block: the engine's own SET in between is not one.
+        var block = await runner.RunAsync(connection,
+            "BEGIN; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM audit_trail; COMMIT;",
+            TransactionState.None, maxRows: 100, commandTimeoutSeconds: 30, scriptLimit: TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.DoesNotContain(block.MessageDetails, m => m.Kind == ExecuteMessageKind.Error);
+
+        // An aborted block still reports its own error, and ROLLBACK still ends it.
+        var aborted = await runner.RunAsync(connection, "BEGIN; SELECT 1 / 0;",
+            TransactionState.None, maxRows: 100, commandTimeoutSeconds: 30, scriptLimit: TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.Equal((int)TransactionState.Aborted, aborted.TransactionState);
+        var rolledBack = await runner.RunAsync(connection, "ROLLBACK; SELECT count(*) FROM audit_trail;",
+            TransactionState.Aborted, maxRows: 100, commandTimeoutSeconds: 30, scriptLimit: TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.DoesNotContain(rolledBack.MessageDetails, m => m.Kind == ExecuteMessageKind.Error);
+        Assert.Equal((int)TransactionState.None, rolledBack.TransactionState);
     }
 
     [Fact]

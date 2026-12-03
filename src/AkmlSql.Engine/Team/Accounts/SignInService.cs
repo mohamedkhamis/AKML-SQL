@@ -9,21 +9,63 @@ namespace AkmlSql.Engine.Team.Accounts;
 /// Spec 048 (T054, research R7): failed sign-ins per source address, in memory, in the shape of <c>PairingService</c>'s
 /// attempt history. After <c>10</c> failures within <c>5</c> minutes the address is throttled for <c>5</c> minutes. There is no
 /// global breaker: one source must not be able to lock everyone out.
+/// <para>
+/// Review R22: one address's sign-ins also take turns — at most <see cref="PerAddressConcurrency"/> of them derive at once, the
+/// rest wait asynchronously (<see cref="EnterAsync"/>) and are judged against the block when their turn comes. So a burst from
+/// one address costs about as many derivations as the failures that block it, not one per connection, and nobody is refused
+/// for merely signing in at the same moment as a colleague behind the same address.
+/// </para>
 /// </summary>
 public sealed class SignInThrottle
 {
+    /// <summary>Review R22: by default half the derivation slots, so one address can never take every core.</summary>
+    public static int DefaultPerAddressConcurrency => Math.Max(1, PasswordHasher.MaxConcurrentDerivations / 2);
+
     private readonly Func<DateTimeOffset> _clock;
     private readonly int _maxFailures;
     private readonly TimeSpan _window;
     private readonly TimeSpan _block;
     private readonly ConcurrentDictionary<string, Bucket> _buckets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Turn> _turns = new(StringComparer.OrdinalIgnoreCase);
 
-    public SignInThrottle(Func<DateTimeOffset>? clock = null, int maxFailures = 10, TimeSpan? window = null, TimeSpan? block = null)
+    public SignInThrottle(Func<DateTimeOffset>? clock = null, int maxFailures = 10, TimeSpan? window = null, TimeSpan? block = null,
+        int? perAddressConcurrency = null)
     {
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _maxFailures = maxFailures;
         _window = window ?? TimeSpan.FromMinutes(5);
         _block = block ?? TimeSpan.FromMinutes(5);
+        PerAddressConcurrency = Math.Max(1, perAddressConcurrency ?? DefaultPerAddressConcurrency);
+    }
+
+    public int PerAddressConcurrency { get; }
+
+    /// <summary>Review R22: waits, without holding a thread, for one of the address's turns. Pair with <see cref="Exit"/>.</summary>
+    public Task EnterAsync(string? address)
+    {
+        Turn turn;
+        lock (_turns)
+        {
+            if (!_turns.TryGetValue(Key(address), out turn!))
+                _turns[Key(address)] = turn = new Turn(new SemaphoreSlim(PerAddressConcurrency, PerAddressConcurrency));
+            turn.Holders++;
+        }
+        return turn.Gate.WaitAsync();
+    }
+
+    /// <summary>Ends a turn taken with <see cref="EnterAsync"/>.</summary>
+    public void Exit(string? address)
+    {
+        lock (_turns)
+        {
+            if (!_turns.TryGetValue(Key(address), out var turn)) return;
+            turn.Gate.Release();
+            if (--turn.Holders == 0)
+            {
+                _turns.Remove(Key(address));
+                turn.Gate.Dispose();
+            }
+        }
     }
 
     public bool IsThrottled(string? address)
@@ -64,6 +106,13 @@ public sealed class SignInThrottle
 
     private static string Key(string? address) => string.IsNullOrEmpty(address) ? "(unknown)" : address;
 
+    private sealed class Turn(SemaphoreSlim gate)
+    {
+        public SemaphoreSlim Gate { get; } = gate;
+
+        public int Holders { get; set; }
+    }
+
     private sealed class Bucket
     {
         public Queue<DateTimeOffset> Failures { get; } = new();
@@ -103,53 +152,123 @@ public sealed class SignInService
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
-    public SignInOutcome SignIn(string? username, string? password, string? sourceAddress)
+    /// <summary>Tests: runs just before each attempt's derivation, after its turn and its reservation.</summary>
+    internal Action<string>? BeforeDerivation { get; set; }
+
+    private readonly Dictionary<string, int> _inFlight = new(StringComparer.Ordinal);
+
+    public SignInOutcome SignIn(string? username, string? password, string? sourceAddress) =>
+        SignInAsync(username, password, sourceAddress).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Signs in. Review R22: the address's turn and the derivation slot are awaited, not blocked on, and the throttle is asked
+    /// again when the turn comes. Review R07: no more attempts on one account are tested at once than it has failures left
+    /// before the lock (an excess attempt costs the same derivation and fails), and the account is judged on its row as it is
+    /// after the derivation, so an attempt that started before a lock, a disable or a password reset does not sign in.
+    /// </summary>
+    public async Task<SignInOutcome> SignInAsync(string? username, string? password, string? sourceAddress)
     {
         username = username?.Trim() ?? string.Empty;
         password ??= string.Empty;
 
-        if (_throttle.IsThrottled(sourceAddress))
+        if (_throttle.IsThrottled(sourceAddress)) return Throttled(sourceAddress);
+        await _throttle.EnterAsync(sourceAddress).ConfigureAwait(false);
+        try
         {
-            AuditSignIn(AuditOutcomes.Refused, null, null, sourceAddress, "throttled");
-            return new SignInOutcome(SignInStatus.Throttled, null, false, ThrottledText);
-        }
+            if (_throttle.IsThrottled(sourceAddress)) return Throttled(sourceAddress);
 
-        var user = _accounts.FindByUsername(username);
-        if (user == null)
-        {
-            _hasher.VerifyDummy(password);
-            return Fail(null, username, sourceAddress, "unknown_user");
-        }
-
-        var now = _clock();
-        var verification = _hasher.Verify(password, user.PasswordHash);   // the one derivation, whatever follows
-        if (!user.IsActive) return Fail(user, username, sourceAddress, "disabled");
-        if (user.IsLocked(now)) return Fail(user, username, sourceAddress, "locked");
-        if (string.IsNullOrEmpty(user.PasswordHash)) return Fail(user, username, sourceAddress, "no_password");
-
-        if (verification == PasswordVerification.Failed)
-        {
-            var policy = _policy.Get();
-            if (_accounts.RecordFailure(user.Id, Math.Max(1, policy.LockoutThreshold), TimeSpan.FromMinutes(Math.Max(1, policy.LockoutMinutes))))
+            var user = _accounts.FindByUsername(username);
+            if (user == null)
             {
-                _audit.Write(new AuditEvent
-                {
-                    Event = AuditEvents.AccountLocked,
-                    Outcome = AuditOutcomes.Succeeded,
-                    UserId = user.Id,
-                    Username = user.Username,
-                    SourceAddress = sourceAddress,
-                    Target = "user:" + user.Id,
-                    Details = JsonSerializer.Serialize(new { minutes = policy.LockoutMinutes }),
-                });
+                BeforeDerivation?.Invoke(username);
+                await _hasher.VerifyDummyAsync(password).ConfigureAwait(false);
+                return Fail(null, username, sourceAddress, "unknown_user");
             }
-            return Fail(user, username, sourceAddress, "wrong_password");
-        }
 
-        var rehash = verification == PasswordVerification.SucceededNeedsRehash ? _hasher.Hash(password) : null;
-        var first = _accounts.RecordSuccess(user.Id, rehash);
-        AuditSignIn(AuditOutcomes.Succeeded, user.Id, user.Username, sourceAddress, null);
-        return new SignInOutcome(SignInStatus.Ok, _accounts.Get(user.Id), first, null);
+            var policy = _policy.Get();
+            var threshold = Math.Max(1, policy.LockoutThreshold);
+            if (!TryReserve(user.Id, threshold))
+            {
+                BeforeDerivation?.Invoke(username);
+                await _hasher.VerifyDummyAsync(password).ConfigureAwait(false);
+                return Fail(user, username, sourceAddress, "attempts_in_flight");
+            }
+
+            try
+            {
+                BeforeDerivation?.Invoke(username);
+                var verification = await _hasher.VerifyAsync(password, user.PasswordHash).ConfigureAwait(false);   // the one derivation
+
+                var now = _clock();
+                var current = _accounts.Get(user.Id);
+                if (current == null || !current.IsActive) return Fail(user, username, sourceAddress, "disabled");
+                if (current.IsLocked(now)) return Fail(user, username, sourceAddress, "locked");
+                if (string.IsNullOrEmpty(current.PasswordHash)) return Fail(user, username, sourceAddress, "no_password");
+
+                if (verification == PasswordVerification.Failed)
+                {
+                    if (_accounts.RecordFailure(user.Id, threshold, TimeSpan.FromMinutes(Math.Max(1, policy.LockoutMinutes))))
+                    {
+                        _audit.Write(new AuditEvent
+                        {
+                            Event = AuditEvents.AccountLocked,
+                            Outcome = AuditOutcomes.Succeeded,
+                            UserId = user.Id,
+                            Username = user.Username,
+                            SourceAddress = sourceAddress,
+                            Target = "user:" + user.Id,
+                            Details = JsonSerializer.Serialize(new { minutes = policy.LockoutMinutes }),
+                        });
+                    }
+                    return Fail(user, username, sourceAddress, "wrong_password");
+                }
+
+                var rehash = verification == PasswordVerification.SucceededNeedsRehash ? _hasher.Hash(password) : null;
+                // Written only if the row still holds the checked password and is still active and unlocked.
+                if (!_accounts.TryRecordSuccess(user.Id, user.PasswordHash, rehash, out var first))
+                    return Fail(user, username, sourceAddress, "changed");
+                AuditSignIn(AuditOutcomes.Succeeded, user.Id, user.Username, sourceAddress, null);
+                return new SignInOutcome(SignInStatus.Ok, _accounts.Get(user.Id), first, null);
+            }
+            finally
+            {
+                Release(user.Id);   // after the failure is counted, so count + in flight never undercounts
+            }
+        }
+        finally
+        {
+            _throttle.Exit(sourceAddress);
+        }
+    }
+
+    /// <summary>Review R07: reserves one of the account's remaining attempts (threshold minus failures counted).</summary>
+    private bool TryReserve(string userId, int threshold)
+    {
+        lock (_inFlight)
+        {
+            var row = _accounts.Get(userId);
+            var failed = row == null || row.LockedUntilUtc is { } until && until <= _clock() ? 0 : row.FailedCount;
+            _inFlight.TryGetValue(userId, out var running);
+            if (failed + running >= threshold) return false;
+            _inFlight[userId] = running + 1;
+            return true;
+        }
+    }
+
+    private void Release(string userId)
+    {
+        lock (_inFlight)
+        {
+            if (!_inFlight.TryGetValue(userId, out var running)) return;
+            if (running <= 1) _inFlight.Remove(userId);
+            else _inFlight[userId] = running - 1;
+        }
+    }
+
+    private SignInOutcome Throttled(string? sourceAddress)
+    {
+        AuditSignIn(AuditOutcomes.Refused, null, null, sourceAddress, "throttled");
+        return new SignInOutcome(SignInStatus.Throttled, null, false, ThrottledText);
     }
 
     private SignInOutcome Fail(UserRecord? user, string username, string? sourceAddress, string reason)

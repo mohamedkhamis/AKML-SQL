@@ -22,6 +22,7 @@ public sealed class TeamAccountTests : IDisposable
     private readonly FakeConnectionStore _store = new();
     private readonly InMemoryIndexedDbAdapter _db = new();
     private BrowserUserData _userData = null!;
+    private IWebCryptoWrapper _crypto = new InMemoryWebCryptoWrapper();
     private Func<HandshakeRequest, HandshakeResponse> _answer = _ => new HandshakeResponse { Status = HandshakeStatus.Ok };
     private Func<RpcMessage, RpcMessage?> _other = _ => null;
     private FakeBridgeWebSocket? _socket;
@@ -32,7 +33,7 @@ public sealed class TeamAccountTests : IDisposable
     {
         await _store.AddAsync(new EngineConnection { Id = "engine-1", Name = "Server", Host = "127.0.0.1", Port = 5081, IsLocalhost = true });
         await _store.SetActiveIdAsync("engine-1");
-        _userData = new BrowserUserData(_db, _store, new InMemoryWebCryptoWrapper());
+        _userData = new BrowserUserData(_db, _store, _crypto);
         await _userData.InitializeAsync();
         var bridge = new EngineBridge(() => _socket = new FakeBridgeWebSocket(Serve), new FakeDiagnosticsRingBuffer());
         var nav = _ctx.Services.GetRequiredService<NavigationManager>();
@@ -80,6 +81,96 @@ public sealed class TeamAccountTests : IDisposable
         Assert.True(record.FirstSignInNotice);
         Assert.True(((BunitNavigationManager)nav).History.Count > before);
         Assert.True(((BunitNavigationManager)nav).History.First().Options.ForceLoad);
+    }
+
+    /// <summary>
+    /// A page that is not a secure context: opened over plain HTTP by a name other than localhost. The browser gives it no
+    /// Web Crypto, so nothing can be stored wrapped.
+    /// </summary>
+    private sealed class PlainHttpCrypto : IWebCryptoWrapper
+    {
+        private readonly InMemoryWebCryptoWrapper _inner = new();
+        public Task<WrappedSecret> WrapAsync(string plaintext, string aadString) => _inner.WrapAsync(plaintext, aadString);
+        public Task<string> UnwrapAsync(WrappedSecret wrapped) => _inner.UnwrapAsync(wrapped);
+        public Task<string> Sha256HexAsync(string text) => _inner.Sha256HexAsync(text);
+        public Task<bool> IsSecureStorageAvailableAsync() => Task.FromResult(false);
+    }
+
+    /// <summary>
+    /// Review R41: such a page can keep the session token in memory only, and the reload that follows every sign-in
+    /// (research R19) discards it. The sign-in page then came back, each time, with nothing said and one more session left
+    /// on the server. The sign-in is refused before the password is sent, in words that say where to go (FR-017).
+    /// </summary>
+    [Fact]
+    public async Task A_page_over_plain_http_refuses_the_sign_in_before_the_password_is_sent_and_does_not_reload()
+    {
+        _crypto = new PlainHttpCrypto();
+        var passwordsSent = 0;
+        _answer = _ => new HandshakeResponse { Status = HandshakeStatus.SignInRequired, TeamMode = TeamStates.On };
+        _other = m =>
+        {
+            if (m.MessageType != MessageTypes.SignInRequest) return null;
+            passwordsSent++;
+            return Reply(m, MessageTypes.SignInResponse, new SignInResponse
+            {
+                Status = SignInStatus.Ok, SessionToken = "token-1", Account = new AccountDto { UserId = "u1", Username = "ana" },
+            });
+        };
+        var (bridge, team, nav) = await StartAsync();
+        await bridge.ConnectAsync((await _store.GetAsync("engine-1"))!, null, null, CancellationToken.None);
+        var before = ((BunitNavigationManager)nav).History.Count;
+
+        var result = await team.SignInAsync("ana", "violet river lantern");
+
+        Assert.False(result.Ok);
+        Assert.Equal("This page was opened over plain HTTP from another computer, so the browser cannot keep your sign-in. " +
+            "Open the site's HTTPS address, then sign in.", result.Message);
+        Assert.Equal(0, passwordsSent);
+        Assert.Equal(before, ((BunitNavigationManager)nav).History.Count);
+        Assert.Null((await _userData.GetRecordAsync("engine-1"))?.UserId);
+        Assert.False(await team.CanSignInHereAsync(), "the sign-in page can say so before anything is typed");
+    }
+
+    [Fact]
+    public async Task A_page_in_a_secure_context_can_sign_in()
+    {
+        var (_, team, _) = await StartAsync();
+
+        Assert.True(await team.CanSignInHereAsync());
+    }
+
+    /// <summary>Review R41: turning Team mode on signs the owner in on this page, with the same reload.</summary>
+    [Fact]
+    public async Task A_page_over_plain_http_does_not_turn_team_mode_on_and_says_where_to_do_it()
+    {
+        _crypto = new PlainHttpCrypto();
+        var enablesSent = 0;
+        _answer = _ => new HandshakeResponse
+        {
+            Status = HandshakeStatus.Ok, TeamMode = TeamStates.Never, CanManageTeamHere = true, EngineCapabilities = new[] { "team.v1" },
+        };
+        _other = m =>
+        {
+            if (m.MessageType != MessageTypes.TeamEnableRequest) return null;
+            enablesSent++;
+            return Reply(m, MessageTypes.TeamEnableResponse, new TeamEnableResponse
+            {
+                Ok = true, SessionToken = "owner-token", Account = new AccountDto { UserId = "owner", Username = "owner" },
+            });
+        };
+        var (bridge, team, nav) = await StartAsync();
+        await bridge.ConnectAsync((await _store.GetAsync("engine-1"))!, null, null, CancellationToken.None);
+        var before = ((BunitNavigationManager)nav).History.Count;
+
+        var reply = await team.EnableTeamModeAsync(new TeamEnableRequest { OwnerUsername = "owner", OwnerPassword = "violet river lantern" });
+
+        Assert.False(reply.Ok);
+        var problem = Assert.Single(reply.Problems);
+        Assert.Contains("plain HTTP", problem);
+        Assert.Contains("localhost", problem);
+        Assert.Equal(problem, reply.Message);
+        Assert.Equal(0, enablesSent);
+        Assert.Equal(before, ((BunitNavigationManager)nav).History.Count);
     }
 
     [Fact]
@@ -134,6 +225,77 @@ public sealed class TeamAccountTests : IDisposable
         Assert.False(record!.TeamMode);
         Assert.Null(record.WrappedToken);
         Assert.False(team.IsTeamOn);
+    }
+
+    private static EngineConnection OtherEngine(string id) => new() { Id = id, Name = "Other server", Host = "127.0.0.1", Port = 5082, IsLocalhost = true };
+
+    private Func<RpcMessage, RpcMessage?> SignInAnswers(string token, string userId, string username) => m =>
+        m.MessageType == MessageTypes.SignInRequest
+            ? Reply(m, MessageTypes.SignInResponse, new SignInResponse
+            {
+                Status = SignInStatus.Ok, SessionToken = token, Account = new AccountDto { UserId = userId, Username = username },
+            })
+            : null;
+
+    // Review R44: the page started on engine-1; Settings › Connections then pointed the bridge at a Team engine. The sign-in
+    // is that engine's: filed under its record and made the active one, so the reloaded page starts on it.
+    [Fact]
+    public async Task A_sign_in_is_filed_under_the_engine_the_bridge_is_connected_to_and_makes_it_the_active_one()
+    {
+        _answer = _ => new HandshakeResponse { Status = HandshakeStatus.SignInRequired, TeamMode = TeamStates.On };
+        _other = SignInAnswers("token-2", "u2", "ben");
+        var (bridge, team, nav) = await StartAsync();
+        await _store.AddAsync(OtherEngine("engine-2"));
+        await bridge.ConnectAsync((await _store.GetAsync("engine-2"))!, null, null, CancellationToken.None);
+        var before = ((BunitNavigationManager)nav).History.Count;
+
+        var result = await team.SignInAsync("ben", "violet river lantern");
+
+        Assert.True(result.Ok);
+        Assert.Equal("token-2", await _userData.GetSessionTokenAsync("engine-2"));
+        Assert.Equal("u2", (await _userData.GetRecordAsync("engine-2"))!.UserId);
+        Assert.Null(await _userData.GetRecordAsync("engine-1"));
+        Assert.Equal("engine-2", await _store.GetActiveIdAsync());
+        Assert.True(((BunitNavigationManager)nav).History.Count > before, "the page reloads");
+    }
+
+    [Fact]
+    public async Task A_sign_in_on_an_engine_that_was_not_saved_yet_saves_it_and_makes_it_the_active_one()
+    {
+        _answer = _ => new HandshakeResponse { Status = HandshakeStatus.SignInRequired, TeamMode = TeamStates.On };
+        _other = SignInAnswers("token-3", "u3", "cy");
+        var (bridge, team, _) = await StartAsync();
+        await bridge.ConnectAsync(OtherEngine("engine-new"), null, null, CancellationToken.None);   // Add engine…: not stored on SignInRequired
+
+        var result = await team.SignInAsync("cy", "violet river lantern");
+
+        Assert.True(result.Ok);
+        Assert.NotNull(await _store.GetAsync("engine-new"));
+        Assert.Equal("engine-new", await _store.GetActiveIdAsync());
+        Assert.Equal("token-3", await _userData.GetSessionTokenAsync("engine-new"));
+        Assert.Null(await _userData.GetRecordAsync("engine-1"));
+    }
+
+    // Review R44, the other direction: signed in on Team engine-1, the bridge is pointed at a classic engine. Its "Team mode
+    // is not on" says nothing about engine-1: that sign-in and Team flag stay.
+    [Fact]
+    public async Task Another_engine_without_team_mode_does_not_make_the_page_forget_the_sign_in_of_its_own_engine()
+    {
+        var (bridge, team, nav) = await StartAsync();
+        await _userData.SaveSignInAsync("engine-1", "u1", "ana", "token-1");
+        await _store.AddAsync(OtherEngine("engine-2"));
+        _answer = _ => new HandshakeResponse { Status = HandshakeStatus.Ok, TeamMode = TeamStates.Never };
+        var before = ((BunitNavigationManager)nav).History.Count;
+
+        await bridge.ConnectAsync((await _store.GetAsync("engine-2"))!, null, null, CancellationToken.None);
+        await Task.Delay(200);
+
+        Assert.Equal(before, ((BunitNavigationManager)nav).History.Count);
+        var record = await _userData.GetRecordAsync("engine-1");
+        Assert.True(record!.TeamMode);
+        Assert.NotNull(record.WrappedToken);
+        Assert.Equal("token-1", await _userData.GetSessionTokenAsync("engine-1"));
+        Assert.False(team.IsTeamKnown, "engine-1's remembered Team mode is not this engine's");
     }
 
     [Fact]

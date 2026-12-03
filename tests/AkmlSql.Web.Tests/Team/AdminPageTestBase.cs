@@ -18,10 +18,12 @@ public abstract class AdminPageTestBase : IDisposable
     internal FakeTeamAdminClient Admin { get; } = new();
     internal FakeDialogService Dialogs { get; } = new();
     internal FakeEngineBridge Bridge { get; } = new();
+    internal FakeNotificationService Notes { get; } = new();
 
     protected AdminPageTestBase()
     {
         Ctx.JSInterop.Mode = JSRuntimeMode.Loose;
+        Ctx.Services.AddSingleton<INotificationService>(Notes);
         Ctx.Services.AddSingleton<ITeamAccount>(Team);
         Ctx.Services.AddSingleton<ITeamAdminClient>(Admin);
         Ctx.Services.AddSingleton<IDialogService>(Dialogs);

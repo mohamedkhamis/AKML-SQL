@@ -62,6 +62,78 @@ public sealed class FolderGrantsHandlerTests : IDisposable
         Assert.False(Grants(_h.OwnerSession, child.Folder!.Id).Ok);
     }
 
+    private long StoredGrants(string folderId)
+    {
+        using var conn = _h.Kit.Store.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM folder_grants WHERE folder_id = $f";
+        cmd.Parameters.AddWithValue("$f", folderId);
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
+    /// <summary>
+    /// Review R34: a deleted account's and a deleted role's folder grants go with them (as their shared-connection grants
+    /// do), so the dialog's next save, which sends back every row it read, is not refused for a principal that is gone.
+    /// </summary>
+    [Fact]
+    public void Deleting_a_user_or_a_role_removes_its_folder_grants_and_the_next_save_works()
+    {
+        var (bob, _, _) = _h.SignedInUser("bob", BuiltInRoles.Developer);
+        var (alice, _, _) = _h.SignedInUser("alice", BuiltInRoles.Developer);
+        var auditors = _h.Kit.AddRole("Auditors");
+        var root = Act(_h.OwnerSession, new() { Action = LibraryActions.CreateFolder, Shared = true, Name = "Reports" });
+        Assert.True(root.Ok, root.Message);
+        var id = root.Folder!.Id;
+        Assert.True(Grants(_h.OwnerSession, id, "set",
+            new FolderGrantDto { PrincipalType = PrincipalTypes.User, PrincipalId = bob, Access = "edit" },
+            new FolderGrantDto { PrincipalType = PrincipalTypes.Role, PrincipalId = auditors, Access = "view" }).Ok);
+
+        Assert.True(_h.Send<UserAdminRequest, UserAdminResponse>(_h.OwnerSession, MessageTypes.UserAdminRequest,
+            new() { Action = UserAdminActions.Delete, UserId = bob, DeletePrivateQueries = true })!.Ok);
+        Assert.True(_h.Send<RoleAdminRequest, RoleAdminResponse>(_h.OwnerSession, MessageTypes.RoleAdminRequest,
+            new() { Action = RoleAdminActions.Delete, RoleId = auditors })!.Ok);
+        Assert.Equal(0, StoredGrants(id));   // the rows went with the account and the role
+
+        // What "Who has access" does: read the rows, add one, send them all back.
+        var read = Grants(_h.OwnerSession, id).Grants;
+        var saved = Grants(_h.OwnerSession, id, "set",
+            read.Append(new FolderGrantDto { PrincipalType = PrincipalTypes.User, PrincipalId = alice, Access = "view" }).ToArray());
+
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Empty(read);
+        Assert.Equal(alice, Assert.Single(Grants(_h.OwnerSession, id).Grants).PrincipalId);
+        Assert.Equal(1, StoredGrants(id));
+    }
+
+    /// <summary>
+    /// Review R34: a store that already holds grants of a deleted account or a removed role (deleted before the rows went
+    /// with their principal) does not list them, and the next save removes them. The audit record still shows them.
+    /// </summary>
+    [Fact]
+    public void Grants_left_by_an_earlier_deletion_are_not_listed_and_go_with_the_next_save()
+    {
+        var (alice, _, _) = _h.SignedInUser("alice", BuiltInRoles.Developer);
+        var gone = _h.Kit.AddUser("gone", BuiltInRoles.Developer);
+        _h.Kit.Exec("UPDATE users SET status = 'deleted' WHERE id = $u", ("$u", gone));
+        var root = Act(_h.OwnerSession, new() { Action = LibraryActions.CreateFolder, Shared = true, Name = "Reports" });
+        Assert.True(root.Ok, root.Message);
+        var id = root.Folder!.Id;
+        _h.Kit.Exec("INSERT INTO folder_grants (folder_id,principal_type,principal_id,access) VALUES ($f,'user',$u,'edit')", ("$f", id), ("$u", gone));
+        _h.Kit.Exec("INSERT INTO folder_grants (folder_id,principal_type,principal_id,access) VALUES ($f,'role','removed-role','view')", ("$f", id));
+
+        Assert.Empty(Grants(_h.OwnerSession, id).Grants);
+        var saved = Grants(_h.OwnerSession, id, "set", new FolderGrantDto { PrincipalType = PrincipalTypes.User, PrincipalId = alice, Access = "view" });
+
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Equal(1, StoredGrants(id));
+        var change = Assert.Single(_audit.Of(AuditEvents.FolderGrantsChanged));
+        Assert.Contains(gone, change.Details);
+        Assert.Contains("removed-role", change.Details);
+        // A principal that is not there is still refused when it is sent (ipc-team.md: `set` validates the whole replacement).
+        Assert.False(Grants(_h.OwnerSession, id, "set", new FolderGrantDto { PrincipalType = PrincipalTypes.User, PrincipalId = gone, Access = "view" }).Ok);
+        Assert.Equal(1, StoredGrants(id));
+    }
+
     [Fact]
     public void Folder_grants_register_only_on_web_engines_and_team_off_refuses_them()
     {
@@ -69,7 +141,10 @@ public sealed class FolderGrantsHandlerTests : IDisposable
         using var desktop = new TeamTestKit(webMode: false);
         Assert.False(EngineComposition.Build(team: desktop.Services).Router.IsRegistered(MessageTypes.FolderGrantsRequest));
         using var off = new TeamEngineHarness(on: false);
-        Assert.False(off.Send<FolderGrantsRequest, FolderGrantsResponse>(TeamPrincipal.Owner, MessageTypes.FolderGrantsRequest, new())!.Ok);
+        // Review R01: a Team-only request is refused by the access guard before its handler ("Team mode is off.").
+        var refused = Assert.Throws<TeamEngineHarness.RefusedException>(() =>
+            off.Send<FolderGrantsRequest, FolderGrantsResponse>(TeamPrincipal.Owner, MessageTypes.FolderGrantsRequest, new()));
+        Assert.Equal(AkmlSql.Engine.Team.Access.AccessGuard.TeamModeOffText, refused.Message);
     }
 
     [Fact]

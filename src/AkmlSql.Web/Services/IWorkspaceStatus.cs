@@ -98,6 +98,15 @@ public interface IWorkspaceStatus
 
     /// <summary>Say what an editor action did; null or blank clears it.</summary>
     void SetNotice(string? text) { }
+
+    /// <summary>
+    /// UI review 2026-12-03 (EG11, IT7): whether <see cref="Notice"/> reports a failure ("Format failed: …", a rejected Apply). The
+    /// status bar marks it as one; a failure drawn like "Formatted." read as a success.
+    /// </summary>
+    bool NoticeIsError => false;
+
+    /// <summary>Say what an editor action did, marked as a failure when <paramref name="isError"/>; null or blank clears it.</summary>
+    void SetNotice(string? text, bool isError) => SetNotice(text);
 }
 
 /// <summary>
@@ -207,10 +216,15 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
 
     public DateTimeOffset? NoticeAt { get; private set; }
 
-    public void SetNotice(string? text)
+    public bool NoticeIsError { get; private set; }
+
+    public void SetNotice(string? text) => SetNotice(text, isError: false);
+
+    public void SetNotice(string? text, bool isError)
     {
         Notice = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
         NoticeAt = Notice == null ? null : _clock();
+        NoticeIsError = Notice != null && isError;
         Changed?.Invoke();
     }
 
@@ -225,6 +239,7 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         // A run's outcome takes over the status bar; "Formatted." from before it would describe an older moment.
         Notice = null;
         NoticeAt = null;
+        NoticeIsError = false;
         Changed?.Invoke();
     }
 
@@ -257,6 +272,7 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         {
             Notice = null;
             NoticeAt = null;
+            NoticeIsError = false;
         }
         Changed?.Invoke();
     }

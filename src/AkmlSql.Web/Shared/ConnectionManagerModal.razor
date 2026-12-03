@@ -34,7 +34,7 @@
     <div class="akml-scrim akml-connmgr-scrim" @onclick="Close" data-testid="connection-manager-scrim">
         @* Review of US1 (finding 29): named by its visible title, so a screen reader announces "Connect to database". *@
         <div class="akml-dialog akml-connmgr-panel" role="dialog" aria-modal="true" aria-labelledby="akml-connmgr-title"
-             tabindex="-1" @ref="_panelRef" @onkeydown="OnPanelKeyDown"
+             aria-busy="@(_busy ? "true" : null)" tabindex="-1" @ref="_panelRef" @onkeydown="OnPanelKeyDown"
              @onclick:stopPropagation="true" data-testid="connection-manager">
 
             <div class="akml-connmgr-header">
@@ -46,7 +46,7 @@
 
             <div class="akml-connmgr-body">
                 <!-- LEFT: saved-connections list -->
-                <div class="akml-connmgr-list-pane">
+                <div class="akml-connmgr-list-pane @(TeamOn ? "akml-connmgr-list-pane--team" : "")">
                     <div class="akml-connmgr-list-head">
                         <span>@(TeamOn ? "Connections" : "Saved connections")</span>
                         @if (CanAddConnection)
@@ -77,7 +77,8 @@
                                             <span class="akml-connmgr-row-sub">@row.Server · @LevelLabel(row.GrantLevel)</span>
                                             @if (row.AllowedDatabases.Length > 0)
                                             {
-                                                <span class="akml-connmgr-row-sub" data-testid="conn-shared-allowed">@string.Join(", ", row.AllowedDatabases)</span>
+                                                @* UI review 2026-12-03, TM1: its own grid line (it shared "sub" and was drawn over it). *@
+                                                <span class="akml-connmgr-row-allowed" data-testid="conn-shared-allowed">@string.Join(", ", row.AllowedDatabases)</span>
                                             }
                                             <span class="akml-connmgr-row-badge" title="@(row.Kind == DatabaseKind.PostgreSql ? "PostgreSQL" : "SQL Server")">@(row.Kind == DatabaseKind.PostgreSql ? "PG" : "SQL")</span>
                                         </button>
@@ -158,7 +159,10 @@
                                 <select id="conn-shared-database" class="akml-input" @bind="_sharedDatabase" data-testid="conn-shared-database">
                                     @foreach (var db in _sharedDatabases)
                                     {
-                                        <option value="@db">@db</option>
+                                        @* UI review 2026-12-03, TV6: the list replaces its options after the value is bound, so the option
+                                           says it is the selected one; without it the browser showed the first database while Connect
+                                           opened the default (the personal form's select below has the same rule). *@
+                                        <option value="@db" selected="@string.Equals(db, _sharedDatabase, StringComparison.OrdinalIgnoreCase)">@db</option>
                                     }
                                 </select>
                                 @if (shared.AllowedDatabases.Length > 0)
@@ -167,6 +171,15 @@
                                 }
                             </div>
                         </fieldset>
+                    }
+                    else if (NoFormHere)
+                    {
+                        @* UI review 2026-12-03, TM9: no new-connection form for a role that may not add one (the engine refuses it). *@
+                        <p class="akml-connmgr-noform" data-testid="conn-no-form">
+                            @(_saved.Any(c => c.IsShared) ? "Pick a shared connection on the left." : "No connection is shared with you yet.")
+                            Adding your own connections needs the “@AkmlSql.Core.Team.TeamPermissions.Label(AkmlSql.Core.Team.TeamPermissions.ConnectionsPersonal)”
+                            permission. Ask an administrator.
+                        </p>
                     }
                     else
                     {
@@ -463,25 +476,27 @@
             @* Outside the scrolling form, so the result of Test or Connect is always in view. *@
             @if (!string.IsNullOrEmpty(_message))
             {
-                <p class="akml-connmgr-msg @(_messageIsError ? "error" : "ok")" role="status" data-testid="conn-message">@_message</p>
+                <p class="akml-connmgr-msg @(_messageIsBusy ? "busy" : _messageIsError ? "error" : "ok")" role="status" data-testid="conn-message">@_message</p>
             }
 
             <div class="akml-connmgr-footer">
+                @* UI review 2026-12-03, EG2: aria-disabled while busy, not disabled: a disabled button drops focus to the page body,
+                   where Escape no longer reaches the dialog. The handlers ignore a press while busy. *@
                 <button type="button" class="akml-btn" @onclick="TestAsync"
-                        disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-test-btn">Test</button>
+                        disabled="@NoFormHere" aria-disabled="@(_busy ? "true" : null)" title="@(_busy ? "Wait for the current connection operation" : NoFormHere ? PickSharedFirstText : null)" data-testid="conn-test-btn">Test</button>
                 @if (_sharedSelected == null && CanAddConnection)
                 {
                 <button type="button" class="akml-btn" @onclick="SaveAsync"
-                        disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-save-btn">Save</button>
+                        aria-disabled="@(_busy ? "true" : null)" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-save-btn">Save</button>
                 }
                 @if (_sharedSelected == null)
                 {
                 <button type="button" class="akml-btn" @onclick="DeleteAsync"
-                        disabled="@(_busy || string.IsNullOrEmpty(_selectedId))" title="@(_busy ? "Wait for the current connection operation" : string.IsNullOrEmpty(_selectedId) ? "Select a saved connection to delete" : null)" data-testid="conn-delete-btn">Delete</button>
+                        disabled="@string.IsNullOrEmpty(_selectedId)" aria-disabled="@(_busy ? "true" : null)" title="@(_busy ? "Wait for the current connection operation" : string.IsNullOrEmpty(_selectedId) ? "Select a saved connection to delete" : null)" data-testid="conn-delete-btn">Delete</button>
                 }
                 <span class="akml-connmgr-footer-spacer"></span>
                 <button type="button" class="akml-btn akml-btn--primary" @onclick="ConnectAsync"
-                        disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-connect-btn">Connect</button>
+                        disabled="@NoFormHere" aria-disabled="@(_busy ? "true" : null)" title="@(_busy ? "Wait for the current connection operation" : NoFormHere ? PickSharedFirstText : null)" data-testid="conn-connect-btn">Connect</button>
             </div>
         </div>
     </div>
@@ -498,11 +513,16 @@
 
     /* A shell dialog (.akml-dialog in shell.css) sized for the list and the form side by side. Spec 043 (R16): tall
        enough for the whole SQL Server form in a 1280x720 window, never taller than the window. */
+    /* UI review 2026-12-03, EG8 / TH12: at least the old fixed height (so the dialog does not jump between forms), growing to
+       fit a longer form (the PostgreSQL notice, an error message) up to the window; past that the panes scroll. */
     .akml-connmgr-panel {
         width: 720px;
-        height: min(600px, calc(100vh - 48px));
+        height: auto;
+        min-height: min(600px, calc(100vh - 48px));
+        max-height: calc(100vh - 48px);
         overflow: hidden;
     }
+    .akml-connmgr-kindrow .akml-capability-notice-icon { flex: 0 0 16px; }
 
     .akml-connmgr-header {
         flex: 0 0 auto;
@@ -569,7 +589,7 @@
     .akml-connmgr-rowbtn {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas: "name badge" "sub badge";
+        grid-template-areas: "name badge" "sub badge" "allowed badge";
         column-gap: var(--akml-scalar-spacing-xs);
         width: 100%;
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m);
@@ -588,6 +608,20 @@
         font-family: var(--akml-type-editor-family);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
+    .akml-connmgr-row-allowed {
+        grid-area: allowed; color: var(--akml-text-secondary); font-size: 11px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    /* UI review 2026-12-03 (TM1, TH2 pattern): in high contrast hover and selection are CanvasText fills, so the row's text
+       takes the inverse colour, as the Settings navigation does. */
+    [data-akml-theme="high-contrast"] .akml-connmgr-row:hover .akml-connmgr-rowbtn,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row.selected .akml-connmgr-rowbtn,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row:hover .akml-connmgr-row-sub,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row.selected .akml-connmgr-row-sub,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row:hover .akml-connmgr-row-allowed,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row.selected .akml-connmgr-row-allowed,
+    [data-akml-theme="high-contrast"] .akml-connmgr-kindbtn.selected { color: var(--akml-text-onaccent); }
+    [data-akml-theme="high-contrast"] .akml-connmgr-row.selected { box-shadow: none; }
     .akml-connmgr-row-badge {
         grid-area: badge; align-self: center;
         font-size: 10px; padding: 0 4px; border-radius: var(--akml-scalar-radius-xs);
@@ -669,6 +703,11 @@
         overflow-wrap: anywhere;
     }
     .akml-connmgr-msg.error { color: var(--akml-status-danger); }
+    .akml-connmgr-msg.busy { color: var(--akml-text-secondary); }
+    .akml-connmgr-noform { margin: 0; color: var(--akml-text-secondary); }
+    /* EG2: the look of a disabled button for one that is busy (it stays focusable). */
+    .akml-connmgr-footer .akml-btn[aria-disabled="true"] { color: var(--akml-text-disabled); opacity: 0.6; cursor: progress; }
+    .akml-connmgr-footer .akml-btn--primary[aria-disabled="true"] { color: var(--akml-text-onaccent); }
     .akml-connmgr-msg.ok { color: var(--akml-status-success); }
 
     .akml-connmgr-footer {
@@ -681,7 +720,12 @@
         background-color: var(--akml-surface-sidebar);
     }
     .akml-connmgr-footer-spacer { flex: 1 1 auto; }
-    .akml-connmgr-grouphead { font-size: var(--akml-type-chrome-size); font-weight: 600; margin: var(--akml-scalar-spacing-s) 0 var(--akml-scalar-spacing-xs); color: var(--akml-text-secondary); }
+    /* UI review 2026-12-03, TM1: indented as the list head and the rows are. */
+    .akml-connmgr-grouphead { font-size: var(--akml-type-chrome-size); font-weight: 600; margin: var(--akml-scalar-spacing-s) 0 var(--akml-scalar-spacing-xs); padding: 0 var(--akml-scalar-spacing-m); color: var(--akml-text-secondary); }
+    /* Team mode has two lists: the pane scrolls as a whole, so the first list does not take the free height and push
+       "My connections" to the bottom. */
+    .akml-connmgr-list-pane--team { overflow-y: auto; }
+    .akml-connmgr-list-pane--team .akml-connmgr-list { flex: 0 0 auto; overflow: visible; }
     .akml-connmgr-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); margin: 0 0 var(--akml-scalar-spacing-s); }
     .akml-connmgr-facts dt { color: var(--akml-text-secondary); }
     .akml-connmgr-facts dd { margin: 0; }
@@ -703,6 +747,14 @@
 
     internal const string WindowsFromAnotherComputerText =
         "Windows authentication from another computer is available only through a connection your administrator shares.";
+
+    /// <summary>
+    /// UI review 2026-12-03, TM9: a Team member whose role may not add connections (the engine refuses one) on no shared and
+    /// no saved row: no new-connection form, and Test and Connect have nothing to act on.
+    /// </summary>
+    private bool NoFormHere => TeamOn && !CanAddConnection && _sharedSelected == null && _selectedId == null;
+
+    private const string PickSharedFirstText = "Pick a shared connection first";
 
     private SavedSqlConnection? _sharedSelected;
     private List<string> _sharedDatabases = new();
@@ -744,7 +796,7 @@
     private async Task TestSharedAsync(SavedSqlConnection shared)
     {
         _busy = true;
-        _message = null;
+        SetBusyMessage(TestingText);
         StateHasChanged();
         try
         {
@@ -762,12 +814,13 @@
     {
         if (!await ConfirmLeaveTransactionAsync()) return;
         _busy = true;
-        _message = null;
+        SetBusyMessage(ConnectingText);
         StateHasChanged();
         try
         {
             var result = await ConnectTargetAsync(SharedTarget(shared));
             if (!result.Ok) { SetMessage(result.Error ?? "Could not connect.", isError: true); return; }
+            _message = null;
             await Store.SetActiveIdAsync(shared.Id);
             _connected = true;
             Close();
@@ -987,6 +1040,7 @@
 
     private string? _message;
     private bool _messageIsError;
+    private bool _messageIsBusy;
 
     protected override async Task OnInitializedAsync()
     {
@@ -1023,18 +1077,32 @@
         // Spec 048: a tab on a shared connection opens on that connection; a shared row most recently used, likewise.
         var sharedRow = prefill?.SharedConnectionId is { } sharedId ? _saved.FirstOrDefault(c => c.SharedConnectionId == sharedId)
             : prefill == null && active is { IsShared: true } && active.Kind == kind ? active : null;
+        // UI review 2026-12-03, TM14: the tab's shared connection is no longer granted. Its server and database are not offered
+        // as a new connection of the user's own (that would reconnect around the administrator's change); the dialog says so.
+        string? sharedGone = null;
+        if (sharedRow == null && prefill?.SharedConnectionId != null)
+        {
+            prefill = null;
+            exact = false;
+            sharedGone = SharedConnectionGoneText;
+        }
+        // UI review 2026-12-03, TM9: a role that may not add connections opens on the first shared connection, not a blank form.
+        if (sharedRow == null && TeamOn && !CanAddConnection && (prefill == null || prefill.PersonalConnectionId == null))
+            sharedRow = _saved.FirstOrDefault(c => c.IsShared && c.Kind == kind) ?? _saved.FirstOrDefault(c => c.IsShared);
         if (sharedRow != null)
         {
             _open = true;
             _focusOnNextRender = true;
             await SelectSharedAsync(sharedRow);
             if (prefill != null && !string.IsNullOrWhiteSpace(prefill.Database) && _sharedDatabases.Contains(prefill.Database)) _sharedDatabase = prefill.Database;
+            if (sharedGone != null) SetMessage(sharedGone, isError: true);
             StateHasChanged();
             return;
         }
         if (active != null && active.Kind == kind && !active.IsShared) SelectSaved(active);
         else NewConnection(kind);
         if (prefill != null) ApplyPrefill(prefill, exact);
+        if (sharedGone != null) SetMessage(sharedGone, isError: true);
         _open = true;
         _focusOnNextRender = true;
         StateHasChanged();
@@ -1273,6 +1341,7 @@
     {
         if (_windowsAuth == windows) return;
         _windowsAuth = windows;
+        _message = null;   // UI review 2026-12-03 (EG2): a prompt for the other sign-in's password does not stay
         ClearDatabaseList();   // accessible-database set depends on the identity/login
         if (!windows) _ = InvokeAsync(RefreshRememberedAsync);
     }
@@ -1521,7 +1590,7 @@
     {
         if (PgPasswordNeeded) { SetMessage(PgPasswordNeededText, isError: true); return; }
         _busy = true;
-        _message = null;
+        SetBusyMessage(TestingText);
         StateHasChanged();
         try
         {
@@ -1621,7 +1690,7 @@
         if (RefuseWhileBusy()) return;
         if (!await ConfirmLeaveTransactionAsync()) return;
         _busy = true;
-        _message = null;
+        SetBusyMessage(ConnectingText);
         StateHasChanged();
         try
         {
@@ -1630,6 +1699,7 @@
             if (result.Ok)
             {
                 _connected = true;
+                _message = null;
                 if (!string.IsNullOrEmpty(_selectedId))
                 {
                     try
@@ -1658,6 +1728,7 @@
 
     private async Task TestAsync()
     {
+        if (_busy || NoFormHere) return;   // EG2: the button stays focusable while busy
         if (_sharedSelected is { } shared) { await TestSharedAsync(shared); return; }
         if (_kind == DatabaseKind.PostgreSql) { await TestPostgresAsync(); return; }
 
@@ -1669,7 +1740,7 @@
             return;
         }
         _busy = true;
-        _message = null;
+        SetBusyMessage(TestingText);
         StateHasChanged();
         try
         {
@@ -1686,6 +1757,7 @@
 
     private async Task SaveAsync()
     {
+        if (_busy) return;   // EG2: the button stays focusable while busy
         if (_kind == DatabaseKind.PostgreSql) { await SavePostgresAsync(); return; }
         if (_busy) return;   // spec 047: a second Save while the login is being checked does nothing
 
@@ -1801,7 +1873,7 @@
 
     private async Task DeleteAsync()
     {
-        if (string.IsNullOrEmpty(_selectedId)) return;
+        if (_busy || string.IsNullOrEmpty(_selectedId)) return;
         // Spec 041 (FR-057, FR-102): deleting a saved connection confirms, naming it.
         var name = (await Store.GetAsync(_selectedId!))?.Name;
         var ok = await Dialogs.ConfirmAsync(new DialogRequest
@@ -1831,6 +1903,7 @@
 
     private async Task ConnectAsync()
     {
+        if (_busy || NoFormHere) return;   // EG2: the button stays focusable while busy
         if (_sharedSelected is { } shared) { await ConnectSharedAsync(shared); return; }
         if (_kind == DatabaseKind.PostgreSql) { await ConnectPostgresAsync(); return; }
 
@@ -1842,7 +1915,7 @@
         if (RefuseWhileBusy()) return;
         if (!await ConfirmLeaveTransactionAsync()) return;
         _busy = true;
-        _message = null;
+        SetBusyMessage(ConnectingText);
         StateHasChanged();
         try
         {
@@ -1858,6 +1931,7 @@
             if (result.Ok)
             {
                 _connected = true;
+                _message = null;
                 // Review: the engine could not keep the password Remember asked it to keep. The connect stands; the user is
                 // told, and the saved row is not left saying the password is remembered. Review, round 2: when the engine held a
                 // password for this login before, that one is still there and may still be used (another tab, another client):
@@ -1932,7 +2006,22 @@
     {
         _message = message;
         _messageIsError = isError;
+        _messageIsBusy = false;
     }
+
+    // UI review 2026-12-03, EG2: what the dialog is waiting for, in the message line (role="status"), until the answer replaces it.
+    private void SetBusyMessage(string message)
+    {
+        _message = message;
+        _messageIsError = false;
+        _messageIsBusy = true;
+    }
+
+    internal const string TestingText = "Testing the connection…";
+    internal const string ConnectingText = "Connecting…";
+
+    internal const string SharedConnectionGoneText =
+        "The shared connection this tab used is no longer available to you. Pick another connection.";
 
     private void OnPanelKeyDown(KeyboardEventArgs e)
     {

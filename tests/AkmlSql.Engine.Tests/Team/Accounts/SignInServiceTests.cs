@@ -210,6 +210,93 @@ public sealed class SignInServiceTests : IDisposable
         Assert.StartsWith("pbkdf2-sha256$1000$", _accounts.Get(_userId)!.PasswordHash, StringComparison.Ordinal);
     }
 
+    /// <summary>Review R07: a failure counted while the account is locked keeps the lock; it used to write it away.</summary>
+    [Fact]
+    public void A_failure_counted_while_locked_keeps_the_lock()
+    {
+        for (var i = 0; i < 5; i++) _accounts.RecordFailure(_userId, 5, TimeSpan.FromMinutes(15));
+        var until = _accounts.Get(_userId)!.LockedUntilUtc;
+        Assert.Equal(_kit.Now.AddMinutes(15), until);
+
+        Assert.False(_accounts.RecordFailure(_userId, 5, TimeSpan.FromMinutes(15)));
+
+        Assert.Equal(until, _accounts.Get(_userId)!.LockedUntilUtc);
+    }
+
+    /// <summary>
+    /// Review R07: the account is judged on its row as it is when the derivation ends. An attempt that started before the
+    /// lock was written does not sign in with the right password.
+    /// </summary>
+    [Fact]
+    public void An_attempt_that_started_before_the_lock_does_not_sign_in()
+    {
+        _signIn.BeforeDerivation = _ =>
+            _kit.Exec("UPDATE users SET locked_until_utc = $t WHERE id = $u", ("$t", TeamStore.Iso(_kit.Now.AddMinutes(15))), ("$u", _userId));
+
+        var outcome = _signIn.SignIn("sam", Password, Address);
+
+        Assert.Equal(SignInStatus.Failed, outcome.Status);
+        Assert.Equal("locked", ReasonOfLast());
+        Assert.NotNull(_accounts.Get(_userId)!.LockedUntilUtc);
+    }
+
+    /// <summary>
+    /// Review R07: no more attempts on one account are tested at once than it has failures left before the lock. With four
+    /// failures counted (threshold five) and one attempt in flight, the right password in a second attempt is not tested.
+    /// </summary>
+    [Fact]
+    public async Task Parallel_attempts_on_one_account_are_bounded_by_the_failures_left()
+    {
+        _kit.Exec("UPDATE users SET failed_count = 4 WHERE id = $u", ("$u", _userId));
+        using var inFlight = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var first = 0;
+        _signIn.BeforeDerivation = _ =>
+        {
+            if (Interlocked.Exchange(ref first, 1) == 0) { inFlight.Set(); release.Wait(TimeSpan.FromSeconds(10)); }
+        };
+
+        var held = Task.Run(() => _signIn.SignIn("sam", "wrong guess", "10.0.7.1"));
+        Assert.True(inFlight.Wait(TimeSpan.FromSeconds(10)));
+        var second = await Task.Run(() => _signIn.SignIn("sam", Password, "10.0.7.2"));
+        release.Set();
+        await held;
+
+        Assert.Equal(SignInStatus.Failed, second.Status);
+        Assert.NotNull(_accounts.Get(_userId)!.LockedUntilUtc);   // the held wrong guess was the fifth failure
+    }
+
+    /// <summary>
+    /// Review R22: one address's sign-ins are answered a few at a time, and each is judged against the throttle when its turn
+    /// comes, so a burst queued before the address was blocked derives nothing once it is.
+    /// </summary>
+    [Fact]
+    public async Task A_burst_from_one_address_waits_its_turn_and_derives_nothing_once_blocked()
+    {
+        var throttle = new SignInThrottle(() => _kit.Now, perAddressConcurrency: 1);
+        var signIn = new SignInService(_accounts, _hasher, throttle, _audit, new TeamPolicyStore(_kit.Store), () => _kit.Now);
+        using var inFlight = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var first = 0;
+        signIn.BeforeDerivation = _ =>
+        {
+            if (Interlocked.Exchange(ref first, 1) == 0) { inFlight.Set(); release.Wait(TimeSpan.FromSeconds(10)); }
+        };
+
+        var held = Task.Run(() => signIn.SignInAsync("nobody", "wrong", Address));
+        Assert.True(inFlight.Wait(TimeSpan.FromSeconds(10)));
+        var before = _hasher.Derivations;
+        var burst = Enumerable.Range(0, 15).Select(i => Task.Run(() => signIn.SignInAsync("nobody" + i, "wrong", Address))).ToArray();
+        await Task.Delay(300);
+        for (var i = 0; i < 10; i++) throttle.RecordFailure(Address);
+        release.Set();
+        await held;
+        var outcomes = await Task.WhenAll(burst);
+
+        Assert.All(outcomes, o => Assert.Equal(SignInStatus.Throttled, o.Status));
+        Assert.Equal(before + 1, _hasher.Derivations);   // only the held attempt's own derivation
+    }
+
     [Fact]
     public void The_owner_without_a_password_cannot_sign_in()
     {

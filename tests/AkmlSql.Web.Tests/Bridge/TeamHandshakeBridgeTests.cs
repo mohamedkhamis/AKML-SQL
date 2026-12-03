@@ -98,23 +98,49 @@ public sealed class TeamHandshakeBridgeTests
         Assert.Single(engine.Handshakes);
     }
 
+    // Review R43: this test used to pin "Disconnected, one socket, no retry" for a socket lost on the sign-in page, which left
+    // the page with a disabled form and nothing dialling the engine again. The socket is kept while it is open; a lost one is
+    // dialled again like an open bridge's, and the engine's answer puts the bridge back to waiting for the sign-in.
     [Fact]
-    public async Task Sign_in_required_starts_no_reconnect_loop_when_the_socket_closes()
+    public async Task A_socket_lost_while_waiting_for_the_sign_in_is_dialled_again_and_waits_for_the_sign_in_again()
     {
         var engine = new ScriptedEngine { Answer = _ => SignInRequired() };
         var sockets = 0;
-        var bridge = new EngineBridge(() => { sockets++; return engine.NewSocket(); }, new FakeDiagnosticsRingBuffer());
-        var retries = new List<DateTimeOffset?>();
-        bridge.RetryScheduled += retries.Add;
+        await using var bridge = new EngineBridge(() => { sockets++; return engine.NewSocket(); }, new FakeDiagnosticsRingBuffer(),
+            tokenVault: null, connections: null, jitterSource: (_, _) => TimeSpan.Zero);
+        var states = new List<BridgeState>();
+        bridge.StateChanged += states.Add;
+        await bridge.ConnectAsync(Localhost(), null, null, "ended-token", CancellationToken.None);
+
+        await engine.Socket!.DisposeAsync();   // the engine restarts: the socket closes under the sign-in page
+        await WaitForAsync(() => sockets == 2 && bridge.State == BridgeState.SignInRequired);
+
+        Assert.Contains(BridgeState.Reconnecting, states);
+        Assert.DoesNotContain(BridgeState.Disconnected, states);
+        Assert.Equal(2, engine.Handshakes.Count);
+        Assert.Equal("ended-token", engine.Handshakes.Last().SessionToken);
+        Assert.Equal(BridgeWebSocketState.Open, engine.Socket!.State);
+
+        // The sign-in goes over the new socket, and nothing dials a third time.
+        await bridge.SendAsync<SignInRequest, SignInResponse>(MessageTypes.SignInRequest, new SignInRequest(), CancellationToken.None);
+        await Task.Delay(700);
+        Assert.Equal(2, sockets);
+    }
+
+    [Fact]
+    public async Task A_disconnect_asked_for_while_waiting_for_the_sign_in_dials_nothing_again()
+    {
+        var engine = new ScriptedEngine { Answer = _ => SignInRequired() };
+        var sockets = 0;
+        var bridge = new EngineBridge(() => { sockets++; return engine.NewSocket(); }, new FakeDiagnosticsRingBuffer(),
+            tokenVault: null, connections: null, jitterSource: (_, _) => TimeSpan.Zero);
         await bridge.ConnectAsync(Localhost(), null, null, CancellationToken.None);
 
-        await engine.Socket!.DisposeAsync();   // the engine closes the socket
-        await WaitForAsync(() => bridge.State != BridgeState.SignInRequired);
+        await bridge.DisconnectAsync();
+        await Task.Delay(700);
 
         Assert.Equal(BridgeState.Disconnected, bridge.State);
-        await Task.Delay(100);
         Assert.Equal(1, sockets);
-        Assert.Empty(retries);
     }
 
     [Fact]

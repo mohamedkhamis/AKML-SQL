@@ -1,21 +1,61 @@
 @*
     Spec 048 (T066, contracts/web-ui.md §1, FR-044): shown once, after a user's first sign-in, over the workspace.
+    UI review 2026-12-03: a dialog of the shell's shape, 440 px wide like the others (TM2, TV1), that takes the keyboard
+    through the akml-ui.js focus stack with focus on OK; Escape dismisses it as OK does (TV3, R18).
 *@
 @using AkmlSql.Web.Services
 @inject ITeamAccount Team
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
 <div class="akml-scrim">
-    <div class="akml-dialog akml-dialog-body" role="dialog" aria-modal="true" aria-labelledby="first-signin-title" data-testid="first-signin-notice">
-        <h2 id="first-signin-title" class="akml-first-signin-title">Welcome to AKML SQL</h2>
-        <p>Administrators can view your query history and your private saved queries.</p>
-        <button type="button" class="akml-btn akml-btn--primary" data-testid="first-signin-ok" @onclick="DismissAsync">OK</button>
+    <div @ref="_panel" tabindex="-1" class="akml-dialog akml-first-signin" role="dialog" aria-modal="true" aria-labelledby="first-signin-title"
+         aria-describedby="first-signin-text" data-testid="first-signin-notice" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header">
+            <h2 id="first-signin-title" class="akml-dialog-title">Welcome to AKML SQL</h2>
+        </div>
+        <div class="akml-dialog-body">
+            <p id="first-signin-text" class="akml-dialog-message">Administrators can view your query history and your private saved queries.</p>
+        </div>
+        <div class="akml-dialog-footer">
+            <button @ref="_ok" type="button" class="akml-btn akml-btn--primary" data-testid="first-signin-ok" @onclick="DismissAsync">OK</button>
+        </div>
     </div>
 </div>
 
-<style>
-    .akml-first-signin-title { margin-top: 0; }
-</style>
-
 @code {
+    private ElementReference _panel, _ok;
+    private IJSObjectReference? _ui;
+    private bool _focusStashed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (_ui != null)
+            {
+                _focusStashed = await _ui.InvokeAsync<bool>("stashFocus", ".akml-first-signin");
+                await _ui.InvokeVoidAsync("trapTab", _panel);
+            }
+            await _ok.FocusAsync();
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ui == null) return;
+        try
+        {
+            if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus");
+            await _ui.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
     private Task DismissAsync() => Team.DismissFirstSignInNoticeAsync();
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? DismissAsync() : Task.CompletedTask;
 }

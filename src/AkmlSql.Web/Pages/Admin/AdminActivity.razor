@@ -10,29 +10,53 @@
 
 <AdminPage PageId="activity" Title="Activity">
     <TabStrip Tabs="Tabs" ActiveId="@_tab" ActiveIdChanged="SetTab" IdPrefix="activity" AriaLabel="Activity" />
-    <div role="tabpanel" id="@TabStrip.PanelId("activity", _tab)" aria-labelledby="@TabStrip.TabId("activity", _tab)">
-    @if (_message != null) { <p class="akml-field-error" role="alert">@_message</p> }
+    <div class="akml-admin-stack" role="tabpanel" id="@TabStrip.PanelId("activity", _tab)" aria-labelledby="@TabStrip.TabId("activity", _tab)">
+    @if (_message != null) { <p class="akml-field-error" role="alert" data-testid="audit-message">@_message</p> }
     @if (_tab == "audit")
     {
+        @* Review 2026-12-03 (TA6, TV5, R50): each filter is a labelled field of one grid (css/components/admin.css); the
+           class used before had no rule, so labels and boxes ran on as inline text. *@
         <form @onsubmit="FilterAsync" @onsubmit:preventDefault>
-            <div class="akml-form-row">
-                <label>User <select class="akml-select" data-testid="audit-user" @bind="_user"><option value="">All users</option>
-                    @foreach (var user in _users) { <option value="@user.Id">@Label(user)</option> }
-                </select></label>
-                <label>Events (comma separated) <input class="akml-input" data-testid="audit-events" @bind="_events" /></label>
-                <label>Connection <input class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
-                <label>From (UTC) <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" @bind:format="yyyy-MM-ddTHH:mm" /></label>
-                <label>To (UTC) <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" @bind:format="yyyy-MM-ddTHH:mm" /></label>
-                <label>Statement contains <input class="akml-input" data-testid="audit-text" @bind="_text" /></label>
+            <div class="akml-admin-filters">
+                <label class="akml-field"><span class="akml-field-label">User</span>
+                    <select class="akml-select" data-testid="audit-user" @bind="_user"><option value="">All users</option>
+                        @foreach (var user in _users) { <option value="@user.Id">@Label(user)</option> }
+                    </select></label>
+                <label class="akml-field"><span class="akml-field-label">Events (comma separated)</span>
+                    <input class="akml-input" data-testid="audit-events" spellcheck="false" autocomplete="off" @bind="_events" /></label>
+                <label class="akml-field"><span class="akml-field-label">Connection</span>
+                    <input class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
+                @* Review 2026-12-03 (TA1): no @bind:format. Blazor sends this input's value with seconds and reads it with its
+                   own format; a format without seconds could not read it, so the field went blank and never filtered. *@
+                <label class="akml-field"><span class="akml-field-label">From (@AdminTime.Zone)</span>
+                    <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" /></label>
+                <label class="akml-field"><span class="akml-field-label">To (@AdminTime.Zone)</span>
+                    <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" /></label>
+                <label class="akml-field"><span class="akml-field-label">Statement contains</span>
+                    <input class="akml-input" data-testid="audit-text" @bind="_text" /></label>
             </div>
-            <button type="submit" class="akml-btn akml-btn--primary" data-testid="audit-filter" disabled="@_busy">Apply filters</button>
+            @* Review 2026-12-03 (TA7): the names the Events filter takes, to choose instead of remembering them. *@
+            <details class="akml-admin-events" data-testid="audit-event-names">
+                <summary>Event names</summary>
+                <ul class="akml-admin-events-list" aria-label="Event names">
+                    @foreach (var name in AuditEventNames.All)
+                    {
+                        var n = name;
+                        <li><button type="button" class="akml-btn akml-btn--compact" data-testid="@($"audit-event-name-{n}")"
+                                    aria-pressed="@(EventList().Contains(n, StringComparer.Ordinal) ? "true" : "false")" @onclick="() => ToggleEvent(n)">@n</button></li>
+                    }
+                </ul>
+            </details>
+            <div class="akml-admin-filter-actions">
+                <button type="submit" class="akml-btn akml-btn--primary" data-testid="audit-filter" disabled="@_busy">Apply filters</button>
+                <span data-testid="admin-audit-export"><button type="button" class="akml-btn" data-testid="audit-export" aria-describedby="audit-personal-data" disabled="@_busy" @onclick="ExportAsync">Export CSV</button></span>
+                <span class="akml-hint" id="audit-personal-data">Contains personal data</span>
+            </div>
         </form>
-        <p class="akml-hint" id="audit-personal-data">Contains personal data</p>
-        <span data-testid="admin-audit-export"><button type="button" class="akml-btn" data-testid="audit-export" aria-describedby="audit-personal-data" disabled="@_busy" @onclick="ExportAsync">Export CSV</button></span>
         <AuditTable Entries="_result.Entries" Users="_users" />
-        <div class="akml-form-row" aria-label="Audit pages">
+        <div class="akml-admin-pager" role="group" aria-label="Audit pages">
             <button type="button" class="akml-btn" data-testid="audit-previous" disabled="@(_busy || _offset == 0)" @onclick="PreviousAsync">Previous</button>
-            <span role="status">@(_result.Total == 0 ? 0 : _offset + 1)–@(_offset + _result.Entries.Length) of @_result.Total</span>
+            <span role="status" data-testid="audit-range">@(_result.Total == 0 ? 0 : _offset + 1)–@(_offset + _result.Entries.Length) of @_result.Total</span>
             <button type="button" class="akml-btn" data-testid="audit-next" disabled="@(_busy || _offset + _result.Entries.Length >= _result.Total)" @onclick="NextAsync">Next</button>
         </div>
     }
@@ -64,11 +88,19 @@
     private static string Label(DirectoryUserDto user) => user.IsDeleted ? user.Username + " (deleted account)" : user.DisplayName + " (" + user.Username + ")";
     private string ReviewHref(string id) => (_tab == "history" ? "history?user=" : "saved-queries?review=") + Uri.EscapeDataString(id);
     private void SetTab(string id) => _tab = id;
+    private string[] EventList() => _events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    /// <summary>Adds a listed event name to the Events box, or takes it out again.</summary>
+    private void ToggleEvent(string name)
+    {
+        var chosen = EventList().ToList();
+        if (!chosen.Remove(name)) chosen.Add(name);
+        _events = string.Join(", ", chosen);
+    }
     private async Task FilterAsync()
     {
         if (_busy) return;
         if (_from > _to) { _message = "From must be before To."; return; }
-        var filter = new AuditSearchRequest { UserId = Empty(_user), Events = _events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+        var filter = new AuditSearchRequest { UserId = Empty(_user), Events = EventList(),
             ConnectionName = Empty(_connection), Text = Empty(_text), FromUtc = Utc(_from), ToUtc = Utc(_to) };
         if (await LoadAsync(0, filter)) _previous.Clear();
     }

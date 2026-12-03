@@ -5,7 +5,8 @@ namespace AkmlSql.Engine.Team.Accounts;
 /// <summary>
 /// Spec 048 (T052, FR-009, research R6): what a new password must meet. At least the configured length (12 by default, kept
 /// between 8 and 128), at most 128 characters, not containing the username (ignoring case), not on the embedded list of
-/// common passwords (ignoring case), and, on a change, not the current password. No composition rules and no expiry
+/// common passwords (ignoring case) — also with digits or symbols added before or after the entry (UI review 2026-12-03, TM5) —
+/// and, on a change, not the current password. No composition rules and no expiry
 /// (NIST SP 800-63B). Every problem has one fixed text, shown as it is.
 /// </summary>
 public static class PasswordPolicy
@@ -35,11 +36,43 @@ public static class PasswordPolicy
         if (password.Length > MaxLength) problems.Add(TooLongText);
         if (!string.IsNullOrEmpty(username) && password.Contains(username, StringComparison.OrdinalIgnoreCase))
             problems.Add(ContainsUsernameText);
-        if (password.Length > 0 && CommonPasswords.Contains(password)) problems.Add(TooCommonText);
+        if (password.Length > 0 && IsCommon(password)) problems.Add(TooCommonText);
         if (currentPassword != null && string.Equals(password, currentPassword, StringComparison.Ordinal))
             problems.Add(SameAsCurrentText);
 
         return problems;
+    }
+
+    /// <summary>The shortest list entry looked for inside a longer password.</summary>
+    private const int MinCoreLength = 4;
+
+    /// <summary>
+    /// UI review 2026-12-03, TM5: only 10 of the list's entries reach the default 12 characters, so an exact match alone
+    /// refused almost nothing (<c>password12345</c> passed). A password is also too common when it is a list entry of at least
+    /// four characters, containing a letter, with only digits, spaces and symbols added before or after it
+    /// (<c>Password123!</c>, <c>2024!dragon2024</c>). An entry inside other words (<c>passwordless lamp</c>) is not matched, and
+    /// a password with no letters is matched only as a whole, so composition is still never required.
+    /// </summary>
+    private static bool IsCommon(string password)
+    {
+        if (CommonPasswords.Contains(password)) return true;
+
+        var lead = 0;
+        while (lead < password.Length && !char.IsLetter(password[lead])) lead++;
+        if (lead == password.Length) return false;   // no letters
+        var trail = 0;
+        while (!char.IsLetter(password[password.Length - 1 - trail])) trail++;
+
+        for (var start = 0; start <= lead; start++)
+        {
+            for (var end = password.Length - trail; end <= password.Length; end++)
+            {
+                var length = end - start;
+                if (length < MinCoreLength || length == password.Length) continue;
+                if (CommonPasswords.Contains(password.Substring(start, length))) return true;
+            }
+        }
+        return false;
     }
 }
 

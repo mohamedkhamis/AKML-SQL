@@ -3,6 +3,7 @@ using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.Team;
+using AkmlSql.Engine.Team.Accounts;
 using AkmlSql.Engine.Team.Sessions;
 using AkmlSql.Engine.Transports;
 
@@ -15,13 +16,21 @@ public abstract class TeamHandlerBase
 
     protected TeamServices Team { get; }
 
-    /// <summary>The caller's principal with a sign-in session; null over the named pipe or before sign-in.</summary>
-    protected static TeamPrincipal? SignedIn => TeamPrincipal.Current is { SessionId: not null } p ? p : null;
+    /// <summary>
+    /// The caller's principal with a sign-in session, while Team mode is on; null over the named pipe, before sign-in, for
+    /// the owner a classic handshake binds, and — Team mode not being on — for a connection that still carries the session
+    /// it had before the turn-off (authorization.md, introduction). A handler checks this itself and does not lean on the
+    /// access guard having run.
+    /// </summary>
+    protected TeamPrincipal? SignedIn => Team.Mode.IsOn && TeamPrincipal.Current is { SessionId: not null } p ? p : null;
 
     protected bool Holds(string userId, string permission) =>
         Team.Permissions.Get(userId)?.Permissions.Contains(permission) == true;
 
     protected const string NotSignedInText = "Your session has ended. Sign in again.";
+
+    /// <summary>Why <see cref="SignedIn"/> is null, in the words the caller is shown.</summary>
+    protected string NotSignedInReason => Team.Mode.IsOn ? NotSignedInText : AkmlSql.Engine.Team.Access.AccessGuard.TeamModeOffText;
 
     protected static string NoPermissionText(string action) => $"You don't have permission to {action}. Ask an administrator.";
 }
@@ -35,25 +44,26 @@ public sealed class SignInHandler(TeamServices team) : TeamHandlerBase(team), IR
     public int RequestMessageType => MessageTypes.SignInRequest;
     public int ResponseMessageType => MessageTypes.SignInResponse;
 
-    public Task<SignInResponse> HandleAsync(SignInRequest request, RpcContext ctx, CancellationToken ct)
+    /// <remarks>Review R22: awaits its turn and its derivation slot, so a queued sign-in holds no thread-pool thread.</remarks>
+    public async Task<SignInResponse> HandleAsync(SignInRequest request, RpcContext ctx, CancellationToken ct)
     {
         if (!Team.Mode.IsOn)
-            return Task.FromResult(new SignInResponse { Status = SignInStatus.Failed, Message = "Team mode is not on." });
+            return new SignInResponse { Status = SignInStatus.Failed, Message = "Team mode is not on." };
 
         var source = BridgeSourceIp.Current?.ToString();
-        var outcome = Team.SignIn.SignIn(request.Username, request.Password, source);
+        var outcome = await Team.SignIn.SignInAsync(request.Username, request.Password, source).ConfigureAwait(false);
         if (outcome.Status != SignInStatus.Ok || outcome.User == null)
-            return Task.FromResult(new SignInResponse { Status = outcome.Status, Message = outcome.Message });
+            return new SignInResponse { Status = outcome.Status, Message = outcome.Message };
 
         var (sessionId, token) = Team.Sessions.Create(outcome.User.Id, source, request.BrowserLabel);
         BridgeConnection.SetPrincipal(new TeamPrincipal(outcome.User.Id, sessionId));
         BridgeConnection.SetAuthenticated(true);
-        return Task.FromResult(new SignInResponse
+        return new SignInResponse
         {
             Status = SignInStatus.Ok,
             SessionToken = token,
             Account = TeamDtos.Account(Team, outcome.User, sessionId, outcome.IsFirstSignIn),
-        });
+        };
     }
 }
 
@@ -108,9 +118,17 @@ public sealed class PasswordChangeHandler(TeamServices team) : TeamHandlerBase(t
     public Task<PasswordChangeResponse> HandleAsync(PasswordChangeRequest request, RpcContext ctx, CancellationToken ct)
     {
         if (SignedIn is not { } me) return Task.FromResult(new PasswordChangeResponse { Ok = false, Message = NotSignedInText });
-        var result = Team.Accounts.ChangeOwnPassword(me.UserId, request.CurrentPassword, request.NewPassword);
+        // Review R24: the current password is checked under the sign-in throttle of the caller's address, and a wrong one (or
+        // an attempt on a locked account) counts towards it, as a failed sign-in does.
+        var source = BridgeSourceIp.Current?.ToString();
+        if (Team.Throttle.IsThrottled(source))
+            return Task.FromResult(new PasswordChangeResponse { Ok = false, Message = SignInService.ThrottledText });
+        var result = Team.Accounts.ChangeOwnPassword(me.UserId, request.CurrentPassword, request.NewPassword, source);
         if (!result.Ok)
+        {
+            if (result.Message is AccountTexts.CurrentPasswordWrong or AccountTexts.TooManyWrongPasswords) Team.Throttle.RecordFailure(source);
             return Task.FromResult(new PasswordChangeResponse { Ok = false, Problems = result.Problems.ToArray(), Message = result.Message });
+        }
 
         Team.Sessions.EndAllOf(me.UserId, "password_changed", exceptSessionId: me.SessionId);
         return Task.FromResult(new PasswordChangeResponse { Ok = true, Message = "Your password was changed." });

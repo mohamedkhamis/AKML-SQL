@@ -40,7 +40,9 @@ export function installHelpTooltips() {
         tip.className = 'akml-keyboard-help';
         tip.setAttribute('role', 'tooltip');
         tip.textContent = el.title;
-        document.body.appendChild(tip);
+        // UI review 2026-12-03 (TH7): inside the page's main landmark, where every control that has this help is. On <body>
+        // the help was content outside all landmarks (axe: region). It is position:fixed, so its place does not change.
+        (el.closest?.('main') || document.body).appendChild(tip);
         el.setAttribute('aria-describedby', [previousDescription, tip.id].filter(Boolean).join(' '));
         const box = el.getBoundingClientRect();
         tip.style.left = `${Math.max(4, Math.min(box.left, window.innerWidth - tip.offsetWidth - 4))}px`;
@@ -112,6 +114,21 @@ export function focusFirst(panelEl, preferSelector) {
     } else if (panelEl && typeof panelEl.focus === 'function') {
         try { panelEl.focus(); } catch { /* detached */ }
     }
+}
+
+/**
+ * UI review 2026-12-03 (IT1 = PS3 = TV7): cancel the browser's default for Enter in a text box that confirms on Enter (the
+ * dialog's prompt). The dialog closes on the key-down and focus goes back to the control that opened it; without this
+ * the same press's keypress went to that control: a button was clicked again (the prompt reopened), the editor got a
+ * blank line. An Enter that ends an IME composition is left to the browser. Blazor cannot do this itself: its
+ * preventDefault is per event, not per key. Idempotent per element; the listener leaves with the element.
+ */
+export function suppressEnterDefault(inputEl) {
+    if (!inputEl || inputEl.dataset.akmlEnterSuppressed === '1') return;
+    inputEl.dataset.akmlEnterSuppressed = '1';
+    inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) e.preventDefault();
+    });
 }
 
 /** Keep Tab inside a modal panel: Tab past the last focusable wraps to the first, Shift+Tab past the
@@ -191,10 +208,39 @@ export function refocusTabStrip(list, tabId, doc = (typeof document === 'undefin
     return true;
 }
 
-/** Spec 043: scroll the tab with element id `tabId` into view inside the strip `list` (the active query tab). */
+/** Spec 043: scroll the tab with element id `tabId` into view inside the strip `list` (the active query tab).
+ *  UI review 2026-12-03 (IT3): a closable tab's close button is its sibling inside `.akml-tab-item`, so that item is what
+ *  has to be in view; scrolling only the tab left the close button cut off at the strip's edge, where no click reached it. */
 export function revealTab(list, tabId) {
     const tab = list && document.getElementById(tabId);
-    if (tab && typeof tab.scrollIntoView === 'function') tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const target = (tab && typeof tab.closest === 'function' && tab.closest('.akml-tab-item')) || tab;
+    if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+/**
+ * UI review 2026-12-03 (IT3): a closable strip (the query tabs) that overflows. Its active tab is brought back into view
+ * when the strip changes size (the window narrowed, a side panel opened) — TabStrip reveals it only when it changes, so it
+ * could be left wholly out of view — and a vertical mouse wheel scrolls the strip sideways, as only a horizontal wheel
+ * did. A strip that fits, Shift+wheel (the browser's own sideways scroll) and Ctrl+wheel (zoom) are left alone.
+ * Idempotent per element; a browser without ResizeObserver keeps the wheel only.
+ */
+export function watchClosableStrip(list) {
+    if (!list || list.dataset.akmlStripWatched === '1') return;
+    list.dataset.akmlStripWatched = '1';
+    if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => {
+            const item = list.querySelector('.akml-tab-item[data-active="true"]');
+            if (item && typeof item.scrollIntoView === 'function') item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }).observe(list);
+    }
+    if (typeof list.addEventListener === 'function') {
+        list.addEventListener('wheel', (e) => {
+            if (e.shiftKey || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+            if (list.scrollWidth <= list.clientWidth) return;
+            list.scrollLeft += e.deltaY;
+            e.preventDefault();
+        }, { passive: false });
+    }
 }
 
 // ── Keyboard lists (Pages/History.razor, Pages/Snippets.razor) ──────────────────────────────────────

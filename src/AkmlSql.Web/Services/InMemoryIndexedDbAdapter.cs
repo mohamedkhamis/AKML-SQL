@@ -12,6 +12,10 @@ namespace AkmlSql.Web.Services;
 ///
 /// <para>Spec 048 (R19): it routes stores the way <c>akml-indexeddb.js</c> does — with a user database selected, every store
 /// except <see cref="StoreNames.GlobalStores"/> lives in that user's database — so bUnit tests see the same partitioning.</para>
+///
+/// <para>Review R45, also as the shim: once the selected user database was deleted, the user stores are shut until a database
+/// is selected again (the page's next start). Reads find nothing and writes are dropped; they never go to the shared
+/// database and never bring the deleted one back.</para>
 /// </summary>
 public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
 {
@@ -20,8 +24,15 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
     private ConcurrentDictionary<string, ConcurrentDictionary<string, string>> Database(string name) =>
         _databases.GetOrAdd(name, _ => new ConcurrentDictionary<string, ConcurrentDictionary<string, string>>());
 
+    // Review R45: the selected user database was deleted and none was selected since.
+    private bool _userStoresShut;
+
+    private bool IsShut(string store) => _userStoresShut && !StoreNames.IsGlobal(store);
+
     private ConcurrentDictionary<string, string> Bucket(string store) =>
-        Database(DatabaseFor(store)).GetOrAdd(store, _ => new ConcurrentDictionary<string, string>());
+        IsShut(store)
+            ? new ConcurrentDictionary<string, string>()   // nothing to read, and what is written here is dropped
+            : Database(DatabaseFor(store)).GetOrAdd(store, _ => new ConcurrentDictionary<string, string>());
 
     private string DatabaseFor(string store) =>
         SelectedUserDatabase is { } user && !StoreNames.IsGlobal(store) ? user : StoreNames.SharedDatabase;
@@ -33,14 +44,19 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
         if (!string.IsNullOrEmpty(name) && !StoreNames.IsUserDatabaseName(name))
             throw new ArgumentException("Not a user database name.", nameof(name));
         SelectedUserDatabase = string.IsNullOrEmpty(name) ? null : name;
+        _userStoresShut = false;
         return Task.CompletedTask;
     }
 
     public Task DeleteUserDatabaseAsync(string name)
     {
         if (!StoreNames.IsUserDatabaseName(name)) throw new ArgumentException("Not a user database name.", nameof(name));
+        if (SelectedUserDatabase == name)
+        {
+            SelectedUserDatabase = null;
+            _userStoresShut = true;
+        }
         _databases.TryRemove(name, out _);
-        if (SelectedUserDatabase == name) SelectedUserDatabase = null;
         return Task.CompletedTask;
     }
 
@@ -87,7 +103,8 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
         return Task.CompletedTask;
     }
 
-    public Task<bool> AddAsync(string store, string key, string valueJson) => Task.FromResult(Bucket(store).TryAdd(key, valueJson));
+    public Task<bool> AddAsync(string store, string key, string valueJson) =>
+        Task.FromResult(!IsShut(store) && Bucket(store).TryAdd(key, valueJson));
 
     /// <summary>Test helper: pre-load a record without going through SetAsync.</summary>
     public void Seed(string store, string key, string valueJson) =>

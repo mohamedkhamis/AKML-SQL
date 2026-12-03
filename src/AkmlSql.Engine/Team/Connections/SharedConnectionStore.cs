@@ -104,6 +104,8 @@ public sealed class SharedConnectionStore
 
     public SharedConnectionRecord? Get(string id)
     {
+        // Review of R31 (2026-12-03): Read lists every row for a null id, so without this "no id" was the first connection.
+        if (string.IsNullOrEmpty(id)) return null;
         using var conn = _store.Open();
         return Read(conn, null, id).FirstOrDefault();
     }
@@ -162,6 +164,7 @@ public sealed class SharedConnectionStore
 
     public ConnectionResult Delete(string id)
     {
+        if (string.IsNullOrEmpty(id)) return ConnectionResult.Refused(ConnectionTexts.NotFound);
         using var conn = _store.Open();
         using var tx = conn.BeginTransaction();
         if (!Read(conn, tx, id).Any()) return ConnectionResult.Refused(ConnectionTexts.NotFound);

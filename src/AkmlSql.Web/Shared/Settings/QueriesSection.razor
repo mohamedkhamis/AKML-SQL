@@ -6,15 +6,14 @@
 @inject IExecutionSettingsStore Store
 @inject INotificationService Notifications
 
+@* UI review 2026-12-03 (PS9): SettingNumber refuses 0, negatives and decimals with a message and shows the saved value. *@
 <SettingRow Id="queries-max-rows" Kind="number">
-    <input id="setting-queries-max-rows-control" type="number" class="akml-input" min="1" max="100000"
-           value="@_settings.MaxRows" aria-describedby="setting-queries-max-rows-help" @onchange="OnMaxRowsAsync" />
-    <span class="akml-settings-status">rows</span>
+    <SettingNumber InputId="setting-queries-max-rows-control" Value="@_settings.MaxRows" Min="1" Max="100000"
+                   Name="Default row limit" Unit="rows" DescribedBy="setting-queries-max-rows-help" OnSave="OnMaxRowsAsync" />
 </SettingRow>
 <SettingRow Id="queries-timeout" Kind="number">
-    <input id="setting-queries-timeout-control" type="number" class="akml-input" min="1" max="600"
-           value="@_settings.CommandTimeoutSeconds" aria-describedby="setting-queries-timeout-help" @onchange="OnTimeoutAsync" />
-    <span class="akml-settings-status">seconds</span>
+    <SettingNumber InputId="setting-queries-timeout-control" Value="@_settings.CommandTimeoutSeconds" Min="1" Max="600"
+                   Name="Command timeout" Unit="seconds" DescribedBy="setting-queries-timeout-help" OnSave="OnTimeoutAsync" />
 </SettingRow>
 <SettingRow Id="queries-show-column-types" Kind="switch">
     <input id="setting-queries-show-column-types-control" type="checkbox" checked="@_settings.ShowColumnTypes"
@@ -49,19 +48,10 @@
         Notifications.Notify(message, NotificationKind.Success);
     }
 
-    private Task OnMaxRowsAsync(ChangeEventArgs e)
-    {
-        if (!int.TryParse(e.Value?.ToString(), out var v) || v < 1) return Task.CompletedTask;
-        v = Math.Min(v, 100_000);
-        return SaveAsync(s => s.MaxRows = v, $"Default row limit: {v:N0} rows.");
-    }
+    // SettingNumber hands over a whole number within the range only.
+    private Task OnMaxRowsAsync(int v) => SaveAsync(s => s.MaxRows = v, $"Default row limit: {v:N0} rows.");
 
-    private Task OnTimeoutAsync(ChangeEventArgs e)
-    {
-        if (!int.TryParse(e.Value?.ToString(), out var v) || v < 1) return Task.CompletedTask;
-        v = Math.Min(v, 600);
-        return SaveAsync(s => s.CommandTimeoutSeconds = v, $"Command timeout: {v} seconds.");
-    }
+    private Task OnTimeoutAsync(int v) => SaveAsync(s => s.CommandTimeoutSeconds = v, $"Command timeout: {v} seconds.");
 
     private Task OnShowTypesAsync(ChangeEventArgs e)
     {

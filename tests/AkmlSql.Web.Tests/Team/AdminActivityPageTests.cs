@@ -89,6 +89,117 @@ public sealed class AdminActivityPageTests : AdminPageTestBase
         Assert.Empty(Admin.AuditRequests);
         Assert.Empty(Admin.DirectoryIncludeDeleted);
     }
+
+    // Review 2026-12-03 (TA1): Blazor's own script sends a datetime-local change WITH seconds ("2027-01-01T12:00:00"). A
+    // format without them could not read it, so the field went blank and the filter never reached the engine.
+    [Fact]
+    public void The_date_filters_take_the_value_the_browser_sends_and_reach_the_engine()
+    {
+        var cut = Render();
+        cut.Find("[data-testid=audit-from]").Change("2027-01-01T12:00:00");
+        cut.Find("[data-testid=audit-to]").Change("2027-02-01T08:30:00");
+        Assert.StartsWith("2027-01-01T12:00", cut.Find("[data-testid=audit-from]").GetAttribute("value"));
+        Assert.StartsWith("2027-02-01T08:30", cut.Find("[data-testid=audit-to]").GetAttribute("value"));
+        cut.Find("[data-testid=audit-filter]").Click();
+        var r = Admin.AuditRequests.Last();
+        Assert.Equal(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero), r.FromUtc);
+        Assert.Equal(new DateTimeOffset(2027, 2, 1, 8, 30, 0, TimeSpan.Zero), r.ToUtc);
+    }
+
+    [Fact]
+    public void From_after_To_is_refused_here_and_nothing_is_asked()
+    {
+        var cut = Render();
+        var asked = Admin.AuditRequests.Count;
+        cut.Find("[data-testid=audit-from]").Change("2026-12-04T00:00:00");
+        cut.Find("[data-testid=audit-to]").Change("2026-12-01T00:00:00");
+        cut.Find("[data-testid=audit-filter]").Click();
+        Assert.Contains("From must be before To.", cut.Find("[role=alert]").TextContent);
+        Assert.Equal(asked, Admin.AuditRequests.Count);
+    }
+
+    // Review 2026-12-03 (TA6, TV5, R50): the filter bar used a class no stylesheet defined.
+    [Fact]
+    public void Each_filter_is_a_labelled_field_of_the_filter_bar_and_the_pager_is_a_named_group()
+    {
+        var cut = Render();
+        Assert.DoesNotContain("akml-form-row", cut.Markup);
+        var bar = cut.Find(".akml-admin-filters");
+        foreach (var id in new[] { "audit-user", "audit-events", "audit-connection", "audit-from", "audit-to", "audit-text" })
+        {
+            var field = bar.QuerySelector($"[data-testid={id}]")?.Closest("label.akml-field");
+            Assert.NotNull(field);
+            Assert.False(string.IsNullOrWhiteSpace(field!.QuerySelector(".akml-field-label")?.TextContent), id);
+        }
+        var actions = cut.Find(".akml-admin-filter-actions");
+        Assert.NotNull(actions.QuerySelector("[data-testid=audit-filter]"));
+        Assert.NotNull(actions.QuerySelector("[data-testid=admin-audit-export] [data-testid=audit-export]"));
+        Assert.Contains("Contains personal data", actions.TextContent);
+        var pager = cut.Find(".akml-admin-pager");
+        Assert.Equal("group", pager.GetAttribute("role"));
+        Assert.Equal("Audit pages", pager.GetAttribute("aria-label"));
+    }
+
+    // Review 2026-12-03 (TA7): nothing listed the event names the filter needs.
+    [Fact]
+    public void The_event_names_are_listed_and_choosing_them_fills_the_filter()
+    {
+        var cut = Render();
+        var names = cut.Find("[data-testid=audit-event-names]");
+        Assert.Contains("sign_in", names.TextContent);
+        Assert.Contains("statement.run", names.TextContent);
+        cut.Find("[data-testid='audit-event-name-sign_in']").Click();
+        cut.Find("[data-testid='audit-event-name-statement.run']").Click();
+        Assert.Equal("sign_in, statement.run", cut.Find("[data-testid=audit-events]").GetAttribute("value"));
+        Assert.Equal("true", cut.Find("[data-testid='audit-event-name-sign_in']").GetAttribute("aria-pressed"));
+        cut.Find("[data-testid='audit-event-name-sign_in']").Click();
+        Assert.Equal("statement.run", cut.Find("[data-testid=audit-events]").GetAttribute("value"));
+        cut.Find("[data-testid=audit-filter]").Click();
+        Assert.Equal(new[] { "statement.run" }, Admin.AuditRequests.Last().Events);
+    }
+
+    // A name the list does not hold is still sent: the list only suggests (the support tool writes support.{verb}).
+    [Fact]
+    public void A_typed_event_name_outside_the_list_is_still_sent()
+    {
+        var cut = Render();
+        cut.Find("[data-testid=audit-events]").Change("support.restore, sign_in");
+        cut.Find("[data-testid=audit-filter]").Click();
+        Assert.Equal(new[] { "support.restore", "sign_in" }, Admin.AuditRequests.Last().Events);
+    }
+
+    // Review 2026-12-03 (TA7, TV5): the detail printed empty labels, a lone "/" and "Rows affected -1".
+    [Fact]
+    public void A_rows_detail_shows_only_what_the_entry_has()
+    {
+        Admin.AuditAnswer = _ => new()
+        {
+            Total = 2,
+            Entries = new[]
+            {
+                new AuditEntryDto { Id = 1, Event = "sign_in", Outcome = "failed", SourceAddress = "127.0.0.1", Details = "{\"reason\":\"locked\",\"name\":\"\\u0644\\u064A\\u0644\\u0649\"}" },
+                new AuditEntryDto { Id = 2, Event = "statement.run", Outcome = "succeeded", Server = "localhost", Database = "Northwind", RowsAffected = -1, DurationMs = 17, StatementText = "SELECT 1;" },
+            },
+        };
+        var cut = Render();
+        cut.Find("[data-testid=audit-detail-1]").Click();
+        var signIn = cut.Find("[data-testid=audit-detail-content-1]");
+        Assert.NotNull(signIn.QuerySelector("dl.akml-admin-facts"));
+        Assert.Contains("127.0.0.1", signIn.TextContent);
+        Assert.DoesNotContain("Server / database", signIn.TextContent);
+        Assert.DoesNotContain("Rows affected", signIn.TextContent);
+        Assert.DoesNotContain("Duration", signIn.TextContent);
+        Assert.DoesNotContain("Target", signIn.TextContent);
+        Assert.Contains("locked", signIn.TextContent);
+        Assert.Contains("ليلى", signIn.TextContent);
+
+        cut.Find("[data-testid=audit-detail-2]").Click();
+        var run = cut.Find("[data-testid=audit-detail-content-2]");
+        Assert.Contains("localhost / Northwind", run.TextContent);
+        Assert.DoesNotContain("-1", run.TextContent);
+        Assert.Contains("17 ms", run.TextContent);
+        Assert.Contains("SELECT 1;", run.TextContent);
+    }
     private sealed class Downloads : IFileDownloader
     {
         public string? Text { get; private set; }

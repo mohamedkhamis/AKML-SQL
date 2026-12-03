@@ -58,11 +58,10 @@ public sealed class TeamServices : IDisposable
         TeamContent = new Content.TeamContentService(this);
         ActivationSteps.Add(new CopyClassicHistoryStep());
         ActivationSteps.Add(new Content.CopyClassicContentStep());
-        if (WebMode && Mode.IsActivated)
-        {
-            _ = Audit;
-            TeamActivation.RunPendingAsync(this, ActivationSteps.OfType<Content.CopyClassicContentStep>()).GetAwaiter().GetResult();
-        }
+        // An activated web store opens its audit at once. The activation steps it still owes are not run here: the support tool
+        // builds these services too, under another Windows account. The hosting engine runs them when it starts polling
+        // (TeamModeService.RunPendingActivation; review R02).
+        if (WebMode && Mode.IsActivated) _ = Audit;
 
         // Every account change is seen by the next request; a change of roles or status may take away a shared connection (FR-030).
         Accounts.Changed += userId =>

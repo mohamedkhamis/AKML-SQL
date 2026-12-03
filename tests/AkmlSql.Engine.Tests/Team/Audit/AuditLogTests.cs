@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
@@ -5,6 +6,7 @@ using AkmlSql.Engine.Team;
 using AkmlSql.Engine.Team.Audit;
 using Microsoft.Data.Sqlite;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace AkmlSql.Engine.Tests.Team.Audit;
 
@@ -12,7 +14,8 @@ namespace AkmlSql.Engine.Tests.Team.Audit;
 public sealed class AuditLogTests : IDisposable
 {
     private readonly TeamTestKit _kit = new();
-    public AuditLogTests() => _kit.SetState(TeamStates.On);
+    private readonly ITestOutputHelper _output;
+    public AuditLogTests(ITestOutputHelper output) { _output = output; _kit.SetState(TeamStates.On); }
     public void Dispose() => _kit.Dispose();
     private IAuditLog Log => _kit.Services.Audit;
     private AuditSearchResponse Search(AuditSearchRequest? request = null)
@@ -23,6 +26,62 @@ public sealed class AuditLogTests : IDisposable
     private long Write(string name = AuditEvents.StatementRun, string outcome = AuditOutcomes.Succeeded, string? user = null, string? sql = null) =>
         Log.Write(new() { Event = name, Outcome = outcome, UserId = user, StatementText = sql, ConnectionName = "Reporting",
             Server = "sql01", Database = "Sales", Details = "{\"reason\":\"test\"}" });
+
+    /// <summary>
+    /// R29: a text search (no index serves it) or an export page reads the whole log. Every statement writes its
+    /// <c>statement.run</c> entry before it runs, so that write must not wait for the reader.
+    /// </summary>
+    [Fact]
+    public void Statement_writes_continue_while_a_search_reads_a_large_log()
+    {
+        const int rows = 200_000;
+        Write(sql: "the newest statement");
+        using (var conn = new SqliteConnection("Data Source=" + _kit.Location.AuditDbPath + ";Pooling=false"))
+        {
+            conn.Open();
+            using var seed = conn.CreateCommand();
+            seed.CommandText = """
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $rows)
+                INSERT INTO audit_events(at_utc,event,user_id,username,outcome,connection_name,server,database_name,statement_text,rows_affected,duration_ms)
+                SELECT $at,'statement.run','u1','ana','succeeded','Reporting','sql01','Sales',
+                       'SELECT o.OrderId, o.CustomerId, o.OrderDate, d.ProductId, d.Quantity FROM dbo.Orders o JOIN dbo.OrderDetails d ON d.OrderId = o.OrderId WHERE o.OrderId = ' || i || $pad, 1, 3
+                FROM n;
+                """;
+            seed.Parameters.AddWithValue("$rows", rows);
+            seed.Parameters.AddWithValue("$at", TeamStore.Iso(_kit.Now - TimeSpan.FromMinutes(1)));
+            seed.Parameters.AddWithValue("$pad", new string(' ', 100) + "-- end");
+            seed.ExecuteNonQuery();
+        }
+        var log = (AuditLog)Log;
+        var entered = new ManualResetEventSlim();
+        var search = Task.Run(() =>
+        {
+            var watch = Stopwatch.StartNew();
+            entered.Set();
+            var found = log.Search(new() { Text = "no statement holds this text", Limit = 1000 });
+            return (found, watch.ElapsedMilliseconds);
+        });
+        entered.Wait();
+        Thread.Sleep(50);   // the search is reading by now
+        var during = 0;
+        var slowest = 0L;
+        var write = new Stopwatch();
+        while (!search.IsCompleted)
+        {
+            write.Restart();
+            var id = Write(outcome: AuditOutcomes.Started, sql: "SELECT 1;");
+            Log.Complete(id, AuditOutcomes.Succeeded, 1, 1, null);
+            slowest = Math.Max(slowest, write.ElapsedMilliseconds);
+            if (!search.IsCompleted) during++;
+        }
+        var (result, searchMs) = search.Result;
+        _output.WriteLine($"{rows} rows: the search took {searchMs} ms; {during} statement writes finished meanwhile, the slowest in {slowest} ms");
+        Assert.Equal(0, result.Total);
+        Assert.True(result.SnapshotId >= rows + 1);   // a write may land before the search takes its snapshot
+        Assert.True(during >= 3, $"The search took {searchMs} ms and {during} writes finished meanwhile (the slowest took {slowest} ms).");
+        Assert.All(Search(new() { Limit = 1000, Events = new[] { AuditEvents.StatementRun }, FromUtc = _kit.Now }).Entries,
+            e => Assert.NotEqual(AuditOutcomes.Unknown, e.Outcome));
+    }
 
     [Fact]
     public void Export_snapshot_excludes_events_written_between_pages()

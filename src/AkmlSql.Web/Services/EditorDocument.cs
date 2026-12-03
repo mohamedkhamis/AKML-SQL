@@ -95,7 +95,29 @@ public static class EditorDocument
         }
         if (text.Length > DocumentSizeLimit.MaxDocumentSizeChars || Encoding.UTF8.GetByteCount(text) > DocumentSizeLimit.MaxDocumentSizeChars)
             return new DecodedFile(null, "The file is larger than the 10 MB limit for a document.");
+        if (LooksBinary(text)) return new DecodedFile(null, NotTextError);
         return new DecodedFile(text, null);
+    }
+
+    /// <summary>UI review 2026-12-03 (IT13): why a file that is not text (a picture, an archive) opens nothing.</summary>
+    public const string NotTextError = "It is not a text file: the editor opens .sql scripts and other text files.";
+
+    /// <summary>
+    /// UI review 2026-12-03 (IT13): whether decoded text is really binary data. A picture chosen through "All files" opened as a
+    /// tab of garbage under "Opened photo.png.". A NUL never occurs in a script (and UTF-16 without a BOM decodes to one between
+    /// every letter); other control characters count when they are more than one in a hundred of the first 8,000. Tab, line
+    /// breaks, form feed and the old end-of-file mark (Ctrl+Z) are text.
+    /// </summary>
+    internal static bool LooksBinary(string text)
+    {
+        int n = Math.Min(text.Length, 8_000), controls = 0;
+        for (int i = 0; i < n; i++)
+        {
+            char c = text[i];
+            if (c == '\0') return true;
+            if (c < ' ' && c is not ('\t' or '\n' or '\r' or '\f' or '\v' or '\u001A')) controls++;
+        }
+        return n > 0 && controls * 100 > n;
     }
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);

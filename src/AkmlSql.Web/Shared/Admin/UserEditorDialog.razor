@@ -2,6 +2,9 @@
     Spec 048 (T070, contracts/web-ui.md §10, data-model §1.3): add or edit a user — username, display name, email and roles
     (from RoleAdmin list). A new user gets a temporary password made here, shown once by the page after the save. The
     engine's problems are listed; a conflict says someone else changed the account.
+    UI review 2026-12-03: a dialog of the shell's shape (header, scrolling body, footer outside it; TA2, TV1, TM2) that keeps
+    the keyboard while a save runs (TA3), and checks the username, email and roles itself so that each message sits by its
+    own box (TA15).
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
@@ -11,48 +14,83 @@
 @implements IAsyncDisposable
 
 <div class="akml-scrim">
-    <div @ref="_panel" class="akml-dialog akml-dialog-body akml-user-editor" role="dialog" aria-modal="true" aria-labelledby="user-editor-title" data-testid="admin-user-editor"
+    <div @ref="_panel" tabindex="-1" class="akml-dialog akml-user-editor" role="dialog" aria-modal="true" aria-labelledby="user-editor-title" data-testid="admin-user-editor"
          @onkeydown="HandleKeyAsync">
-        <h2 id="user-editor-title" class="akml-dialog-title">@(User == null ? "Add user" : $"Edit {User.Username}")</h2>
-        <form @onsubmit="SaveAsync" @onsubmit:preventDefault="true" class="akml-user-editor-form">
-            <label class="akml-field"><span class="akml-field-label">Username</span>
-                <input @ref="_usernameInput" class="akml-input" data-testid="admin-user-username" @bind="_username" @bind:event="oninput" spellcheck="false" /></label>
-            <label class="akml-field"><span class="akml-field-label">Display name</span>
-                <input class="akml-input" data-testid="admin-user-display" @bind="_display" @bind:event="oninput" /></label>
-            <label class="akml-field"><span class="akml-field-label">Email (optional)</span>
-                <input class="akml-input" type="email" data-testid="admin-user-email" @bind="_email" @bind:event="oninput" /></label>
+        <div class="akml-dialog-header">
+            <h2 id="user-editor-title" class="akml-dialog-title">@(User == null ? "Add user" : $"Edit {User.Username}")</h2>
+        </div>
+        <form @onsubmit="SaveAsync" @onsubmit:preventDefault="true" novalidate class="akml-user-editor-form">
+            <div class="akml-dialog-body akml-user-editor-body">
+                <div class="akml-field">
+                    <label class="akml-field-label" for="user-editor-username">Username</label>
+                    <input @ref="_usernameInput" id="user-editor-username" class="akml-input" data-testid="admin-user-username" maxlength="64" spellcheck="false"
+                           @bind="_username" @bind:event="oninput" @bind:after="() => Edited(Field.Username)"
+                           aria-invalid="@Invalid(Field.Username)" aria-describedby="@DescribedBy(Field.Username)" />
+                    @if (_fieldErrors.TryGetValue(Field.Username, out var usernameError))
+                    {
+                        <p id="admin-user-username-error" class="akml-field-error" data-testid="admin-user-username-error">@usernameError</p>
+                    }
+                </div>
+                <div class="akml-field">
+                    <label class="akml-field-label" for="user-editor-display">Display name</label>
+                    <input id="user-editor-display" class="akml-input" data-testid="admin-user-display" maxlength="100"
+                           @bind="_display" @bind:event="oninput" @bind:after="() => Edited(null)" />
+                </div>
+                <div class="akml-field">
+                    <label class="akml-field-label" for="user-editor-email">Email (optional)</label>
+                    <input id="user-editor-email" class="akml-input" type="email" data-testid="admin-user-email" maxlength="254"
+                           @bind="_email" @bind:event="oninput" @bind:after="() => Edited(Field.Email)"
+                           aria-invalid="@Invalid(Field.Email)" aria-describedby="@DescribedBy(Field.Email)" />
+                    @if (_fieldErrors.TryGetValue(Field.Email, out var emailError))
+                    {
+                        <p id="admin-user-email-error" class="akml-field-error" data-testid="admin-user-email-error">@emailError</p>
+                    }
+                </div>
 
-            <fieldset class="akml-user-editor-roles" data-testid="admin-user-roles">
-                <legend>Roles</legend>
-                @foreach (var role in Roles)
+                <fieldset class="akml-user-editor-roles" data-testid="admin-user-roles" aria-describedby="@DescribedBy(Field.Roles)">
+                    <legend>Roles</legend>
+                    @foreach (var role in Roles)
+                    {
+                        <label class="akml-field-inline">
+                            <input type="checkbox" data-testid="@($"admin-user-role-{role.Id}")" checked="@_roles.Contains(role.Id)"
+                                   @onchange="e => ToggleRole(role.Id, (bool)(e.Value ?? false))" />
+                            @role.Name
+                        </label>
+                    }
+                    @if (_fieldErrors.TryGetValue(Field.Roles, out var rolesError))
+                    {
+                        <p id="admin-user-roles-error" class="akml-field-error" data-testid="admin-user-roles-error">@rolesError</p>
+                    }
+                </fieldset>
+
+                @if (_problems.Count > 0)
                 {
-                    <label class="akml-field-inline">
-                        <input type="checkbox" data-testid="@($"admin-user-role-{role.Id}")" checked="@_roles.Contains(role.Id)"
-                               @onchange="e => ToggleRole(role.Id, (bool)(e.Value ?? false))" />
-                        @role.Name
-                    </label>
+                    @* role="alert" on the ul itself would take its list role away (TV14: axe listitem, aria-allowed-role). *@
+                    <div @ref="_feedback" class="akml-field-error akml-dialog-problems" role="alert" data-testid="admin-user-problems">
+                        <ul>@foreach (var p in _problems) { <li>@p</li> }</ul>
+                    </div>
                 }
-            </fieldset>
+            </div>
 
-            @if (_problems.Count > 0)
-            {
-                <ul class="akml-field-error" role="alert" data-testid="admin-user-problems">
-                    @foreach (var p in _problems) { <li>@p</li> }
-                </ul>
-            }
-
-            <div class="akml-dialog-actions">
-                <button type="button" class="akml-btn" data-testid="admin-user-cancel" disabled="@_busy" @onclick="CancelAsync">Cancel</button>
-                <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-user-save" disabled="@_busy">@(User == null ? "Add user" : "Save")</button>
+            <div class="akml-dialog-footer">
+                @* aria-disabled, not disabled, while a save runs: a disabled button that has focus drops it to the page (TA3). *@
+                <button type="button" class="akml-btn" data-testid="admin-user-cancel" aria-disabled="@Busy" @onclick="CancelAsync">Cancel</button>
+                <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-user-save" aria-disabled="@Busy">@(User == null ? "Add user" : "Save")</button>
             </div>
         </form>
     </div>
 </div>
 
 <style>
-    .akml-user-editor-form { display: grid; gap: var(--akml-scalar-spacing-s); }
-    .akml-user-editor-roles { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
-    .akml-dialog-actions { display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-s); }
+    .akml-user-editor-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .akml-user-editor-body { display: grid; gap: var(--akml-scalar-spacing-s); }
+    .akml-user-editor-roles { display: grid; gap: 2px; margin: 0; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
+    /* A rule beside every message, not only its colour: in high contrast an error and a hint are the same colour (TA15). */
+    .akml-dialog-problems { border-left: 3px solid currentColor; padding-left: var(--akml-scalar-spacing-s); }
+    .akml-dialog-problems ul { margin: 0; padding-left: 1.25em; }
+    .akml-user-editor p.akml-field-error { border-left: 3px solid currentColor; padding-left: var(--akml-scalar-spacing-s); }
+    .akml-user-editor .akml-input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--akml-status-danger); }
+    .akml-user-editor .akml-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; pointer-events: none; }
 </style>
 
 @code {
@@ -66,19 +104,54 @@
 
     [Parameter] public EventCallback OnCancel { get; set; }
 
+    /// <summary>Data-model §1.3, in the engine's own words (AccountTexts.UsernameRule): shown by the Username box.</summary>
+    internal const string UsernameRule = "Use 3 to 64 characters: letters, digits, '.', '_', '-' and '@'.";
+
+    /// <summary>What the browser's own email check used to say in a bubble, in the app's words (UI review 2026-12-03, TA15).</summary>
+    internal const string EmailRule = "Enter an email address like name@example.com, or leave this empty.";
+
+    /// <summary>The engine's words (AccountTexts.RoleRequired).</summary>
+    internal const string RoleRule = "Give the account at least one role.";
+
+    /// <summary>
+    /// The engine's username rule (AccountStore: <c>^[A-Za-z0-9._@-]{3,64}$</c>), checked here first so that the message can
+    /// sit by its box. The engine still decides: a name this lets through and the engine refuses comes back in its reply.
+    /// </summary>
+    internal static bool IsUsername(string value) =>
+        value.Length is >= 3 and <= 64 && value.All(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '.' or '_' or '@' or '-');
+
+    /// <summary>What the browser's own email check asked for: one @ with text on both sides and no spaces.</summary>
+    internal static bool IsEmail(string value)
+    {
+        var at = value.IndexOf('@');
+        return at > 0 && at == value.LastIndexOf('@') && at < value.Length - 1 && !value.Any(char.IsWhiteSpace);
+    }
+
+    private enum Field { Username, Email, Roles }
+
     private string _username = string.Empty;
     private string _display = string.Empty;
     private string _email = string.Empty;
     private HashSet<string> _roles = new(StringComparer.Ordinal);
+    private readonly Dictionary<Field, string> _fieldErrors = new();
     private List<string> _problems = new();
     private bool _busy;
-    private ElementReference _panel, _usernameInput;
+    private ElementReference _panel, _usernameInput, _feedback;
+    private bool _reveal;
     private IJSObjectReference? _ui;
     private bool _focusStashed;
 
+    private string? Busy => _busy ? "true" : null;
+    private string? Invalid(Field field) => _fieldErrors.ContainsKey(field) ? "true" : null;
+    private string? DescribedBy(Field field) => _fieldErrors.ContainsKey(field) ? $"admin-user-{field.ToString().ToLowerInvariant()}-error" : null;
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
+        if (!firstRender)
+        {
+            await RevealFeedbackAsync();
+            return;
+        }
         _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
         if (_ui != null)
         {
@@ -86,6 +159,15 @@
             await _ui.InvokeVoidAsync("trapTab", _panel);
         }
         await _usernameInput.FocusAsync();
+    }
+
+    /// <summary>The fields scroll and the footer does not (R52), so what a Test or Save says is brought into view.</summary>
+    private async Task RevealFeedbackAsync()
+    {
+        if (!_reveal || _ui == null) return;
+        _reveal = false;
+        try { await _ui.InvokeVoidAsync("scrollToElement", _feedback); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing */ }
     }
 
     public async ValueTask DisposeAsync()
@@ -108,17 +190,36 @@
         _roles = new HashSet<string>(User.RoleIds, StringComparer.Ordinal);
     }
 
+    /// <summary>An edit takes away the message of its own box and what the server said about the last save (TA15).</summary>
+    private void Edited(Field? field)
+    {
+        if (field is { } f) _fieldErrors.Remove(f);
+        _problems = new List<string>();
+    }
+
     private void ToggleRole(string id, bool on)
     {
         if (on) _roles.Add(id);
         else _roles.Remove(id);
+        Edited(Field.Roles);
+    }
+
+    /// <summary>The form's own checks, each message by its box; true when it may be sent.</summary>
+    private bool Check()
+    {
+        _fieldErrors.Clear();
+        if (!IsUsername(_username.Trim())) _fieldErrors[Field.Username] = UsernameRule;
+        if (!string.IsNullOrWhiteSpace(_email) && !IsEmail(_email.Trim())) _fieldErrors[Field.Email] = EmailRule;
+        if (_roles.Count == 0) _fieldErrors[Field.Roles] = RoleRule;
+        return _fieldErrors.Count == 0;
     }
 
     private async Task SaveAsync()
     {
         if (_busy) return;
-        _busy = true;
         _problems = new List<string>();
+        if (!Check()) return;
+        _busy = true;
         try
         {
             var edit = new UserEditDto
@@ -142,6 +243,7 @@
                 _problems = reply.Conflict
                     ? new List<string> { "Someone else changed this account. Close this and open it again to see the change." }
                     : reply.Problems.Length > 0 ? reply.Problems.ToList() : new List<string> { reply.Message ?? "The user was not saved." };
+                _reveal = true;
                 return;
             }
             await OnSaved.InvokeAsync((reply.Users.First(), temporary));
@@ -152,6 +254,6 @@
         }
     }
 
-    private Task CancelAsync() => OnCancel.InvokeAsync();
-    private Task HandleKeyAsync(KeyboardEventArgs e) => e.Key == "Escape" && !_busy ? CancelAsync() : Task.CompletedTask;
+    private Task CancelAsync() => _busy ? Task.CompletedTask : OnCancel.InvokeAsync();
+    private Task HandleKeyAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
 }

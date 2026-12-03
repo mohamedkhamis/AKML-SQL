@@ -81,10 +81,18 @@ next sweep.
 **Rules**:
 
 - **The last administrator.** The last *active* user holding the built-in `administrator` role cannot be disabled,
-  deleted or have that role removed (FR-015). A lockout of that user still happens; the support tool unlocks.
+  deleted or have that role removed (FR-015). A lockout of that user still happens; the support tool unlocks. The
+  check and the change are one immediate transaction (review R23, 2026-12-03).
+- **The owner account** cannot be deleted: turning Team mode on again checks its password, which a tombstone does not
+  have (review R08, 2026-12-03). It can be disabled, demoted or have its password reset. Its Administrator role is
+  seeded only with the account; a role an administrator removed later is not given back (review R13).
 - **Delete** (FR-007, edge cases):
-  1. The administrator chooses: transfer the private library to user X, or delete it.
-  2. Shared folders the user owns pass to the deleting administrator.
+  1. The administrator chooses: transfer the private library to user X, or delete it. X is another account that is
+     not deleted (a disabled one may receive it); any other recipient refuses the deletion before anything changes
+     (review R36, 2026-12-03). Deletions on one store run one at a time, so the recipient is still an account when
+     the library reaches it.
+  2. Shared folders the user owns pass to the deleting administrator. The user's own shared-folder and
+     shared-connection grants are removed (review R34, 2026-12-03).
   3. Personal connections, the style and snippet folders and the preferences are removed.
   4. History stays until retention removes it.
   5. The row becomes a tombstone with `status = deleted`, so its username can be reused while old entries keep
@@ -196,14 +204,15 @@ Only the owner can see or use one (FR-031). Windows authentication works only fr
 | `row_version` | |
 
 `folder_grants` (shared roots only): `folder_id`, `principal_type`, `principal_id`, `access` (`view` | `edit`).
-Subfolders inherit from their root (FR-040).
+Subfolders inherit from their root (FR-040). A user's or a role's rows are removed when the account or the role is
+deleted (review R34, 2026-12-03).
 
 **Access to a folder**:
 
 | Who | Private folder | Shared folder |
 | --- | --- | --- |
 | Owner | full | full, plus grants |
-| User or role with `edit` | — | add, change, move and delete queries |
+| User or role with `edit` | — | add, change, move and delete queries; folders go to Recently deleted and come back, but are not removed for good |
 | User or role with `view` | — | open, run, copy |
 | User with `activity.review` | read only (FR-041) | full (administrator rule below) |
 | Administrator (any administration permission; owner decision 2026-11-27) | — | full, plus grants |
@@ -215,6 +224,22 @@ keep their existing folders and grants when `folders.share` is removed; that per
 Moving a shared subfolder between roots changes the inherited access and owner of its whole subtree. Folders
 cannot move between private and shared trees; individual queries can move where the caller can write both ends.
 Restoring a recycled shared root whose name was reused chooses a unique suffix.
+
+**As built (review of PR #262, 2026-12-03).**
+
+- **Removing a shared folder for good (R14).** `purge` of a recycled shared folder, a root or a subfolder, is for the
+  root's owner and administrators: it removes the queries below it, their versions and a root's grants at once, with
+  no 30-day window (FR-039). A user with only an `edit` grant is refused with a reason and keeps delete and restore.
+  A purge is audited as `folder.deleted` with `permanent: true`. Purging one recycled query in a shared folder is
+  unchanged: any writer may do it.
+- **Stale grants (R34).** Deleting an account or a role removes its `folder_grants` rows. A row left by a deletion
+  made before this (an account that is deleted, a role that is gone) is not listed by `FolderGrants get`, and the
+  next `set` removes it.
+- **One private root (R37).** "My queries" is made by one conditional insert, so two first reads of a library at the
+  same time make one root. No index was added: the schema statements run at every start and would fail on a store
+  that already holds two. Such a store is repaired: the next tree read of that library, and a deletion of
+  the account, fold a later root into the first (its folders and queries move over, a taken live name gets " (2)")
+  and remove it (review of R37, 2026-12-03).
 
 ### 1.9 queries · query_versions · queries_fts
 
@@ -297,13 +322,13 @@ A successful restore resets this operational row to the destination default and 
 
 - The product exposes insert, search and retention purge only.
 - A `statement.run` row is inserted with `started`, and its outcome, rows and duration are completed exactly once
-  (R16).
+  (R16). A `grid.applied` row is written the same way (review of PR #262, GA1).
 - Indexes: `(at_utc)`, `(user_id, at_utc)`, `(event, at_utc)`.
 
 **As built (US7, 2026-11-27).** `AuditLog` creates this database at web Team activation and opens it on subsequent
 web-engine starts, even with Team mode off. Unknown sign-in names are omitted by the owner's explicit instruction
 (the failure reason remains). Searches expose old-process `started` rows as `unknown`; completion updates only an
-existing `statement.run/started` once. Daily/startup retention reads the current policy and protects current in-flight
+existing `statement.run/started` or `grid.applied/started` once. Daily/startup retention reads the current policy and protects current in-flight
 runs. The SQL cap counts UTF-8 bytes; `shortened` is set only when statement text is truncated. The product exposes
 no arbitrary edit/delete RPC. Export snapshot boundaries use the existing integer id; no schema column was added.
 
@@ -321,6 +346,9 @@ no arbitrary edit/delete RPC. Export snapshot boundaries use the existing intege
     `IX_qs_user_date_ordinal (user_id, local_date, ordinal)` replace the classic single-column indexes in this database
     only, so two users' tabs never share a session and each user's day is numbered from 1. Legacy regrouping does not
     run here.
+  - retention uses the engine's history settings: `history.retentionDays` removes every user's unstarred rows past
+    that age, and `history.maxEntries` counts **each user's** rows, never the team's total, so one user's volume does
+    not remove another user's history (review R35, 2026-12-03). Starred rows are kept, as in a classic database.
 - **The first activation** copies classic web history in, with `user_id = 'owner'`: sessions, runs and versions, with
   their ids moved past any already there; a `copied_classic_history` marker keeps a re-run from adding anything.
 - **Who uses which database**: a browser request once Team mode has been on uses this one (the signed-in user; the owner

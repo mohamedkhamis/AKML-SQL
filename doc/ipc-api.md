@@ -1525,6 +1525,12 @@ on the server. Audit/review requires `activity.review`; publishing requires `tea
 signed-in accounts). Shared-folder management is allowed to an owner or **any administration permission**;
 other accounts follow view/edit grants. Private library, connections and preferences remain scoped to the caller.
 
+While Team mode is not on (`never` or `off`) only 231 (a typed `failed`, "Team mode is not on."), 243, 245, 261 and 263 of
+this table are served. Every other request in it is refused by the access guard with the error envelope "Team mode is
+off.", whoever asks. SharedConnectionAdmin `test` uses the stored password only while the form names the kind, server,
+port and login it was stored for; otherwise it answers "Type the password again to test a changed server, port or login."
+and opens nothing.
+
 | Type | Payload | Keys |
 | --- | --- | --- |
 | 231 | `SignInRequest` | 0 `string Username`; 1 `string Password`; 2 `string? BrowserLabel` |

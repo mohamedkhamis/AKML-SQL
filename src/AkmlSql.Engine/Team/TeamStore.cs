@@ -130,9 +130,15 @@ public sealed class TeamStore
                     ("$id", role), ("$p", permission));
         }
 
-        Exec(conn, "INSERT OR IGNORE INTO users (id, username, username_key, display_name, created_utc) " +
-                   "VALUES ('owner', 'owner', 'OWNER', 'Owner', $now);", tx, ("$now", now));
-        Exec(conn, "INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES ('owner', 'administrator');", tx);
+        // Review R13: the owner gets the Administrator role with its account, once. The seed runs at every process start, and
+        // an administrator may have taken the role away since (another active administrator remaining): that stays.
+        using var owner = conn.CreateCommand();
+        owner.Transaction = tx;
+        owner.CommandText = "INSERT OR IGNORE INTO users (id, username, username_key, display_name, created_utc) " +
+                            "VALUES ('owner', 'owner', 'OWNER', 'Owner', $now);";
+        owner.Parameters.AddWithValue("$now", now);
+        if (owner.ExecuteNonQuery() == 1)
+            Exec(conn, "INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES ('owner', 'administrator');", tx);
     }
 
     private void SetAside()

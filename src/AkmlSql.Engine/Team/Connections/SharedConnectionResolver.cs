@@ -110,7 +110,9 @@ public sealed class SharedConnectionResolver
 
     /// <summary>
     /// The administrator's Test: the definition as edited (not yet saved, perhaps), with the new password or else the stored
-    /// one. For SQL Server it also says whether the login can change data in the default database (R12).
+    /// one. For SQL Server it also says whether the login can change data in the default database (R12). The caller
+    /// (SharedConnectionAdminHandler) lets the stored one be used only while the definition still names the kind, server,
+    /// port and login it was stored for.
     /// </summary>
     public async Task<ConnectionTestDto> TestAsync(SharedConnectionDto dto, string? newPassword, CancellationToken ct)
     {

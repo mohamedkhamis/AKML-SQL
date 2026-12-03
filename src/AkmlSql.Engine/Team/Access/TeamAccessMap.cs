@@ -28,14 +28,21 @@ public enum TeamAccessKind
 /// <summary>
 /// One row of the access map. <see cref="Permissions"/> are alternatives (any one is enough); a handler may narrow further by
 /// the request's action. <see cref="Action"/> completes "You don't have permission to {action}."
+/// <see cref="TeamOnly"/> says what the type answers while Team mode is <b>not</b> on (authorization.md, introduction): a
+/// Team-only type — an account, session or administration request, or anything else that exists only for Team mode — is
+/// refused with "Team mode is off."; every other type is served as it was before Team mode existed.
 /// </summary>
 public sealed record TeamAccessRule(
     TeamAccessKind Kind,
     IReadOnlyList<string> Permissions,
     string? Action = null,
     bool Scoped = false,
-    bool AllowedWhilePasswordChangeDue = false)
+    bool AllowedWhilePasswordChangeDue = false,
+    bool TeamOnly = false)
 {
+    /// <summary>This rule for a request that exists only for Team mode: refused while Team mode is never activated or off.</summary>
+    public TeamAccessRule OnlyInTeamMode() => this with { TeamOnly = true };
+
     public static TeamAccessRule Public { get; } = new(TeamAccessKind.Public, Array.Empty<string>());
 
     public static TeamAccessRule SignedIn { get; } = new(TeamAccessKind.SignedIn, Array.Empty<string>());
@@ -172,38 +179,40 @@ public static class TeamAccessMap
             [MessageTypes.PairingListRequest] = refused,
             [MessageTypes.PairingRevokeRequest] = refused,
 
-            // Accounts and sessions
-            [MessageTypes.SignInRequest] = TeamAccessRule.Public,
-            [MessageTypes.SignOutRequest] = TeamAccessRule.Account,
-            [MessageTypes.AccountGetRequest] = TeamAccessRule.Account,
-            [MessageTypes.PasswordChangeRequest] = TeamAccessRule.Account,
-            [MessageTypes.SessionListRequest] = s,     // another user's: users.manage, in the handler
-            [MessageTypes.SessionEndRequest] = s,      // another user's: users.manage, in the handler
+            // Accounts and sessions. From here on, every row but the five that are not marked exists only for Team mode
+            // and is refused while it is not on (authorization.md, introduction; TeamOffStateAccessTests pins the five).
+            [MessageTypes.SignInRequest] = TeamAccessRule.Public,   // not on: the handler's own "Team mode is not on."
+            [MessageTypes.SignOutRequest] = TeamAccessRule.Account.OnlyInTeamMode(),
+            [MessageTypes.AccountGetRequest] = TeamAccessRule.Account.OnlyInTeamMode(),
+            [MessageTypes.PasswordChangeRequest] = TeamAccessRule.Account.OnlyInTeamMode(),
+            [MessageTypes.SessionListRequest] = s.OnlyInTeamMode(),     // another user's: users.manage, in the handler
+            [MessageTypes.SessionEndRequest] = s.OnlyInTeamMode(),      // another user's: users.manage, in the handler
 
             // Team mode
-            [MessageTypes.TeamStatusRequest] = s,
-            [MessageTypes.TeamEnableRequest] = TeamAccessRule.NotWhileOn,
-            [MessageTypes.TeamDisableRequest] = TeamAccessRule.Needs("turn off Team mode", TeamPermissions.TeamManage),
+            [MessageTypes.TeamStatusRequest] = s,                   // not on: feeds Settings › Team mode
+            [MessageTypes.TeamEnableRequest] = TeamAccessRule.NotWhileOn,   // not on: from a browser on the server (TeamModeService)
+            [MessageTypes.TeamDisableRequest] = TeamAccessRule.Needs("turn off Team mode", TeamPermissions.TeamManage).OnlyInTeamMode(),
 
             // Administration (the handler narrows by action where the contract says so)
-            [MessageTypes.UserAdminRequest] = TeamAccessRule.Needs("manage users", TeamPermissions.UsersManage),
+            [MessageTypes.UserAdminRequest] = TeamAccessRule.Needs("manage users", TeamPermissions.UsersManage).OnlyInTeamMode(),
             [MessageTypes.RoleAdminRequest] = TeamAccessRule.Needs("manage roles",
-                TeamPermissions.RolesManage, TeamPermissions.UsersManage, TeamPermissions.ConnectionsManage, TeamPermissions.FoldersShare),
-            [MessageTypes.SharedConnectionAdminRequest] = TeamAccessRule.Needs("manage shared connections", TeamPermissions.ConnectionsManage),
-            [MessageTypes.TeamPolicyRequest] = TeamAccessRule.Needs("change Team settings", AnyAdministration),
-            [MessageTypes.BackupRequest] = TeamAccessRule.Needs("manage backups", TeamPermissions.TeamManage),
-            [MessageTypes.AuditSearchRequest] = TeamAccessRule.Needs("review activity", TeamPermissions.ActivityReview),
+                TeamPermissions.RolesManage, TeamPermissions.UsersManage, TeamPermissions.ConnectionsManage, TeamPermissions.FoldersShare).OnlyInTeamMode(),
+            [MessageTypes.SharedConnectionAdminRequest] =
+                TeamAccessRule.Needs("manage shared connections", TeamPermissions.ConnectionsManage).OnlyInTeamMode(),
+            [MessageTypes.TeamPolicyRequest] = TeamAccessRule.Needs("change Team settings", AnyAdministration).OnlyInTeamMode(),
+            [MessageTypes.BackupRequest] = TeamAccessRule.Needs("manage backups", TeamPermissions.TeamManage).OnlyInTeamMode(),
+            [MessageTypes.AuditSearchRequest] = TeamAccessRule.Needs("review activity", TeamPermissions.ActivityReview).OnlyInTeamMode(),
 
             // Library, connections, preferences
-            [MessageTypes.LibraryRequest] = scoped,
-            [MessageTypes.LibraryActionRequest] = scoped,
-            [MessageTypes.FolderGrantsRequest] = scoped,
-            [MessageTypes.ConnectionsListRequest] = s,
-            [MessageTypes.PersonalConnectionRequest] = s,   // add/update: connections.personal; remove/forgetPassword own rows always (handler)
-            [MessageTypes.PreferencesRequest] = s,
-            [MessageTypes.TeamContentRequest] = s,     // publish: team.publish, in the handler
+            [MessageTypes.LibraryRequest] = scoped,                 // not on: the owner's library (FR-033)
+            [MessageTypes.LibraryActionRequest] = scoped,           // not on: the owner's library (FR-033)
+            [MessageTypes.FolderGrantsRequest] = scoped.OnlyInTeamMode(),
+            [MessageTypes.ConnectionsListRequest] = s.OnlyInTeamMode(),
+            [MessageTypes.PersonalConnectionRequest] = s.OnlyInTeamMode(),   // add/update: connections.personal; remove/forgetPassword own rows always (handler)
+            [MessageTypes.PreferencesRequest] = s.OnlyInTeamMode(),
+            [MessageTypes.TeamContentRequest] = s.OnlyInTeamMode(),     // publish: team.publish, in the handler
             [MessageTypes.DirectoryRequest] = TeamAccessRule.Needs("see the list of users",
-                new[] { TeamPermissions.FoldersShare }.Concat(AnyAdministration).ToArray()),
+                new[] { TeamPermissions.FoldersShare }.Concat(AnyAdministration).ToArray()).OnlyInTeamMode(),
         };
         return map;
     }

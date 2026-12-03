@@ -159,7 +159,11 @@ internal static class EngineHandlerRegistry
 
         // === Spec 014 stubs (FindUnusedVariables / EncryptedObjectDecryption) ===
         // Spec 030 T058: FindInvalidObjects is now a real handler (sys.sql_expression_dependencies), replacing its stub.
-        var findInvalidHandler = new Handlers.Refactoring.FindInvalidObjectsHandler();
+        // Spec 048 (FR-027; review of PR #262, R32): on a web engine a session on a shared connection scans only the databases
+        // that connection allows. The named pipe composes it without a check.
+        var findInvalidHandler = new Handlers.Refactoring.FindInvalidObjectsHandler(ctx.Team is { WebMode: true }
+            ? (sessionId, database) => Team.Connections.TeamConnections.SharedDatabaseRefusal(ctx, sessionId, database)
+            : null);
         var findUnusedStub = new Server.Stubs.FindUnusedVariablesHandlerStub();
         var encryptedStub = new Server.Stubs.EncryptedObjectDecryptionHandlerStub();
         router.RegisterRaw(MessageTypes.FindInvalidObjects, (msg, ct) => findInvalidHandler.HandleAsync(msg, lookupSession, ct));

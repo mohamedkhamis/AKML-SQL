@@ -90,15 +90,16 @@
                         var set = Sets[n];
                         <section class="akml-results-set" data-testid="@($"results-set-{n}")" aria-label="@($"Result {n + 1}")"
                                  @ref="_sections[n]">
+                            @* UI review 2026-12-03 (EG7): h2, not h3. The page has no h2 above the sets, so axe reported heading-order. *@
                             @if (Sets.Length > 1)
                             {
-                                <h3 class="akml-results-set-header" data-testid="@($"results-set-header-{n}")">@SetHeader(n, set)</h3>
+                                <h2 class="akml-results-set-header" data-testid="@($"results-set-header-{n}")">@SetHeader(n, set)</h2>
                             }
                             else
                             {
-                                <h3 class="akml-results-set-header akml-visually-hidden" data-testid="@($"results-set-header-{n}")">@SetHeader(n, set)</h3>
+                                <h2 class="akml-results-set-header akml-visually-hidden" data-testid="@($"results-set-header-{n}")">@SetHeader(n, set)</h2>
                             }
-                            <ResultSetGrid @ref="_grids[n]" Set="set" SetIndex="n" OnApplied="OnApplied"
+                            <ResultSetGrid @ref="_grids[n]" Set="set" SetIndex="n" OnApplied="OnApplied" OnApplyFailed="OnApplyFailed"
                                            FrozenReason="@(IsRunning ? RunningReason : FrozenReason)" ConnectionStamp="@Result?.ConnectionStamp"
                                            IdPrefix="@GridIdPrefix(n)" Session="Session"
                                            OnPendingEditsChanged="OnGridPendingEditsChanged"
@@ -236,8 +237,11 @@
     /// <summary>Spec 042: a PostgreSQL error was clicked (Messages or Problems): its line and column.</summary>
     [Parameter] public EventCallback<DocumentPosition> OnNavigateToPosition { get; set; }
 
-    /// <summary>A set's Apply succeeded (the page may re-run the query).</summary>
-    [Parameter] public EventCallback OnApplied { get; set; }
+    /// <summary>A set's Apply succeeded (the page may re-run the query), with its confirmation (UI review 2026-12-03, EG1).</summary>
+    [Parameter] public EventCallback<string> OnApplied { get; set; }
+
+    /// <summary>A set's Apply was rejected, with the grid's message (UI review 2026-12-03, EG11).</summary>
+    [Parameter] public EventCallback<string> OnApplyFailed { get; set; }
 
     [Parameter] public string? DocumentName { get; set; }
     [Parameter] public bool ShowColumnTypes { get; set; }

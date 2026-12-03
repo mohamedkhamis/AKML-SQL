@@ -25,7 +25,9 @@
     line-height: 1.2;
     color: var(--akml-text-primary);
     background-color: var(--akml-surface-panel);
-    border: 1px solid var(--akml-border-default);
+    /* The control boundary, not the separator colour: in the dark theme a button with the separator's 8% white line
+       and the row's own fill read as a plain label (UI review 2026-12-03, TH5). */
+    border: 1px solid var(--akml-border-control);
     border-radius: var(--akml-scalar-radius-xs);
     cursor: pointer;
     white-space: nowrap;
@@ -35,8 +37,12 @@
 .akml-btn:hover:not(:disabled),
 .akml-tool-button:hover:not(:disabled) { background-color: var(--akml-surface-hover); }
 .akml-btn:active:not(:disabled) { background-color: var(--akml-surface-elevated); }
+/* Dimmed once, by opacity. The disabled grey on top of it left "No database" at 2.3:1 (light) and 1.96:1 (dark)
+   (UI review 2026-12-03, TH14). */
 .akml-btn:disabled,
-.akml-tool-button:disabled { color: var(--akml-text-disabled); cursor: default; opacity: 0.6; }
+.akml-tool-button:disabled { cursor: default; opacity: 0.6; }
+/* A busy button keeps focus by being aria-disabled instead of disabled; it looks the same and takes no click. */
+.akml-btn[aria-disabled="true"] { cursor: default; opacity: 0.6; pointer-events: none; }
 
 /* A toggled command (a visible panel, an open menu). */
 .akml-btn.is-active,
@@ -55,6 +61,9 @@
     background-color: var(--akml-accent-primarypressed);
     border-color: var(--akml-accent-primarypressed);
 }
+/* A disabled filled button keeps the label colour that belongs to its fill and is dimmed as a whole. The disabled grey
+   of a plain button on the blue fill was 1.09:1: Apply and Save looked like empty blocks (UI review 2026-12-03, TH3). */
+.akml-btn--primary:disabled { color: var(--akml-text-onaccent); }
 
 /* Destructive confirm buttons. Never the dialog's Enter target (spec 041 R59). */
 .akml-btn--danger {
@@ -63,6 +72,7 @@
     border-color: var(--akml-badge-error);
 }
 .akml-btn--danger:hover:not(:disabled) { background-color: var(--akml-badge-error); border-color: var(--akml-text-primary); }
+.akml-btn--danger:disabled { color: var(--akml-text-ondanger); }
 
 /* A command that removes something but is not a confirm button: red only on hover (Delete… beside Save). */
 .akml-btn--destructive:hover:not(:disabled) { color: var(--akml-statustext-danger); }
@@ -176,9 +186,14 @@ a.akml-btn { text-decoration: none; }
     font-size: var(--akml-type-chrome-size);
     color: var(--akml-text-primary);
     background-color: var(--akml-surface-input);
-    border: 1px solid var(--akml-border-default);
+    /* 3:1 against the field, the panel and the page (WCAG 1.4.11). In the dark theme the field has its panel's fill, so
+       the boundary is all that shows a field is there (UI review 2026-12-03, TH5). */
+    border: 1px solid var(--akml-border-control);
     border-radius: var(--akml-scalar-radius-xs);
 }
+/* Every placeholder, also in a field with its own class. Without a rule the browser's grey applies (3.17:1 in the dark
+   theme); the opacity is stated because Firefox draws a placeholder at 54%. */
+::placeholder { color: var(--akml-text-inputplaceholder); opacity: 1; }
 .akml-textarea { font-family: var(--akml-type-editor-family); resize: vertical; }
 .akml-input[aria-invalid="true"],
 .akml-textarea[aria-invalid="true"] { border-color: var(--akml-status-danger); }
@@ -472,6 +487,21 @@ a.akml-btn { text-decoration: none; }
 [data-akml-theme="high-contrast"] .akml-table tbody tr:hover *,
 [data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] *,
 [data-akml-theme="high-contrast"] .akml-list-row:hover * { color: var(--akml-text-onaccent); }
+/* A field keeps its own Field fill on a highlighted row, so its value keeps the field's text colour (UI review 2026-12-03, R47). */
+[data-akml-theme="high-contrast"] .akml-table tbody tr:hover select,
+[data-akml-theme="high-contrast"] .akml-table tbody tr:hover option,
+[data-akml-theme="high-contrast"] .akml-table tbody tr:hover input,
+[data-akml-theme="high-contrast"] .akml-table tbody tr:hover textarea,
+[data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] select,
+[data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] option,
+[data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] input,
+[data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] textarea,
+[data-akml-theme="high-contrast"] .akml-list-row:hover select,
+[data-akml-theme="high-contrast"] .akml-list-row:hover option,
+[data-akml-theme="high-contrast"] .akml-list-row:hover input,
+[data-akml-theme="high-contrast"] .akml-list-row:hover textarea { color: var(--akml-text-primary); }
+/* The danger text colour is CanvasText here like every other text, so a field message is also marked by a rule. */
+[data-akml-theme="high-contrast"] .akml-field-error { border-left: 3px solid currentColor; padding-left: var(--akml-scalar-spacing-s); }
 /* A pressed or open button is filled with the inverse colour too, so its label and icon take the other one of the pair. */
 [data-akml-theme="high-contrast"] .akml-btn.is-active,
 [data-akml-theme="high-contrast"] .akml-btn[aria-pressed="true"],
@@ -496,4 +526,15 @@ a.akml-btn { text-decoration: none; }
 }
 @media (prefers-reduced-motion: reduce) {
     .akml-splitter::before { transition: none; }
+}
+
+/* ── Windows contrast themes (forced colours) ────────────────────────────────
+   The high-contrast theme is written in system colours only, so it already follows the palette the user chose, and it
+   shows a highlighted control as the inverse pair: Canvas text on a CanvasText fill. The browser's own adjustment paints
+   a Canvas backplate behind every run of text, which hides exactly that text (the active nav item, the Live pill and a
+   selected cell were filled boxes with no word), and it removes the gradient that marks the header of a selected cell.
+   The adjustment is therefore off for this theme. The light and dark themes keep it: their colours are literal and the
+   browser replaces them (UI review 2026-12-03, TH1). */
+@media (forced-colors: active) {
+    [data-akml-theme="high-contrast"] { forced-color-adjust: none; }
 }

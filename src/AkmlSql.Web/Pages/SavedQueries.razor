@@ -22,11 +22,13 @@
 @inject IFileDownloader Downloader
 @inject NavigationManager Nav
 @inject IServiceProvider Services
+@inject IJSRuntime JS
 
 <PageTitle>Saved queries — AKML SQL</PageTitle>
 
 <div class="akml-page akml-library" data-testid="saved-queries-page">
-    <div class="akml-page-header" data-testid="page-header">
+    @* UI review 2026-12-03, TH13: the header padded as History's and Snippets' are (library.css). *@
+    <div class="akml-page-header akml-library-header" data-testid="page-header">
         <h1 class="akml-page-title" data-testid="page-title">Saved queries</h1>
         <span class="akml-page-spacer"></span>
         <div class="akml-page-actions" data-testid="page-actions">
@@ -108,7 +110,7 @@
                     {
                         <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-folder-actions"
                                 aria-label="@($"Actions for the folder {folder.Name}")" aria-haspopup="menu" title="Folder actions"
-                                @onclick="e => OpenFolderMenu(e, folder)"><Icon Name="ellipsis-vertical" /></button>
+                                @onclick="e => OpenFolderMenuAsync(e, folder)"><Icon Name="ellipsis-vertical" /></button>
                     }
                 </div>
                 @if (_error != null)
@@ -136,7 +138,7 @@
                     var sharedRoots = Folders.Where(f => f.Kind == FolderKinds.Shared && f.ParentId == null).ToArray();
                     @if (sharedRoots.Length == 0)
                     {
-                        <div class="akml-empty" data-testid="library-empty"><p class="akml-hint">No shared folders.</p></div>
+                        <div class="akml-empty" data-testid="library-empty"><p class="akml-hint">No shared folders. @SharedEmptyReason</p></div>
                     }
                     else
                     {
@@ -173,7 +175,11 @@
                 }
                 else
                 {
-                    <p class="akml-hint akml-library-preview-empty" data-testid="library-preview-empty">Select a saved query to see its text here.</p>
+                    @* UI review 2026-12-03, TH13: the empty state Snippets uses (a title and a line, centred). *@
+                    <div class="akml-empty akml-library-preview-empty" data-testid="library-preview-empty">
+                        <p class="akml-empty-title">No saved query selected</p>
+                        <p>Select a saved query to see its text here.</p>
+                    </div>
                 }
             </section>
         </div>
@@ -422,7 +428,8 @@
                 <li class="akml-library-row @(selected ? "is-selected" : null)" data-testid="@($"library-query-{query.Id}")">
                     <button type="button" class="akml-library-row-main" aria-pressed="@(selected ? "true" : "false")"
                             data-testid="library-select" @onclick="() => SelectQueryAsync(query)" @ondblclick="() => OpenAsync(query)">
-                        <span class="akml-library-row-name">@query.Name</span>
+                        @* UI review 2026-12-03 (PS1, TV12): a long name is cut with an ellipsis; the title keeps it whole. *@
+                        <span class="akml-library-row-name" title="@query.Name">@query.Name</span>
                         <span class="akml-hint">@Meta(query.Version, query.ModifiedUtc, query.ModifiedBy, query.Database)</span>
                         @if (Searching && !string.IsNullOrEmpty(query.Excerpt))
                         {
@@ -441,7 +448,7 @@
                                     @onclick="() => DeleteAsync(query)"><Icon Name="trash-2" Size="14" /></button>
                             <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-more"
                                     aria-label="@($"More actions for {query.Name}")" aria-haspopup="menu" title="Rename, move, duplicate, download"
-                                    @onclick="e => OpenQueryMenu(e, query)"><Icon Name="ellipsis-vertical" Size="14" /></button>
+                                    @onclick="e => OpenQueryMenuAsync(e, query)"><Icon Name="ellipsis-vertical" Size="14" /></button>
                         }
                         else
                         {
@@ -474,10 +481,10 @@
                 var folder = f;
                 <li class="akml-library-row" data-testid="@($"library-deleted-folder-{folder.Id}")">
                     <span class="akml-library-row-main">
-                        <span class="akml-library-row-name"><Icon Name="folder" Size="14" /> @folder.Name</span>
+                        <span class="akml-library-row-name" title="@folder.Name"><Icon Name="folder" Size="14" /> @folder.Name</span>
                         <span class="akml-hint">@DeletedText(folder.DeletedUtc)</span>
                     </span>
-                    @DeletedActions(folder.Name, null, folder.Id)
+                    @DeletedActions(folder.Name, null, folder.Id, CanPurge(folder))
                 </li>
             }
             @foreach (var q in queries)
@@ -485,25 +492,40 @@
                 var query = q;
                 <li class="akml-library-row" data-testid="@($"library-query-{query.Id}")">
                     <span class="akml-library-row-main">
-                        <span class="akml-library-row-name">@query.Name</span>
+                        <span class="akml-library-row-name" title="@query.Name">@query.Name</span>
                         <span class="akml-hint">@Meta(query.Version, query.ModifiedUtc, query.ModifiedBy, query.Database)</span>
                     </span>
-                    @DeletedActions(query.Name, query.Id, null)
+                    @DeletedActions(query.Name, query.Id, null, canPurge: true)
                 </li>
             }
         </ul>
     };
 
-    private RenderFragment DeletedActions(string name, string? queryId, string? folderId) => __builder =>
+    private RenderFragment DeletedActions(string name, string? queryId, string? folderId, bool canPurge) => __builder =>
     {
         if (ReadOnly) return;
         <span class="akml-library-row-actions">
             <button type="button" class="akml-btn akml-btn--compact" data-testid="library-restore" aria-label="@($"Restore {name}")"
                     @onclick="() => RestoreAsync(name, queryId, folderId)"><Icon Name="archive-restore" Size="14" /><span>Restore</span></button>
-            <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="library-purge" aria-label="@($"Delete {name} permanently")"
-                    @onclick="() => PurgeAsync(name, queryId, folderId)">Delete permanently</button>
+            @if (canPurge)
+            {
+                <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="library-purge" aria-label="@($"Delete {name} permanently")"
+                        @onclick="() => PurgeAsync(name, queryId, folderId)">Delete permanently</button>
+            }
         </span>
     };
+
+    /// <summary>
+    /// Review R14 (data-model §1.8, FR-039): an edit grant recycles and restores a shared folder; deleting it for good is for
+    /// its owner and administrators (the engine reports an administrator's access as Owner, and refuses anyone else).
+    /// </summary>
+    private static bool CanPurge(FolderDto folder) => folder.Kind != FolderKinds.Shared || folder.Access == FolderAccessLevels.Owner;
+
+    /// <summary>UI review 2026-12-03, PS11: why the Shared folders node is empty, and what leads on from there.</summary>
+    private string SharedEmptyReason =>
+        _team is not { IsTeamOn: true } ? "Shared folders are part of Team mode, which is off on this AKML server."
+        : CanShare ? "New shared folder makes one and lets you choose who can use it."
+        : "An administrator can share a folder with you.";
 
     private static string Meta(int version, DateTimeOffset modified, string? by, string? database)
     {
@@ -593,22 +615,57 @@
         if (_selected?.Id == query.Id) await SelectQueryAsync(query);
     }
 
-    private void OpenQueryMenu(MouseEventArgs e, QueryHeaderDto query)
+    private async Task OpenQueryMenuAsync(MouseEventArgs e, QueryHeaderDto query)
     {
         var moves = LibraryEditorFlow.FolderChoices(Folders).Where(f => f.Id != query.FolderId)
-            .Select(f => new MenuItem { Label = f.Path, TestId = $"library-move-to-{f.Id}", OnSelect = () => MoveAsync(query, f.Id) })
+            .Select(f => new MenuItem { Label = f.Path, TestId = $"library-move-to-{f.Id}", OnSelect = Rendered(() => MoveAsync(query, f.Id)) })
             .ToList();
-        _menu = (e.ClientX, e.ClientY + 8, new List<MenuItem>
+        var (x, y) = await MenuAnchorAsync(e);
+        _menu = (x, y, new List<MenuItem>
         {
-            new() { Label = "Rename…", TestId = "library-rename", OnSelect = () => RenameAsync(query) },
+            new() { Label = "Rename…", TestId = "library-rename", OnSelect = Rendered(() => RenameAsync(query)) },
             moves.Count > 0
                 ? new MenuItem { Label = "Move to", TestId = "library-move", Children = moves }
                 : new MenuItem { Label = "Move to", TestId = "library-move", Disabled = true, DisabledReason = "There is no other folder." },
-            new() { Label = "Duplicate", TestId = "library-duplicate", OnSelect = () => DuplicateAsync(query) },
+            new() { Label = "Duplicate", TestId = "library-duplicate", OnSelect = Rendered(() => DuplicateAsync(query)) },
             MenuItem.Separator(),
-            new() { Label = "Download .sql", TestId = "library-download", OnSelect = () => DownloadAsync(query) },
+            new() { Label = "Download .sql", TestId = "library-download", OnSelect = Rendered(() => DownloadAsync(query)) },
         });
     }
+
+    /// <summary>
+    /// UI review 2026-12-03 (PS4, TM4): where a menu opens. A pointer click opens it at the pointer, as before. Enter or Space
+    /// on the button is a click with no pointer position (no click count, 0, 0), so the menu opens under the focused button
+    /// (js/akml-menu-anchor.js) instead of the window's top-left corner; with no answer, the event's position is kept.
+    /// </summary>
+    private async Task<(double X, double Y)> MenuAnchorAsync(MouseEventArgs e)
+    {
+        if (e.Detail == 0)
+        {
+            try
+            {
+                _anchor ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-menu-anchor.js");
+                if (_anchor != null && await _anchor.InvokeAsync<double[]?>("focusedCorner") is { Length: 2 } corner) return (corner[0], corner[1]);
+            }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+            catch (InvalidOperationException) { }
+        }
+        return (e.ClientX, e.ClientY + 8);
+    }
+
+    private IJSObjectReference? _anchor;
+
+    /// <summary>
+    /// UI review 2026-12-03, TM4: a menu command runs after its menu has closed (ContextMenu.RunAsync), from the menu's own
+    /// event, so the page would not render what the command changed (the list kept a renamed query's old name). The page
+    /// renders itself when the command is done.
+    /// </summary>
+    private Func<Task> Rendered(Func<Task> command) => async () =>
+    {
+        await command();
+        StateHasChanged();
+    };
 
     // ── folder actions ───────────────────────────────────────────────────────────────────────────────────
 
@@ -616,26 +673,55 @@
     {
         var parent = SelectedFolder ?? Root;
         if (parent == null) return;
-        var name = await Dialogs.PromptAsync(new PromptRequest
-        {
-            Title = "New folder", Message = $"In {parent.Name}.", Label = "Folder name", ConfirmLabel = "Create", MaxLength = 100,
-            Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : null,
-        });
-        if (name == null) return;
-        var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.CreateFolder, FolderId = parent.Id, Name = name.Trim() });
-        if (Done(reply)) await LoadAsync(reply.Folder?.Id);
+        var reply = await AskFolderNameAsync("New folder", $"In {parent.Name}.", "Create", null, parent.Id, exceptId: null,
+            name => new LibraryActionRequest { Action = LibraryActions.CreateFolder, FolderId = parent.Id, Name = name });
+        if (reply != null) await LoadAsync(reply.Folder?.Id);
     }
 
     private async Task NewSharedFolderAsync()
     {
-        var name = await Dialogs.PromptAsync(new PromptRequest
+        var reply = await AskFolderNameAsync("New shared folder", null, "Create", null, parentId: null, exceptId: null,
+            name => new LibraryActionRequest { Action = LibraryActions.CreateFolder, Shared = true, Name = name });
+        if (reply != null) { await LoadAsync(reply.Folder?.Id); _grantsFor = reply.Folder; }
+    }
+
+    internal const string FolderNameTaken = "A folder of that name is already here.";
+
+    /// <summary>
+    /// UI review 2026-12-03, PS5: a folder name that is taken is refused while the dialog is open, by the engine's rule
+    /// (LibraryStore.SiblingNameTaken: trimmed, any letter case, among the folders beside it that are not deleted; a shared
+    /// root among the shared roots), so the typed name is never lost. A refusal only the engine can find (another window made
+    /// that folder meanwhile) asks again with the name typed and the reason, instead of closing and writing it on the page.
+    /// Returns the engine's answer when it was done, or null when the user cancelled.
+    /// </summary>
+    private async Task<LibraryActionResponse?> AskFolderNameAsync(string title, string? message, string confirm, string? initial,
+        string? parentId, string? exceptId, Func<string, LibraryActionRequest> request)
+    {
+        var value = initial;
+        var note = message;
+        while (true)
         {
-            Title = "New shared folder", Label = "Folder name", ConfirmLabel = "Create", MaxLength = 100,
-            Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : null,
-        });
-        if (name == null) return;
-        var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.CreateFolder, Shared = true, Name = name.Trim() });
-        if (Done(reply)) { await LoadAsync(reply.Folder?.Id); _grantsFor = reply.Folder; }
+            var name = await Dialogs.PromptAsync(new PromptRequest
+            {
+                Title = title, Message = note ?? string.Empty, Label = "Folder name", InitialValue = value ?? string.Empty, ConfirmLabel = confirm, MaxLength = 100,
+                Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : FolderNameTakenHere(v, parentId, exceptId) ? FolderNameTaken : null,
+            });
+            if (name == null) return null;
+            if (exceptId != null && Folders.FirstOrDefault(f => f.Id == exceptId)?.Name == name.Trim()) return null;   // unchanged
+            var reply = await Library.ActAsync(request(name.Trim()));
+            if (reply.Ok) { _error = null; return reply; }
+            if (reply.Status != LibraryStatuses.Refused) { Done(reply); return null; }
+            value = name;
+            note = string.IsNullOrEmpty(message) ? reply.Message : $"{reply.Message} {message}";
+        }
+    }
+
+    private bool FolderNameTakenHere(string name, string? parentId, string? exceptId)
+    {
+        var key = name.Trim();
+        return Folders.Any(f => f.Id != exceptId && f.DeletedUtc == null && f.ParentId == parentId
+                                && (parentId != null || f.Kind == FolderKinds.Shared)
+                                && string.Equals(f.Name.Trim(), key, StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task GrantsSavedAsync()
@@ -645,21 +731,22 @@
         await LoadAsync();
     }
 
-    private void OpenFolderMenu(MouseEventArgs e, FolderDto folder)
+    private async Task OpenFolderMenuAsync(MouseEventArgs e, FolderDto folder)
     {
         var inside = DescendantsOf(folder.Id);
         var sameKind = Folders.Where(f => f.Kind == folder.Kind).ToArray();
         var moves = LibraryEditorFlow.FolderChoices(sameKind).Where(f => folder.ParentId != null && f.Id != folder.Id && f.Id != folder.ParentId && !inside.Contains(f.Id))
-            .Select(f => new MenuItem { Label = f.Path, TestId = $"library-folder-move-to-{f.Id}", OnSelect = () => MoveFolderAsync(folder, f.Id) })
+            .Select(f => new MenuItem { Label = f.Path, TestId = $"library-folder-move-to-{f.Id}", OnSelect = Rendered(() => MoveFolderAsync(folder, f.Id)) })
             .ToList();
-        _menu = (e.ClientX, e.ClientY + 8, new List<MenuItem>
+        var (x, y) = await MenuAnchorAsync(e);
+        _menu = (x, y, new List<MenuItem>
         {
-            new() { Label = "Rename folder…", TestId = "library-folder-rename", OnSelect = () => RenameFolderAsync(folder) },
+            new() { Label = "Rename folder…", TestId = "library-folder-rename", OnSelect = Rendered(() => RenameFolderAsync(folder)) },
             moves.Count > 0
                 ? new MenuItem { Label = "Move folder to", TestId = "library-folder-move", Children = moves }
                 : new MenuItem { Label = "Move folder to", TestId = "library-folder-move", Disabled = true, DisabledReason = "There is no other folder." },
             MenuItem.Separator(),
-            new() { Label = "Delete folder…", TestId = "library-folder-delete", OnSelect = () => DeleteFolderAsync(folder) },
+            new() { Label = "Delete folder…", TestId = "library-folder-delete", OnSelect = Rendered(() => DeleteFolderAsync(folder)) },
         });
     }
 
@@ -678,14 +765,9 @@
 
     private async Task RenameFolderAsync(FolderDto folder)
     {
-        var name = await Dialogs.PromptAsync(new PromptRequest
-        {
-            Title = "Rename folder", Label = "Folder name", InitialValue = folder.Name, ConfirmLabel = "Rename", MaxLength = 100,
-            Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : null,
-        });
-        if (name == null || name.Trim() == folder.Name) return;
-        if (Done(await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.RenameFolder, FolderId = folder.Id, Name = name.Trim() })))
-            await LoadAsync();
+        var reply = await AskFolderNameAsync("Rename folder", null, "Rename", folder.Name, folder.ParentId, folder.Id,
+            name => new LibraryActionRequest { Action = LibraryActions.RenameFolder, FolderId = folder.Id, Name = name });
+        if (reply != null) await LoadAsync();
     }
 
     private async Task MoveFolderAsync(FolderDto folder, string targetId)

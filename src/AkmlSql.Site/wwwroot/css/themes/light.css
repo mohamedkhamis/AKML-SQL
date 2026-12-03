@@ -30,6 +30,7 @@
     --akml-text-secondary: #475569;
     --akml-text-disabled: #64748b;
     --akml-text-placeholder: #64748b;
+    --akml-text-inputplaceholder: #64748b;
     --akml-text-link: #2563eb;
     --akml-text-onaccent: #ffffff;
     --akml-text-ondanger: #ffffff;
@@ -37,6 +38,7 @@
     --akml-border-default: #94a3b8;
     --akml-border-strong: #64748b;
     --akml-border-subtle: #cbd5e1;
+    --akml-border-control: #74859c;
     --akml-border-focus: #2563eb;
     --akml-border-splitter: #cbd5e1;
     --akml-border-splitterhover: #2563eb;

@@ -3,15 +3,15 @@ namespace AkmlSql.Engine.Team.Audit;
 /// <summary>
 /// Spec 048 (T022, data-model §2): where Team mode records security events and statement runs. Every story writes its events
 /// through this interface; an activated web store uses <c>AuditLog</c> (audit.db), while an unactivated or desktop store uses
-/// <see cref="NullAuditLog"/>. An entry is never changed after it is written, except that a <c>statement.run</c> written
-/// <c>started</c> before the run has its outcome completed once by <see cref="Complete"/>.
+/// <see cref="NullAuditLog"/>. An entry is never changed after it is written, except that a <c>statement.run</c> or
+/// <c>grid.applied</c> written <c>started</c> before the run has its outcome completed once by <see cref="Complete"/>.
 /// </summary>
 public interface IAuditLog
 {
     /// <summary>Records an event and returns its id (0 when nothing is recorded).</summary>
     long Write(AuditEvent auditEvent);
 
-    /// <summary>Completes a <c>statement.run</c> entry written as <c>started</c>. Applies once; later calls are ignored.</summary>
+    /// <summary>Completes a <c>statement.run</c> or <c>grid.applied</c> entry written as <c>started</c>. Applies once; later calls are ignored.</summary>
     void Complete(long id, string outcome, long? rowsAffected, long? durationMs, string? details);
 }
 
@@ -40,6 +40,12 @@ public sealed record AuditEvent
     public string? Database { get; init; }
 
     public string? StatementText { get; init; }
+
+    /// <summary>
+    /// Which server ran <see cref="StatementText"/>. It is not stored: it only tells the sanitizer whose quoting rules the text
+    /// follows (review R09). Without it the SQL Server rules are used.
+    /// </summary>
+    public AkmlSql.Core.DatabaseKind? StatementKind { get; init; }
 
     public long? RowsAffected { get; init; }
 

@@ -1,7 +1,7 @@
 {
   "$schema": "./theme-tokens.schema.json",
   "version": 2,
-  "description": "Single source of truth for AKML SQL theme tokens. Consumed by the WPF ThemeRegistry (spec 016) and by scripts/generate-theme-css.ps1 which emits CSS custom-property files for the web edition (spec 021). Hex values mirror src/AkmlSql.Shell.Shared/Ui/Theme/ThemePalette.cs (edit BOTH in lockstep). High-contrast values map to CSS system colors (forced-colors keywords) since the WPF surface delegates HC to Windows SystemColors at runtime. v2 (2026-06): rebranded to AKML Blue #2563EB + slate surfaces; added radius scalars and a Syntax group; UI 14px / editor 13px. v2.1 (2026-09): light-theme legibility pass — placeholder/disabled text, control/popup borders, splitters and the assistant chat bubble all strengthened (user feedback: elements were invisible on white surfaces); dark theme unchanged. v2.1.1 (2026-09): light Accent.PrimaryHover corrected blue-800 #1E40AF -> blue-700 #1D4ED8 to match ThemePalette.cs — it had collapsed onto the PrimaryPressed value, so hover and pressed rendered identically on the web once the hover token gained consumers. v2.2 (2026-10, spec 041): web-only tokens Surface.Editor, Surface.Scrim, Border.SplitterHover and the Badge and StatusText groups (NOT mirrored in ThemePalette.cs: the WPF surface has no equivalent), and a fallback font stack on each typography entry (appended to the CSS font-family by the generator; WPF ignores it). v2.3 (2026-10, spec 043): syntax colours measured against Surface.Editor so every class reads at 4.5:1 or better — light String #16A34A -> #15803D (3.3 -> 5.0, now as ThemePalette.cs), light Number #EA580C -> #C2410C (3.6 -> 5.2), light TableColumn #0891C2 -> #0E7490 (3.6 -> 5.4), dark Comment #64748B -> #8A99AF (3.1 -> 5.1, now as ThemePalette.cs); web-only Editor.Selection, Editor.ActiveLine, Editor.MatchingBracket (an outline, 3:1 against the editor) and Editor.SearchMatch (body text 4.5:1 on each fill; every syntax class 4.5:1 on the active line); typography Editor.lineHeight 1.25 (CodeMirror used 1.4; SSMS 22 Consolas renders 1.17), emitted as --akml-type-editor-line-height.",
+  "description": "Single source of truth for AKML SQL theme tokens. Consumed by the WPF ThemeRegistry (spec 016) and by scripts/generate-theme-css.ps1 which emits CSS custom-property files for the web edition (spec 021). Hex values mirror src/AkmlSql.Shell.Shared/Ui/Theme/ThemePalette.cs (edit BOTH in lockstep). High-contrast values map to CSS system colors (forced-colors keywords) since the WPF surface delegates HC to Windows SystemColors at runtime. v2 (2026-06): rebranded to AKML Blue #2563EB + slate surfaces; added radius scalars and a Syntax group; UI 14px / editor 13px. v2.1 (2026-09): light-theme legibility pass — placeholder/disabled text, control/popup borders, splitters and the assistant chat bubble all strengthened (user feedback: elements were invisible on white surfaces); dark theme unchanged. v2.1.1 (2026-09): light Accent.PrimaryHover corrected blue-800 #1E40AF -> blue-700 #1D4ED8 to match ThemePalette.cs — it had collapsed onto the PrimaryPressed value, so hover and pressed rendered identically on the web once the hover token gained consumers. v2.2 (2026-10, spec 041): web-only tokens Surface.Editor, Surface.Scrim, Border.SplitterHover and the Badge and StatusText groups (NOT mirrored in ThemePalette.cs: the WPF surface has no equivalent), and a fallback font stack on each typography entry (appended to the CSS font-family by the generator; WPF ignores it). v2.3 (2026-10, spec 043): syntax colours measured against Surface.Editor so every class reads at 4.5:1 or better — light String #16A34A -> #15803D (3.3 -> 5.0, now as ThemePalette.cs), light Number #EA580C -> #C2410C (3.6 -> 5.2), light TableColumn #0891C2 -> #0E7490 (3.6 -> 5.4), dark Comment #64748B -> #8A99AF (3.1 -> 5.1, now as ThemePalette.cs); web-only Editor.Selection, Editor.ActiveLine, Editor.MatchingBracket (an outline, 3:1 against the editor) and Editor.SearchMatch (body text 4.5:1 on each fill; every syntax class 4.5:1 on the active line); typography Editor.lineHeight 1.25 (CodeMirror used 1.4; SSMS 22 Consolas renders 1.17), emitted as --akml-type-editor-line-height. v2.4 (2026-12, UI review of PR #262): web-only Border.Control, the boundary of a field or a button, 3:1 or better against the field, the panel and the page (dark Border.Default is 1.28:1 on a field whose fill equals its panel, light 2.56:1; Border.Default stays the separator colour and is unchanged), and web-only Text.InputPlaceholder, 4.5:1 or better on a field (dark Text.Placeholder is 3.07:1); neither is mirrored in ThemePalette.cs. High-contrast Syntax.String GrayText -> VisitedText and Syntax.Number GrayText -> CanvasText, so a literal no longer has the comment's colour (the WPF surface takes its high-contrast colours from Windows and is unaffected). High-contrast Surface.Scrim Canvas -> color-mix(in srgb, Canvas 70%, transparent): the page stays visible behind an open dialog (owner's choice, TH8; still a system colour, so it follows the Windows palette).",
   "groups": {
     "Marketing": {
       "Akml.Brush.Marketing.Canvas":     { "light": "#F8F7F3", "dark": "#101C2A", "highContrast": "Canvas" },
@@ -24,13 +24,14 @@
       "Akml.Brush.Surface.Selection":       { "light": "#1F2563EB", "dark": "#262563EB", "highContrast": "CanvasText" },
       "Akml.Brush.Surface.SelectionStrong": { "light": "#2563EB",   "dark": "#2563EB",   "highContrast": "CanvasText" },
       "Akml.Brush.Surface.Editor":          { "light": "#FFFFFF",   "dark": "#1E293B",   "highContrast": "Canvas" },
-      "Akml.Brush.Surface.Scrim":           { "light": "#660F172A", "dark": "#99000000", "highContrast": "Canvas" }
+      "Akml.Brush.Surface.Scrim":           { "light": "#660F172A", "dark": "#99000000", "highContrast": "color-mix(in srgb, Canvas 70%, transparent)" }
     },
     "Text": {
       "Akml.Brush.Text.Primary":     { "light": "#0F172A", "dark": "#E2E8F0", "highContrast": "CanvasText" },
       "Akml.Brush.Text.Secondary":   { "light": "#475569", "dark": "#94A3B8", "highContrast": "GrayText" },
       "Akml.Brush.Text.Disabled":    { "light": "#64748B", "dark": "#64748B", "highContrast": "GrayText" },
       "Akml.Brush.Text.Placeholder": { "light": "#64748B", "dark": "#64748B", "highContrast": "GrayText" },
+      "Akml.Brush.Text.InputPlaceholder": { "light": "#64748B", "dark": "#8A99AF", "highContrast": "GrayText" },
       "Akml.Brush.Text.Link":        { "light": "#2563EB", "dark": "#60A5FA", "highContrast": "LinkText" },
       "Akml.Brush.Text.OnAccent":    { "light": "#FFFFFF", "dark": "#FFFFFF", "highContrast": "Canvas" },
       "Akml.Brush.Text.OnDanger":    { "light": "#FFFFFF", "dark": "#FFFFFF", "highContrast": "Canvas" }
@@ -39,6 +40,7 @@
       "Akml.Brush.Border.Default":  { "light": "#94A3B8", "dark": "#14FFFFFF", "highContrast": "ButtonText" },
       "Akml.Brush.Border.Strong":   { "light": "#64748B", "dark": "#28FFFFFF", "highContrast": "ButtonText" },
       "Akml.Brush.Border.Subtle":   { "light": "#CBD5E1", "dark": "#0DFFFFFF", "highContrast": "GrayText" },
+      "Akml.Brush.Border.Control":  { "light": "#74859C", "dark": "#6B7C93", "highContrast": "ButtonText" },
       "Akml.Brush.Border.Focus":    { "light": "#2563EB", "dark": "#60A5FA", "highContrast": "LinkText" },
       "Akml.Brush.Border.Splitter": { "light": "#CBD5E1", "dark": "#14FFFFFF", "highContrast": "GrayText" },
       "Akml.Brush.Border.SplitterHover": { "light": "#2563EB", "dark": "#2563EB", "highContrast": "CanvasText" }
@@ -71,8 +73,8 @@
     },
     "Syntax": {
       "Akml.Brush.Syntax.Keyword":     { "light": "#2563EB", "dark": "#60A5FA", "highContrast": "LinkText" },
-      "Akml.Brush.Syntax.String":      { "light": "#15803D", "dark": "#4ADE80", "highContrast": "GrayText" },
-      "Akml.Brush.Syntax.Number":      { "light": "#C2410C", "dark": "#FB923C", "highContrast": "GrayText" },
+      "Akml.Brush.Syntax.String":      { "light": "#15803D", "dark": "#4ADE80", "highContrast": "VisitedText" },
+      "Akml.Brush.Syntax.Number":      { "light": "#C2410C", "dark": "#FB923C", "highContrast": "CanvasText" },
       "Akml.Brush.Syntax.Comment":     { "light": "#64748B", "dark": "#8A99AF", "highContrast": "GrayText", "italic": true },
       "Akml.Brush.Syntax.Function":    { "light": "#9333EA", "dark": "#C084FC", "highContrast": "LinkText" },
       "Akml.Brush.Syntax.TableColumn": { "light": "#0E7490", "dark": "#22D3EE", "highContrast": "LinkText" }

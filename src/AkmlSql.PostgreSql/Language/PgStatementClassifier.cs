@@ -1,4 +1,6 @@
 using AkmlSql.Core.Team;
+using AkmlSql.PostgreSql.Analysis;
+using Google.Protobuf;
 using PgSqlParser;
 using PgSqlParser.Utils;
 
@@ -11,9 +13,16 @@ namespace AkmlSql.PostgreSql.Language;
 /// comments are never read as SQL. A script that does not parse is unclassifiable.
 /// <para>
 /// Temporary objects are scratch space: <c>CREATE TEMP TABLE</c>, <c>SELECT … INTO TEMP</c>, and writes to a temp table the
-/// script created (or one named in <c>pg_temp</c>). Statements that would lift a read-only session — setting
-/// <c>transaction_read_only</c>, <c>default_transaction_read_only</c>, <c>session_authorization</c> or <c>role</c>,
+/// script created (or one named in <c>pg_temp</c>). A name stays scratch space only while it can mean nothing but the temp
+/// table: a table dropped at commit outside a transaction of the script, a DROP, a rename, a rollback and code the check does
+/// not read all end it. A data change nested in a statement (a WITH query at any depth, the query of COPY or CREATE TABLE AS)
+/// counts whatever the statement's own target is.
+/// </para>
+/// <para>
+/// Statements that would lift a read-only session — setting <c>transaction_read_only</c>,
+/// <c>default_transaction_read_only</c>, <c>session_authorization</c> or <c>role</c>, by <c>SET</c> or by <c>set_config</c>,
 /// <c>SET SESSION CHARACTERISTICS</c>, <c>RESET ALL</c>, <c>DISCARD</c>, a <c>READ WRITE</c> transaction — are administration.
+/// So are a <c>search_path</c> that puts <c>pg_temp</c> behind another schema, and a function that runs text as SQL.
 /// </para>
 /// </summary>
 public static class PgStatementClassifier
@@ -38,16 +47,82 @@ public static class PgStatementClassifier
             var (start, words) = FirstWords(text, offset);
             var (line, _) = PgPositions.ToLineColumn(text, start);
             var classes = ClassesOf(raw.Stmt, context, StatementText(text, raw, mapper, offset));
+            Settle(raw.Stmt, classes, context);
             statements.Add(new ClassifiedStatement(0, line, line, VerbOf(raw.Stmt, words), StatementClassification.Order(classes)));
         }
         return new StatementClassification(true, statements);
     }
 
-    /// <summary>What the script has set up so far: temp tables it created, statements it prepared.</summary>
+    /// <summary>What the script has set up so far: temp tables it created, statements it prepared, the transaction it opened.</summary>
     private sealed class Context
     {
+        /// <summary>Names that mean a temp table of this script and nothing else.</summary>
         public HashSet<string> TempTables { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The ones of <see cref="TempTables"/> created <c>ON COMMIT DROP</c>: gone when the transaction ends.</summary>
+        public HashSet<string> DroppedAtCommit { get; } = new(StringComparer.Ordinal);
+
         public Dictionary<string, HashSet<string>> Prepared { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The script opened a transaction block and has not ended it. Outside one, every statement is its own
+        /// transaction (the engine sends one command per statement).</summary>
+        public bool InTransaction { get; set; }
+
+        /// <summary>The same facts for a statement that may not run: what it would set up is not kept.</summary>
+        public Context Copy()
+        {
+            var copy = new Context { InTransaction = InTransaction };
+            copy.TempTables.UnionWith(TempTables);
+            copy.DroppedAtCommit.UnionWith(DroppedAtCommit);
+            foreach (var p in Prepared) copy.Prepared[p.Key] = p.Value;
+            return copy;
+        }
+
+        /// <summary>No name is scratch space any more. A prepared statement is planned again against the names of the moment,
+        /// so what was prepared is no longer known either.</summary>
+        public void Forget()
+        {
+            TempTables.Clear();
+            DroppedAtCommit.Clear();
+            Prepared.Clear();
+        }
+
+        public void ForgetDroppedAtCommit()
+        {
+            if (DroppedAtCommit.Count == 0) return;
+            TempTables.ExceptWith(DroppedAtCommit);
+            DroppedAtCommit.Clear();
+            Prepared.Clear();
+        }
+    }
+
+    /// <summary>What a statement leaves behind for the ones after it.</summary>
+    private static void Settle(Node? node, HashSet<string> classes, Context context)
+    {
+        if (node?.NodeCase == Node.NodeOneofCase.TransactionStmt)
+        {
+            var transaction = node.TransactionStmt;
+            switch (transaction.Kind)
+            {
+                case TransactionStmtKind.TransStmtBegin or TransactionStmtKind.TransStmtStart:
+                    context.InTransaction = true;
+                    break;
+                case TransactionStmtKind.TransStmtCommit or TransactionStmtKind.TransStmtPrepare:
+                    context.ForgetDroppedAtCommit();
+                    context.InTransaction = transaction.Kind == TransactionStmtKind.TransStmtCommit && transaction.Chain;
+                    break;
+                case TransactionStmtKind.TransStmtRollback:
+                    context.Forget();   // what the transaction created is undone
+                    context.InTransaction = transaction.Chain;
+                    break;
+                case TransactionStmtKind.TransStmtRollbackTo:
+                    context.Forget();
+                    break;
+            }
+        }
+        // A DROP, a rename, a rule or a trigger, and code the check does not read can take a temp table away or change what a
+        // write to it does: after a statement that is more than read and data change, no name is scratch space.
+        if (classes.Contains(S) || classes.Contains(P) || classes.Contains(A)) context.Forget();
     }
 
     // ── one statement ────────────────────────────────────────────────────────────────────────────────────
@@ -63,27 +138,28 @@ public static class PgStatementClassifier
                 var select = node.SelectStmt;
                 if (select.IntoClause is { } into)
                 {
-                    if (IsTempPersistence(into.Rel)) { c.Add(R); Remember(into.Rel, context); }
+                    if (IsTempPersistence(into.Rel)) { c.Add(R); Remember(into.Rel, context, into.OnCommit == OnCommitAction.OncommitDrop); }
                     else { c.Add(S); c.Add(D); }
                 }
                 else c.Add(R);
-                if (HasDataModifyingCte(select.WithClause)) c.Add(D);
+                if (HasNestedWrite(select)) c.Add(D);
                 break;
             }
             case Node.NodeOneofCase.InsertStmt:
                 c.Add(IsScratch(node.InsertStmt.Relation, context) ? R : D);
-                if (HasDataModifyingCte(node.InsertStmt.WithClause)) c.Add(D);
+                if (HasNestedWrite(node.InsertStmt)) c.Add(D);
                 break;
             case Node.NodeOneofCase.UpdateStmt:
                 c.Add(IsScratch(node.UpdateStmt.Relation, context) ? R : D);
-                if (HasDataModifyingCte(node.UpdateStmt.WithClause)) c.Add(D);
+                if (HasNestedWrite(node.UpdateStmt)) c.Add(D);
                 break;
             case Node.NodeOneofCase.DeleteStmt:
                 c.Add(IsScratch(node.DeleteStmt.Relation, context) ? R : D);
-                if (HasDataModifyingCte(node.DeleteStmt.WithClause)) c.Add(D);
+                if (HasNestedWrite(node.DeleteStmt)) c.Add(D);
                 break;
             case Node.NodeOneofCase.MergeStmt:
                 c.Add(IsScratch(node.MergeStmt.Relation, context) ? R : D);
+                if (HasNestedWrite(node.MergeStmt)) c.Add(D);
                 break;
             case Node.NodeOneofCase.TruncateStmt:
                 c.Add(node.TruncateStmt.Relations.All(r => r.RangeVar != null && IsScratch(r.RangeVar, context)) ? R : D);
@@ -96,30 +172,42 @@ public static class PgStatementClassifier
                 var copy = node.CopyStmt;
                 if (copy.IsProgram || !string.IsNullOrEmpty(copy.Filename)) c.Add(A);
                 else if (copy.IsFrom) c.Add(IsScratch(copy.Relation, context) ? R : D);
-                else c.Add(R);   // COPY … TO STDOUT reads
+                else if (copy.Query == null) c.Add(R);   // COPY table TO STDOUT reads
+                // COPY (query) TO … runs the query: DELETE … RETURNING is a data change there too.
+                if (copy.Query != null) foreach (var inner in ClassesOf(copy.Query, context, text)) c.Add(inner);
                 break;
             }
             case Node.NodeOneofCase.CreateStmt:
-                if (IsTempPersistence(node.CreateStmt.Relation)) { c.Add(R); Remember(node.CreateStmt.Relation, context); }
+            {
+                var create = node.CreateStmt;
+                if (IsTempPersistence(create.Relation)) { c.Add(R); Remember(create.Relation, context, create.Oncommit == OnCommitAction.OncommitDrop); }
                 else c.Add(S);
                 break;
+            }
             case Node.NodeOneofCase.CreateTableAsStmt:
             {
                 var into = node.CreateTableAsStmt.Into;
-                if (IsTempPersistence(into?.Rel)) { c.Add(R); Remember(into!.Rel, context); }
+                if (IsTempPersistence(into?.Rel)) { c.Add(R); Remember(into!.Rel, context, into.OnCommit == OnCommitAction.OncommitDrop); }
                 else { c.Add(S); c.Add(D); }
+                // Its query runs: a data change in it, or the prepared statement it executes, counts as well.
+                foreach (var inner in ClassesOf(node.CreateTableAsStmt.Query, context, text))
+                    if (inner != R) c.Add(inner);
                 break;
             }
             case Node.NodeOneofCase.ExplainStmt:
             {
                 var explain = node.ExplainStmt;
-                var analyze = explain.Options.Any(o => o.DefElem is { } d && string.Equals(d.Defname, "analyze", StringComparison.OrdinalIgnoreCase));
-                if (analyze) foreach (var inner in ClassesOf(explain.Query, context, text)) c.Add(inner);   // EXPLAIN ANALYZE runs it
-                else c.Add(R);
+                var analyze = explain.Options.Select(o => o.DefElem)
+                    .Where(d => d != null && string.Equals(d.Defname, "analyze", StringComparison.OrdinalIgnoreCase)).ToList();
+                if (analyze.Count == 0) { c.Add(R); break; }
+                // EXPLAIN ANALYZE runs it. ANALYZE with a value (ANALYZE false; the last one wins) may not: it is classed as if it
+                // ran, and what it would create is not remembered.
+                var runs = analyze.All(d => d!.Arg == null);
+                foreach (var inner in ClassesOf(explain.Query, runs ? context : context.Copy(), text)) c.Add(inner);
                 break;
             }
             case Node.NodeOneofCase.VariableSetStmt:
-                c.Add(LiftsReadOnly(node.VariableSetStmt, text) ? A : R);
+                c.Add(LiftsReadOnly(node.VariableSetStmt, text) || HidesTempTables(node.VariableSetStmt) ? A : R);
                 break;
             case Node.NodeOneofCase.TransactionStmt:
                 c.Add(ReadsWrite(text) ? A : R);
@@ -157,6 +245,7 @@ public static class PgStatementClassifier
                 break;
             }
         }
+        if (CallsAdministration(node)) c.Add(A);
         return c;
     }
 
@@ -191,9 +280,14 @@ public static class PgStatementClassifier
     private static bool IsTempPersistence(RangeVar? relation) =>
         relation != null && (relation.Relpersistence == "t" || string.Equals(relation.Schemaname, "pg_temp", StringComparison.OrdinalIgnoreCase));
 
-    private static void Remember(RangeVar? relation, Context context)
+    private static void Remember(RangeVar? relation, Context context, bool droppedAtCommit)
     {
-        if (relation?.Relname is { Length: > 0 } name) context.TempTables.Add(name);
+        if (relation?.Relname is not { Length: > 0 } name) return;
+        // Outside a transaction block the statement is its own transaction: a table dropped at commit is gone at once, and
+        // the name means whatever permanent table carries it.
+        if (droppedAtCommit && !context.InTransaction) return;
+        context.TempTables.Add(name);
+        if (droppedAtCommit) context.DroppedAtCommit.Add(name);
     }
 
     /// <summary>A temp table: in <c>pg_temp</c>, or one the script created, named without a schema.</summary>
@@ -202,10 +296,65 @@ public static class PgStatementClassifier
         && (string.Equals(relation.Schemaname, "pg_temp", StringComparison.OrdinalIgnoreCase)
             || (string.IsNullOrEmpty(relation.Schemaname) && context.TempTables.Contains(relation.Relname ?? string.Empty)));
 
-    private static bool HasDataModifyingCte(WithClause? with) =>
-        with != null && with.Ctes.Any(cte => cte.CommonTableExpr?.Ctequery is { } q
-            && q.NodeCase is Node.NodeOneofCase.InsertStmt or Node.NodeOneofCase.UpdateStmt or Node.NodeOneofCase.DeleteStmt
-                or Node.NodeOneofCase.MergeStmt);
+    /// <summary>A data change below the statement's own node: a WITH query at any depth, also the one of the SELECT an INSERT
+    /// takes its rows from (the server lifts that WITH to the INSERT). It counts whatever the statement's own target is.</summary>
+    private static bool HasNestedWrite(IMessage statement) =>
+        statement.Descendants().Any(d => d is InsertStmt or UpdateStmt or DeleteStmt or MergeStmt);
+
+    // ── what a statement calls ───────────────────────────────────────────────────────────────────────────
+
+    /// <summary>Functions that run their text argument as SQL, or run it in another session. The text is not checked, so a
+    /// call is administration, as <c>DO</c> is.</summary>
+    private static readonly HashSet<string> TextRunners = new(StringComparer.Ordinal)
+    {
+        "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "ts_stat", "ts_rewrite",
+    };
+
+    /// <summary>
+    /// A call anywhere in the statement that is administration by what it does: <c>set_config</c> of a setting whose
+    /// <c>SET</c> is administration (the function form must not be a way round the statement form), of a setting the check
+    /// cannot read, a function that runs text as SQL, and <c>dblink</c>. A call is judged by its name: a function of the same
+    /// name in another schema is refused with it.
+    /// </summary>
+    private static bool CallsAdministration(Node node)
+    {
+        foreach (var call in PgTreeFacts.SelfAndDescendants<FuncCall>(node))
+        {
+            var name = PgTreeFacts.FunctionName(call);
+            if (TextRunners.Contains(name) || name.StartsWith("dblink", StringComparison.Ordinal)) return true;
+            if (name != "set_config") continue;
+            if (call.Args.Count < 2 || PgTreeFacts.StringConstant(call.Args[0]) is not { } setting) return true;
+            if (LiftingSettings.Contains(setting.Trim())) return true;
+            if (IsSearchPath(setting) && HidesTempTables(new[] { PgTreeFacts.StringConstant(call.Args[1]) })) return true;
+        }
+        return false;
+    }
+
+    private static bool IsSearchPath(string? setting) => string.Equals(setting?.Trim(), "search_path", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HidesTempTables(VariableSetStmt set) =>
+        IsSearchPath(set.Name) && HidesTempTables(set.Args.Select(PgTreeFacts.StringConstant));
+
+    /// <summary>
+    /// A <c>search_path</c> that names <c>pg_temp</c> behind another schema. Left out, or named first, the temp schema is
+    /// searched first and a temp table hides a permanent one of its name; behind another schema it is the other way round,
+    /// and a write to "the temp table" lands on the permanent one. A value that is not a constant cannot be read: the same.
+    /// </summary>
+    private static bool HidesTempTables(IEnumerable<string?> values)
+    {
+        var position = 0;
+        foreach (var value in values)
+        {
+            if (value == null) return true;
+            foreach (var part in value.Split(','))
+            {
+                var schema = part.Trim().Trim('"').Trim();
+                if (position > 0 && schema.StartsWith("pg_temp", StringComparison.OrdinalIgnoreCase)) return true;
+                position++;
+            }
+        }
+        return false;
+    }
 
     // ── read-only lifting (R12) ──────────────────────────────────────────────────────────────────────────
 
@@ -270,6 +419,8 @@ public static class PgStatementClassifier
     private static string VerbOf(Node? node, List<string> words)
     {
         if (words.Count == 0) return string.Empty;
+        // A SELECT that makes a table says so, so a refusal reads "SELECT INTO needs …" (UI review 2026-12-03, TM12).
+        if (node?.SelectStmt?.IntoClause != null) return "SELECT INTO";
         var first = words[0];
         if (first == "WITH")
         {

@@ -60,6 +60,160 @@ public sealed class LibraryStoreTests : IDisposable
         Assert.Equal(root.Id, _library.Tree(_ana, null).Folders.Single().Id);   // made once
     }
 
+    /// <summary>
+    /// Review R37: the tree read makes the root without a transaction, and the bridge answers requests at the same time, so
+    /// two first reads (two restored windows) could each find no root and each make one. The second could never be removed.
+    /// Another writer holds the store here until both reads have looked, which is the order that made two.
+    /// </summary>
+    [Fact]
+    public void Two_first_tree_reads_at_once_make_one_private_root()
+    {
+        var nia = new LibraryCaller(_kit.AddUser("nia", BuiltInRoles.Developer), CanReview: false);
+        var trees = new LibraryResponse?[2];
+        var failures = new Exception?[2];   // an exception that leaves a thread would end the test host, not fail the test
+        var readers = trees.Select((_, i) => new Thread(() =>
+        {
+            try { trees[i] = _library.Tree(nia, null); }
+            catch (Exception ex) { failures[i] = ex; }
+        }) { IsBackground = true }).ToArray();
+
+        using (var conn = _kit.Store.Open())
+        using (var held = conn.BeginTransaction(deferred: false))
+        {
+            foreach (var reader in readers) reader.Start();
+            Thread.Sleep(1500);   // both have read "no root" and wait to write; well under the store's 5 s busy timeout
+            held.Rollback();
+        }
+        foreach (var reader in readers) Assert.True(reader.Join(TimeSpan.FromSeconds(60)));
+        Assert.All(failures, Assert.Null);
+
+        using var check = _kit.Store.Open();
+        using var count = check.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM folders WHERE owner_user_id = $u AND kind = 'private' AND parent_id IS NULL";
+        count.Parameters.AddWithValue("$u", nia.UserId);
+        Assert.Equal(1L, Convert.ToInt64(count.ExecuteScalar()));
+        Assert.All(trees, tree => Assert.True(tree!.Ok, tree.Message));
+        Assert.Single(trees.Select(tree => Assert.Single(tree!.Folders).Id).Distinct());
+        Assert.Single(_library.Tree(nia, null).Folders);
+    }
+
+    /// <summary>
+    /// Plants a second "My queries" root for <paramref name="caller"/>, as a store written before the R37 fix can hold: made
+    /// at the same moment as the first, with a folder and a query whose names are taken in the first root, and a recycled query.
+    /// </summary>
+    private string PlantSecondRoot(LibraryCaller caller, string firstRootId)
+    {
+        var second = Guid.NewGuid().ToString("N");
+        using var conn = _kit.Store.Open();
+        void Exec(string sql, params (string, object)[] args)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            foreach (var (name, value) in args) cmd.Parameters.AddWithValue(name, value);
+            cmd.ExecuteNonQuery();
+        }
+        Exec("INSERT INTO folders (id, parent_id, kind, owner_user_id, name, created_utc) " +
+             "SELECT $id, NULL, 'private', owner_user_id, name, created_utc FROM folders WHERE id = $first", ("$id", second), ("$first", firstRootId));
+        Exec("INSERT INTO folders (id, parent_id, kind, owner_user_id, name, created_utc) " +
+             "SELECT $id, $p, 'private', owner_user_id, 'Reports', created_utc FROM folders WHERE id = $p", ("$id", Guid.NewGuid().ToString("N")), ("$p", second));
+        return second;
+    }
+
+    private long CountRoots(string userId)
+    {
+        using var conn = _kit.Store.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM folders WHERE owner_user_id = $u AND kind = 'private' AND parent_id IS NULL";
+        cmd.Parameters.AddWithValue("$u", userId);
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
+    /// <summary>
+    /// Review R37 (residual): a store that already holds two roots — made before the conditional insert — is repaired. The
+    /// next tree read folds the later root into the first: its folders and queries move over, names that are taken get the
+    /// usual " (2)", recycled items stay recycled, and the user is left with one "My queries" they can work in.
+    /// </summary>
+    [Fact]
+    public void A_second_root_left_by_an_earlier_race_is_folded_into_the_first_at_the_next_tree_read()
+    {
+        var first = Root(_ana);
+        Assert.True(Act(_ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, FolderId = first.Id, Name = "Reports" }).Ok);
+        SaveAs(_ana, "Totals", "SELECT 1;", first.Id);
+        var second = PlantSecondRoot(_ana, first.Id);
+        var stray = SaveAs(_ana, "Totals", "SELECT 2;", second);
+        var recycled = SaveAs(_ana, "Old", "SELECT 3;", second);
+        Assert.True(Act(_ana, new LibraryActionRequest { Action = LibraryActions.Delete, QueryId = recycled.Id }).Ok);
+        Assert.Equal(2, CountRoots(_ana.UserId));
+
+        var tree = _library.Tree(_ana, null);
+
+        Assert.Equal(1, CountRoots(_ana.UserId));
+        var root = Assert.Single(tree.Folders, f => f.ParentId == null);
+        Assert.Equal(new[] { "Reports", "Reports (2)" }, tree.Folders.Where(f => f.ParentId == root.Id).Select(f => f.Name).OrderBy(n => n));
+        Assert.Equal(new[] { "Totals", "Totals (2)" }, tree.Queries.Where(q => q.FolderId == root.Id).Select(q => q.Name).OrderBy(n => n));
+        Assert.Equal(root.Id, tree.Queries.Single(q => q.Id == stray.Id).FolderId);
+        Assert.Contains(_library.Deleted(_ana, null).Queries, q => q.Id == recycled.Id);
+        Assert.True(Act(_ana, new LibraryActionRequest { Action = LibraryActions.Restore, QueryId = recycled.Id }).Ok);
+        Assert.Equal(root.Id, _library.Get(_ana, null, recycled.Id).Query!.FolderId);
+    }
+
+    /// <summary>Review R37 (residual): two tree reads that find the two roots at once both answer, and leave one.</summary>
+    [Fact]
+    public void Two_tree_reads_at_once_repair_two_roots_once()
+    {
+        var first = Root(_ana);
+        var second = PlantSecondRoot(_ana, first.Id);
+        var stray = SaveAs(_ana, "Stray", "SELECT 2;", second);
+        var trees = new LibraryResponse?[2];
+        var failures = new Exception?[2];
+        var readers = trees.Select((_, i) => new Thread(() =>
+        {
+            try { trees[i] = _library.Tree(_ana, null); }
+            catch (Exception ex) { failures[i] = ex; }
+        }) { IsBackground = true }).ToArray();
+
+        using (var conn = _kit.Store.Open())
+        using (var held = conn.BeginTransaction(deferred: false))
+        {
+            foreach (var reader in readers) reader.Start();
+            Thread.Sleep(1500);   // both have counted two roots and wait to write
+            held.Rollback();
+        }
+        foreach (var reader in readers) Assert.True(reader.Join(TimeSpan.FromSeconds(60)));
+
+        Assert.All(failures, Assert.Null);
+        Assert.Equal(1, CountRoots(_ana.UserId));
+        Assert.All(trees, tree => Assert.Contains(tree!.Queries, q => q.Id == stray.Id && q.FolderId == first.Id));
+    }
+
+    /// <summary>
+    /// Review R37 (residual): deleting an account with two roots handled one of them. Deleting the queries left the other
+    /// under the tombstone; a transfer gave the recipient a second "My queries".
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Deleting_an_account_with_two_roots_takes_both_with_it(bool transfer)
+    {
+        var first = Root(_ana);
+        SaveAs(_ana, "In the first", "SELECT 1;", first.Id);
+        var second = PlantSecondRoot(_ana, first.Id);
+        var stray = SaveAs(_ana, "In the second", "SELECT 2;", second);
+        Root(_ben);
+
+        _library.TransferOrDeletePrivate(_ana.UserId, transfer ? _ben.UserId : null);
+
+        using var conn = _kit.Store.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM folders WHERE owner_user_id = $u";
+        cmd.Parameters.AddWithValue("$u", _ana.UserId);
+        Assert.Equal(0L, Convert.ToInt64(cmd.ExecuteScalar()));
+        Assert.Equal(1, CountRoots(_ben.UserId));
+        var benTree = _library.Tree(_ben, null);
+        if (transfer) Assert.Contains(benTree.Queries, q => q.Id == stray.Id);
+        else Assert.DoesNotContain(benTree.Queries, q => q.Id == stray.Id);
+    }
+
     [Fact]
     public void Folders_are_created_renamed_moved_and_deleted_with_unique_sibling_names()
     {

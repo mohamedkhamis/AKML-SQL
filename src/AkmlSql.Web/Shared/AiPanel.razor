@@ -16,15 +16,17 @@
 
 <div class="akml-ai-panel">
     <div class="akml-ai-header">
-        <h3>AI assistance</h3>
+        @* UI review 2026-12-03 (TH7): h2 — the panel heading follows the page's h1 (axe heading-order). *@
+        <h2>AI assistance</h2>
     </div>
 
     @if (!_hasProvider)
     {
-        @* Spec 041 (T205, FR-088): the shared empty state, with the way to fill it. *@
+        @* Spec 041 (T205, FR-088): the shared empty state, with the way to fill it. UI review 2026-12-03 (IT8, TH10): the Chat
+           tab shows the same block with the same title; "agent", as Settings › AI assistance names them (spec 037). *@
         <div class="akml-empty" data-testid="ai-empty">
-            <p class="akml-empty-title">No AI provider configured</p>
-            <p>Add a provider to explain, fix and optimise SQL. <a href="settings/ai-assistance">Add one in Settings</a>.</p>
+            <p class="akml-empty-title">No AI agent configured</p>
+            <p>Add an agent to explain, fix and optimise SQL. <a href="settings/ai-assistance">Add one in Settings</a>.</p>
         </div>
     }
 
@@ -95,11 +97,15 @@
 <style>
     .akml-ai-panel { padding: var(--akml-scalar-spacing-m); }
     .akml-ai-header { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); margin-bottom: var(--akml-scalar-spacing-s); }
-    .akml-ai-notice { color: var(--akml-status-warning); }
+    .akml-ai-header h2 { flex: none; margin: 1em 0; font-size: 1.17em; white-space: nowrap; }
+    /* UI review 2026-12-03 (TH4, TH7): readable warning text (the fill colour read 3.2:1 in light), and a link inside a
+       sentence is underlined: told apart from the text by colour alone it read 1.46:1 (axe link-in-text-block). */
+    .akml-ai-notice { color: var(--akml-statustext-warning); }
+    .akml-ai-panel .akml-empty a, .akml-ai-notice a { text-decoration: underline; }
     .akml-ai-buttons { display: flex; gap: var(--akml-scalar-spacing-s); flex-wrap: wrap; align-items: flex-start; }
     .akml-ai-action { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
     .akml-ai-status { color: var(--akml-text-secondary); font-style: italic; }
-    .akml-ai-error { color: var(--akml-status-danger); }
+    .akml-ai-error { color: var(--akml-statustext-danger); }
     .akml-ai-result {
         margin-top: var(--akml-scalar-spacing-m);
         padding: var(--akml-scalar-spacing-s);

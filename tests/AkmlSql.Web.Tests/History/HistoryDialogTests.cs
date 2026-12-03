@@ -186,6 +186,54 @@ public sealed class HistoryDialogTests : BunitContext
         Assert.Empty(page.FindAll("[data-testid=history-compare-dialog]"));
     }
 
+    // UI review 2026-12-03, PS7: the comparison takes the focus (its Escape handler only hears keys from inside), keeps Tab
+    // inside, and gives the focus back to Compare when it closes — by Close, by Escape or by the scrim.
+    [Theory]
+    [InlineData("close")]
+    [InlineData("escape")]
+    [InlineData("scrim")]
+    public void Compare_takes_the_focus_keeps_Tab_inside_and_gives_it_back(string how)
+    {
+        var ui = JSInterop.SetupModule("./js/akml-ui.js");
+        ui.Mode = JSRuntimeMode.Loose;
+        var page = Render<HistoryPage>();
+        page.WaitForElement("[data-testid=history-row]");
+        page.FindAll(".akml-hist-cmp")[0].Change(true);
+        page.FindAll(".akml-hist-cmp")[1].Change(true);
+
+        page.Find("[data-testid=history-compare]").Click();
+
+        page.WaitForElement("[data-testid=history-compare-dialog]");
+        page.WaitForAssertion(() => Assert.Single(ui.Invocations["trapTab"]));
+        Assert.Equal(".akml-dialog", Assert.Single(ui.Invocations["stashFocus"]).Arguments[0]);
+        Assert.Single(ui.Invocations["focusFirst"]);
+        Assert.Empty(ui.Invocations["restoreFocus"]);
+
+        switch (how)
+        {
+            case "close": page.Find("[data-testid=history-compare-close]").Click(); break;
+            case "escape": page.Find("[data-testid=history-compare-dialog]").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Escape" }); break;
+            default: page.Find(".akml-scrim").Click(); break;
+        }
+
+        Assert.Empty(page.FindAll("[data-testid=history-compare-dialog]"));
+        page.WaitForAssertion(() => Assert.Single(ui.Invocations["restoreFocus"]));
+    }
+
+    // UI review 2026-12-03, TM8: History's comparison marks the lines that differ (it shares TextCompareView).
+    [Fact]
+    public void Compare_marks_the_changed_line()
+    {
+        var page = Render<HistoryPage>();
+        page.WaitForElement("[data-testid=history-row]");
+        page.FindAll(".akml-hist-cmp")[0].Change(true);
+        page.FindAll(".akml-hist-cmp")[1].Change(true);
+
+        page.Find("[data-testid=history-compare]").Click();
+
+        page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll("[data-testid=history-compare-dialog] [data-diff=changed]")));
+    }
+
     // Spec 041 (T201, R5, N14) — Copy works on the http LAN deployment and says whether it did.
     [Theory]
     [InlineData(true, NotificationKind.Success, "Copied")]

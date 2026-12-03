@@ -107,8 +107,9 @@
 
 <style>
     .akml-diag-table { font-family: var(--akml-type-editor-family); font-size: 12px; }
-    .akml-level-error td { color: var(--akml-status-danger); }
-    .akml-level-warn td { color: var(--akml-status-warning); }
+    /* UI review 2026-12-03 (TH4): the readable status text colours; the warning fill read 3.25:1 in light. */
+    .akml-level-error td { color: var(--akml-statustext-danger); }
+    .akml-level-warn td { color: var(--akml-statustext-warning); }
     .akml-level-trace td { color: var(--akml-text-secondary); }
     .akml-diag-message-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 80ch; display: inline-block; vertical-align: middle; }
     .akml-diag-message-full { margin: 0; padding: var(--akml-scalar-spacing-xs) 0; white-space: pre-wrap; word-break: break-word; font-family: var(--akml-type-editor-family); font-size: 11px; }

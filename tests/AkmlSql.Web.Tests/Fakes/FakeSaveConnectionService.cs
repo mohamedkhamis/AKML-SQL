@@ -52,10 +52,14 @@ internal sealed class FakeSaveConnectionService : ISqlConnectionService
         return Task.FromResult<bool?>(had);
     }
 
-    public Task<ConnectResult> TestAsync(ConnectionTarget target, CancellationToken ct)
+    /// <summary>Holds <see cref="TestAsync(ConnectionTarget, CancellationToken)"/> open until released (UI review 2026-12-03, EG2).</summary>
+    public TaskCompletionSource? TestGate { get; set; }
+
+    public async Task<ConnectResult> TestAsync(ConnectionTarget target, CancellationToken ct)
     {
         Tested.Add(target);
-        return Task.FromResult(new ConnectResult(true));
+        if (TestGate != null) await TestGate.Task;
+        return new ConnectResult(true);
     }
 
     /// <summary>Spec 048: every target listed, tested and connected, in order.</summary>

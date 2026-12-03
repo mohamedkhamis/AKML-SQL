@@ -11,6 +11,11 @@
 // AkmlSqlWeb.u.{16 hex}, chosen at start-up (selectUserDatabase) before the first store access. The stores that belong to
 // the browser rather than the user (GLOBAL_STORES) always stay in AkmlSqlWeb. With no user database selected — always while
 // Team mode was never turned on — every store is in AkmlSqlWeb, as before.
+//
+// Review R45: "Remove this browser's data" deletes that database, and the next open of a deleted name creates it again. So
+// from the delete until its reload a page has no user stores at all (reads find nothing, writes are dropped; they never
+// fall back to AkmlSqlWeb), and every other tab on that database is told to do the same and to reload: over a
+// BroadcastChannel, and by the version change to no version that a delete sends to each open connection.
 
 const DB_NAME = 'AkmlSqlWeb';
 // Phase 4 (web connection manager) added the 'savedSqlConnections' bucket: 2 -> 3.
@@ -58,6 +63,13 @@ export const GLOBAL_STORES = ['connections', 'pairingTokens', 'keyMaterial', 'te
 const _dbs = new Map();
 // Spec 048: the signed-in user's database, or null for none.
 let _userDb = null;
+// Review R45: this page's user database was removed; its user stores stay shut until the page reloads (or selects again).
+let _userStoresClosed = false;
+// Review R45: where the tabs of this browser say that a user database was removed: { type: 'removed', name }.
+const REMOVED_CHANNEL = 'akml-user-database';
+let _channel = null;
+// Review R45: how long a delete waits for another window that still has the database open.
+const BLOCKED_WAIT_MS = 5000;
 
 function checkUserDbName(name) {
     if (typeof name !== 'string' || !USER_DB_PATTERN.test(name)) {
@@ -72,10 +84,13 @@ function checkUserDbName(name) {
 export function selectUserDatabase(name) {
     if (name === null || name === undefined || name === '') {
         _userDb = null;
+        _userStoresClosed = false;
         return;
     }
     checkUserDbName(name);
     _userDb = name;
+    _userStoresClosed = false;
+    removedChannel();   // from now on this page hears when another tab removes this database
 }
 
 /** Spec 048: the selected user database, or null. */
@@ -83,26 +98,88 @@ export function selectedUserDatabase() {
     return _userDb;
 }
 
-/** Spec 048: deletes a user's database ("Remove this browser's data"). A deleted selected database is deselected. */
+/** Review R45: the channel the tabs of this browser share, opened on first use; null where the browser has none. */
+function removedChannel() {
+    if (_channel || typeof BroadcastChannel !== 'function') return _channel;
+    try {
+        _channel = new BroadcastChannel(REMOVED_CHANNEL);
+        _channel.onmessage = (event) => {
+            const message = event?.data;
+            if (message?.type === 'removed' && typeof message.name === 'string') userDatabaseRemoved(message.name);
+        };
+    } catch {
+        _channel = null;   // no channel in this frame: the database's own version change still reaches the page
+    }
+    return _channel;
+}
+
+function announceRemoved(name) {
+    try {
+        removedChannel()?.postMessage({ type: 'removed', name });
+    } catch {
+        // The channel is gone: the other tabs still hear the version change of the delete.
+    }
+}
+
+/**
+ * Review R45: another tab removed a user database. Let go of it, so the delete is not held up; when it is this page's own,
+ * shut the user stores and start the page again: the next start finds no user for this browser and shows the sign-in page.
+ */
+function userDatabaseRemoved(name) {
+    const entry = _dbs.get(name);
+    _dbs.delete(name);
+    entry?.promise?.then((db) => db.close(), () => { /* it never opened */ });
+    if (_userDb !== name) return;
+    _userDb = null;
+    _userStoresClosed = true;
+    try {
+        globalThis.location?.reload?.();
+    } catch {
+        // No page to reload: the stores stay shut.
+    }
+}
+
+/**
+ * Spec 048: deletes a user's database ("Remove this browser's data"). A deleted selected database is deselected and, review
+ * R45, this page's user stores are shut until it reloads: a late write neither creates the database again nor lands in
+ * AkmlSqlWeb. Other tabs on it are told first. A delete that another window holds up is done when that window lets go; the
+ * wait ends after BLOCKED_WAIT_MS, so a sign-out never hangs on a window that does not answer.
+ */
 export async function deleteUserDatabase(name) {
     checkUserDbName(name);
+    if (_userDb === name) {
+        _userDb = null;
+        _userStoresClosed = true;
+    }
+    announceRemoved(name);
     const entry = _dbs.get(name);
+    _dbs.delete(name);
     if (entry?.promise) {
         try { (await entry.promise).close(); } catch { /* it never opened */ }
     }
-    _dbs.delete(name);
-    if (_userDb === name) _userDb = null;
     await new Promise((resolve, reject) => {
+        let giveUp = null;
+        const settle = (finish, value) => {
+            if (giveUp !== null) clearTimeout(giveUp);
+            finish(value);
+        };
         const req = indexedDB.deleteDatabase(name);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-        // Another window still has it open: the browser deletes it once that window closes it.
-        req.onblocked = () => resolve();
+        req.onsuccess = () => settle(resolve);
+        req.onerror = () => settle(reject, req.error);
+        // Another window still has it open. The request stays queued and succeeds when that window closes its connection:
+        // say it again and wait for that, but not for ever.
+        req.onblocked = () => {
+            announceRemoved(name);
+            giveUp ??= setTimeout(resolve, BLOCKED_WAIT_MS);
+        };
     });
 }
 
+/** The database a store is in; null for a user store while this page has none (review R45). */
 function databaseFor(storeName) {
-    return _userDb && !GLOBAL_STORES.includes(storeName) ? _userDb : DB_NAME;
+    if (GLOBAL_STORES.includes(storeName)) return DB_NAME;
+    if (_userStoresClosed) return null;
+    return _userDb || DB_NAME;
 }
 
 /** Open (once) a database of the app: AkmlSqlWeb by default. Exported for the node tests. */
@@ -130,9 +207,15 @@ export function openDb(name = DB_NAME) {
             // If a later version bump is requested while this connection is open in another tab, close
             // so that tab's upgrade isn't blocked (pairs with onblocked below), and forget this
             // connection: the next operation reopens instead of using a closed database.
-            db.onversionchange = () => {
+            db.onversionchange = (event) => {
                 db.close();
                 if (entry.promise === opened) entry.promise = null;
+                // Review R45: no new version means the database is being deleted. For this page's user database that is
+                // "Remove this browser's data" in another tab, and reopening the name would create it again.
+                if (event?.newVersion === null && name === _userDb) {
+                    userDatabaseRemoved(name);
+                    return;
+                }
                 entry.reopenWithoutVersion = true;
             };
             resolve(db);
@@ -152,8 +235,11 @@ export function openDb(name = DB_NAME) {
     return opened;
 }
 
+/** The object store of one operation; null for a user store after this page's database was removed (review R45). */
 function tx(storeName, mode) {
-    return openDb(databaseFor(storeName)).then((db) => {
+    const database = databaseFor(storeName);
+    if (database === null) return Promise.resolve(null);
+    return openDb(database).then((db) => {
         const transaction = db.transaction(storeName, mode);
         return transaction.objectStore(storeName);
     });
@@ -161,6 +247,7 @@ function tx(storeName, mode) {
 
 export async function get(storeName, key) {
     const store = await tx(storeName, 'readonly');
+    if (!store) return null;
     return await new Promise((resolve, reject) => {
         const req = store.get(key);
         req.onsuccess = () => resolve(req.result ?? null);
@@ -170,6 +257,7 @@ export async function get(storeName, key) {
 
 export async function set(storeName, key, value) {
     const store = await tx(storeName, 'readwrite');
+    if (!store) return;
     return await new Promise((resolve, reject) => {
         const req = store.put(value, key);
         req.onsuccess = () => resolve();
@@ -179,10 +267,12 @@ export async function set(storeName, key, value) {
 
 /**
  * Spec 043 (review of US1): insert a record only when its key is free, in one IndexedDB request (`add`), so of two windows
- * writing the same key exactly one wins. True when written; false when the key exists (the transaction is kept, not aborted).
+ * writing the same key exactly one wins. True when written; false when the key exists (the transaction is kept, not aborted)
+ * and when the store is shut (review R45).
  */
 export async function add(storeName, key, value) {
     const store = await tx(storeName, 'readwrite');
+    if (!store) return false;
     return await new Promise((resolve, reject) => {
         const req = store.add(value, key);
         req.onsuccess = () => resolve(true);
@@ -199,6 +289,7 @@ export async function add(storeName, key, value) {
 
 export async function del(storeName, key) {
     const store = await tx(storeName, 'readwrite');
+    if (!store) return;
     return await new Promise((resolve, reject) => {
         const req = store.delete(key);
         req.onsuccess = () => resolve();
@@ -208,6 +299,7 @@ export async function del(storeName, key) {
 
 export async function list(storeName) {
     const store = await tx(storeName, 'readonly');
+    if (!store) return [];
     return readList(store);
 }
 
@@ -237,6 +329,7 @@ async function readList(store) {
 
 export async function clear(storeName) {
     const store = await tx(storeName, 'readwrite');
+    if (!store) return;
     return await new Promise((resolve, reject) => {
         const req = store.clear();
         req.onsuccess = () => resolve();
@@ -280,8 +373,11 @@ export async function persisted() {
     }
 }
 
-/** Node tests only: forget the open connections, the reopen state and the selected user database. */
+/** Node tests only: forget the open connections, the reopen state, the selected user database and the channel. */
 export function _resetForTests() {
     _dbs.clear();
     _userDb = null;
+    _userStoresClosed = false;
+    try { _channel?.close(); } catch { /* already closed */ }
+    _channel = null;
 }

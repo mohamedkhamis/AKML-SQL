@@ -11,13 +11,23 @@ namespace AkmlSql.Engine.Team.Backup;
 public sealed class BackupService(TeamServices team) : IDisposable
 {
     private readonly SemaphoreSlim _work = new(1, 1);
+    // Downloads in progress, by user and archive: the archive's length and the offset the next chunk starts at.
+    private readonly Dictionary<(string User, string Name), (long Length, long Next)> _downloads = new();
     private Timer? _timer;
     public string? WebRoot { get; set; }
+    /// <summary>
+    /// Storage-and-backup.md §3 (review R27): the install's public bundle, <c>&lt;engine folder&gt;\..\Web</c>, where
+    /// <see cref="PageManifest.ForThisEngine"/> looks. IIS and "Don't host" installs publish the page from it while
+    /// <c>bridge.webRoot</c> is empty, so the folder rule treats it as a web root too. Tests set their own.
+    /// </summary>
+    public string? InstallWebFolder { get; set; }
+    internal static string SiblingWebFolder(string engineFolder) => Path.GetFullPath(Path.Combine(engineFolder, "..", "Web"));
     public TimeZoneInfo TimeZone { get; set; } = TimeZoneInfo.Local;
     private const string MissingPassphrase = "Set a backup passphrase before making a backup.";
     public void Start(string? webRoot)
     {
         WebRoot = webRoot;
+        InstallWebFolder ??= SiblingWebFolder(AppContext.BaseDirectory);
         _timer ??= new Timer(_ => _ = ScheduledSafelyAsync(), null, TimeSpan.Zero, TimeSpan.FromMinutes(15));
     }
     private async Task ScheduledSafelyAsync() { try { await RunScheduledAsync().ConfigureAwait(false); } catch (Exception) { /* MakeAsync persists failures. */ } }
@@ -82,7 +92,7 @@ public sealed class BackupService(TeamServices team) : IDisposable
     {
         var full = CanonicalFolder(path);
         var isDefault = string.Equals(full, CanonicalFolder(team.Location.DefaultBackupFolder), StringComparison.OrdinalIgnoreCase);
-        if ((!isDefault && Within(full, team.Location.Root)) || (!string.IsNullOrEmpty(WebRoot) && Within(full, WebRoot)))
+        if ((!isDefault && Within(full, team.Location.Root)) || (!string.IsNullOrEmpty(WebRoot) && Within(full, WebRoot)) || WithinInstallWebFolder(full))
             throw new ArgumentException("That folder is not a backup destination.");
         Directory.CreateDirectory(full); var probe = Path.Combine(full, ".akml-write-" + Guid.NewGuid().ToString("N") + ".tmp");
         try { using var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None); stream.WriteByte(0); }
@@ -113,10 +123,16 @@ public sealed class BackupService(TeamServices team) : IDisposable
     }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint capacity);
-    private static bool Within(string path, string root)
+    private static bool Within(string path, string root) => IsOrUnder(path, CanonicalFolder(root));
+    private static bool IsOrUnder(string path, string root) =>
+        string.Equals(path, root, StringComparison.OrdinalIgnoreCase) || path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    private bool WithinInstallWebFolder(string full)
     {
-        var canonical = CanonicalFolder(root);
-        return string.Equals(path, canonical, StringComparison.OrdinalIgnoreCase) || path.StartsWith(canonical + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(InstallWebFolder)) return false;
+        // Nobody chose this folder, so one that cannot be canonicalised (a junction above a hand-run engine) is compared as
+        // written: it must not fail every backup, the default folder's included. Setup refuses such an install tree.
+        try { return Within(full, InstallWebFolder); }
+        catch (ArgumentException) { return IsOrUnder(full, Path.TrimEndingDirectorySeparator(Path.GetFullPath(InstallWebFolder))); }
     }
     private async Task<BackupResponse> MakeAsync(string kind, string? userId)
     {
@@ -177,7 +193,7 @@ public sealed class BackupService(TeamServices team) : IDisposable
     {
         if (string.IsNullOrEmpty(request.BackupName) || Path.GetFileName(request.BackupName) != request.BackupName || request.Offset < 0 || request.Length < 0)
             return new() { Ok = false, Message = "Choose a backup from the list." };
-        var file = List().FirstOrDefault(f => f.Name == request.BackupName);
+        var listed = List(); var file = listed.FirstOrDefault(f => f.Name == request.BackupName);
         if (file == null || request.Offset > file.SizeBytes) return new() { Ok = false, Message = "That backup is not available." };
         try
         {
@@ -186,10 +202,27 @@ public sealed class BackupService(TeamServices team) : IDisposable
             input.Position = request.Offset;
             var bytes = new byte[(int)Math.Min(input.Length - request.Offset, request.Length == 0 ? 4 * 1024 * 1024 : Math.Min(request.Length, 4 * 1024 * 1024))];
             input.ReadExactly(bytes);
-            if (request.Offset == 0) Audit(AuditEvents.BackupDownloaded, AuditOutcomes.Succeeded, userId, file.Name, input.Length);
+            if (StartsDownload(userId, listed, file, request.Offset, bytes.Length)) Audit(AuditEvents.BackupDownloaded, AuditOutcomes.Succeeded, userId, file.Name, input.Length);
             return new() { Ok = true, Chunk = bytes, TotalLength = input.Length };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new() { Ok = false, Message = "That backup could not be read." }; }
+    }
+    /// <summary>
+    /// Ipc-team.md (Backup, review R26): whether this chunk gets the download's one <c>backup.downloaded</c>. The caller chooses the
+    /// offset, so the event belongs to the first chunk a user is served from an archive, wherever it starts. A chunk that carries
+    /// on where that user's previous chunk of the archive ended is the same download; offset zero is always a new attempt.
+    /// </summary>
+    private bool StartsDownload(string userId, BackupFileDto[] listed, BackupFileDto file, long offset, int served)
+    {
+        if (served == 0) return false;
+        var key = (userId, file.Name);
+        lock (_downloads)
+        {
+            foreach (var gone in _downloads.Keys.Where(k => !listed.Any(f => f.Name == k.Name)).ToList()) _downloads.Remove(gone);
+            var continues = offset != 0 && _downloads.TryGetValue(key, out var open) && open.Length == file.SizeBytes && open.Next == offset;
+            if (offset + served >= file.SizeBytes) _downloads.Remove(key); else _downloads[key] = (file.SizeBytes, offset + served);
+            return !continues;
+        }
     }
     private void Update(string set, params (string Name, object Value)[] values)
     {

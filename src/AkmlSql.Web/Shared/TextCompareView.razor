@@ -1,15 +1,21 @@
 @*
     Spec 048 (T081, web-ui.md §5): two texts side by side. History's version comparison was this markup; the saved-queries
     versions dialog uses it too, so both read the same. The host owns the dialog around it.
+    UI review 2026-12-03, TM8: the lines that differ are marked (Core LineDiff, as SSMS's History compare does): each line is a
+    span with data-diff = same, changed, added, removed or filler (the blank kept on the side a line is missing from, so the
+    two sides stay aligned). A marked line carries a sign as well as a fill (library.css), and a one-line summary says what
+    changed. Each side's text content is still the text itself wherever no line is missing on either side.
 *@
+@using AkmlSql.Core.Text
 <div class="akml-dialog-body akml-hist-compare-body akml-text-compare @(Labelled ? "akml-text-compare--labelled" : null) @Class" data-testid="@TestId">
+    <p class="akml-text-compare-summary" role="status" data-testid="text-compare-summary">@Summary</p>
     @if (Labelled)
     {
         <div class="akml-text-compare-label" data-testid="text-compare-left-label">@LeftLabel</div>
         <div class="akml-text-compare-label" data-testid="text-compare-right-label">@RightLabel</div>
     }
-    <pre class="akml-hist-preview" data-testid="text-compare-left">@Left</pre>
-    <pre class="akml-hist-preview" data-testid="text-compare-right">@Right</pre>
+    <pre class="akml-hist-preview" data-testid="text-compare-left">@Side(left: true)</pre>
+    <pre class="akml-hist-preview" data-testid="text-compare-right">@Side(left: false)</pre>
 </div>
 
 @code {
@@ -29,4 +35,49 @@
     [Parameter] public string TestId { get; set; } = "text-compare";
 
     private bool Labelled => LeftLabel != null || RightLabel != null;
+
+    private IReadOnlyList<LineDiffEntry> _lines = Array.Empty<LineDiffEntry>();
+
+    protected override void OnParametersSet() => _lines = LineDiff.Diff(Left, Right);
+
+    /// <summary>The data-diff value of one line on one side.</summary>
+    internal static string KindOn(LineDiffEntry line, bool left) => line.Kind switch
+    {
+        LineDiffKind.Same => "same",
+        LineDiffKind.Changed => "changed",
+        LineDiffKind.Removed => left ? "removed" : "filler",
+        _ => left ? "filler" : "added",
+    };
+
+    private RenderFragment Side(bool left) => __builder =>
+    {
+        int seq = 0;
+        for (int i = 0; i < _lines.Count; i++)
+        {
+            var line = _lines[i];
+            if (i > 0) __builder.AddContent(seq++, "\n");
+            __builder.OpenElement(seq++, "span");
+            __builder.AddAttribute(seq++, "class", "akml-diff-line");
+            __builder.AddAttribute(seq++, "data-diff", KindOn(line, left));
+            __builder.AddContent(seq++, left ? line.LeftText : line.RightText);
+            __builder.CloseElement();
+        }
+    };
+
+    /// <summary>"The two texts are the same." or, e.g., "1 line changed, 1 added."</summary>
+    private string Summary
+    {
+        get
+        {
+            var counts = new (int Count, string Word)[]
+            {
+                (_lines.Count(l => l.Kind == LineDiffKind.Changed), "changed"),
+                (_lines.Count(l => l.Kind == LineDiffKind.Added), "added"),
+                (_lines.Count(l => l.Kind == LineDiffKind.Removed), "removed"),
+            }.Where(c => c.Count > 0).ToList();
+            if (counts.Count == 0) return "The two texts are the same.";
+            var parts = counts.Select((c, i) => i == 0 ? $"{c.Count} {(c.Count == 1 ? "line" : "lines")} {c.Word}" : $"{c.Count} {c.Word}");
+            return string.Join(", ", parts) + ".";
+        }
+    }
 }

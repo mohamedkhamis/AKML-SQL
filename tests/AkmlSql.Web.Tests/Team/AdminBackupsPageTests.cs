@@ -88,6 +88,73 @@ public sealed class AdminBackupsPageTests : AdminPageTestBase
         Team.As("hr", TeamPermissions.UsersManage); Ctx.Render<AdminUsers>(); Assert.Empty(Admin.BackupRequests);
         var cut = Render(); Assert.NotEmpty(cut.FindAll("[data-testid=admin-not-available]")); Assert.Empty(Admin.BackupRequests);
     }
+    // UI review 2026-12-03, TA11/R53: a refusal was one plain line under the whole table, and the field went back to the
+    // stored folder, throwing away what was typed.
+    [Fact]
+    public void A_refused_folder_keeps_what_was_typed_and_says_why_beside_the_field()
+    {
+        const string refusal = "Choose an absolute, writable backup folder outside the web root and Team store.";
+        Admin.BackupAnswer = r => r.Action == BackupActions.SetFolder
+            ? new() { Ok = false, Message = refusal, Status = _status }
+            : new() { Ok = true, Status = _status, Backups = new[] { new BackupFileDto { Name = "test.akmlbackup", SizeBytes = 5 } } };
+        var cut = Render();
+
+        cut.Find("[data-testid=admin-backup-folder]").Change(@"backups\rel");
+        cut.Find("[data-testid=admin-backup-folder-save]").Click();
+
+        Assert.Equal(@"backups\rel", cut.Find("[data-testid=admin-backup-folder]").GetAttribute("value"));
+        Assert.Equal("true", cut.Find("[data-testid=admin-backup-folder]").GetAttribute("aria-invalid"));
+        var message = cut.Find("[data-testid=admin-backup-folder-message]");
+        Assert.NotNull(message.Closest("form")!.QuerySelector("[data-testid=admin-backup-folder]"));
+        Assert.Equal(refusal, message.TextContent.Trim());
+        Assert.Contains("akml-field-error", message.ClassList);
+        Assert.Equal("alert", message.GetAttribute("role"));
+        Assert.Empty(cut.FindAll("[data-testid=admin-backup-message]"));
+    }
+
+    [Fact]
+    public void Each_success_is_shown_beside_its_control_as_a_status()
+    {
+        var cut = Render();
+
+        cut.Find("[data-testid=admin-backup-folder]").Change(@"D:\Team backups");
+        cut.Find("[data-testid=admin-backup-folder-save]").Click();
+        var saved = cut.Find("[data-testid=admin-backup-folder-message]");
+        Assert.NotNull(saved.Closest("form")!.QuerySelector("[data-testid=admin-backup-folder]"));
+        Assert.Equal("Backup folder saved.", saved.TextContent.Trim());
+        Assert.Equal("status", saved.GetAttribute("role"));
+
+        cut.Find("[data-testid=admin-backup-now]").Click();
+        var made = cut.Find("[data-testid=admin-backup-message]");
+        Assert.NotNull(made.ParentElement!.QuerySelector(":scope > .akml-page-actions [data-testid=admin-backup-now]"));
+        Assert.Equal("Backup made.", made.TextContent.Trim());
+        Assert.Empty(cut.FindAll("[data-testid=admin-backup-folder-message]"));
+    }
+
+    [Fact]
+    public void The_passphrase_says_how_long_it_must_be()
+    {
+        var cut = Render();
+        Assert.Contains("12 characters", cut.Find("[data-testid=admin-backup-passphrase-length]").TextContent);
+        Assert.Contains("admin-backup-passphrase-length", cut.Find("[data-testid=admin-backup-passphrase]").GetAttribute("aria-describedby"));
+    }
+
+    // UI review 2026-12-03, TA13 and TV15 item 6: local month-first times, raw byte counts and lower-case kind codes.
+    [Fact]
+    public void Times_are_utc_and_sizes_and_kinds_read_as_words()
+    {
+        _status.LastSuccessUtc = new DateTimeOffset(2026, 12, 3, 10, 8, 0, TimeSpan.Zero);
+        Admin.BackupAnswer = _ => new() { Ok = true, Status = _status, Backups = new[] { new BackupFileDto { Name = "a.akmlbackup", SizeBytes = 34997, Kind = "manual", CreatedUtc = new DateTimeOffset(2026, 12, 3, 10, 8, 0, TimeSpan.Zero) } } };
+        var cut = Render();
+
+        Assert.Contains("2026-12-03 10:08 UTC", cut.Find("[data-testid=admin-backup-status]").TextContent);
+        var list = cut.Find("[data-testid=admin-backup-list]");
+        Assert.Contains("Created (UTC)", list.TextContent);
+        Assert.Contains("2026-12-03 10:08", list.TextContent);
+        Assert.Contains("34.2 KB", list.TextContent);
+        Assert.Contains("Manual", list.TextContent);
+    }
+
     [Fact]
     public void A_successful_manual_backup_clears_the_banner_on_the_current_page()
     {

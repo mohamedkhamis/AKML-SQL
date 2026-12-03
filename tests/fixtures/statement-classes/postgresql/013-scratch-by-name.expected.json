@@ -1,0 +1,231 @@
+{
+  "statements": [
+    {
+      "line": 2,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 3,
+      "classes": [
+        "data"
+      ]
+    },
+    {
+      "line": 4,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 5,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 6,
+      "classes": [
+        "schema"
+      ]
+    },
+    {
+      "line": 7,
+      "classes": [
+        "data"
+      ]
+    },
+    {
+      "line": 8,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 9,
+      "classes": [
+        "schema"
+      ]
+    },
+    {
+      "line": 10,
+      "classes": [
+        "data"
+      ]
+    },
+    {
+      "line": 12,
+      "classes": [
+        "admin"
+      ]
+    },
+    {
+      "line": 13,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 14,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 15,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 17,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 18,
+      "classes": [
+        "read",
+        "data"
+      ]
+    },
+    {
+      "line": 19,
+      "classes": [
+        "read",
+        "data"
+      ]
+    },
+    {
+      "line": 20,
+      "classes": [
+        "read",
+        "data"
+      ]
+    },
+    {
+      "line": 21,
+      "classes": [
+        "data"
+      ]
+    },
+    {
+      "line": 22,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 24,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 25,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 26,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 27,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 28,
+      "classes": [
+        "data"
+      ]
+    },
+    {
+      "line": 29,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 30,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 31,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 32,
+      "classes": [
+        "data"
+      ]
+    },
+    {
+      "line": 34,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 35,
+      "classes": [
+        "data"
+      ]
+    },
+    {
+      "line": 36,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 37,
+      "classes": [
+        "data"
+      ]
+    },
+    {
+      "line": 39,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 40,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 41,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 42,
+      "classes": [
+        "schema"
+      ]
+    },
+    {
+      "line": 43,
+      "classes": [
+        "procedures"
+      ]
+    }
+  ],
+  "parseable": true
+}

@@ -15,7 +15,7 @@ the existing patterns.
 | Team mode on, no valid session | Sign-in page only: no header nav, no editor, no status bar | `signin-page` |
 | Team mode known (manifest `teamMode: true` or remembered in `teamAuth`), engine unreachable; also for a browser that has never reached the server | Sign-in page with "Can't reach the AKML server. Try again when it's available." | `signin-unreachable` |
 | Session valid, password change due | Change-password page only | `password-change-page` |
-| Session valid, first sign-in | Workspace, plus a one-time dialog: "Administrators can view your query history and your private saved queries." | `first-signin-notice` |
+| Session valid, first sign-in | Workspace, plus a one-time dialog: "Administrators can view your query history and your private saved queries." Focus starts on OK; Escape dismisses it as OK does (UI review 2026-12-03, TV3). | `first-signin-notice`, `first-signin-ok` |
 | Otherwise | The workspace as today | — |
 
 The page title is "AKML SQL — Sign in" on the sign-in page.
@@ -48,6 +48,25 @@ Enter submits. While waiting, the button reads "Signing in…" and is disabled.
 
 **After a successful sign-in, sign-out or account switch** the app stores or clears the token and **reloads**
 (R19). There is no in-place swap.
+
+**As built after the review of PR #262 (2026-12-03):**
+
+- **A page that cannot keep a sign-in (R41, FR-017).** A page opened over plain HTTP by a name other than localhost is
+  not a secure context: the browser gives it no Web Crypto, so the token could live in memory only and the reload would
+  discard it. `ITeamAccount.SignInAsync` refuses there before the password is sent: "This page was opened over plain
+  HTTP from another computer, so the browser cannot keep your sign-in. Open the site's HTTPS address, then sign in."
+  (`signin-error`). `ITeamAccount.CanSignInHereAsync()` tells the page the same before anything is typed.
+  `EnableTeamModeAsync` refuses the same way, with a problem that names localhost and the HTTPS address.
+- **The socket is lost while the sign-in page is shown (R43).** The bridge dials again on its usual backoff, with this
+  page's own token if it has one, and ends in `SignInRequired` again when the server is back. A disconnect that was
+  asked for dials nothing.
+- **Which engine a sign-in belongs to (R44).** The engine the bridge is connected to (`IEngineBridge.ConnectedEngine`),
+  which Settings › Connections can point at another engine than the page started on. That engine is saved if it was
+  not, and becomes the active one, so the reload starts on it. Another engine's Team state never clears the page's own
+  record.
+- **Two tabs, two accounts (R16).** The `teamAuth` record is one per engine and names whoever signed in last. A page
+  keeps the database it chose at start-up. Signing out leaves a record that now names another account, and
+  "remove this browser's data" deletes the page's own database, never the record's.
 
 ## 2. Status bar and account menu
 
@@ -111,7 +130,9 @@ a grants editor over `Directory`.
 10 MB)."
 
 **Recently deleted**: restore (`library-restore`) and "Delete permanently" (confirmed). Text: "Items here are removed
-for good after 30 days."
+for good after 30 days." A recycled shared folder offers "Delete permanently" only to its owner and administrators
+(`Kind == shared` and `Access != owner` hides `library-purge`; the engine refuses it for anyone else); others can
+restore it. Private folders and queries keep both actions (UI review 2026-12-03, R14).
 
 **Notice for non-administrators in Team mode** (`library-admin-notice`): "Administrators can view your private saved
 queries."
@@ -120,7 +141,11 @@ queries."
 
 - The version list.
 - "Compare" of two selected versions. The History page's version comparison is extracted into
-  `Shared/TextCompareView.razor`, so both pages use it.
+  `Shared/TextCompareView.razor`, so both pages use it. Lines that differ are marked with a sign and a fill
+  (`data-diff` = same, changed, added, removed or filler) over Core `LineDiff`, under a one-line summary
+  (`text-compare-summary`, e.g. "1 line changed, 1 added.") (UI review 2026-12-03, TM8).
+- The dialog takes the focus, keeps Tab inside it and gives the focus back when it closes (akml-ui.js focus stack;
+  UI review 2026-12-03, PS6).
 - "Restore this version", which saves it as the newest.
 
 **An empty state** for each tree node.
@@ -251,7 +276,7 @@ the same editor. The page checks its permission before any request, like the oth
 
 | Page | Address | Permission | Content and main test ids |
 | --- | --- | --- | --- |
-| Users | `/admin/users` | `users.manage` | Table (`admin-users`, rows `admin-user-{id}`: name, username, roles, status, last sign-in, sessions). Add (`admin-user-add`), Edit, Disable/Enable, Unlock, Reset password (temporary password shown once with Copy), Require password change, Sign out everywhere, Delete (dialog with "Transfer private queries to…" or "Delete them"). Refusals for the last administrator are shown inline. |
+| Users | `/admin/users` | `users.manage` | Table (`admin-users`, rows `admin-user-{id}`: name, username, roles, status, last sign-in, sessions). Add (`admin-user-add`) and Edit open one dialog (`admin-user-editor`) that checks the username, email and roles before sending and puts each message by its box (`admin-user-username-error`, `admin-user-email-error`, `admin-user-roles-error`); what the server refuses is listed in `admin-user-problems` (UI review 2026-12-03, TA15). Rows also offer Disable/Enable, Unlock, Reset password (temporary password shown once with Copy), Require password change, Sign out everywhere, Delete (dialog with "Transfer private queries to…" or "Delete them"). Refusals for the last administrator are shown inline. |
 | Roles | `/admin/roles` | `roles.manage` | List (`admin-roles`), editor (`admin-role-editor`) with permission checkboxes in two groups using the spec's wording; built-in roles read-only with "Copy"; the FR-024 note (`admin-roles-note`). |
 | Connections (as built: rows `admin-connection-{id}`, `admin-connection-add` / `-edit` / `-access` / `-delete`; editor fields `admin-connection-name`, `-kind`, `-server`, `-port`, `-database`, `-allowed`, `-auth-sql` / `-auth-engine`, `-login`, `-password` with `admin-connection-password-stored`, `-trust` or `-sslmode`, `-test-result`, `-save`; grants rows `admin-connection-grant-{type}-{id}` with `-grant-level`, `-grant-principal`, `-grant-add`, `-grants-save`, `-grants-canwrite`) | `/admin/connections` | `connections.manage` | List (`admin-connections`), editor (`admin-connection-editor`): name, kind, server, port, default database, allowed databases, authentication (SQL login and password; or "This server's Windows account"). The password field shows "Stored. Leave empty to keep it." Test (`admin-connection-test`) shows the result and the R12 warning (`admin-connection-canwrite`). Grants editor (`admin-connection-grants`): role or user, plus level. |
 | Shared folders | `/admin/folders` | any administrator permission | Every shared folder, its owner and its grants; open the grants editor. |
@@ -284,6 +309,32 @@ incomplete or changed-length responses produce an error without saving a partial
 `admin-backup-passphrase-save`, `admin-backup-folder-save`, `admin-backup-refresh`, `admin-backup-list` and
 `admin-backup-message`. The Restore text names the server-side CLI and loss of later data/audit entries.
 
+**As built (UI review 2026-12-03).** The Administration pages share `css/components/admin.css`; every class a page
+names has a rule loaded on that page (`AdminStylesheetTests`).
+
+- **Times.** Users (Last sign-in, lockout) and Backups (status, Created) show UTC as `yyyy-MM-dd HH:mm` and say UTC,
+  like the audit log (`Pages/Admin/AdminTime`).
+- **Users.** A search box (`admin-user-search`; `admin-users-nomatch` when nothing matches) narrows the list by name,
+  username, email or role, and the list is in display-name order. Reset password (`admin-user-reset-confirm`) and Sign
+  out everywhere (`admin-user-signout-confirm`) ask first, like Disable. Every action and an edited user's save report
+  their result as a notification. The temporary password takes the focus. The signed-in administrator's own row has
+  no Delete. The delete dialog chooses nothing for the private queries. Delete without a choice says "Choose who
+  receives the private queries, or choose to delete them." After a refusal the user list is read again, so a recipient
+  deleted meanwhile leaves the list. The dialog takes the focus on Cancel, keeps Tab inside, and Escape closes it.
+- **Backups.** Each result shows beside its control: `admin-backup-passphrase-message`, `admin-backup-folder-message`,
+  and `admin-backup-message` for Back up now, Refresh and Download. A refusal is an alert in the error style; a
+  success is a status ("Backup folder saved.", "Backup passphrase set.", "Backup made."). A refused folder keeps the
+  typed text and marks the field invalid. `admin-backup-passphrase-length` says "At least 12 characters." Sizes read
+  in bytes, KB or MB, and kinds are words.
+- **Security.** The form checks the fields itself (`novalidate`). A value that is not a whole number is named, not
+  dropped. A change clears the old problems.
+- **Activity.** The date filters bind without a format: Blazor sends a `datetime-local` value with seconds. Each
+  filter is a labelled field. "Event names" (`audit-event-names`, buttons `audit-event-name-{name}`) toggles names in
+  the Events box. A typed name outside the list is still sent. Row details list only the values an entry has: no
+  "-1" rows, no lone "/". The details JSON is indented, with its text unescaped (still rendered as text).
+- **CSV.** Every line ends with CRLF. The number columns (Id, RowsAffected, DurationMs) are written without the formula
+  apostrophe; text columns keep it.
+
 ## 11. Browser storage (R19)
 
 - **The JS side.** `akml-indexeddb.js`:
@@ -294,11 +345,36 @@ incomplete or changed-length responses produce an error without saving a partial
 - **Node test.** `akml-indexeddb.userdb.test.mjs` checks routing, deletion and the version-change behaviour for two
   databases.
 - **`IBrowserUserData`** (C#) picks the database at start-up from `teamAuth` and exposes `RemoveThisBrowsersDataAsync`.
+- **Nothing is written back after "remove this browser's data" (review R45).** The next open of a deleted database's
+  name creates it again, so:
+  - `RemoveThisBrowsersDataAsync` clears the user fields of the record first and deletes the database after it;
+  - from `deleteUserDatabase` until its reload the page has no user stores: reads find nothing, writes are dropped and
+    `add` answers false. They never fall back to `AkmlSqlWeb`. `selectUserDatabase` (the next start) opens them again;
+  - other tabs on that database are told on the BroadcastChannel `akml-user-database` (`{ type: 'removed', name }`),
+    and hear it also from the version change to no version that the delete sends to their connection. They let go of
+    the database, shut their user stores and reload; the reload finds no user in the record and shows the sign-in page;
+  - a delete that another window holds up is done when that window lets go. The wait ends after 5 seconds, so a
+    sign-out never hangs.
 
 ## 12. Settings that follow the user (R18)
 
 - **`IPreferencesSync`**: at start-up in Team mode, `get`; import when newer; then push changes after 2 s of quiet.
   It covers only the General, Editor, Format, Queries and Code analysis sections.
+- **As built after the review of PR #262 (2026-12-03):**
+  - **What counts as a change (R15).** A setting the user changed, and the active style when it was chosen or reset
+    (`IProfileStore.ActiveStyleChanged`). The engine link coming or going is not a change and pushes nothing: the
+    document is the whole of the five sections and the last writer wins, so a push after a reconnect would put this
+    page's old values over another device's newer ones.
+  - **A read or save that fails (R42).** It is tried again, after 5 seconds and then at doubling intervals up to a
+    minute, and two seconds after the engine link comes or goes. A setting changed meanwhile is kept as owed and
+    sent when the server answers; a retried first read does not import over it. The failure is said once in the
+    status bar (`IWorkspaceStatus.SetNotice`) and stays in `IPreferencesSync.Error` (`Changed` is raised) until the
+    server answers.
+  - **A reload before the change is sent (UI review 2026-12-03, TM11).** A change is marked as owed at once in the
+    account's browser database (`analysisSettings/team-settings-owed`, holding the server stamp it was based on) and
+    the mark is removed when a save succeeds. The next page's first read sends the owed document when the account
+    still holds the document it was based on; when the account moved since (another browser saved), or this browser
+    had never read it, the account's document is applied and the mark dropped. Either way the browsers agree again.
 - **The one-time import offer** (`legacy-import-dialog`) lists counts (settings sections, styles, snippets, saved
   connections), with Import (`legacy-import-accept`) and "Not now" (`legacy-import-decline`). Whatever is chosen is
   recorded in `teamAuth/legacyImport` and never offered again on this browser.

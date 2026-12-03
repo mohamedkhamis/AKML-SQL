@@ -11,8 +11,9 @@ namespace AkmlSql.Engine.Handlers.Team;
 
 /// <summary>
 /// Spec 048 (T123, ipc-team.md §4.3, FR-027–FR-030): <c>SharedConnectionAdmin</c> (253), for <c>connections.manage</c>. The
-/// stored password is write-only: no reply carries it (only <c>HasPassword</c>), an update without a new one keeps it, and the
-/// audit entries say only whether it was replaced. Changing the grants or deleting a connection disconnects, within the call,
+/// stored password is write-only: no reply carries it (only <c>HasPassword</c>), an update without a new one keeps it, a
+/// <c>test</c> uses it only for the server, port and login it was stored for (<see cref="RetypePasswordText"/> otherwise), and
+/// the audit entries say only whether it was replaced. Changing the grants or deleting a connection disconnects, within the call,
 /// the engine sessions of the users who lost it and tells them why (<c>connectionRevoked</c>); everyone whose grants changed
 /// is told to refresh (<c>permissionsChanged</c>).
 /// </summary>
@@ -21,6 +22,9 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
 {
     public int RequestMessageType => MessageTypes.SharedConnectionAdminRequest;
     public int ResponseMessageType => MessageTypes.SharedConnectionAdminResponse;
+
+    /// <summary>What <c>test</c> answers when the form names another kind, server, port or login than the stored one and no password was typed.</summary>
+    public const string RetypePasswordText = "Type the password again to test a changed server, port or login.";
 
     private SharedConnectionStore Store => Team.Connections.Shared;
 
@@ -52,6 +56,13 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
             {
                 var dto = request.Connection ?? Store.Get(request.ConnectionId ?? string.Empty)?.ToDto();
                 if (dto == null) return Refused(ConnectionTexts.NotFound);
+                // FR-027: the stored password goes only where it was stored for. A form that names another server, port,
+                // login or kind is tested with a password typed for it (the resolver would take the stored one of the form's id).
+                // A form without an id has no stored password to use (and the store reads any row for a null id).
+                var wouldUseStored = !string.IsNullOrEmpty(dto.Id) && string.IsNullOrEmpty(request.NewPassword)
+                                     && dto.AuthMode != SharedConnectionAuthModes.EngineWindows;
+                if (wouldUseStored && Store.Get(dto.Id) is { HasPassword: true } stored && !SameEndpoint(stored, dto))
+                    return Refused(RetypePasswordText);
                 var test = await Team.Connections.Resolver.TestAsync(dto, request.NewPassword, ct).ConfigureAwait(false);
                 return new SharedConnectionAdminResponse { Ok = test.Ok, Test = test, Message = test.Ok ? null : test.Message };
             }
@@ -124,6 +135,16 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
                 return Refused("Unknown action.");
         }
     }
+
+    /// <summary>
+    /// Whether the form still names what the stored password was given for: the same kind, server, port and login. The name,
+    /// the databases and the options may differ — they do not decide who receives the password.
+    /// </summary>
+    private static bool SameEndpoint(SharedConnectionRecord stored, SharedConnectionDto form) =>
+        string.Equals(stored.Kind, form.Kind, StringComparison.Ordinal)
+        && string.Equals(stored.Server.Trim(), (form.Server ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
+        && stored.Port == form.Port
+        && string.Equals((stored.Login ?? string.Empty).Trim(), (form.Login ?? string.Empty).Trim(), StringComparison.Ordinal);
 
     /// <summary>The users who hold a grant on the connection, directly or through a role.</summary>
     private string[] HoldersOf(string connectionId) =>
