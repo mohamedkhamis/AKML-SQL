@@ -1193,3 +1193,13 @@ The owner requested live Team testing. Playwright enabled Team mode on the actua
 The owner is `admin`. The Windows user's desktop holds the protected credentials file.
 Team mode stays on. The [live QA report](specs/048-web-user-management/live-playwright-qa-2026-12-02.md)
 records the Northwind permission matrix and the open UI findings.
+
+### 2026-12-04 — PR 262 account isolation and backup corrections
+
+Team reconnect checks the token's engine and account against the database selected by the page at startup.
+When another tab has signed in to a different account, the reconnecting tab requires sign-in. Preference saves
+return the document and UTC timestamp committed by that request, including when two browsers save concurrently.
+
+Backup creation fails if an account or shared content directory cannot be read or if the UTF-8 manifest exceeds
+the 16 MiB restore limit. Retention operates on the directory that received the archive even when an administrator
+changes the configured destination during the backup.

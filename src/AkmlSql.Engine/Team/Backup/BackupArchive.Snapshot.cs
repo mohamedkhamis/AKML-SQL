@@ -14,7 +14,8 @@ public sealed class BackupPayload(BackupHeader header, byte[] masterKey) : IDisp
 
 public static partial class BackupArchive
 {
-    private sealed record ManifestFile(string Path, string Sha256, long Size);
+    private const int MaxManifestBytes = 16 * 1024 * 1024;
+    internal sealed record ManifestFile(string Path, string Sha256, long Size);
     private sealed record Manifest(List<ManifestFile> Files, int StoreSchemaVersion, string AkmlVersion);
 
     public static BackupHeader CreateSnapshot(TeamServices team, string path, string kind)
@@ -45,8 +46,17 @@ public static partial class BackupArchive
                     foreach (var database in databases) AddFile(zip, manifest, Path.GetFileName(database), Path.Combine(work, Path.GetFileName(database)));
                     foreach (var folder in new[] { team.Location.UsersFolder, team.Location.SharedFolder })
                     {
-                        if (!Directory.Exists(folder)) continue;
-                        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+                        FileAttributes attributes;
+                        try { attributes = File.GetAttributes(folder); }
+                        catch (FileNotFoundException) { continue; }
+                        catch (DirectoryNotFoundException) { continue; }
+                        if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        var options = new EnumerationOptions
+                        {
+                            RecurseSubdirectories = true,
+                            AttributesToSkip = FileAttributes.ReparsePoint,
+                            IgnoreInaccessible = false,
+                        };
                         foreach (var file in Directory.EnumerateFiles(folder, "*", options))
                             AddFile(zip, manifest, "files/" + Path.GetRelativePath(team.Location.Root, file).Replace('\\', '/'), file);
                     }
@@ -57,8 +67,7 @@ public static partial class BackupArchive
                         manifest.Add(new("master.key", Hash(master), master.Length));
                     }
                     finally { CryptographicOperations.ZeroMemory(master); }
-                    using var metadata = zip.CreateEntry("manifest.json").Open();
-                    JsonSerializer.Serialize(metadata, new Manifest(manifest, TeamStore.SchemaVersion, header.AkmlVersion), Json);
+                    WriteManifest(zip, manifest, header.AkmlVersion);
                 }
                 encrypted.Complete();
             }
@@ -71,6 +80,14 @@ public static partial class BackupArchive
             if (File.Exists(temporary)) File.Delete(temporary);
             if (Directory.Exists(work)) Directory.Delete(work, recursive: true);
         }
+    }
+
+    internal static void WriteManifest(ZipArchive zip, List<ManifestFile> files, string akmlVersion)
+    {
+        using var metadata = zip.CreateEntry("manifest.json").Open();
+        JsonSerializer.Serialize(metadata, new Manifest(files, TeamStore.SchemaVersion, akmlVersion), Json);
+        if (metadata.Position > MaxManifestBytes)
+            throw new InvalidDataException("Backup manifest is too large.");
     }
 
     private static void AddFile(ZipArchive zip, List<ManifestFile> manifest, string name, string path)
@@ -105,7 +122,7 @@ public static partial class BackupArchive
             if (!AllowedName(entry.FullName) || !names.Add(entry.FullName) || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000)
                 throw new InvalidDataException("Invalid or duplicate backup path.");
         var metadata = zip.GetEntry("manifest.json") ?? throw new InvalidDataException("Missing backup manifest.");
-        if (metadata.Length > 16 * 1024 * 1024) throw new InvalidDataException("Backup manifest is too large.");
+        if (metadata.Length > MaxManifestBytes) throw new InvalidDataException("Backup manifest is too large.");
         Manifest manifest; using (var stream = metadata.Open()) manifest = JsonSerializer.Deserialize<Manifest>(stream, Json) ?? throw new InvalidDataException("Invalid backup manifest.");
         if (manifest.Files == null || manifest.StoreSchemaVersion != header.StoreSchemaVersion || manifest.AkmlVersion != header.AkmlVersion || manifest.Files.Count != zip.Entries.Count - 1)
             throw new InvalidDataException("Backup manifest does not match its header or entries.");

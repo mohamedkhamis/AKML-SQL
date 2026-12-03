@@ -30,7 +30,7 @@ public interface IBrowserUserData
 
     Task<TeamAuthRecord?> GetRecordAsync(string engineId);
 
-    /// <summary>The raw session token for <paramref name="engineId"/> (the active engine when null), or null.</summary>
+    /// <summary>The session token for the account whose database this page selected, or null if sign-in is required.</summary>
     Task<string?> GetSessionTokenAsync(string? engineId = null);
 
     /// <summary>
@@ -109,7 +109,7 @@ public sealed class BrowserUserData : IBrowserUserData
     private readonly Func<DateTimeOffset> _clock;
 
     // A token that could not be stored wrapped (no secure context) lives for this page only.
-    private readonly ConcurrentDictionary<string, string> _memoryTokens = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string UserId, string Token)> _memoryTokens = new(StringComparer.Ordinal);
 
     public BrowserUserData(IIndexedDbAdapter db, IConnectionStore connections, IWebCryptoWrapper crypto, Func<DateTimeOffset>? clock = null)
     {
@@ -175,10 +175,15 @@ public sealed class BrowserUserData : IBrowserUserData
     {
         engineId ??= ActiveEngineId;
         if (string.IsNullOrEmpty(engineId)) return null;
-        if (_memoryTokens.TryGetValue(engineId!, out var inMemory)) return inMemory;
+        var selected = UserDatabase;
+        if (selected == null) return null;
+        if (_memoryTokens.TryGetValue(engineId!, out var inMemory))
+            return selected == UserDatabaseFor(engineId, inMemory.UserId) ? inMemory.Token : null;
 
         var record = await GetRecordAsync(engineId!).ConfigureAwait(false);
-        if (record?.WrappedToken is not { } wrapped) return null;
+        // Another tab can replace the engine record. Bind the token from this read to this page's database.
+        if (record?.WrappedToken is not { } wrapped || string.IsNullOrEmpty(record.UserId) ||
+            selected != UserDatabaseFor(engineId, record.UserId)) return null;
         try
         {
             return await _crypto.UnwrapAsync(wrapped).ConfigureAwait(false);
@@ -206,7 +211,7 @@ public sealed class BrowserUserData : IBrowserUserData
         }
         else
         {
-            _memoryTokens[engineId] = token;
+            _memoryTokens[engineId] = (userId, token);
         }
 
         var record = await GetRecordAsync(engineId).ConfigureAwait(false) ?? new TeamAuthRecord();

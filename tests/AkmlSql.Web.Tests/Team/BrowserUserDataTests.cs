@@ -111,7 +111,7 @@ public sealed class BrowserUserDataTests
         Assert.NotNull(raw);
         Assert.DoesNotContain(Token, raw!, StringComparison.Ordinal);
         Assert.Equal(new[] { "akmlsql.teamtoken." + EngineId }, _crypto.WrappedAads);
-        Assert.Equal(Token, await data.GetSessionTokenAsync(EngineId));
+        Assert.Null(await data.GetSessionTokenAsync(EngineId)); // The sign-in reload selects the account database.
 
         var restarted = NewData();
         await restarted.InitializeAsync();
@@ -138,6 +138,7 @@ public sealed class BrowserUserDataTests
 
         await data.SaveSignInAsync(EngineId, UserId, "alice", Token);
 
+        await data.InitializeAsync();
         Assert.Equal(Token, await data.GetSessionTokenAsync(EngineId));
         var record = JsonSerializer.Deserialize<TeamAuthRecord>((await _db.GetAsync(StoreNames.TeamAuth, "engine:" + EngineId))!);
         Assert.Null(record!.WrappedToken);
@@ -270,6 +271,30 @@ public sealed class BrowserUserDataTests
     }
 
     [Fact]
+    public async Task Reconnecting_uses_only_the_selected_accounts_token()
+    {
+        var alice = await ThisPageIsAliceAndAnotherTabSignedInSinceAsync();
+
+        Assert.Null(await alice.GetSessionTokenAsync(EngineId));
+        Assert.Equal(ExpectedDatabase(EngineId, UserId), alice.UserDatabase);
+        var bob = NewData();
+        await bob.InitializeAsync();
+        Assert.Equal(OtherToken, await bob.GetSessionTokenAsync(EngineId));
+    }
+
+    [Fact]
+    public async Task A_page_in_the_shared_workspace_does_not_adopt_a_later_sign_in()
+    {
+        await WithActiveEngineAsync();
+        var page = NewData();
+        await page.InitializeAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+
+        Assert.Null(await page.GetSessionTokenAsync());
+        Assert.Null(page.UserDatabase);
+    }
+
+    [Fact]
     public async Task Removing_this_browsers_data_deletes_this_pages_database_and_leaves_an_account_that_signed_in_since()
     {
         var page = await ThisPageIsAliceAndAnotherTabSignedInSinceAsync();
@@ -283,7 +308,9 @@ public sealed class BrowserUserDataTests
         Assert.Equal("bob", record.Username);
         Assert.Equal(ExpectedDatabase(EngineId, OtherUserId), record.UserDb);
         Assert.NotNull(record.WrappedToken);
-        Assert.Equal(OtherToken, await NewData().GetSessionTokenAsync(EngineId));
+        var otherPage = NewData();
+        await otherPage.InitializeAsync();
+        Assert.Equal(OtherToken, await otherPage.GetSessionTokenAsync(EngineId));
     }
 
     [Fact]
@@ -296,7 +323,9 @@ public sealed class BrowserUserDataTests
         var record = await page.GetRecordAsync(EngineId);
         Assert.Equal(OtherUserId, record!.UserId);
         Assert.NotNull(record.WrappedToken);
-        Assert.Equal(OtherToken, await NewData().GetSessionTokenAsync(EngineId));
+        var otherPage = NewData();
+        await otherPage.InitializeAsync();
+        Assert.Equal(OtherToken, await otherPage.GetSessionTokenAsync(EngineId));
     }
 
     [Fact]

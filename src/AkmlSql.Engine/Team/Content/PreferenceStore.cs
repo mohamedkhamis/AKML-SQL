@@ -25,12 +25,16 @@ public sealed class PreferenceStore(TeamStore store)
         using var connection = store.Open(); using var tx = connection.BeginTransaction();
         using var command = connection.CreateCommand(); command.Transaction = tx;
         // A monotonic version also distinguishes two saves within one clock tick.
-        var existing = Get(userId).UpdatedUtc;
-        var now = store.Now(); if (existing >= now) now = existing.Value.AddTicks(1);
-        command.CommandText = "INSERT INTO preferences(user_id,key,json,updated_utc) VALUES($user,$key,$json,$at) ON CONFLICT(user_id,key) DO UPDATE SET json=excluded.json,updated_utc=excluded.updated_utc";
+        command.CommandText = "SELECT updated_utc FROM preferences WHERE user_id=$user AND key=$key";
         command.Parameters.AddWithValue("$user", userId); command.Parameters.AddWithValue("$key", key);
+        var existing = TeamStore.ParseIso(command.ExecuteScalar());
+        var now = store.Now().ToUniversalTime();
+        if (existing >= now) now = existing.Value.AddTicks(1);
+        command.CommandText = "INSERT INTO preferences(user_id,key,json,updated_utc) VALUES($user,$key,$json,$at) ON CONFLICT(user_id,key) DO UPDATE SET json=excluded.json,updated_utc=excluded.updated_utc";
         command.Parameters.AddWithValue("$json", json); command.Parameters.AddWithValue("$at", TeamStore.Iso(now));
-        command.ExecuteNonQuery(); tx.Commit(); return Get(userId);
+        command.ExecuteNonQuery();
+        tx.Commit();
+        return new() { Ok = true, Json = json, UpdatedUtc = now };
     }
     private PreferencesResponse Rejected(string userId) { var result = Get(userId); result.Ok = false; return result; }
     internal void Remove(string userId)

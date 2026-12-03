@@ -3105,3 +3105,11 @@ reconnects in 3,185 ms. The large-file setup initially exceeded the test's defau
 waits for Open and New setup completion before measuring swaps and separately reports New's **8,355 ms** latency.
 That slow setup remains an explicit measured limitation. This follow-up changes tests/evidence only; the installed
 version remains 1.26.1201.1011. Evidence: `measurements-final.trx` and the earlier failed runs in the final artifacts.
+
+### 2026-12-04 — PR 262 review corrections
+
+Fixed Team reconnect across browser accounts, preference acknowledgements under concurrent writes, and three
+backup issues involving unreadable content, a folder change during retention, and manifests over the restore limit.
+The Release solution build and both theme checks passed. The focused Release suites passed all 74 Engine tests
+and all 332 Web tests. New tests cover a Windows directory ACL, a folder change between snapshot and pruning,
+an oversized manifest, overlapping settings writes, and reconnects from account and shared workspaces.

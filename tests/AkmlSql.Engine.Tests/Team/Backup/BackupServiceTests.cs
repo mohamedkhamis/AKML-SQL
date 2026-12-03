@@ -220,6 +220,51 @@ public sealed class BackupServiceTests : IDisposable
     }
 
     [Fact]
+    public void An_unreadable_account_directory_fails_the_backup_and_preserves_the_previous_archive()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var first = Call(new() { Action = BackupActions.BackupNow });
+        var previous = Assert.Single(first.Backups).Name;
+        var directory = Directory.CreateDirectory(Path.Combine(_h.Team.Location.UsersFolder, "restricted"));
+        File.WriteAllText(Path.Combine(directory.FullName, "personal.akmlsnippet"), "personal content");
+        var original = directory.GetAccessControl();
+        var denied = directory.GetAccessControl();
+        using var identity = WindowsIdentity.GetCurrent();
+        denied.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny));
+        directory.SetAccessControl(denied);
+        try
+        {
+            var response = Call(new() { Action = BackupActions.BackupNow });
+            Assert.False(response.Ok);
+            Assert.NotNull(response.Status!.LastFailureUtc);
+            Assert.Equal(previous, Assert.Single(Call(new() { Action = BackupActions.List }).Backups).Name);
+        }
+        finally { directory.SetAccessControl(original); }
+    }
+
+    [Fact]
+    public void Changing_the_folder_after_snapshot_creation_prunes_the_folder_that_received_the_archive()
+    {
+        var first = Call(new() { Action = BackupActions.BackupNow });
+        var folder = first.Status!.Folder;
+        var original = Path.Combine(folder, Assert.Single(first.Backups).Name);
+        for (var i = 0; i < 13; i++)
+            File.Copy(original, Path.Combine(folder, $"AKML-Team-20261125-{i:000000}-manual.akmlbackup"));
+
+        var next = Directory.CreateDirectory(Path.Combine(_h.Kit.Folder, "next")).FullName;
+        // Change the setting at the exact point where a second administrator's folder change matters for retention.
+        _h.Kit.Exec("CREATE TABLE next_backup_folder(path TEXT)");
+        _h.Kit.Exec("INSERT INTO next_backup_folder VALUES ($path)", ("$path", next));
+        _h.Kit.Exec("CREATE TRIGGER switch_folder AFTER UPDATE OF last_success_utc ON backup_status " +
+            "BEGIN UPDATE backup_status SET folder=(SELECT path FROM next_backup_folder) WHERE id=1; END");
+
+        Assert.True(Call(new() { Action = BackupActions.BackupNow }).Ok);
+        Assert.Equal(next, Call(new()).Status!.Folder);
+        Assert.Equal(14, Directory.GetFiles(folder, "*.akmlbackup").Length);
+        Assert.Empty(Directory.GetFiles(next));
+    }
+
+    [Fact]
     public void A_failed_backup_keeps_the_existing_files_and_records_one_failure_event()
     {
         Assert.True(Call(new() { Action = BackupActions.BackupNow }).Ok);

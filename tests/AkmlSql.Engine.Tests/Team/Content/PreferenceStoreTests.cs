@@ -32,6 +32,22 @@ public sealed class PreferenceStoreTests : IDisposable
         Assert.Equal(second, Call(new()).Json);
     }
     [Fact]
+    public async Task Concurrent_writers_receive_the_document_and_timestamp_each_committed()
+    {
+        var preferences = _h.Team.Preferences;
+        var documents = Enumerable.Range(1, 16).Select(i => $"{{\"writer\":{i}}}").ToArray();
+        var saves = documents.Select(json => Task.Run(() =>
+            preferences.Set("owner", PreferenceKeys.Settings, json))).ToArray();
+        var replies = await Task.WhenAll(saves);
+
+        Assert.All(replies, reply => Assert.True(reply.Ok));
+        Assert.Equal(documents, replies.Select(reply => reply.Json));
+        Assert.Equal(replies.Length, replies.Select(reply => reply.UpdatedUtc).Distinct().Count());
+        var latest = replies.MaxBy(reply => reply.UpdatedUtc)!;
+        Assert.Equal(latest.Json, preferences.Get("owner").Json);
+    }
+
+    [Fact]
     public void The_limit_counts_UTF8_bytes_and_invalid_writes_keep_the_previous_document()
     {
         var json = "{\"value\":\"" + new string('x', 1_048_564) + "\"}";

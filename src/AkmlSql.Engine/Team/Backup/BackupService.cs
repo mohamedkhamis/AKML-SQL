@@ -156,15 +156,16 @@ public sealed class BackupService(TeamServices team) : IDisposable
                 size = new FileInfo(path).Length;
                 var at = TeamStore.Iso(team.Store.Now());
                 Update("last_success_utc=$at,last_failure_utc=NULL,last_error=NULL" + (kind == "scheduled" ? ",last_scheduled_utc=$at" : ""), ("$at", at));
-                var kept = List(); retaining = true;
+                var kept = ListArchives(folder); retaining = true;
                 foreach (var old in kept.Skip(14)) File.Delete(Path.Combine(folder, old.Name));
                 retaining = false;
                 Audit(AuditEvents.BackupMade, AuditOutcomes.Succeeded, userId, name, size);
                 return new() { Ok = true, Status = Status(), Backups = List() };
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.Security.Cryptography.CryptographicException or SqliteException)
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.Security.Cryptography.CryptographicException or SqliteException)
             {
                 var message = retaining ? "The backup was made, but older backups could not be removed. Check the backup folder."
+                    : ex is InvalidDataException ? "The backup data could not be stored in the archive format."
                     : team.BackupKey.HasPassphrase ? "The backup could not be completed. Check the backup folder and available space." : MissingPassphrase;
                 Update("last_failure_utc=$at,last_error=$error", ("$at", TeamStore.Iso(team.Store.Now())), ("$error", message));
                 Audit(AuditEvents.BackupFailed, AuditOutcomes.Failed, userId, name, size, message);
@@ -173,9 +174,11 @@ public sealed class BackupService(TeamServices team) : IDisposable
         }
         finally { _work.Release(); }
     }
-    public BackupFileDto[] List()
+    public BackupFileDto[] List() => ListArchives(ReadState().Folder);
+
+    private static BackupFileDto[] ListArchives(string folder)
     {
-        var folder = ReadState().Folder; if (!Directory.Exists(folder)) return [];
+        if (!Directory.Exists(folder)) return [];
         var files = new List<BackupFileDto>();
         foreach (var path in Directory.EnumerateFiles(folder, "AKML-Team-*.akmlbackup"))
         {
@@ -193,11 +196,12 @@ public sealed class BackupService(TeamServices team) : IDisposable
     {
         if (string.IsNullOrEmpty(request.BackupName) || Path.GetFileName(request.BackupName) != request.BackupName || request.Offset < 0 || request.Length < 0)
             return new() { Ok = false, Message = "Choose a backup from the list." };
-        var listed = List(); var file = listed.FirstOrDefault(f => f.Name == request.BackupName);
+        var folder = ReadState().Folder;
+        var listed = ListArchives(folder); var file = listed.FirstOrDefault(f => f.Name == request.BackupName);
         if (file == null || request.Offset > file.SizeBytes) return new() { Ok = false, Message = "That backup is not available." };
         try
         {
-            using var input = File.OpenRead(Path.Combine(ReadState().Folder, file.Name));
+            using var input = File.OpenRead(Path.Combine(folder, file.Name));
             if (input.Length != file.SizeBytes || request.Offset > input.Length) return new() { Ok = false, Message = "That backup changed. Refresh the list and try again." };
             input.Position = request.Offset;
             var bytes = new byte[(int)Math.Min(input.Length - request.Offset, request.Length == 0 ? 4 * 1024 * 1024 : Math.Min(request.Length, 4 * 1024 * 1024))];

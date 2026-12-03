@@ -69,6 +69,18 @@ public sealed class BackupArchiveTests
         Assert.ThrowsAny<Exception>(() => Decrypt(stream.ToArray()));
     }
     [Fact]
+    public void Creating_a_backup_refuses_a_manifest_larger_than_the_restore_limit()
+    {
+        var directory = string.Join("/", Enumerable.Repeat(new string('a', 200), 10));
+        var files = Enumerable.Range(0, 8500).Select(i =>
+            new BackupArchive.ManifestFile($"files/users/{directory}/{i}.json", new string('0', 64), 1)).ToList();
+        using var output = new MemoryStream();
+        using var zip = new ZipArchive(output, ZipArchiveMode.Create);
+        var error = Assert.Throws<InvalidDataException>(() => BackupArchive.WriteManifest(zip, files, "1"));
+        Assert.Contains("manifest", error.Message);
+    }
+
+    [Fact]
     public void Snapshots_include_the_databases_files_and_master_key_and_verify_every_manifest_hash()
     {
         using var kit = new TeamTestKit(); kit.SetState("on");

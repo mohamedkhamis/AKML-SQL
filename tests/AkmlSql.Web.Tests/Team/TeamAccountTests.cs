@@ -29,6 +29,13 @@ public sealed class TeamAccountTests : IDisposable
 
     public void Dispose() => _ctx.Dispose();
 
+    private async Task<string?> RememberedTokenAfterReloadAsync()
+    {
+        var page = new BrowserUserData(_db, _store, _crypto);
+        await page.InitializeAsync();
+        return await page.GetSessionTokenAsync();
+    }
+
     private async Task<(EngineBridge Bridge, TeamAccount Team, NavigationManager Nav)> StartAsync()
     {
         await _store.AddAsync(new EngineConnection { Id = "engine-1", Name = "Server", Host = "127.0.0.1", Port = 5081, IsLocalhost = true });
@@ -75,7 +82,7 @@ public sealed class TeamAccountTests : IDisposable
         var result = await team.SignInAsync("ana", "violet river lantern");
 
         Assert.True(result.Ok);
-        Assert.Equal("token-1", await _userData.GetSessionTokenAsync("engine-1"));
+        Assert.Equal("token-1", await RememberedTokenAfterReloadAsync());
         var record = await _userData.GetRecordAsync("engine-1");
         Assert.Equal("u1", record!.UserId);
         Assert.True(record.FirstSignInNotice);
@@ -252,7 +259,7 @@ public sealed class TeamAccountTests : IDisposable
         var result = await team.SignInAsync("ben", "violet river lantern");
 
         Assert.True(result.Ok);
-        Assert.Equal("token-2", await _userData.GetSessionTokenAsync("engine-2"));
+        Assert.Equal("token-2", await RememberedTokenAfterReloadAsync());
         Assert.Equal("u2", (await _userData.GetRecordAsync("engine-2"))!.UserId);
         Assert.Null(await _userData.GetRecordAsync("engine-1"));
         Assert.Equal("engine-2", await _store.GetActiveIdAsync());
@@ -272,7 +279,7 @@ public sealed class TeamAccountTests : IDisposable
         Assert.True(result.Ok);
         Assert.NotNull(await _store.GetAsync("engine-new"));
         Assert.Equal("engine-new", await _store.GetActiveIdAsync());
-        Assert.Equal("token-3", await _userData.GetSessionTokenAsync("engine-new"));
+        Assert.Equal("token-3", await RememberedTokenAfterReloadAsync());
         Assert.Null(await _userData.GetRecordAsync("engine-1"));
     }
 
@@ -294,7 +301,7 @@ public sealed class TeamAccountTests : IDisposable
         var record = await _userData.GetRecordAsync("engine-1");
         Assert.True(record!.TeamMode);
         Assert.NotNull(record.WrappedToken);
-        Assert.Equal("token-1", await _userData.GetSessionTokenAsync("engine-1"));
+        Assert.Equal("token-1", await RememberedTokenAfterReloadAsync());
         Assert.False(team.IsTeamKnown, "engine-1's remembered Team mode is not this engine's");
     }
 
