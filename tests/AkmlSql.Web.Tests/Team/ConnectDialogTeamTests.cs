@@ -118,7 +118,7 @@ public sealed class ConnectDialogTeamTests : BunitContext
         var cut = await OpenAsync();
 
         cut.WaitForElement("[data-testid=conn-choose-shared]");
-        Assert.Contains("Choose a shared connection on the left to connect.", cut.Find("[data-testid=conn-choose-shared]").TextContent);
+        Assert.Contains("Choose a shared connection from the list to connect.", cut.Find("[data-testid=conn-choose-shared]").TextContent);
         Assert.Empty(cut.FindAll("[data-testid=conn-server-input]"));
         Assert.Empty(cut.FindAll("[data-testid=conn-test-btn]"));
         Assert.True(cut.Find("[data-testid=conn-connect-btn]").HasAttribute("disabled"));

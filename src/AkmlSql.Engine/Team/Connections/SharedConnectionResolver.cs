@@ -156,9 +156,13 @@ public sealed class SharedConnectionResolver
     internal static string TestFailureText(Exception ex, string? server)
     {
         var name = string.IsNullOrWhiteSpace(server) ? "the server" : server.Trim();
+        // Cycle 3: only the network errors mean "can't reach". Severity 20 alone does not: a refused sign-in over shared memory
+        // is error 233 at severity 20 ("…established with the server, but then an error occurred during the login process").
+        if (ex is Microsoft.Data.SqlClient.SqlException { Number: 233 })
+            return $"{name} ended the connection while signing in. Check the login and password. ({ex.Message})";
         var unreachable = ex switch
         {
-            Microsoft.Data.SqlClient.SqlException sql => sql.Number is -2 or -1 or 2 or 53 or 11001 or 10060 or 10061 || sql.Class == 20,
+            Microsoft.Data.SqlClient.SqlException sql => sql.Number is -2 or -1 or 2 or 53 or 11001 or 10060 or 10061,
             Npgsql.NpgsqlException { InnerException: System.Net.Sockets.SocketException or TimeoutException } => true,
             System.Net.Sockets.SocketException => true,
             _ => false,

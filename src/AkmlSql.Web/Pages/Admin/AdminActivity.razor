@@ -90,12 +90,18 @@
         position: absolute; z-index: 20; top: calc(100% + 4px); left: 0;
         width: min(560px, calc(100vw - 32px)); max-height: min(420px, 60vh); overflow-y: auto;
         display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: var(--akml-scalar-spacing-s);
+        align-items: start;   /* a short group keeps its own height (cycle 3: "Statements" spread over its neighbour's) */
         padding: var(--akml-scalar-spacing-s); background-color: var(--akml-surface-panel);
         border: 1px solid var(--akml-border-strong); border-radius: var(--akml-scalar-radius-xs);
     }
-    .akml-audit-events-group { display: grid; gap: 2px; margin: 0; padding: 0 0 var(--akml-scalar-spacing-xs); border: 0; min-width: 0; }
+    .akml-audit-events-group { display: grid; align-content: start; gap: 2px; margin: 0; padding: 0 0 var(--akml-scalar-spacing-xs); border: 0; min-width: 0; }
     .akml-audit-events-group > legend { padding: 0; margin-bottom: 2px; font-weight: 600; color: var(--akml-text-secondary); }
-    .akml-audit-events-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-xs); }
+    /* Cycle 3: All events and Done stay in view while the list scrolls. */
+    .akml-audit-events-actions {
+        grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-xs);
+        position: sticky; bottom: calc(-1 * var(--akml-scalar-spacing-s)); padding: var(--akml-scalar-spacing-xs) 0;
+        background-color: var(--akml-surface-panel); border-top: 1px solid var(--akml-border-subtle);
+    }
 </style>
 
 @code {

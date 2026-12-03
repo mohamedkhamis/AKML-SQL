@@ -1185,3 +1185,11 @@ the current policy minimum when it exceeds 16 characters. Shared saved-query lin
 also resolve the earlier `personal:shared:{id}` form against the caller's current grants. Audit browsing keeps
 one snapshot until filters are reapplied. The Add user dialog restores keyboard focus to its opener.
 Build and browser evidence is in the PR 262 regression entry in `specs/048-web-user-management/baseline.md`.
+
+### 2026-12-02 — Team mode activated on the installed IIS host
+
+The owner requested live Team testing. Playwright enabled Team mode on the actual
+`http://localhost:59416/` installation running web and engine **1.26.1202.1047**.
+The owner is `admin`. The Windows user's desktop holds the protected credentials file.
+Team mode stays on. The [live QA report](specs/048-web-user-management/live-playwright-qa-2026-12-02.md)
+records the Northwind permission matrix and the open UI findings.
