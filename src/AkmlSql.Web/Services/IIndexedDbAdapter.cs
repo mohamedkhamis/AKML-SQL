@@ -67,6 +67,11 @@ public interface IIndexedDbAdapter
     /// </summary>
     Task SelectUserDatabaseAsync(string? name) => throw new NotSupportedException("This adapter has no user databases.");
 
-    /// <summary>Spec 048: deletes a user's database ("Remove this browser's data"); a deleted selected database is deselected.</summary>
+    /// <summary>
+    /// Spec 048: deletes a user's database ("Remove this browser's data"); a deleted selected database is deselected. Review
+    /// R45: from then until a database is selected again (the page's next start) the user stores are shut, so that a late
+    /// write neither creates the deleted database again nor lands in <c>AkmlSqlWeb</c>: reads find nothing, writes are
+    /// dropped and <see cref="AddAsync"/> answers false. Other tabs on that database are told to stop and reload.
+    /// </summary>
     Task DeleteUserDatabaseAsync(string name) => throw new NotSupportedException("This adapter has no user databases.");
 }

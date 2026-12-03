@@ -33,7 +33,7 @@ public sealed class AiPanelTests
     {
         using var ctx = NewCtx(provider: "", capable: true);
         var cut = ctx.Render<AiPanel>();
-        Assert.Contains("No AI provider configured", cut.Markup);
+        Assert.Contains("No AI agent configured", cut.Markup);   // UI review 2026-12-03 (IT8): Settings calls them agents
         Assert.DoesNotContain("Explain</button>", cut.Markup);
         // Spec 041 (T205, FR-088): the shared empty state, with the way to add one.
         var empty = cut.Find("[data-testid=ai-empty]");

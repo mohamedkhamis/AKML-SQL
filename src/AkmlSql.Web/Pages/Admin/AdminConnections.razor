@@ -3,6 +3,8 @@
     Spec 048 (T130, contracts/web-ui.md §10, FR-027–FR-030): Administration › Connections. The shared connections, with their
     server, databases and sign-in; Add, Edit, Who can use it (the grants) and Delete. A stored password is never shown. Deleting
     a connection, or taking it away from someone, disconnects the sessions on it at once.
+    UI review 2026-12-03 (TA4, TV15 item 4): the row buttons sit in a box inside the cell, and Delete is the quiet
+    destructive style; the solid red one is kept for the confirmation.
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
@@ -47,11 +49,11 @@
                         <td data-label="Server">@c.Server@(c.Port is { } port ? $", {port}" : string.Empty)</td>
                         <td data-label="Databases">@(c.AllowedDatabases.Length > 0 ? string.Join(", ", c.AllowedDatabases) : $"Any (default {c.DefaultDatabase})")</td>
                         <td data-label="Sign-in">@(c.AuthMode == SharedConnectionAuthModes.EngineWindows ? "This server's Windows account" : $"{c.Login}{(c.HasPassword ? " · password stored" : string.Empty)}")</td>
-                        <td class="akml-table-actions">
+                        <td class="akml-table-actions"><div class="akml-admin-row-actions">
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-edit" aria-label="@($"Edit {c.Name}")" @onclick="() => Edit(c)">Edit</button>
                             <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-access" aria-label="@($"Who can use {c.Name}")" @onclick="() => Grants(c)">Who can use it</button>
-                            <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="admin-connection-delete" aria-label="@($"Delete {c.Name}")" @onclick="() => DeleteAsync(c)">Delete</button>
-                        </td>
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="admin-connection-delete" aria-label="@($"Delete {c.Name}")" @onclick="() => DeleteAsync(c)">Delete</button>
+                        </div></td>
                     </tr>
                 }
             </tbody>

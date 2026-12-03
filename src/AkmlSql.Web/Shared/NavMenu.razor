@@ -50,15 +50,18 @@
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
         border-radius: var(--akml-scalar-radius-xs);
     }
+    /* UI review 2026-12-03 (TH6): the link keeps readable text on the hover fill, as the Settings navigation does; the
+       link blue read 4.07:1 in dark and LinkText on CanvasText 3.77:1 in high contrast. */
     .akml-nav-link:hover {
         background-color: var(--akml-surface-hover);
-        color: var(--akml-text-link);
+        color: var(--akml-text-primary);
     }
     .akml-nav-link.active {
         color: var(--akml-text-primary);
         background-color: var(--akml-surface-selection);
         font-weight: var(--akml-type-chrometitle-weight);
     }
+    [data-akml-theme="high-contrast"] .akml-nav-link:hover,
     [data-akml-theme="high-contrast"] .akml-nav-link.active {
         color: var(--akml-text-onaccent);
     }

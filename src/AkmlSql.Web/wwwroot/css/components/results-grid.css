@@ -25,7 +25,8 @@
     color: var(--akml-statustext-warning);
 }
 .akml-results-spacer { flex: 1 1 auto; }
-.akml-results-stat { color: var(--akml-text-secondary); font-size: var(--akml-type-chrome-size); }
+/* UI review 2026-12-03 (EG11): "1 row" / "2 pending changes" never break between number and word. */
+.akml-results-stat { color: var(--akml-text-secondary); font-size: var(--akml-type-chrome-size); white-space: nowrap; }
 
 /* ── Legend (CRUD glyph chips — a11y: state is glyph + colour, never colour alone) ── */
 .akml-results-legend {
@@ -151,11 +152,10 @@
     border: none;
     border-radius: var(--akml-scalar-radius-xs);
     cursor: pointer;
-    opacity: 0.45;
 }
-.akml-results-colheader:hover .akml-col-sort,
-.akml-col-sort.is-sorted { opacity: 1; }
-.akml-col-sort.is-sorted { color: var(--akml-accent-primary); }
+/* UI review 2026-12-03 (EG5): the idle arrows were dimmed to 45 % (about 2:1) and the sorted one was the accent fill colour,
+   2:1 on the dark header. The link colour is the accent made for text on each theme's surfaces (4:1 dark, 4.2:1 light). */
+.akml-col-sort.is-sorted { color: var(--akml-text-link); }
 
 /* Resize handle (FR-003): an 8 px strip on the header's right edge. */
 .akml-col-resizer {
@@ -184,9 +184,15 @@
 .akml-cell-focus { box-shadow: inset 0 0 0 1px var(--akml-border-focus); }
 .akml-results-grid:focus .akml-cell-focus { box-shadow: inset 0 0 0 2px var(--akml-border-focus); }
 
+/* UI review 2026-12-03 (EG3): a cell with a pending value has a bar along its foot in the row's "edited" colour (its title gives
+   the old value), so the cells Apply will write can be told from the rest of an edited row. It stays under the focus ring. */
+.akml-cell-edited { box-shadow: inset 0 -3px 0 0 var(--akml-status-warning); }
+.akml-cell-edited.akml-cell-focus { box-shadow: inset 0 0 0 1px var(--akml-border-focus), inset 0 -3px 0 0 var(--akml-status-warning); }
+.akml-results-grid:focus .akml-cell-edited.akml-cell-focus { box-shadow: inset 0 0 0 2px var(--akml-border-focus), inset 0 -4px 0 0 var(--akml-status-warning); }
+
 /* Values: NULL and engine-cut values are muted; an invalid edit is marked by an outline AND a glyph. */
 .akml-cell-cut { color: var(--akml-text-secondary); font-style: italic; }
-.akml-cell-invalid { box-shadow: inset 0 0 0 2px var(--akml-status-danger); }
+.akml-results-cell.akml-cell-invalid { box-shadow: inset 0 0 0 2px var(--akml-status-danger); }
 .akml-cell-invalid-glyph { color: var(--akml-statustext-danger); margin-right: 2px; }
 .akml-row-glyph { flex: 0 0 auto; }
 .akml-row-edited .akml-row-glyph { color: var(--akml-statustext-warning); }
@@ -215,7 +221,9 @@
 /* Review round 3: a committed insert's cell the server did not return — not a value, so not shown as one. */
 .akml-cell-unknown { color: var(--akml-text-secondary); font-style: italic; }
 .akml-cell-editable { cursor: cell; }
-.akml-cell-editable:hover { background-color: var(--akml-surface-selection); }
+/* UI review 2026-12-03 (EG4): a hovered editable cell is outlined, not filled with the selection colour, so hover never reads
+   as selection (in high contrast every highlight surface is the same CanvasText). */
+.akml-cell-editable:hover { outline: 1px solid var(--akml-border-control); outline-offset: -1px; }
 
 .akml-cell-editing { padding: 0 1px; }
 .akml-cell-input {
@@ -258,8 +266,9 @@
 .akml-row-new { box-shadow: inset 3px 0 0 0 var(--akml-status-success); }
 .akml-row-deleted {
     box-shadow: inset 3px 0 0 0 var(--akml-status-danger);
+    /* UI review 2026-12-03 (EG7, EG15): struck through, no longer dimmed to opacity 0.7, which took the text (and the legend
+       chip) under 4.5:1; the bar and the row glyph still mark it. */
     text-decoration: line-through;
-    opacity: 0.7;
 }
 
 /* ── Footer / truncation ───────────────────────────────────────────────────── */
@@ -297,7 +306,7 @@
     font-family: var(--akml-type-chrome-family);
     background-color: var(--akml-surface-panel);
     color: var(--akml-text-primary);
-    border: 1px solid var(--akml-border-default);
+    border: 1px solid var(--akml-border-control);   /* UI review 2026-12-03 (EG6): a control's edge, 3:1 */
     border-radius: var(--akml-scalar-radius-xs);
     padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m);
     cursor: pointer;
@@ -386,7 +395,7 @@
     font-size: var(--akml-type-chrome-size);
     color: var(--akml-text-primary);
     background-color: var(--akml-surface-panel);
-    border: 1px solid var(--akml-border-default);
+    border: 1px solid var(--akml-border-control);   /* UI review 2026-12-03 (EG6): a control's edge, 3:1 */
     border-radius: var(--akml-scalar-radius-xs);
     cursor: pointer;
 }
@@ -402,13 +411,18 @@
     font-family: var(--akml-type-chrome-family);
     font-size: var(--akml-type-chrome-size);
     font-weight: 600;
-    color: var(--akml-text-secondary);
+    color: var(--akml-text-primary);   /* UI review 2026-12-03 (EG7): secondary text was 4.0:1 on the dark elevated surface */
     background-color: var(--akml-surface-elevated);
     border-bottom: 1px solid var(--akml-border-subtle);
 }
 
-[data-akml-theme="high-contrast"] .akml-results-row:not(.akml-results-headerrow):hover,
-[data-akml-theme="high-contrast"] .akml-results-row:not(.akml-results-headerrow):hover .akml-results-cell:not(.akml-results-rowmarker),
+/* UI review 2026-12-03 (EG4): in high contrast the hover and selection surfaces are both CanvasText, so a hovered row read as a
+   selected one. Hover is a dashed outline on the canvas there; the selection keeps the inverse fill. */
+[data-akml-theme="high-contrast"] .akml-results-row:not(.akml-results-headerrow):hover {
+    background-color: transparent;
+    outline: 1px dashed var(--akml-text-primary);
+    outline-offset: -1px;
+}
 [data-akml-theme="high-contrast"] .akml-cell-selected *,
 [data-akml-theme="high-contrast"] .akml-results-jump-btn:hover {
     color: var(--akml-text-onaccent);

@@ -87,7 +87,8 @@ public sealed class ResultsGridNullAndInvalidTests : IDisposable
 
         var cell = Cell(cut, 0, 1);
         Assert.Equal("", cell.TextContent.Trim());
-        Assert.Equal("(empty string)", cell.GetAttribute("title"));
+        // UI review 2026-12-03 (EG3): a changed cell's tooltip also gives the value it replaces.
+        Assert.Equal("(empty string)\nChanged; was: alpha", cell.GetAttribute("title"));
         Assert.Empty(cut.FindAll("[data-testid=results-apply-blocked]"));
         cut.Find("[data-testid=results-apply]").Click();
         Assert.Equal("", Assert.Single(Assert.Single(_host.Exec.Applied).Edits).SetCells.Single().Value);

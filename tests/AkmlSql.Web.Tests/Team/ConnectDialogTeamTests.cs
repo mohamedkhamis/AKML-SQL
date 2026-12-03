@@ -97,53 +97,6 @@ public sealed class ConnectDialogTeamTests : BunitContext
     }
 
     [Fact]
-    public async Task The_server_level_and_allowed_databases_are_one_line_under_the_name()
-    {
-        // Live QA cycle 2 (M5): two lines in one grid cell were drawn on top of each other.
-        _account.As("ana", TeamPermissions.RunRead);
-        var cut = await OpenAsync();
-
-        var row = cut.WaitForElement("[data-testid=conn-shared-s1]");
-        var sub = Assert.Single(row.QuerySelectorAll(".akml-connmgr-row-sub"));
-        Assert.Equal("sql01 · Read only · Sales, SalesArchive", System.Text.RegularExpressions.Regex.Replace(sub.TextContent, @"\s+", " ").Trim());
-    }
-
-    [Fact]
-    public async Task Without_personal_connections_the_form_is_replaced_by_choose_a_shared_connection()
-    {
-        // Live QA cycle 2 (M4): the full new-connection form (with Test and Connect) was shown to a role that can't use it.
-        _team.CanAddPersonal = false;
-        _team.PersonalList.Clear();
-        _account.As("ana", TeamPermissions.RunRead);
-        var cut = await OpenAsync();
-
-        cut.WaitForElement("[data-testid=conn-choose-shared]");
-        Assert.Contains("Choose a shared connection from the list to connect.", cut.Find("[data-testid=conn-choose-shared]").TextContent);
-        Assert.Empty(cut.FindAll("[data-testid=conn-server-input]"));
-        Assert.Empty(cut.FindAll("[data-testid=conn-test-btn]"));
-        Assert.True(cut.Find("[data-testid=conn-connect-btn]").HasAttribute("disabled"));
-
-        cut.Find("[data-testid=conn-shared-s1]").Click();
-        cut.WaitForElement("[data-testid=conn-shared-pane]");
-        Assert.Empty(cut.FindAll("[data-testid=conn-choose-shared]"));
-        Assert.False(cut.Find("[data-testid=conn-connect-btn]").HasAttribute("disabled"));
-        Assert.NotNull(cut.Find("[data-testid=conn-test-btn]"));
-    }
-
-    [Fact]
-    public async Task With_nothing_shared_the_pane_says_to_ask_an_administrator()
-    {
-        _team.CanAddPersonal = false;
-        _team.SharedList.Clear();
-        _team.PersonalList.Clear();
-        _account.As("ana", TeamPermissions.RunRead);
-        var cut = await OpenAsync();
-
-        cut.WaitForAssertion(() => Assert.Contains("No connection is shared with you yet. Ask an administrator to share one.",
-            cut.Find("[data-testid=conn-choose-shared]").TextContent));
-    }
-
-    [Fact]
     public async Task A_shared_connection_has_no_credential_fields_and_offers_only_its_databases()
     {
         _account.As("ana", TeamPermissions.RunRead);
@@ -181,6 +134,130 @@ public sealed class ConnectDialogTeamTests : BunitContext
             Assert.Null(target.Password);
             Assert.Null(target.PersonalConnectionId);
         }
+    }
+
+    // UI review 2026-12-03, TM1: a shared row's allowed databases are a line of their own, not drawn over "server · level".
+    [Fact]
+    public async Task A_shared_rows_server_level_and_allowed_databases_are_separate_lines()
+    {
+        _account.As("ana", TeamPermissions.RunRead);
+        var cut = await OpenAsync();
+
+        var row = cut.WaitForElement("[data-testid=conn-shared-s1]");
+
+        var sub = Assert.Single(row.QuerySelectorAll(".akml-connmgr-row-sub"));
+        Assert.Equal("sql01 · Read only", sub.TextContent.Trim());
+        var allowed = row.QuerySelector("[data-testid=conn-shared-allowed]")!;
+        Assert.Contains("akml-connmgr-row-allowed", allowed.ClassList);
+        Assert.DoesNotContain("akml-connmgr-row-sub", allowed.ClassList);
+    }
+
+    // UI review 2026-12-03, TV6: the Database box shows the database Connect will open (the connection's default), also
+    // when it is not the first one in the list the engine sends.
+    [Fact]
+    public async Task The_shared_database_box_shows_the_default_even_when_it_is_not_first()
+    {
+        _sql.SharedDatabases = new[] { "SalesArchive", "Sales" };
+        _account.As("ana", TeamPermissions.RunRead);
+        var cut = await OpenAsync();
+
+        cut.WaitForElement("[data-testid=conn-shared-s1]").Click();
+
+        cut.WaitForAssertion(() => Assert.Equal(new[] { "SalesArchive", "Sales" },
+            cut.FindAll("[data-testid=conn-shared-database] option").Select(o => o.TextContent).ToArray()));
+        var options = cut.FindAll("[data-testid=conn-shared-database] option");
+        Assert.True(options.Single(o => o.TextContent == "Sales").HasAttribute("selected"));
+        Assert.False(options.Single(o => o.TextContent == "SalesArchive").HasAttribute("selected"));
+    }
+
+    // UI review 2026-12-03, TM9: a member who may not add connections never gets a new-connection form whose only answer is
+    // a refusal: the dialog opens on the first shared connection, or says who can add connections.
+    [Fact]
+    public async Task Without_connections_personal_the_dialog_opens_on_the_first_shared_connection()
+    {
+        _team.CanAddPersonal = false;
+        _team.PersonalList.Clear();
+        _account.As("ana", TeamPermissions.RunRead);
+
+        var cut = await OpenAsync();
+
+        cut.WaitForElement("[data-testid=conn-shared-pane]");
+        Assert.Empty(cut.FindAll("[data-testid=conn-server-input]"));
+        Assert.Contains("selected", cut.Find("[data-testid=conn-shared-s1]").ClassList);
+    }
+
+    [Fact]
+    public async Task Without_connections_personal_or_a_shared_connection_there_is_no_form_and_no_connect()
+    {
+        _team.CanAddPersonal = false;
+        _team.PersonalList.Clear();
+        _team.SharedList.Clear();
+        _account.As("ana", TeamPermissions.RunRead);
+
+        var cut = await OpenAsync();
+
+        cut.WaitForElement("[data-testid=conn-no-form]");
+        Assert.Contains("Add personal connections", cut.Find("[data-testid=conn-no-form]").TextContent);
+        Assert.Empty(cut.FindAll("[data-testid=conn-server-input]"));
+        Assert.True(cut.Find("[data-testid=conn-connect-btn]").HasAttribute("disabled"));
+        Assert.True(cut.Find("[data-testid=conn-test-btn]").HasAttribute("disabled"));
+    }
+
+    // UI review 2026-12-03, TM14: a tab whose shared connection was taken away does not get that server and database filled
+    // in as a new connection of the user's own; the dialog says the connection is no longer available.
+    [Fact]
+    public async Task A_tab_on_a_shared_connection_that_was_removed_is_not_prefilled_as_a_personal_connection()
+    {
+        _team.CanAddPersonal = true;
+        _account.As("dev", TeamPermissions.RunRead, TeamPermissions.ConnectionsPersonal);
+        _account.CanManageTeamHere = true;
+        var tab = new SqlSessionState("tab-1");
+        var gone = new ConnectionBinding { Kind = DatabaseKind.SqlServer, Server = "sql09", Database = "Payroll", WindowsAuth = true, SharedConnectionId = "gone" };
+        var cut = Render<ConnectionManagerModal>();
+
+        await cut.InvokeAsync(() => _controller.Open(tab, gone));
+
+        cut.WaitForElement("[data-testid=connection-manager]");
+        cut.WaitForAssertion(() => Assert.Contains("no longer available", cut.Find("[data-testid=conn-message]").TextContent));
+        Assert.Empty(cut.FindAll("[data-testid=conn-not-saved-note]"));
+        Assert.NotEqual("sql09", cut.FindAll("[data-testid=conn-server-input]").FirstOrDefault()?.GetAttribute("value"));
+    }
+
+    // UI review 2026-12-03, EG2: while Test waits the dialog says so and the button keeps focus (a disabled button dropped it
+    // to the page body, where Escape no longer reached the dialog); a second press does nothing.
+    [Fact]
+    public async Task While_a_test_waits_the_dialog_says_so_and_the_buttons_keep_focus()
+    {
+        _sql.TestGate = new TaskCompletionSource();
+        var cut = await OpenAsync();
+
+        cut.Find("[data-testid=conn-test-btn]").Click();
+
+        cut.WaitForAssertion(() => Assert.Equal("Testing the connection…", cut.Find("[data-testid=conn-message]").TextContent.Trim()));
+        var test = cut.Find("[data-testid=conn-test-btn]");
+        Assert.False(test.HasAttribute("disabled"));
+        Assert.Equal("true", test.GetAttribute("aria-disabled"));
+        Assert.Equal("true", cut.Find("[data-testid=connection-manager]").GetAttribute("aria-busy"));
+        test.Click();
+        Assert.Single(_sql.Tested);
+
+        _sql.TestGate.SetResult();
+        cut.WaitForAssertion(() => Assert.Equal("Connection test succeeded.", cut.Find("[data-testid=conn-message]").TextContent.Trim()));
+        Assert.Null(cut.Find("[data-testid=connection-manager]").GetAttribute("aria-busy"));
+    }
+
+    // EG2 (also seen): the SQL password prompt does not stay after switching back to Windows authentication.
+    [Fact]
+    public async Task Switching_to_windows_authentication_clears_the_password_prompt()
+    {
+        var cut = await OpenAsync();
+        cut.Find("[data-testid=conn-auth-sql]").Change(true);
+        cut.Find("[data-testid=conn-test-btn]").Click();
+        Assert.Contains("Enter the SQL password", cut.Find("[data-testid=conn-message]").TextContent);
+
+        cut.Find("[data-testid=conn-auth-windows]").Change(true);
+
+        Assert.Empty(cut.FindAll("[data-testid=conn-message]"));
     }
 
     [Fact]

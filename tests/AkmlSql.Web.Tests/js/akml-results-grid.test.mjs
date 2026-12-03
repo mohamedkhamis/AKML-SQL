@@ -7,7 +7,7 @@
 // inline cell editor and to Tab), and when a press on a column edge is a click rather than a drag.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { replaceTrack, readTrack, shouldTrapKey, isClick, isKeyboardMenu } from '../../../src/AkmlSql.Web/wwwroot/js/akml-results-grid.js';
+import { replaceTrack, readTrack, shouldTrapKey, isClick, isKeyboardMenu, syncActiveDescendant } from '../../../src/AkmlSql.Web/wwwroot/js/akml-results-grid.js';
 
 const key = (k, mods = {}) => ({ key: k, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta });
 
@@ -83,4 +83,40 @@ test('a press that moves under 3 px is a click, so the edge double-click still a
     assert.equal(isClick(2, -2), true);
     assert.equal(isClick(3, 0), false);
     assert.equal(isClick(0, -5), false);
+});
+
+// UI review 2026-12-03 (EG7): a virtualised grid removes the rows scrolled out of view, and the focused cell with them, while
+// aria-activedescendant still named it (axe aria-valid-attr-value, critical). The name the grid wants is kept in
+// data-active-id; the attribute is only there while that element is.
+function gridRoot(activeId, present) {
+    const attrs = { 'data-active-id': activeId, 'aria-activedescendant': activeId };
+    const ids = new Set(present);
+    return {
+        attrs,
+        getAttribute: n => (n in attrs ? attrs[n] : null),
+        setAttribute: (n, v) => { attrs[n] = String(v); },
+        removeAttribute: n => { delete attrs[n]; },
+        querySelector: sel => (ids.has(sel.slice(1)) ? { id: sel.slice(1) } : null),
+        querySelectorAll: () => [...ids].map(id => ({ id })),
+    };
+}
+
+test('the active descendant is dropped while its row is not rendered and comes back with it', () => {
+    const root = gridRoot('g-4703-2', ['g-0-0', 'g-0-1']);
+    assert.equal(syncActiveDescendant(root), false);
+    assert.equal(root.getAttribute('aria-activedescendant'), null);
+
+    root.querySelectorAll = () => [{ id: 'g-4703-2' }];
+    root.querySelector = sel => (sel === '#g-4703-2' ? { id: 'g-4703-2' } : null);
+    assert.equal(syncActiveDescendant(root), true);
+    assert.equal(root.getAttribute('aria-activedescendant'), 'g-4703-2');
+});
+
+test('a grid with no active cell has no active descendant, and a missing root is ignored', () => {
+    const root = gridRoot(null, []);
+    delete root.attrs['data-active-id'];
+    delete root.attrs['aria-activedescendant'];
+    assert.equal(syncActiveDescendant(root), false);
+    assert.equal(root.getAttribute('aria-activedescendant'), null);
+    assert.equal(syncActiveDescendant(null), false);
 });

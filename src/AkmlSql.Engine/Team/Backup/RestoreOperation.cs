@@ -88,11 +88,20 @@ public sealed class RestoreOperation : IDisposable
                 TeamStore.Exec(connection, "UPDATE backup_status SET folder=NULL,last_success_utc=NULL,last_scheduled_utc=NULL,last_failure_utc=NULL,last_error=NULL,row_version=row_version+1 WHERE id=1", tx);
                 tx.Commit();
             }
-            using var audit = new AuditLog(new TeamStore(_location, clock), () => 3650, purgeAtStart: false);
-            audit.Write(new() { Event = AuditEvents.BackupRestored, Outcome = AuditOutcomes.Succeeded, Username = windowsAccount, Target = _fileName,
-                Details = JsonSerializer.Serialize(new { name = _fileName, sizeBytes = _sizeBytes, Header.CreatedUtc, Header.Kind }) });
-            audit.Write(new() { Event = AuditEvents.Support("restore"), Outcome = AuditOutcomes.Succeeded, Username = windowsAccount,
-                Details = JsonSerializer.Serialize(new { tool = "AkmlSql.Engine team restore" }) });
+            using (var audit = new AuditLog(new TeamStore(_location, clock), () => 3650, purgeAtStart: false))
+            {
+                audit.Write(new() { Event = AuditEvents.BackupRestored, Outcome = AuditOutcomes.Succeeded, Username = windowsAccount, Target = _fileName,
+                    Details = JsonSerializer.Serialize(new { name = _fileName, sizeBytes = _sizeBytes, Header.CreatedUtc, Header.Kind }) });
+                audit.Write(new() { Event = AuditEvents.Support("restore"), Outcome = AuditOutcomes.Succeeded, Username = windowsAccount,
+                    Details = JsonSerializer.Serialize(new { tool = "AkmlSql.Engine team restore" }) });
+            }
+            // Storage-and-backup.md §5 (review R11): the default backup folder is team\backups, inside the folder just moved aside,
+            // and the restored status points at this store's default. Its archives move with it, so they stay listed and under
+            // retention, and the previous folder holds no backups when the administrator removes it. An archive never contains a
+            // backups folder, so this is one rename. It stays the last step: the rollback below hands this folder to staging,
+            // which is deleted, so nothing that can fail may follow it.
+            if (old != null && Directory.Exists(Path.Combine(old, "backups")))
+                Directory.Move(Path.Combine(old, "backups"), _location.DefaultBackupFolder);
             return old;
         }
         catch

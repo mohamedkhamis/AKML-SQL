@@ -68,7 +68,7 @@ public sealed class EngineComposition
             // Spec 042 (FR-092): surfaces with no PostgreSQL implementation answer a PostgreSQL session
             // themselves, before any handler runs. Inert for SQL Server sessions.
             DialectGuard = PostgreSql.DialectGuard.Create(),
-            // Spec 048 (authorization.md §1): with Team mode on, who may make each bridge request. Inert otherwise.
+            // Spec 048 (authorization.md §1): with Team mode on, who may make each bridge request; otherwise it refuses only the Team-only requests ("Team mode is off.").
             AccessGuard = team == null ? null : Team.Access.AccessGuard.For(team).Check,
         };
         var retention = EngineHandlerRegistry.RegisterAllHandlers(router, ctx, handshakeHandler, pairingTokens);

@@ -124,6 +124,29 @@ public sealed class TeamStoreTests : IDisposable
         Assert.Equal("15", Scalar(conn, "SELECT COUNT(*) FROM role_permissions WHERE role_id = 'administrator'"));
     }
 
+    /// <summary>
+    /// Review R13: the owner's Administrator role is seeded with the owner's account, once. An administrator who removed it
+    /// later does not see it come back when the engine (or the support tool) opens the store again.
+    /// </summary>
+    [Fact]
+    public void A_removed_owner_administrator_role_is_not_seeded_again()
+    {
+        var store = NewStore();
+        store.EnsureCreated();
+        using (var conn = store.Open())
+        {
+            Exec(conn, "INSERT INTO users (id, username, username_key, display_name, created_utc) VALUES ('u2', 'ada', 'ADA', 'Ada', '2026-12-03T00:00:00Z')");
+            Exec(conn, "INSERT INTO user_roles (user_id, role_id) VALUES ('u2', 'administrator')");
+            Exec(conn, "DELETE FROM user_roles WHERE user_id = 'owner'");
+            Exec(conn, "INSERT INTO user_roles (user_id, role_id) VALUES ('owner', 'analyst')");
+        }
+
+        new TeamStore(store.Location).EnsureCreated();
+
+        using var after = store.Open();
+        Assert.Equal("analyst", Scalar(after, "SELECT group_concat(role_id) FROM user_roles WHERE user_id = 'owner'"));
+    }
+
     [Fact]
     public void Saved_queries_are_found_through_full_text_search()
     {

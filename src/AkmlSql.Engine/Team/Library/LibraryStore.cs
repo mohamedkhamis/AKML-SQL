@@ -26,6 +26,8 @@ public static class LibraryTexts
     public const string ShareNeeded = "You don't have permission to create shared folders. Ask an administrator.";
     public const string ViewOnly = "You have view access to this shared folder. Copy the query to My queries to save your changes.";
     public const string GrantsNeeded = "Only the folder's owner or an administrator can change who has access.";
+    public const string SharedPurgeNeeded =
+        "Only the folder's owner or an administrator can delete a shared folder permanently. It stays in Recently deleted for 30 days.";
     public const string FolderKindMove = "A folder can move only within My queries or between shared folders.";
     public const string RootFixed = "My queries can't be renamed, moved or deleted.";
     public const string FolderNameRule = "Use 1 to 100 characters for a folder name.";
@@ -73,7 +75,11 @@ public sealed partial class LibraryStore
     {
         if (!ResolveReader(caller, forUserId, out var owner, out var access, out var refusal)) return refusal!;
         using var conn = _store.Open();
-        if (access == FolderAccess.Owner) EnsureRoot(conn, owner);
+        if (access == FolderAccess.Owner)
+        {
+            EnsureRoot(conn, owner);
+            RepairRoots(conn, owner);
+        }
         if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewLibrary, caller, "user:" + owner);
 
         var scope = VisibleWhere(access == FolderAccess.Review);
@@ -242,7 +248,8 @@ public sealed partial class LibraryStore
         using var tx = conn.BeginTransaction();
         var readOnly = WriteRefusal(conn, tx, caller, request);
         if (readOnly != null) return readOnly;
-        var beforeFolder = request.Action == LibraryActions.DeleteFolder ? FindFolder(conn, tx, request.FolderId) : null;
+        var purgesFolder = request.Action == LibraryActions.Purge && string.IsNullOrEmpty(request.QueryId);
+        var beforeFolder = request.Action == LibraryActions.DeleteFolder || purgesFolder ? FindFolder(conn, tx, request.FolderId) : null;
         var reply = request.Action switch
         {
             LibraryActions.CreateFolder => CreateFolder(conn, tx, caller, request),
@@ -268,6 +275,10 @@ public sealed partial class LibraryStore
             if (reply.Folder is { Kind: FolderKinds.Shared } shared && request.Action is LibraryActions.CreateFolder or LibraryActions.DeleteFolder)
                 AuditFolder(request.Action == LibraryActions.CreateFolder ? AuditEvents.FolderCreated : AuditEvents.FolderDeleted,
                     caller, shared.Id, new { before = beforeFolder == null ? null : Dto(beforeFolder, FolderAccess.Owner), after = shared });
+            // Review R14: removing a shared folder for good is recorded too (the reply carries no folder: it is gone).
+            else if (purgesFolder && beforeFolder is { Kind: FolderKinds.Shared })
+                AuditFolder(AuditEvents.FolderDeleted, caller, beforeFolder.Id,
+                    new { before = Dto(beforeFolder, FolderAccess.Owner), after = (FolderDto?)null, permanent = true });
         }
         else tx.Rollback();
         return reply;
@@ -305,6 +316,8 @@ public sealed partial class LibraryStore
         if (!_store.Exists) return;
         using var conn = _store.Open();
         using var tx = conn.BeginTransaction();
+        // Review R37: one root, or the other went to the recipient as a second "My queries" or stayed with the tombstone.
+        MergeExtraRoots(conn, tx, fromUserId);
         var root = RootOf(conn, tx, fromUserId);
         if (root != null)
         {
@@ -556,6 +569,10 @@ public sealed partial class LibraryStore
         var folder = OwnFolder(conn, tx, caller, r.FolderId, includeDeleted: true);
         if (folder == null) return NotFound();
         if (folder.DeletedUtc == null) return Refused(LibraryTexts.NotDeleted);
+        // Review R14 (data-model §1.8, FR-039): an edit grant recycles and restores. Removing a shared folder for good, with
+        // its queries, their versions and (for a root) its grants, is for the root's owner and administrators.
+        if (folder.Kind == FolderKinds.Shared && AccessFor(conn, caller, folder, tx) is not (FolderAccess.Owner or FolderAccess.Admin))
+            return Refused(LibraryTexts.SharedPurgeNeeded);
         DeleteFolderTree(conn, tx, folder.Id);
         return new LibraryActionResponse { Ok = true, Status = LibraryStatuses.Ok };
     }
@@ -772,19 +789,67 @@ public sealed partial class LibraryStore
         return access != FolderAccess.None;
     }
 
+    /// <summary>What makes a row the user's private root ("My queries").</summary>
+    private const string RootWhere = "owner_user_id = $u AND kind = 'private' AND parent_id IS NULL AND deleted_utc IS NULL";
+
     private string EnsureRoot(SqliteConnection conn, string userId, SqliteTransaction? tx = null)
     {
         var existing = RootOf(conn, tx, userId);
         if (existing != null) return existing;
+        // Review R37: the tree read comes here without a transaction, and two first reads of a library at once (the bridge
+        // answers requests concurrently) each found no root and each made one; the second could never be removed. The
+        // insert decides again under SQLite's write lock, so one of them makes the root and the other reads it.
         var id = Guid.NewGuid().ToString("N");
-        Exec(conn, tx, "INSERT INTO folders (id, parent_id, kind, owner_user_id, name, created_utc) VALUES ($id, NULL, 'private', $u, $n, $t)",
+        Exec(conn, tx, "INSERT INTO folders (id, parent_id, kind, owner_user_id, name, created_utc) " +
+                       "SELECT $id, NULL, 'private', $u, $n, $t WHERE NOT EXISTS (SELECT 1 FROM folders WHERE " + RootWhere + ")",
             ("$id", id), ("$u", userId), ("$n", RootName), ("$t", Now()));
-        return id;
+        return RootOf(conn, tx, userId) ?? id;
     }
 
+    // Two racing roots can carry the same time; rowid makes "the first" the same row at every call.
     private static string? RootOf(SqliteConnection conn, SqliteTransaction? tx, string userId) =>
-        ScalarText(conn, tx, "SELECT id FROM folders WHERE owner_user_id = $u AND kind = 'private' AND parent_id IS NULL AND deleted_utc IS NULL " +
-                             "ORDER BY created_utc LIMIT 1", ("$u", userId));
+        ScalarText(conn, tx, "SELECT id FROM folders WHERE " + RootWhere + " ORDER BY created_utc, rowid LIMIT 1", ("$u", userId));
+
+    /// <summary>
+    /// Review R37 (residual): a store written before <see cref="EnsureRoot"/> decided under the write lock can hold two roots
+    /// for one user. A later one is folded into the first: its folders and queries move over (a live name that is taken gets
+    /// " (2)", recycled items stay recycled) and it is removed. Nothing is written when there is one root.
+    /// </summary>
+    private static void MergeExtraRoots(SqliteConnection conn, SqliteTransaction tx, string userId)
+    {
+        var roots = Ids(conn, tx, "SELECT id FROM folders WHERE " + RootWhere + " ORDER BY created_utc, rowid", ("$u", userId));
+        if (roots.Count < 2) return;
+        var keep = roots[0];
+        foreach (var extra in roots.Skip(1))
+        {
+            foreach (var child in Ids(conn, tx, "SELECT id FROM folders WHERE parent_id = $p", ("$p", extra)))
+            {
+                var name = ScalarText(conn, tx, "SELECT name FROM folders WHERE id = $id AND deleted_utc IS NULL", ("$id", child));
+                if (name != null) name = UniqueFolderName(conn, tx, keep, name);
+                Exec(conn, tx, "UPDATE folders SET parent_id = $p, name = COALESCE($n, name), row_version = row_version + 1 WHERE id = $id",
+                    ("$p", keep), ("$n", name), ("$id", child));
+            }
+            foreach (var query in Ids(conn, tx, "SELECT id FROM queries WHERE folder_id = $f", ("$f", extra)))
+            {
+                var name = ScalarText(conn, tx, "SELECT name FROM queries WHERE id = $id AND deleted_utc IS NULL", ("$id", query));
+                if (name != null) name = UniqueQueryName(conn, tx, keep, name);
+                Exec(conn, tx, "UPDATE queries SET folder_id = $f, name = COALESCE($n, name) WHERE id = $id", ("$f", keep), ("$n", name), ("$id", query));
+            }
+            Exec(conn, tx, "DELETE FROM folder_grants WHERE folder_id = $id", ("$id", extra));
+            Exec(conn, tx, "DELETE FROM folders WHERE id = $id", ("$id", extra));
+        }
+    }
+
+    /// <summary>Folds extra roots (<see cref="MergeExtraRoots"/>) after one cheap count, in a transaction of its own.</summary>
+    private static void RepairRoots(SqliteConnection conn, string userId)
+    {
+        if (Scalar(conn, null, "SELECT COUNT(*) FROM folders WHERE " + RootWhere, ("$u", userId)) < 2) return;
+        // Immediate: two reads repairing at once wait for each other, and the second finds one root, instead of failing on
+        // a snapshot the first made stale.
+        using var tx = conn.BeginTransaction(deferred: false);
+        MergeExtraRoots(conn, tx, userId);
+        tx.Commit();
+    }
 
     private static List<string> Subtree(SqliteConnection conn, SqliteTransaction tx, string folderId)
     {

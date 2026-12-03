@@ -23,7 +23,9 @@ Browser data is separated by account-specific IndexedDB databases. AI keys remai
 normal account sessions, while someone controlling the same browser/Windows profile or developer tools can inspect
 that profile. Sign-out can delete the selected account's browser data without deleting its server data. Server-side
 data isolation and authorization remain independently enforced. Audit records include SQL text and personal data;
-structured credential/token/passphrase fields are removed and connection-string password expressions are redacted.
+structured credential/token/passphrase fields are removed, a password literal in SQL text is redacted while the rest of
+the statement is kept, and connection-string password values in other text fields are redacted (`contracts/ipc-team.md`
+§6 of spec 048 lists what is not covered).
 
 `AKML_TEST_PEERS_ARE_REMOTE=1` is a restrict-only test seam: loopback callers are treated as remote, so they lose
 local-only capabilities. It cannot turn a remote peer into a local one or grant administration. Tests use temporary

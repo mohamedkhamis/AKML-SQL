@@ -139,7 +139,8 @@ public sealed class TeamAdminUxTests(ITestOutputHelper output)
         await CheckDialogAsync(page, page.GetByTestId("admin-connection-edit"), "admin-connection-editor",
             first: page.GetByTestId("admin-connection-name"), last: page.GetByTestId("admin-connection-save"));
         await CheckDialogAsync(page, page.GetByTestId("admin-connection-access"), "admin-connection-grants",
-            first: page.GetByTestId("admin-connection-grant-principal"), last: page.GetByTestId("admin-connection-grants-save"));
+            first: page.GetByTestId("admin-connection-grant-principal"), last: page.GetByTestId("admin-connection-grants-save"),
+            start: page.GetByTestId("admin-connection-grants-cancel"));
         output.WriteLine($"{width}px: Add role, View role, Add connection, Edit connection and Who can use it hold focus and hand it back.");
     }
 
@@ -229,14 +230,17 @@ public sealed class TeamAdminUxTests(ITestOutputHelper output)
     /// Enter on the opener; the first control has focus; Shift+Tab wraps to the last, Tab back to the first; Escape closes and
     /// focus is back on the opener.
     /// </summary>
-    private async Task CheckDialogAsync(IPage page, ILocator opener, string dialog, ILocator first, ILocator last)
+    /// <param name="start">Where focus lands on open when it is not the first field (the grants dialog starts on Cancel,
+    /// review 2026-12-03); the wrap is then checked from <paramref name="first"/>.</param>
+    private async Task CheckDialogAsync(IPage page, ILocator opener, string dialog, ILocator first, ILocator last, ILocator? start = null)
     {
         await opener.FocusAsync();
         await page.Keyboard.PressAsync("Enter");
         var panel = page.GetByTestId(dialog);
         await Assertions.Expect(panel).ToBeVisibleAsync(Slow);
-        await Assertions.Expect(first).ToBeFocusedAsync();
+        await Assertions.Expect(start ?? first).ToBeFocusedAsync();
         await AssertNoAxeViolationsAsync(page, $"{dialog} open at {page.ViewportSize?.Width}px");
+        if (start != null) await first.FocusAsync();
         await page.Keyboard.PressAsync("Shift+Tab");
         await Assertions.Expect(last).ToBeFocusedAsync();
         await page.Keyboard.PressAsync("Tab");

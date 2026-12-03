@@ -7,6 +7,12 @@
 //
 // The stand-in below keeps real object stores and records per database, so routing, deletion, the version change of one
 // database and the 5 -> 6 upgrade can be checked on data.
+//
+// Review R45: "Remove this browser's data" with a second tab open. A deleted database is created again by the next open of
+// its name, so the page that removes it and every other tab on it must stop writing until they reload. The stand-in
+// therefore deletes as a browser does: open connections hear a version change to no version, a connection that stays
+// open blocks the request, and opening a name that does not exist creates it. Every test sets BroadcastChannel: Node has
+// a real one, which would keep the test process alive.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -20,6 +26,52 @@ const OTHER_DB = 'AkmlSqlWeb.u.fedcba9876543210';
 
 let databases;   // name -> { version, stores: Map<storeName, Map<key, value>>, connections: [] }
 let opens;
+let blockedDeletes;   // delete requests waiting for the last open connection
+let posted;           // what was said on the BroadcastChannel
+let reloads;          // location.reload() calls, of any tab
+
+// Node's BroadcastChannel is a read-only-looking global: replace it for a test.
+function setGlobal(name, value) {
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+}
+
+// BroadcastChannels of one browser: a message reaches every other channel of the same name, later, never the sender.
+function fakeBroadcast() {
+    const channels = new Set();
+    return class FakeChannel {
+        constructor(name) {
+            this.name = name;
+            this.onmessage = null;
+            channels.add(this);
+        }
+        postMessage(data) {
+            posted.push(data);
+            for (const other of channels) {
+                if (other === this || other.name !== this.name) continue;
+                queueMicrotask(() => other.onmessage?.({ data }));
+            }
+        }
+        close() { channels.delete(this); }
+    };
+}
+
+let tabs = 0;
+// Another tab of the same browser: its own module state (connections, selection) over the same databases and channel.
+async function openTab() {
+    return import(`../../../src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js?tab=${++tabs}`);
+}
+
+// Lets every queued callback of the stand-ins run.
+function settled() {
+    return new Promise((resolve) => setImmediate(resolve));
+}
+
+function settleDeletes(name) {
+    for (const pending of blockedDeletes.filter((d) => d.name === name && d.stillOpen() === 0)) {
+        blockedDeletes.splice(blockedDeletes.indexOf(pending), 1);
+        queueMicrotask(pending.finish);
+    }
+}
 
 function request() {
     return { result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null };
@@ -38,7 +90,7 @@ function connection(name) {
         onversionchange: null,
         objectStoreNames: { contains: (store) => db.stores.has(store) },
         createObjectStore(store) { db.stores.set(store, new Map()); },
-        close() { this.closed = true; },
+        close() { this.closed = true; settleDeletes(name); },
         transaction(store) {
             if (conn.closed) throw new Error('InvalidStateError: the connection is closed');
             if (!db.stores.has(store)) throw new Error(`NotFoundError: no store ${store} in ${name}`);
@@ -85,6 +137,11 @@ beforeEach(() => {
     _resetForTests();
     databases = new Map();
     opens = [];
+    blockedDeletes = [];
+    posted = [];
+    reloads = 0;
+    setGlobal('BroadcastChannel', fakeBroadcast());
+    setGlobal('location', { reload() { reloads++; } });
     globalThis.indexedDB = {
         open(name, version) {
             opens.push({ name, version });
@@ -100,8 +157,10 @@ beforeEach(() => {
                 }
                 const conn = connection(name);
                 req.result = conn;
-                if (version !== undefined && version > db.version) {
-                    db.version = version;
+                // No version asks for the one the database has; a name that does not exist is created at version 1.
+                const wanted = version ?? (isNew ? 1 : db.version);
+                if (wanted > db.version) {
+                    db.version = wanted;
                     req.onupgradeneeded?.({ target: req });
                 }
                 req.onsuccess?.({ target: req });
@@ -112,9 +171,13 @@ beforeEach(() => {
             const req = request();
             queueMicrotask(() => {
                 const db = databases.get(name);
-                if (db) for (const c of db.connections) if (!c.closed) c.onversionchange?.();
-                databases.delete(name);
-                req.onsuccess?.({ target: req });
+                const open = () => (db ? db.connections.filter((c) => !c.closed) : []);
+                for (const c of open()) c.onversionchange?.({ oldVersion: db.version, newVersion: null });
+                const finish = () => { databases.delete(name); req.onsuccess?.({ target: req }); };
+                if (open().length === 0) { finish(); return; }
+                // A connection stayed open: the request waits for it, and says so once.
+                blockedDeletes.push({ name, stillOpen: () => open().length, finish });
+                req.onblocked?.({ target: req });
             });
             return req;
         },
@@ -277,4 +340,151 @@ test('a version 5 database opens at version 6 with every record intact and teamA
         assert.equal(await get(store, `${store}-key`), `${store}-value`, `${store} kept its record`);
     }
     assert.deepEqual(await list('teamAuth'), []);
+});
+
+// --- Review R45: nothing is written back after "Remove this browser's data" ---------------------------------------
+
+test('after its database is removed a page writes no user store anywhere until it reloads', async () => {
+    selectUserDatabase(USER_DB);
+    await set('diagnostics', 'ring', 'before');
+    await set('connections', 'engine:1', 'engine');
+
+    await deleteUserDatabase(USER_DB);
+    // What a page still does before its reload: the editor's last flushes and a save still in its debounce.
+    await set('diagnostics', 'ring', 'late');
+    await set('editorTabs', 'tab:1', 'SELECT secret');
+    assert.equal(await add('editorTabs', 'set', 'late'), false, 'nothing was written');
+    await del('profiles', 'p1');
+    await clear('schemaEntries');
+
+    assert.equal(databases.has(USER_DB), false, 'the removed database is not created again');
+    for (const store of ['diagnostics', 'editorTabs', 'profiles', 'schemaEntries']) {
+        assert.equal(records('AkmlSqlWeb', store).size, 0, `${store} did not land in the shared database`);
+    }
+    assert.equal(await get('diagnostics', 'ring'), null);
+    assert.deepEqual(await list('editorTabs'), []);
+
+    await set('teamAuth', 'engine:1', 'signed out');
+    assert.equal(records('AkmlSqlWeb', 'teamAuth').get('engine:1'), 'signed out', 'the browser stores still work');
+    assert.equal(await get('connections', 'engine:1'), 'engine');
+    assert.equal(reloads, 0, 'the page that removes its data is reloaded by the app, after the sign-out');
+});
+
+test('selecting a database, as the next page start does, opens the user stores again', async () => {
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p', 'old');
+    await deleteUserDatabase(USER_DB);
+
+    selectUserDatabase(OTHER_DB);
+    await set('profiles', 'p', 'new');
+
+    assert.equal(records(OTHER_DB, 'profiles').get('p'), 'new');
+    assert.equal(databases.has(USER_DB), false);
+});
+
+test('another tab on the removed database lets go of it, writes nothing more and reloads', async () => {
+    const other = await openTab();
+    other.selectUserDatabase(USER_DB);
+    await other.set('diagnostics', 'ring', 'theirs');        // that tab has the database open
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+
+    await deleteUserDatabase(USER_DB);
+    await settled();
+    // What that tab does on its way to the sign-in page: its diagnostics flush and a tab record still in its debounce.
+    await other.set('diagnostics', 'ring', 'late');
+    await other.set('editorTabs', 'tab:1', 'SELECT secret');
+    await settled();
+
+    assert.equal(databases.has(USER_DB), false, 'the removed database is not created again');
+    assert.equal(records('AkmlSqlWeb', 'diagnostics').size, 0);
+    assert.equal(records('AkmlSqlWeb', 'editorTabs').size, 0);
+    assert.equal(other.selectedUserDatabase(), null);
+    assert.deepEqual(posted[0], { type: 'removed', name: USER_DB });
+    assert.equal(reloads, 1, 'that tab starts again, without the removed database');
+});
+
+test('a tab that has not opened the removed database yet hears of it too', async () => {
+    const other = await openTab();
+    other.selectUserDatabase(USER_DB);
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+
+    await deleteUserDatabase(USER_DB);
+    await settled();
+    await other.set('diagnostics', 'ring', 'late');
+
+    assert.equal(databases.has(USER_DB), false);
+    assert.equal(records('AkmlSqlWeb', 'diagnostics').size, 0);
+    assert.equal(reloads, 1);
+});
+
+test('without a BroadcastChannel a tab hears of the removal from the database itself', async () => {
+    setGlobal('BroadcastChannel', undefined);
+    const other = await openTab();
+    other.selectUserDatabase(USER_DB);
+    await other.set('diagnostics', 'ring', 'theirs');
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+
+    await deleteUserDatabase(USER_DB);
+    await settled();
+    await other.set('diagnostics', 'ring', 'late');
+
+    assert.equal(databases.has(USER_DB), false);
+    assert.equal(records('AkmlSqlWeb', 'diagnostics').size, 0);
+    assert.equal(reloads, 1);
+});
+
+test('a tab of another account keeps its database and does not reload', async () => {
+    const other = await openTab();
+    other.selectUserDatabase(OTHER_DB);
+    await other.set('profiles', 'p', 'theirs');
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p', 'mine');
+
+    await deleteUserDatabase(USER_DB);
+    await settled();
+    await other.set('profiles', 'q', 'still theirs');
+
+    assert.equal(records(OTHER_DB, 'profiles').get('q'), 'still theirs');
+    assert.equal(other.selectedUserDatabase(), OTHER_DB);
+    assert.equal(reloads, 0);
+});
+
+test('a delete that another window holds up is done only when that window lets go', async () => {
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+    const holder = connection(USER_DB);                      // a window that does not answer the version change
+    let done = false;
+
+    const removal = deleteUserDatabase(USER_DB).then(() => { done = true; });
+    await settled();
+    assert.equal(done, false, 'held up is not removed');
+    assert.equal(databases.has(USER_DB), true);
+    assert.deepEqual(posted, [{ type: 'removed', name: USER_DB }, { type: 'removed', name: USER_DB }], 'said again when held up');
+
+    holder.close();
+    await removal;
+    assert.equal(databases.has(USER_DB), false);
+});
+
+test('a delete held up for good stops waiting after five seconds, and the page still writes nothing', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+    connection(USER_DB);                                     // never closes
+    let done = false;
+
+    const removal = deleteUserDatabase(USER_DB).then(() => { done = true; });
+    await settled();
+    t.mock.timers.tick(4999);
+    await settled();
+    assert.equal(done, false);
+    t.mock.timers.tick(1);
+    await removal;
+
+    await set('diagnostics', 'ring', 'late');
+    assert.equal(records(USER_DB, 'diagnostics').size, 0);
+    assert.equal(selectedUserDatabase(), null);
 });

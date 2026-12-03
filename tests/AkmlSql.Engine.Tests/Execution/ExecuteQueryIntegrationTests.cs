@@ -685,6 +685,105 @@ public sealed class ExecuteQueryIntegrationTests
         Assert.Equal("42", after.ResultSets[0].Rows[0][0]);
     }
 
+    // ── Review of PR #262 (R03): Parse runs nothing, whatever the script says ────────────────────────────
+    // SET PARSEONLY is set while a batch is parsed, so each of these switched the check off on SQL Server 2019 and the
+    // statement in {0} ran for real. The probe is a temporary table of the session: it exists only if Parse ran the script.
+
+    public static TheoryData<string, string> ScriptsThatSwitchParsingOff() => new()
+    {
+        { "in a batch of its own", "SET PARSEONLY OFF\nGO\n{0}" },
+        { "in lower case", "set parseonly off\nGO\n{0}" },
+        { "in the same batch, before", "SET PARSEONLY OFF;\n{0}" },
+        { "in the same batch, after", "{0}\nSET PARSEONLY OFF;" },
+        { "inside IF 1 = 0", "IF 1 = 0 SET PARSEONLY OFF\nGO\n{0}" },
+        { "inside BEGIN and END", "BEGIN SET PARSEONLY OFF END\nGO\n{0}" },
+        { "in an option list", "SET NOCOUNT, PARSEONLY OFF\nGO\n{0}" },
+        { "after a syntax error", "SELECT FROM WHERE; SET PARSEONLY OFF\nGO\n{0}" },
+        { "before a syntax error", "SET PARSEONLY OFF; SELEC 1\nGO\n{0}" },
+        { "after a comment that ends at a lone carriage return", "-- note\rSET PARSEONLY OFF\nGO\n{0}" },
+        // No GO here: the engine's splitter stops reading at U+FFFF too, so the text after it is one batch.
+        { "behind U+FFFF, where ScriptDom stops reading", "-- \uFFFF\nSET PARSEONLY OFF\n{0}" },
+        { "after a no-break space", "SET\u00A0PARSEONLY\u00A0OFF\nGO\n{0}" },
+        { "spelled with a character the server ignores in a name", "SET PARSE\u200DONLY OFF\nGO\n{0}" },
+        { "spelled with a letter the server takes for R", "SET PA\u0280SEONLY OFF\nGO\n{0}" },
+    };
+
+    [SkippableTheory]
+    [MemberData(nameof(ScriptsThatSwitchParsingOff))]
+    public async Task Parse_runs_nothing_when_the_script_switches_PARSEONLY_off(string where, string script)
+    {
+        Skip.IfNot(TryReachLocalSql(), "No local SQL Server reachable on (local)/tempdb.");
+        var (t, sid) = await ConnectedAsync();
+        var probe = "#akml_parse_probe_" + Guid.NewGuid().ToString("N");
+
+        var parsed = await RunAsync(t, sid, string.Format(script, $"CREATE TABLE {probe} (n int);"), 1, parse: true);
+
+        var after = await RunAsync(t, sid, $"SELECT OBJECT_ID('tempdb..{probe}') AS id, 42 AS n;", 2);
+        Assert.Equal(ExecuteStatus.Ok, after.Status);
+        Assert.True(after.ResultSets[0].Rows[0][0] == null, $"Parse ran the script (SET PARSEONLY OFF {where}): its temporary table exists.");
+        Assert.Equal("42", after.ResultSets[0].Rows[0][1]);   // and the session is not left parsing only
+        Assert.Empty(parsed.ResultSets);
+    }
+
+    [SkippableFact]
+    public async Task Parse_still_asks_the_server_about_a_script_that_sets_NOEXEC_or_FMTONLY()
+    {
+        // Under PARSEONLY neither is executed: they run nothing and do not stay set, so Parse has no reason to refuse them.
+        Skip.IfNot(TryReachLocalSql(), "No local SQL Server reachable on (local)/tempdb.");
+        var (t, sid) = await ConnectedAsync();
+        var probe = "#akml_parse_probe_" + Guid.NewGuid().ToString("N");
+
+        var parsed = await RunAsync(t, sid, $"SET NOEXEC OFF;\nSET FMTONLY OFF;\nGO\nSET NOEXEC ON;\nSET FMTONLY ON;\nGO\nCREATE TABLE {probe} (n int);", 1, parse: true);
+
+        Assert.Equal(ExecuteStatus.Ok, parsed.Status);
+        Assert.DoesNotContain(parsed.MessageDetails, m => m.Kind == ExecuteMessageKind.System);   // the server was asked
+        var after = await RunAsync(t, sid, $"SELECT OBJECT_ID('tempdb..{probe}') AS id, 42 AS n;", 2);
+        Assert.Null(after.ResultSets[0].Rows[0][0]);
+        Assert.Equal("42", after.ResultSets[0].Rows[0][1]);   // NOEXEC and FMTONLY did not stay on either
+    }
+
+    [SkippableFact]
+    public void Every_character_this_server_takes_for_white_space_is_white_space_to_the_Parse_guard()
+    {
+        // The guard is sound only while the engine's parser sees every SET PARSEONLY the server sees. This reads the server's
+        // own separators (one dynamic SET NOCOUNT per UTF-16 code unit, about ten seconds, nothing is written) and puts each
+        // between the words: a server that accepts a character ScriptDom does not split on fails here.
+        Skip.IfNot(TryReachLocalSql(), "No local SQL Server reachable on (local)/tempdb.");
+        var separators = new System.Collections.Generic.List<char>();
+        using (var conn = new SqlConnection(ConnString))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 300;
+            cmd.CommandText = @"
+SET NOCOUNT ON;
+DECLARE @hits TABLE (cp int NOT NULL);
+DECLARE @i int = 1, @sql nvarchar(400);
+WHILE @i < 65536
+BEGIN
+    IF @i NOT BETWEEN 55296 AND 57343
+    BEGIN
+        SET @sql = N'SET' + NCHAR(@i) + N'NOCOUNT' + NCHAR(@i) + N'ON';
+        BEGIN TRY EXEC sys.sp_executesql @sql; INSERT @hits VALUES (@i); END TRY BEGIN CATCH END CATCH;
+    END;
+    SET @i += 1;
+END;
+SELECT cp FROM @hits ORDER BY cp;";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) separators.Add((char)reader.GetInt32(0));
+        }
+
+        Assert.Contains(' ', separators);
+        Assert.Contains('\u00A0', separators);
+        var parser = new AkmlSql.Engine.Parser.TsqlParserService();
+        foreach (var c in separators)
+        {
+            var answer = ParseScriptGuard.AnswerWithoutServer(parser.SplitBatches("SET" + c + "PARSEONLY" + c + "OFF").Batches);
+            Assert.True(answer != null && answer.MessageDetails.Any(m => m.Text == ParseScriptGuard.SetsParseOnly),
+                $"The server takes U+{(int)c:X4} for white space and the Parse guard does not see SET PARSEONLY OFF behind it.");
+        }
+    }
+
     // ── Spec 041 (T180, research R26, R27) — the database selector and USE ───────────────────────────────
 
     private static async Task<ChangeDatabaseResponse> SwitchAsync(InProcessTransport transport, string sessionId, string database, int reqId)

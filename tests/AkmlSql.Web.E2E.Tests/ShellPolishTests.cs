@@ -112,7 +112,7 @@ public sealed class ShellPolishTests(ITestOutputHelper output)
         await page.GetByTestId("dialog-cancel").ClickAsync();
         await NavigateAsync(page, "snippets");
         await page.GetByTestId("snippet-new").ClickAsync();
-        await page.Locator("#akml-snippet-shortcode").FillAsync("shell-check");
+        await page.Locator("#akml-snippet-shortcode").FillAsync("shell_check");
         await page.Locator("#akml-snippet-title").FillAsync("Shell confirmation check");
         await page.Locator("#akml-snippet-body").FillAsync("SELECT 1;");
         await page.GetByTestId("snippet-save").ClickAsync();

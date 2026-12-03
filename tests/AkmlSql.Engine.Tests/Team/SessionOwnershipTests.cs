@@ -201,6 +201,39 @@ public sealed class SessionOwnershipTests
         Assert.True(As(A, () => SessionPasswordCopy.MayCopyFrom(source)));
     }
 
+    // Review of PR #262 (R04): a session on a shared connection holds the password the engine stored for it. It is given to
+    // no other session, the owner's own included, whatever the kind of server — the one check both copy paths go through.
+    [Theory]
+    [InlineData(AkmlSql.Core.DatabaseKind.SqlServer)]
+    [InlineData(AkmlSql.Core.DatabaseKind.PostgreSql)]
+    public void The_password_of_a_session_on_a_shared_connection_is_copied_nowhere(AkmlSql.Core.DatabaseKind kind)
+    {
+        const string sourceId = "tab-on-a-shared-connection";
+        bool pg = kind == AkmlSql.Core.DatabaseKind.PostgreSql;
+        var withPassword = pg
+            ? "Host=db1.example.com;Port=5432;Username=reporting;Password=Stored-Secret-1;Database=sales;SSL Mode=VerifyFull"
+            : "Server=db1.example.com;Database=Sales;User ID=reporting;Password=Stored-Secret-1;Encrypt=True;TrustServerCertificate=False";
+        var request = pg
+            ? "Host=db1.example.com;Port=5432;Username=reporting;Database=hr;SSL Mode=VerifyFull"
+            : "Server=db1.example.com;Database=HR;User ID=reporting;Encrypt=True;TrustServerCertificate=False";
+        var sessions = _engine.Context.Sessions;
+        As(A, () => sessions.UpdateSession(new ConnectionInfo { SessionId = sourceId, ConnectionString = withPassword, Kind = (int)kind }));
+        var source = As(A, () => sessions.GetSession(sourceId))!;
+        source.BridgeOrigin = "socket:sock-user-a";
+
+        string Copied() => As(A, () => pg
+            ? AkmlSql.Engine.Handlers.Control.ConnectionChangedHandler.CopyPassword(request, (int)kind, sourceId, _engine.Context)
+            : BridgeSqlPassword.Supply(request, sourceId, _engine.Context, fromBridge: true, engineRemembered: false).ConnectionString);
+
+        Assert.Contains("Stored-Secret-1", Copied());   // the user's own connection: the spec 043 copy
+
+        source.SharedConnectionId = "shared-1";
+        source.GrantLevel = AkmlSql.Core.Team.GrantLevels.Read;
+
+        Assert.False(As(A, () => SessionPasswordCopy.MayCopyFrom(source)));
+        Assert.DoesNotContain("Stored-Secret-1", Copied());
+    }
+
     [Fact]
     public void A_named_pipe_request_is_unaffected()
     {

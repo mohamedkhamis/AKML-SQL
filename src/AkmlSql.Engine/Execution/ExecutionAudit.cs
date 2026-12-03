@@ -31,16 +31,44 @@ internal sealed class ExecutionAudit(TeamServices team)
         catch (ArgumentException) { /* Invalid connection syntax is reported by the execution handler. */ }
         var connection = session?.SharedConnectionId is { } id ? team.Connections.Shared.Get(id)?.Name ?? session.SharedConnectionName : server;
         return new() { Event = name, Outcome = outcome, UserId = principal.UserId, ConnectionName = connection,
-            Server = server, Database = database, StatementText = sql };
+            Server = server, Database = database, StatementText = sql, StatementKind = session?.Kind };
     }
     internal long Begin(ExecuteQueryRequest request, string connection, string? database) =>
         Event(request.SessionId, connection, database, AuditEvents.StatementRun, AuditOutcomes.Started, request.Sql) is { } entry ? team.Audit.Write(entry) : 0;
     internal void Complete(long id, ExecuteQueryResult result, long duration) =>
         team.Audit.Complete(id, Outcome(result.Status), result.TotalRowsAffected, duration, null);
-    internal void Applied(AuditEvent entry, ApplyChangesRequest request, ApplyChangesResult result, long duration) =>
-        team.Audit.Write(entry with { Outcome = Outcome(result.Status), DurationMs = duration, RowsAffected = result.Results.Sum(r => (long)r.RowsAffected),
-            Target = request.BaseSchema + "." + request.BaseTable,
-            Details = JsonSerializer.Serialize(new { table = request.BaseTable, schema = request.BaseSchema, edits = request.Edits.Length }) });
+
+    /// <summary>
+    /// Review of PR #262 (GA1): the grid's entry, written as <c>started</c> before its edits run — the table and the number of
+    /// edits, never a cell value. A log that cannot be written throws here, and nothing is applied (as for <see cref="Begin"/>).
+    /// </summary>
+    internal long BeginApply(ApplyChangesRequest request, string connection, string? database) =>
+        Event(request.SessionId, connection, string.IsNullOrEmpty(request.BaseCatalog) ? database : request.BaseCatalog,
+            AuditEvents.GridApplied, AuditOutcomes.Started) is { } entry
+            ? team.Audit.Write(entry with
+            {
+                Target = request.BaseSchema + "." + request.BaseTable,
+                Details = JsonSerializer.Serialize(new { table = request.BaseTable, schema = request.BaseSchema, edits = request.Edits.Length }),
+            })
+            : 0;
+
+    internal void CompleteApply(long id, ApplyChangesResult result, long duration) =>
+        team.Audit.Complete(id, Outcome(result.Status), result.Results.Sum(r => (long)r.RowsAffected), duration, null);
+
+    /// <summary>
+    /// Review of PR #262 (R33): completing an entry after the run. The statements have run and the reply is built; an audit
+    /// log that cannot be written now (locked, disk full) must not turn that reply into an error the user answers by running
+    /// the script again. The entry stays <c>started</c> and reads as <c>unknown</c> after a restart; the engine log says why.
+    /// </summary>
+    internal static void AfterTheRun(string what, long auditId, Action complete)
+    {
+        try { complete(); }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning("{What}: audit entry {AuditId} could not be completed ({Type}: {Message}); the reply is returned as it is",
+                what, auditId, ex.GetType().Name, ex.Message);
+        }
+    }
     private static string Outcome(int status) => status switch { ExecuteStatus.Ok => AuditOutcomes.Succeeded, ExecuteStatus.Cancelled => AuditOutcomes.Cancelled,
         ExecuteStatus.TimedOut => AuditOutcomes.TimedOut, _ => AuditOutcomes.Failed };
 }

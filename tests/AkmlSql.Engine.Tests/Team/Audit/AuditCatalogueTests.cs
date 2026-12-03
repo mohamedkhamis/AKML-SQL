@@ -55,6 +55,25 @@ public sealed class AuditCatalogueTests : IDisposable
         Assert.Equal("SELECT 1;", run.StatementText);
     }
 
+    /// <summary>
+    /// R09/R28: a run's text is cleaned with its server's quoting rules. Read as T-SQL, the dollar-quoted password below would
+    /// be kept; read as PostgreSQL it goes, and the statement after it stays.
+    /// </summary>
+    [Fact]
+    public async Task A_PostgreSQL_run_is_cleaned_with_PostgreSQL_quoting()
+    {
+        using var bridge = BridgeConnection.Set("audit-pg-quoting");
+        BridgeConnection.SetPrincipal(_h.OwnerSession); BridgeConnection.SetAuthenticated(true);
+        _h.Engine.Context.Sessions.UpdateSession(new ConnectionInfo { SessionId = "pg-quoting", Kind = 1,
+            ConnectionString = "Host=127.0.0.1;Port=1;Database=reports;Username=ana", DatabaseName = "reports" });
+        using var cancel = new CancellationTokenSource(); cancel.Cancel();
+        await _h.Engine.Router.RouteAsync(new RpcMessage { MessageType = MessageTypes.ExecuteQuery, RequestId = 11,
+            Payload = MessagePack.MessagePackSerializer.Serialize(new ExecuteQueryRequest { SessionId = "pg-quoting", QueryId = "pg-q",
+                Sql = "ALTER ROLE app PASSWORD $pw$two 'words'$pw$; DELETE FROM payments WHERE id = 5;" }) }, _h.Engine.Context, cancel.Token);
+        var run = Assert.Single(Read().Entries, e => e.Event == AuditEvents.StatementRun);
+        Assert.Equal("ALTER ROLE app PASSWORD [redacted]; DELETE FROM payments WHERE id = 5;", run.StatementText);
+    }
+
     [SkippableFact]
     public async Task A_live_SQL_run_is_durable_while_running_then_succeeds_times_out_and_applies_a_grid_edit()
     {
@@ -145,7 +164,16 @@ public sealed class AuditCatalogueTests : IDisposable
         Once(AuditEvents.UserDeleted, () => Assert.True(Admin(new() { Action = UserAdminActions.Delete, UserId = user!.Id, DeletePrivateQueries = true }).Ok));
         var policy = Reply<TeamPolicyRequest,TeamPolicyResponse>(MessageTypes.TeamPolicyRequest, new()).Policy!;
         policy.AuditRetentionDays = 180;
+        var minimum = policy.PasswordMinLength;
+        policy.PasswordMinLength = minimum + 2;
         Once(AuditEvents.PolicyChanged, () => Assert.True(Reply<TeamPolicyRequest,TeamPolicyResponse>(MessageTypes.TeamPolicyRequest, new() { Action = "set", Policy = policy }).Ok));
+        // R10: the entry shows what the password policy was and what it became.
+        using (var changed = System.Text.Json.JsonDocument.Parse(Read().Entries.First(e => e.Event == AuditEvents.PolicyChanged).Details!))
+        {
+            Assert.Equal(minimum, changed.RootElement.GetProperty("before").GetProperty("PasswordMinLength").GetInt32());
+            Assert.Equal(minimum + 2, changed.RootElement.GetProperty("after").GetProperty("PasswordMinLength").GetInt32());
+            Assert.Equal(180, changed.RootElement.GetProperty("after").GetProperty("AuditRetentionDays").GetInt32());
+        }
         Assert.Contains(Read().Entries, e => e.Event == AuditEvents.SessionEnded);
         Assert.Single(Read().Entries.Where(e => e.Event == AuditEvents.TeamEnabled));
     }
@@ -163,6 +191,9 @@ public sealed class AuditCatalogueTests : IDisposable
         SharedConnectionDto? connection = null;
         Once(AuditEvents.ConnectionCreated, () => connection = Assert.Single(Connection(new() { Action = SharedConnectionAdminActions.Create,
             Connection = new() { Name = "Reports", Server = "localhost", DefaultDatabase = "tempdb", AuthMode = SharedConnectionAuthModes.EngineWindows } }).Connections));
+        // R10: whether a password is stored is part of the definition; the password itself never is.
+        using (var created = System.Text.Json.JsonDocument.Parse(Read().Entries.First(e => e.Event == AuditEvents.ConnectionCreated).Details!))
+            Assert.False(created.RootElement.GetProperty("after").GetProperty("HasPassword").GetBoolean());
         connection!.Name = "Reports updated";
         Once(AuditEvents.ConnectionUpdated, () => Assert.True(Connection(new() { Action = SharedConnectionAdminActions.Update, ConnectionId = connection.Id, Connection = connection }).Ok));
         Once(AuditEvents.ConnectionGrantsChanged, () => Assert.True(Connection(new() { Action = SharedConnectionAdminActions.SetGrants, ConnectionId = connection.Id,

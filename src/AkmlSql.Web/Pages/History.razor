@@ -292,9 +292,10 @@ else if (_selected == null)
 
 @if (_compareOpen)
 {
-    @* Spec 041 (R59): the shared scrim and dialog, as every other modal; Escape and the scrim close it. *@
+    @* Spec 041 (R59): the shared scrim and dialog, as every other modal; Escape and the scrim close it. UI review 2026-12-03,
+       PS7: it takes the focus (the focus stack in akml-ui.js), keeps Tab inside and gives the focus back when it closes. *@
     <div class="akml-scrim" @onclick="CloseCompare">
-        <div class="akml-dialog akml-dialog--wide akml-hist-compare" role="dialog" aria-modal="true" aria-labelledby="akml-hist-compare-title"
+        <div @ref="_comparePanel" class="akml-dialog akml-dialog--wide akml-hist-compare" role="dialog" aria-modal="true" aria-labelledby="akml-hist-compare-title"
              data-testid="history-compare-dialog" tabindex="-1" @onclick:stopPropagation="true" @onkeydown="OnCompareKeyDown">
             <div class="akml-dialog-header">
                 <h2 class="akml-dialog-title" id="akml-hist-compare-title">Compare</h2>
@@ -317,12 +318,19 @@ else if (_selected == null)
     .akml-hist-search { flex: 1 1 auto; min-width: 120px; background-color: var(--akml-surface-input);
         color: var(--akml-text-primary); border: 1px solid var(--akml-border-default);
         border-radius: var(--akml-scalar-radius-xs); padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); }
+    /* A long display name in the user picker widened the page at 800 px (final check 2026-12-03, D1): capped, and the
+       full name stays in the option list. */
     .akml-hist-select { background-color: var(--akml-surface-input); color: var(--akml-text-primary);
-        border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs);
-        padding: 2px var(--akml-scalar-spacing-xs); }
+        border: 1px solid var(--akml-border-control); border-radius: var(--akml-scalar-radius-xs);
+        padding: 2px var(--akml-scalar-spacing-xs); min-width: 0; max-width: 16rem; text-overflow: ellipsis; }
     .akml-hist-spacer { flex: 1 1 auto; }
     .akml-hist-header { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-xs); }
-    .akml-hist-body { flex: 1 1 auto; display: grid; grid-template-columns: 42% 1fr; min-height: 0; }
+    /* UI review 2026-12-03 (PS10, IT4): both columns may shrink below their content (minmax(0, ...)), so a long name or the
+       detail pane's buttons never widen the page; the list's one column is held the same way, so a long "History for ..."
+       heading is cut with its ellipsis instead of pushing every row's checkbox under the preview. */
+    .akml-hist-body { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 42%) minmax(0, 1fr); min-height: 0; }
+    .akml-hist-left { display: grid; grid-template-rows: 1fr auto; grid-template-columns: minmax(0, 1fr); min-height: 0;
+        border-right: 1px solid var(--akml-border-default); }
     /* Live QA cycle 2 (M11): at a phone's width the filters wrap and the preview sits under the list, each scrolling on its
        own, instead of two 150 px columns and filters running off the screen. */
     @@media (max-width: 640px) {
@@ -332,8 +340,6 @@ else if (_selected == null)
         .akml-hist-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
         .akml-hist-left { border-right: 0; border-bottom: 1px solid var(--akml-border-default); }
     }
-    .akml-hist-left { display: grid; grid-template-rows: 1fr auto; min-height: 0;
-        border-right: 1px solid var(--akml-border-default); }
     .akml-hist-list { overflow: auto; background-color: var(--akml-surface-panel); }
     .akml-hist-group, .akml-hist-star, .akml-hist-rowmain, .akml-hist-vrow {
         font: inherit; color: inherit; background: none; border: 0; margin: 0; text-align: left; }
@@ -383,13 +389,15 @@ else if (_selected == null)
     .akml-hist-vrow.selected { background-color: var(--akml-surface-selection); }
     .akml-hist-vlabel { color: var(--akml-text-link); }
     .akml-hist-vtime { color: var(--akml-text-secondary); font-size: 11px; }
-    .akml-hist-right { display: flex; flex-direction: column; min-height: 0;
+    .akml-hist-right { display: flex; flex-direction: column; min-height: 0; min-width: 0;
         background-color: var(--akml-editor-popupbackground); }
     .akml-hist-phdr { display: flex; justify-content: space-between; align-items: center;
         padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m);
         background-color: var(--akml-surface-elevated); border-bottom: 1px solid var(--akml-border-default); }
     .akml-hist-pname { font-weight: var(--akml-type-chrome-weight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .akml-hist-ptime { color: var(--akml-text-secondary); font-size: 11px; }
+    /* UI review 2026-12-03 (IT9, PS15): 11 px text on the header and footer fill reads at 4.5:1 or better in every theme only
+       in the primary text colour (the secondary one was 4.04:1 on the dark elevated surface). */
+    .akml-hist-ptime { color: var(--akml-text-primary); font-size: 11px; white-space: nowrap; }
     .akml-hist-preview { flex: 1 1 auto; margin: 0; overflow: auto; white-space: pre-wrap;
         padding: var(--akml-scalar-spacing-m); font-family: var(--akml-editor-font-family, var(--akml-type-editor-family));
         font-size: var(--akml-editor-font-size, var(--akml-type-editor-size)); line-height: var(--akml-type-editor-line-height); color: var(--akml-text-primary);
@@ -401,10 +409,10 @@ else if (_selected == null)
     .akml-hist-preview .hit { background-color: var(--akml-history-matchhighlight); }
     /* Nothing selected: the pane says what it is for, rather than standing empty. */
     .akml-hist-preview-empty { color: var(--akml-text-secondary); font-family: var(--akml-type-chrome-family); font-size: var(--akml-type-chrome-size); }
-    .akml-hist-meta-bar { display: flex; align-items: center; gap: var(--akml-scalar-spacing-xs);
+    .akml-hist-meta-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--akml-scalar-spacing-xs);
         padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m);
         border-top: 1px solid var(--akml-border-default); background-color: var(--akml-surface-elevated); }
-    .akml-hist-mtext { color: var(--akml-text-secondary); font-size: 11px; }
+    .akml-hist-mtext { color: var(--akml-text-primary); font-size: 11px; }
     .akml-hist-status { display: flex; align-items: center; padding: 2px var(--akml-scalar-spacing-m);
         color: var(--akml-text-secondary); font-size: 11px; border-top: 1px solid var(--akml-border-default); }
     .akml-hist-loading { font-style: italic; }
@@ -549,6 +557,28 @@ else if (_selected == null)
             {
                 _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
                 await _ui.InvokeVoidAsync("trapListKeys", _listRef);
+            }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+            catch (InvalidOperationException) { }
+        }
+        if (_compareFocusPending || _compareRestorePending)
+        {
+            try
+            {
+                _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                if (_compareRestorePending)
+                {
+                    _compareRestorePending = false;
+                    await _ui.InvokeVoidAsync("restoreFocus");
+                }
+                if (_compareFocusPending && _compareOpen)
+                {
+                    _compareFocusPending = false;
+                    await _ui.InvokeVoidAsync("stashFocus", ".akml-dialog");
+                    await _ui.InvokeVoidAsync("trapTab", _comparePanel);
+                    await _ui.InvokeVoidAsync("focusFirst", _comparePanel, "[data-testid=history-compare-close]");
+                }
             }
             catch (JSException) { }
             catch (JSDisconnectedException) { }
@@ -828,10 +858,21 @@ else if (_selected == null)
         if (diff == null) { Notifications.Notify("Compare failed.", NotificationKind.Error); return; }
         _diffLeft = diff.Value.left;
         _diffRight = diff.Value.right;
+        _compareFocusPending = !_compareOpen;
         _compareOpen = true;
     }
 
-    private void CloseCompare() => _compareOpen = false;
+    // UI review 2026-12-03, PS7: the comparison's focus lifecycle, acted on after the render that shows or removes it.
+    private ElementReference _comparePanel;
+    private bool _compareFocusPending;
+    private bool _compareRestorePending;
+
+    private void CloseCompare()
+    {
+        if (!_compareOpen) return;
+        _compareOpen = false;
+        _compareRestorePending = true;
+    }
 
     private bool IsFiltered => !string.IsNullOrWhiteSpace(_search) || _favoritesOnly || _server != null || _database != null || _kind != null;
 

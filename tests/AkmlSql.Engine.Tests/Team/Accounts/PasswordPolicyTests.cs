@@ -48,6 +48,19 @@ public class PasswordPolicyTests
     }
 
     [Fact]
+    public void A_huge_password_is_refused_for_its_length_without_searching_the_list()
+    {
+        // Security review of 866f8008: digits around a letter made the common-list search try lead x trail substrings.
+        var huge = new string('1', 200_000) + "a" + new string('2', 200_000);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var problems = PasswordPolicy.Check(huge, "alice");
+
+        Assert.True(watch.ElapsedMilliseconds < 1000, $"took {watch.ElapsedMilliseconds} ms");
+        Assert.Contains("Use at most 128 characters.", problems);
+    }
+
+    [Fact]
     public void At_most_128_characters()
     {
         Assert.Empty(PasswordPolicy.Check(new string('q', 128), "alice"));
@@ -84,6 +97,30 @@ public class PasswordPolicyTests
     public void Short_common_passwords_are_refused_when_the_minimum_allows_them(string password)
     {
         Assert.Equal(new[] { "This password is too common. Choose another one." }, PasswordPolicy.Check(password, "bob", minLength: 8));
+    }
+
+    /// <summary>
+    /// UI review 2026-12-03, TM5: only 10 entries of the list reach the default 12 characters, so the list alone refused almost
+    /// nothing. An entry with digits or symbols added before or after it is as common as the entry.
+    /// </summary>
+    [Theory]
+    [InlineData("password12345")]
+    [InlineData("Password123!")]
+    [InlineData("2024!dragon2024")]
+    [InlineData("iloveyou1234")]
+    [InlineData("!!!qwerty12345")]
+    public void An_entry_with_digits_or_symbols_around_it_is_refused(string password)
+    {
+        Assert.Equal(new[] { "This password is too common. Choose another one." }, PasswordPolicy.Check(password, "alice"));
+    }
+
+    [Theory]
+    [InlineData("violet harbor 1234")]
+    [InlineData("passwordless lamp")]
+    [InlineData("2024 dragon boat race")]
+    public void A_list_entry_inside_other_words_is_not_refused(string password)
+    {
+        Assert.Empty(PasswordPolicy.Check(password, "alice"));
     }
 
     [Fact]

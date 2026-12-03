@@ -3,6 +3,8 @@
     Spec 048 (T071, contracts/web-ui.md §10, research R23, amendment A2): Administration › Team mode — its state and owner,
     and turning it off. Only from a browser on the AKML server, and only after typing TURN OFF. Turning off signs everyone
     out, this browser included.
+    UI review 2026-12-03 (TA8, TV15 item 1, R50): the facts and the section heading use the Administration classes
+    (css/components/admin.css); the Settings › Account classes they borrowed have no rule on this page.
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
@@ -12,14 +14,14 @@
 @inject IServiceProvider Services
 
 <AdminPage PageId="team-mode" Title="Team mode">
-    <dl class="akml-account-facts">
+    <dl class="akml-admin-facts" data-testid="admin-team-facts">
         <dt>State</dt>
         <dd data-testid="admin-team-state">@(_status?.State == TeamStates.On ? "On" : _status?.State ?? "…")</dd>
         <dt>Owner</dt>
         <dd data-testid="admin-team-owner">@(_status?.OwnerUsername ?? "…")</dd>
     </dl>
 
-    <h2 class="akml-account-heading">Turn off Team mode</h2>
+    <h2 class="akml-admin-heading" data-testid="admin-team-disable-heading">Turn off Team mode</h2>
     <ul class="akml-team-consequences" data-testid="admin-team-consequences">
         <li>Everyone is signed out, you included. The server goes back to one user, its owner.</li>
         <li>Browsers pair with the PIN again.</li>
@@ -32,7 +34,7 @@
         <p class="akml-hint" data-testid="admin-team-disable-unavailable">Turn off Team mode from a browser on the AKML server itself, or with the support tool.</p>
     }
 
-    <label class="akml-field">
+    <label class="akml-field akml-admin-narrow">
         <span class="akml-field-label">Type TURN OFF to confirm</span>
         <input class="akml-input" data-testid="admin-team-disable-confirm" autocomplete="off" spellcheck="false"
                @bind="_confirm" @bind:event="oninput" disabled="@(!Team.CanManageTeamHere || _busy)" />

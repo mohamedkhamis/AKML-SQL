@@ -30,7 +30,7 @@ follow the existing `HistoryAction` pattern: one request type, a string `Action`
 
 | Team state | Connection | May send |
 | --- | --- | --- |
-| `never` / `off` | as today (localhost: open at once; LAN: PIN or bearer handshake first) | everything, as today |
+| `never` / `off` | as today (localhost: open at once; LAN: PIN or bearer handshake first) | every classic request, as today. Of the requests in this file only 231, 243, 245, 261 and 263 are served; the others are refused with "Team mode is off." by the access guard ([authorization.md](./authorization.md), introduction) |
 | `on` | before an `Ok` handshake or sign-in | `HandshakeRequest` (200), `SignInRequest` (231) only. Anything else gets the existing "Authentication required" error envelope and is never routed. |
 | `on` | after `Ok` | routed; the access guard decides ([authorization.md](./authorization.md)) |
 
@@ -144,8 +144,11 @@ Requests are odd; each response is the request number plus one.
 guard and handler. Existing DTO keys are unchanged. Download returns at most 4 MiB in `Chunk` and the file's
 `TotalLength`; callers advance by the bytes received and reject a changed length or empty premature chunk.
 Names must come from the available-backup list and cannot contain a path. `backup.made` and `backup.failed` are
-written once per backup attempt. `backup.downloaded` records the successful offset-zero request; continuation
-chunks write no extra event. A new offset-zero request is a new download attempt, including a restarted download.
+written once per backup attempt. `backup.downloaded` records the first chunk a user is served from an archive,
+whatever its offset, because the caller chooses the offset (review R26, 2026-12-03); a chunk that starts where that
+user's previous chunk of the same archive ended is a continuation and writes no extra event. A new offset-zero
+request is a new download attempt, including a restarted download, and so is a chunk from any other offset. A
+request that is served no bytes (the offset is the file's length) records nothing.
 Only the CLI produces `backup.restored` and `support.restore`, after verifying and replacing the store.
 Details include the archive `name`, `sizeBytes` and safe `error` text when known. A retention failure reports its
 completed archive and one failed outcome; `backup.made` is emitted after retention finishes.
@@ -158,8 +161,8 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 1 | `UserId` | |
 | 2 | `UserEditDto User` | 0 `Username`, 1 `DisplayName`, 2 `Email`, 3 `RoleIds`, 4 `RowVersion` |
 | 3 | `TemporaryPassword` | |
-| 4 | `TransferQueriesToUserId` | |
-| 5 | `bool DeletePrivateQueries` | |
+| 4 | `TransferQueriesToUserId` | `delete`: another account that is not deleted. Any other id refuses the deletion before anything changes (review R36) |
+| 5 | `bool DeletePrivateQueries` | `delete`: wins over key 4 |
 
 **UserAdmin response keys**:
 
@@ -202,7 +205,7 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 0 | `Action` | |
 | 1 | `ConnectionId` | |
 | 2 | `SharedConnectionDto Connection` | below |
-| 3 | `string? NewPassword` | write-only; null keeps the stored one |
+| 3 | `string? NewPassword` | write-only; null keeps the stored one. `test`: the stored one is used only while the form names the kind, server, port and login it was stored for; otherwise the reply is "Type the password again to test a changed server, port or login." and nothing is opened (as built, review R31). A form without an id is a new connection: it needs a typed password |
 | 4 | `ConnectionGrantDto[] Grants` | below |
 
 **SharedConnectionDto**:
@@ -434,6 +437,12 @@ replacement (existing users/roles, unique principals, only `view`/`edit`) before
 `folder.deleted` after the transaction commits. Account deletion transfers all shared folders, including recycled
 ones, to the deleting administrator. The audit seam remains `NullAuditLog` until US7.
 
+**As built (review of PR #262, 2026-12-03).** `purge` of a recycled shared folder (a root or a subfolder) needs the
+root's owner or an administrator; an `edit` grant gets `refused` with a reason (R14). It writes `folder.deleted` with
+`permanent: true` and the folder as `before`. Deleting an account or a role removes its folder grants. `get` leaves
+out a grant whose account is deleted or whose role is gone (a row from an earlier deletion); `set` still validates
+everything it is sent, replaces all stored rows, and its audit `before` lists the rows it removed (R34).
+
 `duplicate` accepts the existing `TargetFolderId`: the source must be readable and the destination writable. Without
 a target, a viewer's copy goes to My queries; a writer's duplicate stays in its folder. Folder DTO access uses
 `owner` for an administrator's full shared access, so existing writable-folder pickers include it. No wire keys changed.
@@ -567,10 +576,43 @@ a permission refusal writes `statement.refused` and runs nothing. Persisted star
 as `unknown`; the current instance's in-flight rows read as `started`. Grid applies record table and edit counts,
 never cell values, and can also report `cancelled` or `timed_out`. Empty edit batches produce no event.
 
-The boundary redacts Password/PWD assignments in every text field and recursively removes password, secret, token
-and passphrase properties from JSON. Invalid or oversized details are omitted. Statement text is capped at 65,536
-UTF-8 bytes without splitting a code point; other scalar text fields are bounded to 4 KB. The connection-change flag
-is named `credentialsReplaced` so the JSON sanitizer preserves it. History/library review deduplication is persisted
+Review of PR #262 (GA1, R33). A grid apply is written the same way as a run: `grid.applied/started` after the
+permission and allowed-database checks and before the edits run, then completed once. So neither runs when the
+entry cannot be written. A completion that cannot be written afterwards (the log is locked, the disk is full) is
+logged as a warning and the reply of the work already done is returned; that entry stays `started` and reads as
+`unknown` after a restart.
+
+The boundary removes a secret's value and nothing else (review 2026-12-03, R09/R10/R28). A secret name is one that
+ends in `password`, `passwd`, `pwd` or `secret` (`PASSWORD`, `OLD_PASSWORD`, `@rmtpassword`, `Pwd`), or `IDENTIFIED BY`.
+
+- **Statement text** (`statement.run`, `statement.refused`) is read as its server reads it (string literals, quoted
+  names, comments, PostgreSQL dollar quotes and `E'…'`; the run's dialect, SQL Server rules when unknown). Only a
+  literal after a secret name, with or without `=`, becomes `[redacted]`: a string, or a hexadecimal number
+  (`PASSWORD = 0x… HASHED`). A variable, a name or a decimal number after `@pwd =` stays, and so does all SQL after
+  it. The content of a string literal or quoted name is read again as SQL by the same rules, for dynamic SQL. A
+  comment is cleaned as plain text and keeps its comment marks. Where the end of a literal
+  is not certain (PostgreSQL `\'` outside `E'…'`, which `standard_conforming_strings = off` reads as an escaped
+  quote) the rest of the statement is stored as written.
+- **Other text fields** (names, addresses, messages, strings in details): `name = value` loses a quoted value or one
+  unquoted token (up to white space, a comma, a semicolon, a closing parenthesis or a quote), and `name 'value'`
+  loses the quoted value.
+- **Details JSON**: a property whose name contains `password`, `secret`, `token` or `passphrase` is removed
+  recursively, unless its value cannot be the secret: a boolean stays (`HasPassword`, `MustChangePassword`), and a
+  number stays when the name does not end in the word (`PasswordMinLength`, so `policy.changed` shows a changed
+  minimum length). Text, objects and arrays under such a name always go.
+
+Not covered: a secret passed by position (`sp_addlogin 'user', 'password'`, `INSERT … VALUES`),
+`DECLARE @password nvarchar(50) = '…'` (the type stands between name and literal), and an unquoted or
+double-quoted value inside a literal, such as a connection string's `Pwd=…` in `OPENROWSET` or `dblink_connect`:
+dynamic SQL needs no white space or separator after a value (`EXEC('SET @pwd=1/**/DELETE …')`), so no end can be
+chosen that never hides SQL (R09 outranks R28). A literal after a secret
+name is hidden whatever it holds, so dynamic SQL assigned to a variable named `@pwd` reads `[redacted]`; the `EXEC`
+that runs it stays visible.
+
+Invalid or oversized details are omitted. Statement text is capped at 65,536 UTF-8 bytes without splitting a code
+point; other scalar text fields are bounded to 4 KB. The connection-change flag is named `credentialsReplaced`; the
+sanitizer would keep a boolean under any name. Search reads its page outside the lock that statement writes take
+(WAL readers): only the snapshot id and the copy of in-flight runs are taken together under it (R29). History/library review deduplication is persisted
 per reviewer, event and target for ten minutes; query opens are always recorded. Retention runs at startup and daily
 using the current policy, preserving current in-flight runs. Abandoned old starts expire normally.
 
@@ -579,21 +621,21 @@ gate covers the producers available through US7; this does not claim backup/rest
 
 | Event | Outcome values | Target / details |
 | --- | --- | --- |
-| `sign_in` | succeeded · failed | details.reason: `wrong_password` · `unknown_user` · `locked` · `disabled` · `throttled`; username tried |
+| `sign_in` | succeeded · failed | details.reason: `wrong_password` · `unknown_user` · `locked` · `disabled` · `throttled` · `attempts_in_flight` · `changed`; username tried |
 | `sign_out` | succeeded | everywhere flag |
 | `session.ended` | succeeded | session id; reason (data-model §1.5) |
 | `account.locked` · `account.unlocked` | succeeded | user; unlocked-by |
-| `password.changed` · `password.reset` · `password.change_required` | succeeded | user (no password) |
+| `password.changed` · `password.reset` · `password.change_required` | succeeded · failed | user (no password); a refused change is `failed` with details.reason `wrong_password` · `locked` (review R24) |
 | `user.created` · `user.updated` · `user.disabled` · `user.enabled` · `user.deleted` | succeeded · refused | before/after (roles, status, display name, email) |
 | `role.created` · `role.updated` · `role.deleted` | succeeded · refused | before/after permissions |
 | `connection.created` · `connection.updated` · `connection.deleted` · `connection.grants_changed` | succeeded | before/after, never the password; "password replaced" flag |
-| `folder.created` · `folder.deleted` · `folder.grants_changed` | succeeded | shared folders only |
+| `folder.created` · `folder.deleted` · `folder.grants_changed` | succeeded | shared folders only; `folder.deleted` with `permanent: true` is a removal for good (`purge`) |
 | `policy.changed` | succeeded | before/after |
-| `team.enabled` · `team.disabled` | succeeded | by user or `support` |
+| `team.enabled` · `team.disabled` | succeeded · failed | by user or `support`; a refused turn-on is `failed` with details.reason `wrong_owner_password` · `locked` · `throttled` (review R24) |
 | `support.{verb}` | succeeded · failed | Windows account that ran it |
 | `backup.made` · `backup.failed` · `backup.restored` · `backup.downloaded` | succeeded · failed | file name, size; error text |
 | `review.history` · `review.library` · `review.query` | succeeded | target user (and query); history and library browsing deduplicated per administrator and target per 10 minutes |
 | `statement.run` | started → succeeded · failed · cancelled · timed_out · unknown | connection, server, database, statement text (at most 64 KB), rows, duration |
 | `statement.refused` | refused | refusal list (line, class, missing permission) and statement text |
-| `grid.applied` | succeeded · failed | connection, table, row counts |
+| `grid.applied` | started → succeeded · failed · cancelled · timed_out · unknown | connection, table, row counts |
 | `audit.exported` | succeeded | filters |

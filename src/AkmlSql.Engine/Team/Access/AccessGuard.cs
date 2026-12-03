@@ -24,11 +24,20 @@ public interface ISignInSessionCheck
 
 /// <summary>
 /// Spec 048 (T030, contracts/authorization.md §1): the access guard, asked by <see cref="RpcRouter"/> before every handler
-/// (and before the dialect guard). It refuses nothing unless Team mode is on and the request came over the bridge. Then, in
-/// order: the connection's principal must have a valid sign-in session (otherwise the session-ended text, and the connection
-/// is closed with <c>1008 session ended: {reason}</c>); while a password change is due only sign-out, account and password
-/// change pass; and the message type's <see cref="TeamAccessMap"/> rule must allow the call. A type with no rule is
-/// refused. Refusals change nothing and are logged at Information.
+/// (and before the dialect guard). It refuses nothing that did not come over the bridge.
+/// <para>
+/// With Team mode <b>not</b> on (never activated, or off) it refuses the requests that exist only for Team mode
+/// (<see cref="TeamAccessRule.TeamOnly"/>) with <see cref="TeamModeOffText"/> — whoever asks, and before anything reads the
+/// store — and lets every other request through as before Team mode existed (authorization.md, introduction), except on a
+/// connection that still carries a Team sign-in session: that one is refused and closed with "team mode turned off" (review R06).
+/// </para>
+/// <para>
+/// With Team mode on, in order: the connection's principal must have a valid sign-in session (otherwise the session-ended
+/// text, and the connection is closed with <c>1008 session ended: {reason}</c>); while a password change is due only
+/// sign-out, account and password change pass; and the message type's <see cref="TeamAccessMap"/> rule must allow the call.
+/// A type with no rule is refused.
+/// </para>
+/// Refusals change nothing and are logged at Information.
 /// </summary>
 public sealed class AccessGuard
 {
@@ -36,6 +45,9 @@ public sealed class AccessGuard
     public const string PasswordChangeDueText = "Change your password before you continue.";
     public const string NotInTeamModeText = "This isn't available while Team mode is on.";
     public const string NoRuleText = "You don't have permission to do this. Ask an administrator.";
+
+    /// <summary>What a Team-only request answers while Team mode is never activated or off (authorization.md, introduction).</summary>
+    public const string TeamModeOffText = "Team mode is off.";
 
     private readonly Func<bool> _isTeamOn;
     private readonly ISignInSessionCheck _sessions;
@@ -87,9 +99,20 @@ public sealed class AccessGuard
             Log.Error(ex, "AccessGuard: could not read the Team state; refusing MessageType={Type}", msg.MessageType);
             return Refuse(msg, NoRuleText);
         }
-        if (!on) return null;
 
         var rule = TeamAccessMap.For(msg.MessageType);
+        if (!on)
+        {
+            // Classic behavior for everything but the Team-only requests. Those have nobody to answer: the browser's owner
+            // principal is not an administrator's sign-in, and a session from before the turn-off has ended.
+            var current = _currentPrincipal();
+            if (rule?.TeamOnly == true) return Refuse(msg, TeamModeOffText, current);
+            // Review R06: a connection that still carries a Team sign-in, in the moment before the transition closes it, is
+            // not the owner's classic browser. It gets nothing classic either (a query without the statement checks, a grid
+            // edit, the log) and is closed now.
+            return current?.SessionId != null ? EndSession(msg, "team mode turned off") : null;
+        }
+
         if (rule?.Kind == TeamAccessKind.Public) return null;
 
         // 1. A principal with a valid sign-in session.

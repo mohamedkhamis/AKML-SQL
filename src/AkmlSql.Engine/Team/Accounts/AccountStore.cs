@@ -74,6 +74,13 @@ public static class AccountTexts
     public const string NotFound = "The account does not exist.";
     public const string Deleted = "The account is deleted.";
     public const string CurrentPasswordWrong = "The current password is not correct.";
+
+    /// <summary>Review R08: turning Team mode on again checks the owner's password, which a deleted account no longer has.</summary>
+    public const string OwnerCannotBeDeleted =
+        "The owner account cannot be deleted: Team mode is turned on again with its password. Disable it or reset its password instead.";
+
+    /// <summary>Review R24: a password change on an account locked by wrong passwords.</summary>
+    public const string TooManyWrongPasswords = "Too many wrong passwords. Wait a few minutes and try again.";
 }
 
 /// <summary>
@@ -171,8 +178,11 @@ public sealed class AccountStore
             problems.Add(AccountTexts.LastAdministrator);
         if (problems.Count > 0) return AccountResult.Refused(problems);
 
+        // Review R23: BEGIN IMMEDIATE, so the last-administrator check below and the change are one step; two administrators
+        // taking the role from each other at once cannot both pass it.
         using (var tx = conn.BeginTransaction())
         {
+            if (LosesLastAdministrator(conn, tx, id, edit.RoleIds)) return AccountResult.Refused(AccountTexts.LastAdministrator);
             var changed = Execute(conn, tx,
                 "UPDATE users SET username = $u, username_key = $k, display_name = $d, email = $e, row_version = row_version + 1 " +
                 "WHERE id = $id AND row_version = $rv",
@@ -203,15 +213,22 @@ public sealed class AccountStore
         if (user == null) return AccountResult.NotFound();
         if (user.Status == UserStatuses.Deleted) return AccountResult.Success(user);
         if (IsLastAdministrator(conn, user)) return AccountResult.Refused(AccountTexts.LastAdministrator);
+        // Review R08: turning Team mode on again checks the owner's password, and a tombstone has none.
+        if (user.IsOwner) return AccountResult.Refused(AccountTexts.OwnerCannotBeDeleted);
 
         using (var tx = conn.BeginTransaction())
         {
+            // Review R23: checked again inside the (immediate) transaction that writes the tombstone.
+            if (Read(conn, "u.id = $v", id, tx).FirstOrDefault() is { } current && IsLastAdministrator(conn, current, tx))
+                return AccountResult.Refused(AccountTexts.LastAdministrator);
             TeamStore.Exec(conn,
                 "UPDATE users SET status = 'deleted', password_hash = NULL, must_change_password = 0, failed_count = 0, " +
                 "locked_until_utc = NULL, row_version = row_version + 1 WHERE id = $id", tx, ("$id", id));
             TeamStore.Exec(conn, "DELETE FROM user_roles WHERE user_id = $id", tx, ("$id", id));
             // Spec 048 (US5): its own shared-connection grants go with it.
             TeamStore.Exec(conn, "DELETE FROM connection_grants WHERE principal_type = 'user' AND principal_id = $id", tx, ("$id", id));
+            // Review R34: and its shared-folder grants, or the folder's next grants save is refused for an account that is gone.
+            TeamStore.Exec(conn, "DELETE FROM folder_grants WHERE principal_type = 'user' AND principal_id = $id", tx, ("$id", id));
             tx.Commit();
         }
 
@@ -252,12 +269,26 @@ public sealed class AccountStore
     /// The user's own change (<c>PasswordChange</c>): the current password must be right and the new one meet the policy and
     /// differ from it. Clears <c>must_change_password</c>.
     /// </summary>
-    public AccountResult ChangeOwnPassword(string id, string currentPassword, string newPassword)
+    /// <remarks>
+    /// Review R24: the check of the current password is not an unlimited oracle. A locked account is refused before any
+    /// check; a wrong password counts towards the lock like a failed sign-in; both are audited as a failed
+    /// <c>password.changed</c>. The caller counts the source address (<see cref="SignInThrottle"/>).
+    /// </remarks>
+    public AccountResult ChangeOwnPassword(string id, string currentPassword, string newPassword, string? sourceAddress = null)
     {
         var user = Get(id);
         if (user == null || !user.IsActive) return AccountResult.NotFound();
+        if (user.IsLocked(_store.Now()))
+        {
+            AuditFailedChange(user, sourceAddress, "locked");
+            return AccountResult.Refused(AccountTexts.TooManyWrongPasswords);
+        }
         if (_hasher.Verify(currentPassword ?? string.Empty, user.PasswordHash) == PasswordVerification.Failed)
+        {
+            CountWrongPassword(user, sourceAddress);
+            AuditFailedChange(user, sourceAddress, "wrong_password");
             return AccountResult.Refused(AccountTexts.CurrentPasswordWrong);
+        }
         var problems = PasswordPolicy.Check(newPassword, user.Username, _policy.Get().PasswordMinLength, currentPassword);
         if (problems.Count > 0) return AccountResult.Refused(problems);
 
@@ -286,19 +317,68 @@ public sealed class AccountStore
             ("$h", hash), ("$m", mustChange ? 1 : 0));
 
     /// <summary>Counts a failed sign-in; locks the account when the count reaches <paramref name="threshold"/>. True when it locked now.</summary>
+    /// <remarks>
+    /// Review R07: the read and the write are one immediate transaction, so concurrent failures are all counted, and a failure
+    /// counted while the account is locked keeps the lock (it used to write the lock away).
+    /// </remarks>
     internal bool RecordFailure(string id, int threshold, TimeSpan lockFor)
     {
         using var conn = _store.Open();
+        using var tx = conn.BeginTransaction();
         var now = _store.Now();
-        var user = Read(conn, "u.id = $v", id).FirstOrDefault();
-        if (user == null) return false;
+        var user = Read(conn, "u.id = $v", id, tx).FirstOrDefault();
+        if (user == null || user.IsLocked(now)) return false;
 
         // An expired lock starts the count again.
         var count = (user.LockedUntilUtc is { } until && until <= now ? 0 : user.FailedCount) + 1;
         var locks = count >= threshold;
-        TeamStore.Exec(conn, "UPDATE users SET failed_count = $c, locked_until_utc = $l WHERE id = $id", null,
+        TeamStore.Exec(conn, "UPDATE users SET failed_count = $c, locked_until_utc = $l WHERE id = $id", tx,
             ("$c", locks ? 0 : count), ("$l", locks ? TeamStore.Iso(now + lockFor) : null), ("$id", id));
+        tx.Commit();
         return locks;
+    }
+
+    /// <summary>
+    /// Review R07: a successful sign-in, recorded only while the account is still active, unlocked and holds the password that
+    /// was checked (<paramref name="checkedHash"/>). False when the row changed meanwhile; then nothing is written.
+    /// </summary>
+    internal bool TryRecordSuccess(string id, string? checkedHash, string? rehash, out bool first)
+    {
+        first = false;
+        using var conn = _store.Open();
+        using var tx = conn.BeginTransaction();
+        var user = Read(conn, "u.id = $v", id, tx).FirstOrDefault();
+        if (user == null || !user.IsActive || user.IsLocked(_store.Now()) || !string.Equals(user.PasswordHash, checkedHash, StringComparison.Ordinal))
+            return false;
+        first = user.LastSignInUtc == null;
+        TeamStore.Exec(conn,
+            "UPDATE users SET failed_count = 0, locked_until_utc = NULL, last_sign_in_utc = $t" +
+            (rehash != null ? ", password_hash = $h" : string.Empty) + " WHERE id = $id", tx,
+            ("$t", TeamStore.Iso(_store.Now())), ("$h", rehash), ("$id", id));
+        tx.Commit();
+        return true;
+    }
+
+    /// <summary>
+    /// Review R24: a password check outside sign-in (a password change, turning Team mode on) that failed counts like a failed
+    /// sign-in and writes <c>account.locked</c> when it locks the account. True when it locked now.
+    /// </summary>
+    internal bool CountWrongPassword(UserRecord user, string? sourceAddress)
+    {
+        var policy = _policy.Get();
+        var minutes = Math.Max(1, policy.LockoutMinutes);
+        if (!RecordFailure(user.Id, Math.Max(1, policy.LockoutThreshold), TimeSpan.FromMinutes(minutes))) return false;
+        _audit.Write(new AuditEvent
+        {
+            Event = AuditEvents.AccountLocked,
+            Outcome = AuditOutcomes.Succeeded,
+            UserId = user.Id,
+            Username = user.Username,
+            SourceAddress = sourceAddress,
+            Target = "user:" + user.Id,
+            Details = JsonSerializer.Serialize(new { minutes = policy.LockoutMinutes }),
+        });
+        return true;
     }
 
     /// <summary>A successful sign-in: resets the count and the lock, and records the time. True when it was the first.</summary>
@@ -330,7 +410,15 @@ public sealed class AccountStore
         if (user.Status == status) return AccountResult.Success(user);
         if (status != UserStatuses.Active && IsLastAdministrator(conn, user)) return AccountResult.Refused(AccountTexts.LastAdministrator);
 
-        TeamStore.Exec(conn, "UPDATE users SET status = $s, row_version = row_version + 1 WHERE id = $id", null, ("$s", status), ("$id", id));
+        // Review R23: the check and the write in one immediate transaction.
+        using (var tx = conn.BeginTransaction())
+        {
+            var current = Read(conn, "u.id = $v", id, tx).FirstOrDefault();
+            if (current == null || current.Status == UserStatuses.Deleted) return AccountResult.Refused(AccountTexts.Deleted);
+            if (status != UserStatuses.Active && IsLastAdministrator(conn, current, tx)) return AccountResult.Refused(AccountTexts.LastAdministrator);
+            TeamStore.Exec(conn, "UPDATE users SET status = $s, row_version = row_version + 1 WHERE id = $id", tx, ("$s", status), ("$id", id));
+            tx.Commit();
+        }
         Audit(auditEvent, actorUserId, id, null);
         return Done(id);
     }
@@ -385,12 +473,19 @@ public sealed class AccountStore
         return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
     }
 
-    private static bool IsLastAdministrator(SqliteConnection conn, UserRecord user) =>
-        user.IsActive && user.RoleIds.Contains(BuiltInRoles.Administrator) && OtherActiveAdministrators(conn, user.Id) == 0;
+    private static bool IsLastAdministrator(SqliteConnection conn, UserRecord user, SqliteTransaction? tx = null) =>
+        user.IsActive && user.RoleIds.Contains(BuiltInRoles.Administrator) && OtherActiveAdministrators(conn, user.Id, tx) == 0;
 
-    private static long OtherActiveAdministrators(SqliteConnection conn, string exceptUserId)
+    /// <summary>Review R23: whether giving <paramref name="id"/> these roles takes the role from the last active administrator, read in <paramref name="tx"/>.</summary>
+    private static bool LosesLastAdministrator(SqliteConnection conn, SqliteTransaction tx, string id, IReadOnlyList<string> roleIds) =>
+        !roleIds.Contains(BuiltInRoles.Administrator)
+        && Read(conn, "u.id = $v", id, tx).FirstOrDefault() is { } current
+        && IsLastAdministrator(conn, current, tx);
+
+    private static long OtherActiveAdministrators(SqliteConnection conn, string exceptUserId, SqliteTransaction? tx = null)
     {
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText =
             "SELECT COUNT(*) FROM users u JOIN user_roles ur ON ur.user_id = u.id " +
             "WHERE ur.role_id = $admin AND u.status = 'active' AND u.id <> $id";
@@ -415,11 +510,12 @@ public sealed class AccountStore
         return cmd.ExecuteNonQuery();
     }
 
-    private static List<UserRecord> Read(SqliteConnection conn, string where, string? value)
+    private static List<UserRecord> Read(SqliteConnection conn, string where, string? value, SqliteTransaction? tx = null)
     {
         var users = new List<UserRecord>();
         using (var cmd = conn.CreateCommand())
         {
+            cmd.Transaction = tx;
             cmd.CommandText =
                 "SELECT u.id, u.username, u.display_name, u.email, u.password_hash, u.must_change_password, u.status, u.failed_count, " +
                 "u.locked_until_utc, u.created_utc, u.created_by, u.last_sign_in_utc, u.row_version FROM users u WHERE " + where;
@@ -444,6 +540,7 @@ public sealed class AccountStore
         for (var i = 0; i < users.Count; i++)
         {
             using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = "SELECT role_id FROM user_roles WHERE user_id = $u ORDER BY role_id";
             cmd.Parameters.AddWithValue("$u", users[i].Id);
             var roles = new List<string>();
@@ -453,6 +550,18 @@ public sealed class AccountStore
         }
         return users;
     }
+
+    private void AuditFailedChange(UserRecord user, string? sourceAddress, string reason) =>
+        _audit.Write(new AuditEvent
+        {
+            Event = AuditEvents.PasswordChanged,
+            Outcome = AuditOutcomes.Failed,
+            UserId = user.Id,
+            Username = user.Username,
+            SourceAddress = sourceAddress,
+            Target = "user:" + user.Id,
+            Details = JsonSerializer.Serialize(new { reason }),
+        });
 
     private void Audit(string auditEvent, string? actorUserId, string targetUserId, object? details) =>
         _audit.Write(new AuditEvent

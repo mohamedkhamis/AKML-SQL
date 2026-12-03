@@ -48,6 +48,12 @@ public interface ITeamAccount
 
     Task InitializeAsync();
 
+    /// <summary>
+    /// Review R41: whether this page can keep a sign-in. False when it was opened over plain HTTP by a name other than
+    /// localhost: <see cref="SignInAsync"/> then refuses before the password is sent, and the sign-in page says so first.
+    /// </summary>
+    Task<bool> CanSignInHereAsync() => Task.FromResult(true);
+
     Task<SignInAttempt> SignInAsync(string username, string password);
 
     Task<PasswordChangeResponse> ChangePasswordAsync(string currentPassword, string newPassword);
@@ -91,9 +97,25 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
 
     public event Action? Changed;
 
+    /// <summary>
+    /// Review R41 (FR-017): a page that is not a secure context can keep the session token in memory only, and the reload
+    /// that follows a sign-in (research R19) discards it, so the sign-in page came back each time with one more session
+    /// left on the server. Said before the password is sent, in the words of the pairing dialog (review WEB-03).
+    /// </summary>
+    internal const string InsecureSignInMessage =
+        "This page was opened over plain HTTP from another computer, so the browser cannot keep your sign-in. " +
+        "Open the site's HTTPS address, then sign in.";
+
+    /// <summary>Review R41: the same for turning Team mode on, which is done on the server itself and signs the owner in.</summary>
+    internal const string InsecureEnableMessage =
+        "This page was opened over plain HTTP by a name other than localhost, so the browser cannot keep the owner's sign-in. " +
+        "Open it as localhost on the AKML server, or by its HTTPS address, then turn on Team mode.";
+
+    public Task<bool> CanSignInHereAsync() => _userData.CanKeepSignInAsync();
+
     public bool IsTeamOn => _bridge.TeamMode == TeamStates.On;
 
-    public bool IsTeamKnown => IsTeamOn || _manifestTeamMode || _userData.Current?.TeamMode == true;
+    public bool IsTeamKnown => IsTeamOn || _manifestTeamMode || (BridgeIsOnStartUpEngine && _userData.Current?.TeamMode == true);
 
     public bool IsSupported => _bridge.Advertises("team.v1");
 
@@ -129,6 +151,8 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
 
     public async Task<SignInAttempt> SignInAsync(string username, string password)
     {
+        if (!await _userData.CanKeepSignInAsync().ConfigureAwait(false)) return new SignInAttempt(false, InsecureSignInMessage);
+
         SignInResponse reply;
         try
         {
@@ -144,7 +168,7 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
         if (reply == null || reply.Status != SignInStatus.Ok || reply.SessionToken == null || reply.Account == null)
             return new SignInAttempt(false, reply?.Message ?? "The username or password is not correct, or the account cannot sign in now.");
 
-        var engineId = await EngineIdAsync().ConfigureAwait(false);
+        var engineId = await AdoptConnectedEngineAsync().ConfigureAwait(false);
         if (engineId != null)
         {
             await _userData.SaveSignInAsync(engineId, reply.Account.UserId, reply.Account.Username, reply.SessionToken).ConfigureAwait(false);
@@ -194,6 +218,9 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
 
     public async Task<TeamEnableResponse> EnableTeamModeAsync(TeamEnableRequest request)
     {
+        if (!await _userData.CanKeepSignInAsync().ConfigureAwait(false))
+            return new TeamEnableResponse { Ok = false, Message = InsecureEnableMessage, Problems = new[] { InsecureEnableMessage } };
+
         TeamEnableResponse reply;
         try
         {
@@ -210,7 +237,7 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
         }
         if (!reply.Ok || reply.SessionToken == null || reply.Account == null) return reply;
 
-        var engineId = await EngineIdAsync().ConfigureAwait(false);
+        var engineId = await AdoptConnectedEngineAsync().ConfigureAwait(false);
         if (engineId != null)
             await _userData.SaveSignInAsync(engineId, reply.Account.UserId, reply.Account.Username, reply.SessionToken).ConfigureAwait(false);
         Reload();
@@ -239,7 +266,34 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
         Changed?.Invoke();
     }
 
-    private async Task<string?> EngineIdAsync() => _userData.ActiveEngineId ?? await _connections.GetActiveIdAsync().ConfigureAwait(false);
+    /// <summary>
+    /// The engine this page talks to. Review R44: that is the bridge's, which Settings › Connections can point at another
+    /// engine than the one that was active at start-up; before any connect it is the start-up engine.
+    /// </summary>
+    private async Task<string?> EngineIdAsync() =>
+        _bridge.ConnectedEngine?.Id ?? _userData.ActiveEngineId ?? await _connections.GetActiveIdAsync().ConfigureAwait(false);
+
+    /// <summary>
+    /// Review R44: a sign-in belongs to the engine that answered it. That engine becomes the active one (and is saved when
+    /// Settings › Connections had not stored it, as happens for an engine that answers "sign in required"), so the page that
+    /// reloads next starts on it with this sign-in. Returns its record id.
+    /// </summary>
+    private async Task<string?> AdoptConnectedEngineAsync()
+    {
+        var engine = _bridge.ConnectedEngine;
+        if (engine == null) return await EngineIdAsync().ConfigureAwait(false);
+        if (await _connections.GetAsync(engine.Id).ConfigureAwait(false) == null) await _connections.AddAsync(engine).ConfigureAwait(false);
+        if (!string.Equals(await _connections.GetActiveIdAsync().ConfigureAwait(false), engine.Id, StringComparison.Ordinal))
+            await _connections.SetActiveIdAsync(engine.Id).ConfigureAwait(false);
+        return engine.Id;
+    }
+
+    /// <summary>
+    /// Review R44: the remembered record (<see cref="IBrowserUserData.Current"/>) is the start-up engine's. It says nothing
+    /// about another engine the bridge was pointed at since.
+    /// </summary>
+    private bool BridgeIsOnStartUpEngine =>
+        _bridge.ConnectedEngine is not { } engine || string.Equals(engine.Id, _userData.ActiveEngineId, StringComparison.Ordinal);
 
     private void Reload() => _nav.NavigateTo(_nav.Uri, forceLoad: true);
 
@@ -250,7 +304,9 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
             _refreshed = null;
             // Team mode was turned off (in the browser elsewhere, or by the support tool) while this page was open: the
             // reconnected bridge says so. Forget the sign-in and reload, so the page uses the browser's shared data again.
-            if (_bridge.TeamMode is { } mode && mode != TeamStates.On && _userData.Current?.TeamMode == true) _ = LeaveTeamModeAsync();
+            // Only the page's own engine can say so (review R44): another engine's state is not this record's.
+            if (BridgeIsOnStartUpEngine && _bridge.TeamMode is { } mode && mode != TeamStates.On && _userData.Current?.TeamMode == true)
+                _ = LeaveTeamModeAsync();
         }
         Changed?.Invoke();
     }

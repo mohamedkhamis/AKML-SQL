@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
@@ -68,6 +69,8 @@ public sealed class TeamSupportCommand
 {
     public const string ElevationText = "Run this from an elevated command prompt on the AKML server.";
 
+    public const string InputEncodingText = "Standard input is not UTF-8 text. Supply the password and the passphrase as UTF-8.";
+
     public const string Usage =
         "Usage:\n" +
         "  AkmlSql.Engine team status [--config <path>]\n" +
@@ -79,6 +82,9 @@ public sealed class TeamSupportCommand
 
     private const string TemporaryAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
 
+    /// <summary>The verbs that open the Team store (<c>restore</c> replaces it instead).</summary>
+    private static readonly string[] StoreVerbs = { "status", "on", "off", "reset-password", "unlock" };
+
     private readonly TextReader _in;
     private readonly TextWriter _out;
     private readonly TextWriter _err;
@@ -86,6 +92,7 @@ public sealed class TeamSupportCommand
     private readonly IServiceControl _service;
     private readonly Func<string> _windowsAccount;
     private readonly Func<(IKeyProtector Master, IKeyProtector Backup)> _restoreProtectors;
+    private bool _inputStarted;
 
     /// <param name="open">Opens the Team services for a <c>--config</c> path (null: the service's default).</param>
     public TeamSupportCommand(TextReader stdin, TextWriter stdout, TextWriter stderr, Func<string?, TeamServices> open,
@@ -104,22 +111,72 @@ public sealed class TeamSupportCommand
     }
 
     /// <summary>The engine's tool: the real store (the service's config by default), DPAPI and <c>sc.exe</c>.</summary>
-    public static TeamSupportCommand ForConsole() => new(Console.In, Console.Out, Console.Error,
+    public static TeamSupportCommand ForConsole() => new(
+        Console.IsInputRedirected ? RedirectedInput(Console.OpenStandardInput()) : Console.In, Console.Out, Console.Error,
         config => TeamServices.Create(TeamStoreLocator.Resolve(config ?? TeamStoreLocator.DefaultServiceConfigPath), webMode: true),
         new ScServiceControl());
 
+    /// <summary>
+    /// Standard input that comes from a pipe or a file (storage-and-backup.md §4): read as UTF-8, whatever the console's code
+    /// page, with the UTF-8 byte-order mark skipped. <c>Console.In</c> decodes with the console's code page and keeps the mark
+    /// as part of the first line — a password nobody typed. Bytes that are not UTF-8 are refused
+    /// (<see cref="InputEncodingText"/>) rather than stored as replacement characters. The mark never chooses the encoding:
+    /// detection would accept UTF-16, and after a UTF-8 mark it swaps in a decoder that refuses nothing. The reader skips the
+    /// preamble of the encoding it is given, so that encoding declares one.
+    /// </summary>
+    internal static TextReader RedirectedInput(Stream standardInput) => new StreamReader(standardInput,
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true), detectEncodingFromByteOrderMarks: false);
+
+    /// <summary>
+    /// Reads one secret line: the owner's password or a backup passphrase. The first line read from the stream loses one
+    /// leading U+FEFF — the byte-order mark PowerShell 5.1's pipe and "UTF-8 with BOM" files put in front of the text — and
+    /// nothing else is changed: a secret may begin or end with a space.
+    ///
+    /// <para>A line that holds U+0000 is refused like bytes that are not UTF-8 (<see cref="DecoderFallbackException"/>,
+    /// <see cref="InputEncodingText"/>). Nobody types that character: it is what UTF-16 without a mark (<c>cmd /u</c>) looks
+    /// like to a UTF-8 reader, which finds nothing wrong with its bytes, and the password policy would count it as a
+    /// character.</para>
+    /// </summary>
+    /// <param name="started">Whether a line has already been read from <paramref name="input"/>; set by the call.</param>
+    internal static string ReadSecretLine(TextReader input, ref bool started)
+    {
+        var line = input.ReadLine() ?? string.Empty;
+        var first = !started;
+        started = true;
+        if (line.Contains('\0')) throw new DecoderFallbackException("The line holds U+0000: it is not UTF-8 text.");
+        return first && line.Length > 0 && line[0] == '\uFEFF' ? line[1..] : line;
+    }
+
+    private string ReadSecret() => ReadSecretLine(_in, ref _inputStarted);
+
     /// <summary>Runs one verb; <paramref name="args"/> are what follows <c>team</c>.</summary>
     public async Task<int> RunAsync(string[] args)
+    {
+        try
+        {
+            return await RunVerbAsync(args).ConfigureAwait(false);
+        }
+        catch (DecoderFallbackException)
+        {
+            _err.WriteLine(InputEncodingText);
+            return 1;
+        }
+    }
+
+    private async Task<int> RunVerbAsync(string[] args)
     {
         if (args.Length == 0) return UsageError();
         var verb = args[0];
         var options = ParseOptions(args.Skip(1).ToArray());
         if (verb == "restore") return await RestoreAsync(options).ConfigureAwait(false);
+        // Asking how the tool is used needs no elevation: only a verb the tool has opens the store, and with it asks the ACL.
+        if (!StoreVerbs.Contains(verb, StringComparer.Ordinal)) return UsageError();
 
         TeamServices team;
         try
         {
             team = _open(options.GetValueOrDefault("--config"));
+            RequireAccess(team.Location);
             team.Mode.Refresh();
         }
         catch (Exception ex) when (IsAccessDenied(ex))
@@ -175,15 +232,25 @@ public sealed class TeamSupportCommand
     {
         if (!options.TryGetValue("--file", out var file) || !Path.IsPathFullyQualified(file)) return UsageError();
         var config = options.GetValueOrDefault("--config") ?? TeamStoreLocator.DefaultServiceConfigPath;
-        _out.WriteLine("Backup passphrase (standard input):");
-        var passphrase = _in.ReadLine() ?? string.Empty;
-        RestoreOperation prepared;
         TeamStoreLocation location;
         try
         {
             var fullConfig = Path.GetFullPath(config);
             config = Path.Combine(BackupService.CanonicalFolder(Path.GetDirectoryName(fullConfig)), Path.GetFileName(fullConfig));
             location = TeamStoreLocator.Resolve(config);
+            // The ACL is asked before the passphrase is (review R25): without elevation the answer is 5 whatever is typed,
+            // not "the passphrase is not correct" for one that was mistyped.
+            RequireAccess(location);
+        }
+        catch (UnauthorizedAccessException) { _err.WriteLine(ElevationText); return 5; }
+        catch (Exception ex) when (ex is IOException or ArgumentException)
+        { _err.WriteLine("The passphrase is not correct or the backup file is damaged."); return 6; }
+
+        _out.WriteLine("Backup passphrase (standard input):");
+        var passphrase = ReadSecret();
+        RestoreOperation prepared;
+        try
+        {
             prepared = RestoreOperation.Prepare(location, file, passphrase);
         }
         catch (NewerBackupSchemaException) { _err.WriteLine("This backup needs a newer AKML SQL build."); return 7; }
@@ -242,8 +309,8 @@ public sealed class TeamSupportCommand
             return 1;
         }
 
-        var password = _in.ReadLine() ?? string.Empty;
-        var passphrase = firstTime ? _in.ReadLine() ?? string.Empty : null;
+        var password = ReadSecret();
+        var passphrase = firstTime ? ReadSecret() : null;
         var result = await team.Mode.EnableAsync(new TeamEnableArgs(
             options.GetValueOrDefault("--owner"), options.GetValueOrDefault("--display"), password, passphrase,
             IsOnServer: true, BySupport: true)).ConfigureAwait(false);
@@ -372,6 +439,35 @@ public sealed class TeamSupportCommand
             options[key] = value;
         }
         return options;
+    }
+
+    /// <summary>
+    /// Storage-and-backup.md §4 (review R25): the folder ACL is the gate, and it has to be asked. For a store this account may
+    /// not read, Windows answers "no such file" for <c>team.db</c> — which would read as "Team mode has never been turned on"
+    /// and give exit codes 0, 3 and 4 where 5 is due. So the nearest folder that exists, from the store's own upwards, must be
+    /// listable: on the installed server that is <c>%ProgramData%\AKML SQL Web</c> or the store inside it, which admit only an
+    /// elevated administrator. Reads only; throws <see cref="UnauthorizedAccessException"/>.
+    /// </summary>
+    private static void RequireAccess(TeamStoreLocation location)
+    {
+        for (var folder = location.Root; !string.IsNullOrEmpty(folder); folder = Path.GetDirectoryName(folder))
+        {
+            if (!Directory.Exists(folder)) continue;   // also what Windows says of a folder inside one we may not list
+            try
+            {
+                using var entries = Directory.EnumerateFileSystemEntries(folder).GetEnumerator();
+                entries.MoveNext();
+                return;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // Removed since the check above: the next one up decides.
+            }
+            catch (IOException)
+            {
+                return;   // Not a refusal (a share that went away, say): opening the store says what is wrong.
+            }
+        }
     }
 
     private static bool IsAccessDenied(Exception ex) => ex switch

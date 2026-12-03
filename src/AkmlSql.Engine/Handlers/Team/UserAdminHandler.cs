@@ -22,6 +22,9 @@ public sealed class UserAdminHandler(TeamServices team) : TeamHandlerBase(team),
     public Task<UserAdminResponse> HandleAsync(UserAdminRequest request, RpcContext ctx, CancellationToken ct)
     {
         if (SignedIn is not { } me) return Task.FromResult(new UserAdminResponse { Ok = false, Message = NotSignedInText });
+        // The access guard has asked for users.manage already; the handler asks again and does not lean on it (review R01).
+        if (!Holds(me.UserId, TeamPermissions.UsersManage))
+            return Task.FromResult(new UserAdminResponse { Ok = false, Message = NoPermissionText("manage users") });
         var id = request.UserId ?? string.Empty;
         if (Delegation(request, me.UserId, id) is { } refusal) return Task.FromResult(Refuse(request.Action, me.UserId, id, refusal));
         return Task.FromResult(request.Action switch

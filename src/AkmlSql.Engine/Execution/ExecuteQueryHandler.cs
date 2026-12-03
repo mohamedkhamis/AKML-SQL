@@ -32,7 +32,8 @@ namespace AkmlSql.Engine.Execution
     /// skips the rest, a timeout or cancellation stops it. Server errors up to severity 16 arrive as info
     /// messages (the reader keeps going, as SSMS shows the sets before and after an error); every message
     /// and row count is recorded in stream order through <see cref="ExecuteOutcome"/>. The sets read so far
-    /// are always returned. Parse (219) runs the same batches under <c>SET PARSEONLY ON</c>.</para>
+    /// are always returned. Parse (219) sends the same batches under <c>SET PARSEONLY ON</c>, and only a script that
+    /// cannot switch that off (<see cref="ParseScriptGuard"/>): it runs nothing, in every mode.</para>
     /// </summary>
     public sealed class ExecuteQueryHandler
     {
@@ -66,7 +67,8 @@ namespace AkmlSql.Engine.Execution
         /// <param name="schemaChanged">Spec 042 (FR-043): called with the session id after a PostgreSQL run that changed the catalog,
         /// so the engine reloads that session's schema.</param>
         /// <param name="gate">Spec 048 (T106): in Team mode, what the signed-in user may run — checked before anything runs; a
-        /// refusal runs nothing. Null (or no signed-in user) checks nothing. Parse is never checked.</param>
+        /// refusal runs nothing. Null (or no signed-in user) checks nothing. Parse is not checked by it: it runs nothing
+        /// (<see cref="ParseScriptGuard"/> sees to that for SQL Server; the PostgreSQL check never touches the server).</param>
         public ExecuteQueryHandler(SessionConnectionRegistry registry, SchemaCacheManager schemaCache, TsqlParserService? parser = null,
             Action<string, string>? databaseMoved = null, Func<string, DatabaseKind>? kindOf = null, Action<string>? schemaChanged = null,
             AkmlSql.Engine.Team.Statements.IStatementGate? gate = null, AkmlSql.Engine.Team.TeamServices? team = null)
@@ -99,7 +101,11 @@ namespace AkmlSql.Engine.Execution
             var reply = await HandleCoreAsync(request, sessionLookup, parseOnly, ct,
                 (req, connection, database) => auditId = _audit?.Begin(req, connection, database) ?? 0).ConfigureAwait(false);
             if (auditId > 0 && reply?.Payload != null)
-                _audit!.Complete(auditId, MessagePackSerializer.Deserialize<ExecuteQueryResult>(reply.Payload), sw.ElapsedMilliseconds);
+            {
+                var payload = reply.Payload;
+                ExecutionAudit.AfterTheRun("ExecuteQuery", auditId,
+                    () => _audit!.Complete(auditId, MessagePackSerializer.Deserialize<ExecuteQueryResult>(payload), sw.ElapsedMilliseconds));
+            }
             return reply;
         }
 
@@ -144,6 +150,15 @@ namespace AkmlSql.Engine.Execution
                     var reply = refused.Build(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                     reply.QueryId = queryId;
                     return Respond(request.RequestId, replyType, reply);
+                }
+
+                // Review of PR #262 (R03): Parse runs nothing, with Team mode on or off, so it needs no statement check and no
+                // audit entry. That holds only for a script that cannot switch PARSEONLY off: any other is answered here, and
+                // nothing of it reaches the server.
+                if (parseOnly && ParseScriptGuard.AnswerWithoutServer(split.Batches) is { } answered)
+                {
+                    answered.QueryId = queryId;
+                    return Respond(request.RequestId, replyType, answered);
                 }
 
                 // Spec 048 (T106): every statement of every batch is checked before the first one runs.

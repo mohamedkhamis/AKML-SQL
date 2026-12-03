@@ -55,9 +55,10 @@ namespace AkmlSql.Engine
         public Func<RpcMessage, RpcContext, RpcMessage?>? DialectGuard { get; set; }
 
         /// <summary>
-        /// Spec 048 (contracts/authorization.md §1): who may make this request with Team mode on. Asked before
+        /// Spec 048 (contracts/authorization.md §1): who may make this request with Team mode on, and, with Team mode not on,
+        /// the refusal of the requests that exist only for Team mode ("Team mode is off."). Asked before
         /// <see cref="DialectGuard"/> and the handler; returns the refusal to send, or <see langword="null"/> to go on. Null by
-        /// default (and inert while Team mode is not on), so a router built without it behaves exactly as before.
+        /// default, so a router built without it behaves exactly as before.
         /// </summary>
         public Func<RpcMessage, RpcContext, RpcMessage?>? AccessGuard { get; set; }
 

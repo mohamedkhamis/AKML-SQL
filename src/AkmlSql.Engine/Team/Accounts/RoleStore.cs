@@ -107,6 +107,8 @@ public sealed class RoleStore
         TeamStore.Exec(conn, "DELETE FROM user_roles WHERE role_id = $id", tx, ("$id", id));
         // Spec 048 (US5): its shared-connection grants go with it.
         TeamStore.Exec(conn, "DELETE FROM connection_grants WHERE principal_type = 'role' AND principal_id = $id", tx, ("$id", id));
+        // Review R34: and its shared-folder grants, or the folder's next grants save is refused for a role that is gone.
+        TeamStore.Exec(conn, "DELETE FROM folder_grants WHERE principal_type = 'role' AND principal_id = $id", tx, ("$id", id));
         TeamStore.Exec(conn, "DELETE FROM role_permissions WHERE role_id = $id", tx, ("$id", id));
         TeamStore.Exec(conn, "DELETE FROM roles WHERE id = $id", tx, ("$id", id));
         tx.Commit();

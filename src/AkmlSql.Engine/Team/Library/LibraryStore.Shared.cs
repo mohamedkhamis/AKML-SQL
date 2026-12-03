@@ -89,9 +89,11 @@ public sealed partial class LibraryStore
         if (root is not { Kind: FolderKinds.Shared, ParentId: null, DeletedUtc: null }) return new() { Message = LibraryTexts.NotFound };
         if (root.Owner != caller.UserId && !ManagesShared(conn, tx, caller.UserId))
             return new() { Message = AccessFor(conn, caller, root, tx) == FolderAccess.None ? LibraryTexts.NotFound : LibraryTexts.GrantsNeeded };
-        var before = ReadGrants(conn, tx, root.Id);
-        if (request.Action == "get") return new() { Ok = true, Grants = before };
+        // Review R34: a grant whose account is deleted or whose role is gone is not listed. The rows go with their principal
+        // now; a store may still hold some from before. The next save removes them, and its audit record shows them.
+        if (request.Action == "get") return new() { Ok = true, Grants = ReadGrants(conn, tx, root.Id, liveOnly: true) };
         if (request.Action != "set") return new() { Message = "Unknown folder grants action." };
+        var before = ReadGrants(conn, tx, root.Id);
         var grants = request.Grants ?? Array.Empty<FolderGrantDto>();
         var seen = new HashSet<(string, string)>();
         foreach (var grant in grants)
@@ -114,11 +116,17 @@ public sealed partial class LibraryStore
         return new() { Ok = true, Grants = grants };
     }
 
-    private static FolderGrantDto[] ReadGrants(SqliteConnection conn, SqliteTransaction tx, string folderId)
+    /// <summary>The folder's stored grants; <paramref name="liveOnly"/> leaves out those of a deleted account or a role that is gone (the rule <c>set</c> validates by).</summary>
+    private static FolderGrantDto[] ReadGrants(SqliteConnection conn, SqliteTransaction tx, string folderId, bool liveOnly = false)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT principal_type,principal_id,access FROM folder_grants WHERE folder_id=$f ORDER BY principal_type,principal_id";
+        cmd.CommandText = "SELECT g.principal_type,g.principal_id,g.access FROM folder_grants g WHERE g.folder_id=$f " +
+            (liveOnly
+                ? "AND ((g.principal_type='user' AND EXISTS (SELECT 1 FROM users u WHERE u.id=g.principal_id AND u.status <> 'deleted')) " +
+                  "OR (g.principal_type='role' AND EXISTS (SELECT 1 FROM roles r WHERE r.id=g.principal_id))) "
+                : string.Empty) +
+            "ORDER BY g.principal_type,g.principal_id";
         cmd.Parameters.AddWithValue("$f", folderId);
         using var reader = cmd.ExecuteReader();
         var grants = new List<FolderGrantDto>();

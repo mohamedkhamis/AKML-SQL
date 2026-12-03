@@ -118,6 +118,17 @@ public sealed class BrowserUserDataTests
         Assert.Equal(Token, await restarted.GetSessionTokenAsync());
     }
 
+    /// <summary>Review R41: a sign-in is kept across the reload that follows it only where the token can be stored wrapped.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_sign_in_can_be_kept_only_with_secure_storage(bool secureStorage)
+    {
+        _crypto.SecureStorage = secureStorage;
+
+        Assert.Equal(secureStorage, await NewData().CanKeepSignInAsync());
+    }
+
     [Fact]
     public async Task Without_secure_storage_the_token_is_kept_in_memory_only()
     {
@@ -185,6 +196,107 @@ public sealed class BrowserUserDataTests
         Assert.Null(record.UserDb);
         Assert.Null(record.WrappedToken);
         Assert.Equal(1, _db.Count(StoreNames.SharedDatabase, StoreNames.Connections));
+    }
+
+    /// <summary>
+    /// Review R45: another tab of this user starts again the moment it hears that the database is removed, and its start
+    /// reads the record. By then the record must say that this browser has no user, or that tab selects, and so creates
+    /// again, the database being deleted.
+    /// </summary>
+    [Fact]
+    public async Task Removing_this_browsers_data_forgets_the_user_before_the_database_is_deleted()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var db = new DeleteWatchingAdapter(_db);
+        var data = new BrowserUserData(db, _connections, _crypto);
+        await data.InitializeAsync();
+        string? recordAtDelete = null;
+        db.OnDelete = async () => recordAtDelete = await _db.GetAsync(StoreNames.TeamAuth, "engine:" + EngineId);
+
+        await data.RemoveThisBrowsersDataAsync();
+
+        Assert.NotNull(recordAtDelete);
+        var record = JsonSerializer.Deserialize<TeamAuthRecord>(recordAtDelete!)!;
+        Assert.Null(record.UserId);
+        Assert.Null(record.UserDb);
+        Assert.Null(record.WrappedToken);
+        Assert.False(_db.HasDatabase(ExpectedDatabase(EngineId, UserId)));
+    }
+
+    /// <summary>The in-memory adapter, saying when a user database is about to be deleted.</summary>
+    private sealed class DeleteWatchingAdapter : IIndexedDbAdapter
+    {
+        private readonly InMemoryIndexedDbAdapter _inner;
+
+        public DeleteWatchingAdapter(InMemoryIndexedDbAdapter inner) => _inner = inner;
+
+        public Func<Task>? OnDelete { get; set; }
+
+        public Task<string?> GetAsync(string store, string key) => _inner.GetAsync(store, key);
+        public Task SetAsync(string store, string key, string valueJson) => _inner.SetAsync(store, key, valueJson);
+        public Task DeleteAsync(string store, string key) => _inner.DeleteAsync(store, key);
+        public Task<IReadOnlyList<KeyValuePair<string, string>>> ListAsync(string store) => _inner.ListAsync(store);
+        public Task ClearAsync(string store) => _inner.ClearAsync(store);
+        public string? SelectedUserDatabase => _inner.SelectedUserDatabase;
+        public Task SelectUserDatabaseAsync(string? name) => _inner.SelectUserDatabaseAsync(name);
+
+        public async Task DeleteUserDatabaseAsync(string name)
+        {
+            if (OnDelete != null) await OnDelete();
+            await _inner.DeleteUserDatabaseAsync(name);
+        }
+    }
+
+    private const string OtherUserId = "9a8b7c6d5e4f40312a1b0c9d8e7f6a5b";
+    private const string OtherToken = "the-other-accounts-session-token";
+
+    /// <summary>
+    /// Review R16: two tabs of one browser profile hold two accounts. This page started as alice and keeps her database;
+    /// the other tab signed in last, so the one record per engine now names the other account.
+    /// </summary>
+    private async Task<BrowserUserData> ThisPageIsAliceAndAnotherTabSignedInSinceAsync()
+    {
+        await WithActiveEngineAsync();
+        await _db.SelectUserDatabaseAsync(ExpectedDatabase(EngineId, OtherUserId));
+        await _db.SetAsync(StoreNames.EditorTabs, "set", "{\"theirs\":true}");
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var page = NewData();
+        await page.InitializeAsync();
+        await _db.SetAsync(StoreNames.EditorTabs, "set", "{\"mine\":true}");
+        await NewData().SaveSignInAsync(EngineId, OtherUserId, "bob", OtherToken);
+        Assert.Equal(ExpectedDatabase(EngineId, UserId), _db.SelectedUserDatabase);
+        return page;
+    }
+
+    [Fact]
+    public async Task Removing_this_browsers_data_deletes_this_pages_database_and_leaves_an_account_that_signed_in_since()
+    {
+        var page = await ThisPageIsAliceAndAnotherTabSignedInSinceAsync();
+
+        await page.RemoveThisBrowsersDataAsync();
+
+        Assert.False(_db.HasDatabase(ExpectedDatabase(EngineId, UserId)), "this page's own database is removed");
+        Assert.Equal(1, _db.Count(ExpectedDatabase(EngineId, OtherUserId), StoreNames.EditorTabs));
+        var record = await page.GetRecordAsync(EngineId);
+        Assert.Equal(OtherUserId, record!.UserId);
+        Assert.Equal("bob", record.Username);
+        Assert.Equal(ExpectedDatabase(EngineId, OtherUserId), record.UserDb);
+        Assert.NotNull(record.WrappedToken);
+        Assert.Equal(OtherToken, await NewData().GetSessionTokenAsync(EngineId));
+    }
+
+    [Fact]
+    public async Task Signing_out_leaves_the_token_of_an_account_that_signed_in_since()
+    {
+        var page = await ThisPageIsAliceAndAnotherTabSignedInSinceAsync();
+
+        await page.ClearSignInAsync(EngineId);
+
+        var record = await page.GetRecordAsync(EngineId);
+        Assert.Equal(OtherUserId, record!.UserId);
+        Assert.NotNull(record.WrappedToken);
+        Assert.Equal(OtherToken, await NewData().GetSessionTokenAsync(EngineId));
     }
 
     [Fact]

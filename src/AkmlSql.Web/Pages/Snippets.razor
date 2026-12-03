@@ -85,8 +85,18 @@
             {
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-snippet-shortcode">Shortcode</label>
-                    <input id="akml-snippet-shortcode" class="akml-input" value="@_editShortcode" @oninput="@(e => _editShortcode = e.Value?.ToString() ?? "")"
+                    @* UI review 2026-12-03, PS14: the shortcode's error and warning are at the field, not in the page status. *@
+                    <input id="akml-snippet-shortcode" class="akml-input" value="@_editShortcode" @oninput="OnShortcodeInput"
+                           aria-invalid="@(_shortcodeError != null ? "true" : "false")" aria-describedby="@ShortcodeDescribedBy"
                            disabled="@_selected.IsReadOnly" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
+                    @if (_shortcodeError != null)
+                    {
+                        <p id="akml-snippet-shortcode-error" class="akml-field-error" role="alert" data-testid="snippet-shortcode-error">@_shortcodeError</p>
+                    }
+                    @if (!_selected.IsReadOnly && ShortcodeTakenText is { } taken)
+                    {
+                        <p id="akml-snippet-shortcode-taken" class="akml-hint" role="status" data-testid="snippet-shortcode-taken">@taken</p>
+                    }
                 </div>
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-snippet-title">Title</label>
@@ -114,12 +124,15 @@
                 <div class="akml-snippets-actions">
                     @if (!_selected.IsReadOnly)
                     {
-                        <button class="akml-btn" @onclick="SaveAsync" disabled="@_saving" title="@(_saving ? "Saving…" : null)" data-testid="snippet-save">Save</button>
+                        @* UI review 2026-12-03, PS14: Save is the editor's primary action. *@
+                        <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" disabled="@_saving" title="@(_saving ? "Saving…" : null)" data-testid="snippet-save">Save</button>
                         <button class="akml-btn" @onclick="DeleteAsync" data-testid="snippet-delete">Delete</button>
                     }
                     else
                     {
-                        <span class="akml-snippets-readonly">Shared and built-in snippets cannot be edited or deleted.</span>
+                        @* UI review 2026-12-03, PS14: the fields' tooltip promises a Duplicate; it opens an editable copy of your own. *@
+                        <button type="button" class="akml-btn" @onclick="DuplicateAsync" data-testid="snippet-duplicate">Duplicate</button>
+                        <span class="akml-snippets-readonly">Shared and built-in snippets cannot be edited or deleted; Duplicate makes a copy you can edit.</span>
                     }
                     @if (CanPublish && !_selected.IsBuiltIn)
                     {
@@ -387,6 +400,7 @@
 
     private void LoadEditFields(WebSnippet s)
     {
+        _shortcodeError = null;
         _editShortcode = s.Metadata.Shortcode;
         _editTitle = s.Metadata.Title;
         _editDescription = s.Metadata.Description ?? string.Empty;
@@ -398,6 +412,7 @@
     {
         if (!await ConfirmLeaveDraftAsync()) return;
         _selected = new WebSnippet { Metadata = new WebSnippetMetadata { Shortcode = "", Title = "New snippet", Kind = _kindFilter == 1 ? 1 : 0 } };
+        _shortcodeError = null;
         _editShortcode = string.Empty;
         _editTitle = "New snippet";
         _editDescription = string.Empty;
@@ -406,17 +421,98 @@
         _status = null;
     }
 
+    // UI review 2026-12-03, PS14: shortcode checks, shown at the field.
+    private string? _shortcodeError;
+
+    private void OnShortcodeInput(ChangeEventArgs e)
+    {
+        _editShortcode = e.Value?.ToString() ?? "";
+        _shortcodeError = null;   // judged again on Save
+    }
+
+    private string? ShortcodeDescribedBy
+    {
+        get
+        {
+            var ids = new List<string>();
+            if (_shortcodeError != null) ids.Add("akml-snippet-shortcode-error");
+            if (_selected is { IsReadOnly: false } && ShortcodeTakenText != null) ids.Add("akml-snippet-shortcode-taken");
+            return ids.Count == 0 ? null : string.Join(" ", ids);
+        }
+    }
+
+    /// <summary>
+    /// UI review 2026-12-03, PS14: why a shortcode cannot be saved, or null. A shortcode is typed as one word in the
+    /// editor and completed from there: the editor's word before the caret is <c>[@#\w]+</c> with an ASCII <c>\w</c>
+    /// (akml-editor.js wordBefore), so a shortcode is ASCII letters, digits and '_' only — anything else never fires.
+    /// </summary>
+    internal static string? ShortcodeProblem(string shortcode)
+    {
+        var s = shortcode.Trim();
+        if (s.Length == 0) return "A shortcode is required.";
+        if (!s.All(c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_'))
+            return "A shortcode is one word: letters, digits and '_' only.";
+        return null;
+    }
+
+    /// <summary>
+    /// UI review 2026-12-03, PS14: a shortcode already in use is a warning, not a refusal. A snippet of yours with a
+    /// built-in's shortcode replaces that built-in (ICompletionService, the expansion lookup); two of your own with one
+    /// shortcode leave which one expands to the store.
+    /// </summary>
+    private string? ShortcodeTakenText
+    {
+        get
+        {
+            if (_selected == null) return null;
+            var code = _editShortcode.Trim();
+            if (code.Length == 0) return null;
+            var kind = _selected.Metadata.Kind;
+            var same = _all.Where(s => s.Metadata.Kind == kind
+                                       && string.Equals(s.Metadata.Shortcode, code, StringComparison.OrdinalIgnoreCase)
+                                       && !(s.Metadata.Id != null && s.Metadata.Id == _selected.Metadata.Id)).ToList();
+            if (same.Any(s => !s.IsBuiltIn && s.Source != 2))
+                return $"Another of your snippets already uses “{code}”. Saving keeps both; choose another shortcode to tell them apart.";
+            if (same.Any(s => s.IsBuiltIn))
+                return $"A built-in snippet uses “{code}”. Yours replaces the built-in when you type it.";
+            return null;
+        }
+    }
+
+    /// <summary>UI review 2026-12-03, PS14: an editable copy of a read-only (built-in or team) snippet, not saved yet.</summary>
+    private async Task DuplicateAsync()
+    {
+        if (_selected is not { IsReadOnly: true } source) return;
+        if (!await ConfirmLeaveDraftAsync()) return;
+        _selected = new WebSnippet
+        {
+            Metadata = new WebSnippetMetadata
+            {
+                Shortcode = source.Metadata.Shortcode,
+                Title = source.Metadata.Title,
+                Description = source.Metadata.Description,
+                Tags = source.Metadata.Tags.ToArray(),
+                SurroundsWith = source.Metadata.SurroundsWith,
+                Kind = source.Metadata.Kind,
+            },
+            Variables = source.Variables.Select(v => new WebSnippetVariable { Name = v.Name, Default = v.Default, Description = v.Description, Tooltip = v.Tooltip }).ToArray(),
+            Body = source.Body.ToArray(),
+        };
+        _active = -1;
+        LoadEditFields(_selected);
+        _baseline = (string.Empty, string.Empty, string.Empty, string.Empty);   // the copy is unsaved work
+        _shortcodeError = null;
+        _status = $"Copy of '{source.Metadata.Shortcode}' — edit it, then Save.";
+    }
+
     // Re-review REV-04: a Save is waiting for the store (IndexedDB, and the engine when one is paired).
     private bool _saving;
 
     private async Task SaveAsync()
     {
         if (_selected == null || _selected.IsReadOnly || _saving) return;
-        if (string.IsNullOrWhiteSpace(_editShortcode))
-        {
-            _status = "A shortcode is required.";
-            return;
-        }
+        _shortcodeError = ShortcodeProblem(_editShortcode);
+        if (_shortcodeError != null) return;
         // Re-review REV-04: what is saved is the buffers as they are NOW. The fields stay editable while the store works,
         // so only this snapshot becomes the baseline: anything typed meanwhile stays a draft (it used to be taken for saved,
         // and the reload after the save put the stored text back over it).

@@ -188,4 +188,16 @@ public sealed class AdminConnectionsPageTests : AdminPageTestBase
         page.WaitForAssertion(() => Assert.Contains(Admin.ConnectionRequests, r => r.Action == SharedConnectionAdminActions.Delete));
         Assert.Contains("Everyone using it is disconnected now", Assert.Single(Dialogs.Confirms).Message);
     }
+
+    // UI review 2026-12-03, TA4 / TV15 item 4: the actions cell was itself a flex box, and the row Delete was the solid
+    // confirm style the stylesheet keeps for confirmation buttons.
+    [Fact]
+    public void The_row_buttons_sit_in_a_box_and_delete_is_the_quiet_destructive_style()
+    {
+        var delete = Page().Find("[data-testid=admin-connection-c1] [data-testid=admin-connection-delete]");
+
+        Assert.Contains("akml-admin-row-actions", delete.ParentElement!.ClassList);
+        Assert.Contains("akml-btn--destructive", delete.ClassList);
+        Assert.DoesNotContain("akml-btn--danger", delete.ClassList);
+    }
 }

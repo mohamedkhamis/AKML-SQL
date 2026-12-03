@@ -55,8 +55,14 @@
 
     @* What the last editor action did ("Formatted.", "Applied: …"), for a few seconds. Always rendered, like the outcome, so a
        screen reader announces each message. *@
-    <span class="akml-status-text akml-status-notice" role="status" aria-live="polite" data-testid="status-notice"
-          title="@CurrentNotice">@CurrentNotice</span>
+    @* UI review 2026-12-03 (IT7, EG11): a failure ("Format failed: …", a rejected Apply) carries the danger colour and mark; drawn
+       like "Formatted." it read as a success. *@
+    <span class="@(NoticeIsError ? "akml-status-text akml-status-notice akml-status-notice--error" : "akml-status-text akml-status-notice")"
+          role="status" aria-live="polite" data-testid="status-notice"
+          title="@CurrentNotice">@if (NoticeIsError)
+        {
+            <Icon Name="circle-alert" Size="14" />
+        }@CurrentNotice</span>
 
     @* A stalled bridge used to be a dead end: the pill said "Offline" and nothing said why or what
        to do, so the only way forward was knowing to open Settings. The reason and the way out now
@@ -247,6 +253,8 @@
        versions, then the login. The outcome, rows and time, caret, server kind and connection keep their words — at 1440 px
        every segment used to shrink alike and the bar read "SQL Servei" and "Ln 1, Co…". */
     .akml-status .akml-status-notice { flex-shrink: 10; }
+    .akml-status .akml-status-notice--error { color: var(--akml-statustext-danger); flex-shrink: 4; }
+    .akml-status .akml-status-notice--error svg { vertical-align: -2px; margin-right: 4px; }
     /* The state's words give way before an issue's: the issue is what the user has to act on ("No engine paired yet."). */
     .akml-status .akml-status-state { flex-shrink: 8; }
     .akml-status .akml-status-version { flex-shrink: 5; }
@@ -343,6 +351,8 @@
     private string? CurrentNotice => Workspace is { Notice: { } notice, NoticeAt: { } at } w && w.Now - at < WorkspaceStatus.NoticeLifetime
         ? notice
         : null;
+
+    private bool NoticeIsError => CurrentNotice != null && Workspace?.NoticeIsError == true;
 
     /// <summary>One render when the message expires, so it leaves the bar without waiting for something else to change.</summary>
     private void ScheduleNoticeExpiry()

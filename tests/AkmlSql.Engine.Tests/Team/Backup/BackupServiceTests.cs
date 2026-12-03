@@ -14,6 +14,9 @@ namespace AkmlSql.Engine.Tests.Team.Backup;
 public sealed class BackupServiceTests : IDisposable
 {
     private readonly TeamEngineHarness _h = new(captureAudit: false);
+    // The harness clock starts at 2026-11-26 09:00 UTC and the schedule works in the service's zone, which is the machine's
+    // unless a test says otherwise (review R39): every test here reads its hours in UTC, wherever it runs.
+    public BackupServiceTests() => _h.Team.Backups.TimeZone = TimeZoneInfo.Utc;
     public void Dispose() => _h.Dispose();
     private BackupResponse Call(BackupRequest request)
     {
@@ -87,11 +90,111 @@ public sealed class BackupServiceTests : IDisposable
         using var rows = command.ExecuteReader(); var events = new Dictionary<string,long>(); while (rows.Read()) events.Add(rows.GetString(0), rows.GetInt64(1));
         Assert.Equal(1, events[AuditEvents.BackupMade]); Assert.Equal(1, events[AuditEvents.BackupDownloaded]);
     }
+
+    /// <summary>Review R26: the caller chooses the offset, so a download is audited by its first chunk, wherever that chunk starts.</summary>
+    [Fact]
+    public void A_download_is_audited_once_whichever_offset_it_starts_at()
+    {
+        Directory.CreateDirectory(_h.Team.Location.UsersFolder);
+        var large = new byte[5 * 1024 * 1024]; new Random(26).NextBytes(large);
+        File.WriteAllBytes(Path.Combine(_h.Team.Location.UsersFolder, "large-test.bin"), large);
+        Assert.True(Call(new() { Action = BackupActions.BackupNow }).Ok);
+        var item = Assert.Single(Call(new() { Action = BackupActions.List }).Backups);
+        Assert.True(item.SizeBytes > 4 * 1024 * 1024);
+        BackupResponse Chunk(long from, int length = 1, AkmlSql.Engine.Team.Sessions.TeamPrincipal? by = null) =>
+            _h.Send<BackupRequest, BackupResponse>(by ?? _h.OwnerSession, MessageTypes.BackupRequest,
+                new() { Action = BackupActions.Download, BackupName = item.Name, Offset = from, Length = length })!;
+
+        // Byte 0 is the fixed 'A' of the magic, so a caller that starts at 1 has the whole archive.
+        long offset = 1;
+        do
+        {
+            var response = Chunk(offset, length: 0);
+            Assert.True(response.Ok); Assert.InRange(response.Chunk!.Length, 1, 4 * 1024 * 1024); offset += response.Chunk.Length;
+        } while (offset < item.SizeBytes);
+        Assert.Equal(1, Downloads());
+
+        // That download reached the end, so the same first chunk again is another download; the chunk after it is not.
+        Assert.True(Chunk(1).Ok); Assert.Equal(2, Downloads());
+        Assert.True(Chunk(2).Ok); Assert.Equal(2, Downloads());
+        // Offset zero is always a new attempt (a restarted download), and its continuation stays silent.
+        Assert.True(Chunk(0).Ok); Assert.Equal(3, Downloads());
+        Assert.True(Chunk(1).Ok); Assert.Equal(3, Downloads());
+        // A chunk from elsewhere does not carry on where the last one ended.
+        Assert.True(Chunk(100).Ok); Assert.Equal(4, Downloads());
+        // Another administrator's first chunk is their own download, although it would carry on the owner's.
+        var second = _h.SignedInUser("second", AkmlSql.Core.Team.BuiltInRoles.Administrator);
+        Assert.True(Chunk(101, by: second.Principal).Ok); Assert.Equal(5, Downloads());
+        Assert.True(Chunk(101).Ok); Assert.Equal(5, Downloads());
+        // Nothing is served at the end of the file, so nothing is recorded.
+        Assert.True(Chunk(item.SizeBytes).Ok); Assert.Equal(5, Downloads());
+
+        using var connection = new SqliteConnection("Data Source=" + _h.Team.Location.AuditDbPath); connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM audit_events WHERE event='backup.downloaded' AND user_id=$user AND target=$name";
+        command.Parameters.AddWithValue("$user", second.UserId); command.Parameters.AddWithValue("$name", item.Name);
+        Assert.Equal(1L, command.ExecuteScalar());
+    }
+
+    /// <summary>
+    /// Review R27: IIS and "Don't host" installs publish <c>{app}\Web</c> while <c>bridge.webRoot</c> is empty, so the engine
+    /// treats its own install's bundle folder as a web root too.
+    /// </summary>
+    [Fact]
+    public void The_installs_public_bundle_is_a_web_root_although_the_engine_serves_no_page()
+    {
+        var service = _h.Team.Backups; Assert.Null(service.WebRoot);
+        var app = Directory.CreateDirectory(Path.Combine(_h.Kit.Folder, "app")).FullName;
+        var web = Directory.CreateDirectory(Path.Combine(app, "Web")).FullName;
+        service.InstallWebFolder = AkmlSql.Engine.Team.Backup.BackupService.SiblingWebFolder(Path.Combine(app, "Engine") + Path.DirectorySeparatorChar);
+        Assert.Equal(web, service.InstallWebFolder);
+        // The engine derives it as the page manifest's folder is derived, so the two cannot name different bundles.
+        Assert.Equal(Path.GetDirectoryName(AkmlSql.Engine.Team.PageManifest.ForThisEngine().Path),
+            AkmlSql.Engine.Team.Backup.BackupService.SiblingWebFolder(AppContext.BaseDirectory));
+
+        foreach (var folder in new[] { web, Path.Combine(web, "backups"), Path.Combine(app, "WEB", "deep", "backups") })
+            Assert.False(Call(new() { Action = BackupActions.SetFolder, Folder = folder }).Ok);
+        Assert.False(Directory.Exists(Path.Combine(web, "backups")));
+        Assert.True(Call(new() { Action = BackupActions.SetFolder, Folder = Path.Combine(app, "Web backups") }).Ok);
+        Assert.True(Call(new() { Action = BackupActions.BackupNow }).Ok);
+    }
+
+    /// <summary>Review R27: nobody chose the derived folder, so one this engine cannot check must not stop the backups.</summary>
+    [Fact]
+    public void An_install_bundle_folder_that_cannot_be_checked_does_not_stop_the_default_folders_backups()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var real = Directory.CreateDirectory(Path.Combine(_h.Kit.Folder, "real")).FullName;
+        var link = Path.Combine(_h.Kit.Folder, "link");
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{real}\"")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!)
+        {
+            mklink.WaitForExit();
+            Assert.True(mklink.ExitCode == 0, mklink.StandardOutput.ReadToEnd() + mklink.StandardError.ReadToEnd());
+        }
+        try
+        {
+            _h.Team.Backups.InstallWebFolder = Path.Combine(link, "Web");
+            Assert.True(Call(new() { Action = BackupActions.BackupNow }).Ok);
+            Assert.Null(Call(new()).Status!.LastError);
+            // The folder is still refused as it is written.
+            Assert.False(Call(new() { Action = BackupActions.SetFolder, Folder = Path.Combine(link, "Web", "backups") }).Ok);
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    private long Downloads()
+    {
+        using var connection = new SqliteConnection("Data Source=" + _h.Team.Location.AuditDbPath); connection.Open();
+        using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM audit_events WHERE event='backup.downloaded'";
+        return (long)command.ExecuteScalar()!;
+    }
+
     [Fact]
     public async Task Daily_schedule_waits_for_two_and_twenty_hours_and_keeps_the_newest_fourteen_after_success()
     {
         Call(new() { Action = BackupActions.SetPassphrase, Passphrase = BackupArchiveTests.Phrase });
-        // The harness starts at 09:00 UTC. The injected local zone is UTC in tests.
+        // The harness starts at 09:00 UTC, and the constructor made UTC the service's zone.
         Assert.True(await Tick()); Assert.False(await Tick());
         _h.Kit.Advance(TimeSpan.FromHours(16)); Assert.False(await Tick());
         _h.Kit.Advance(TimeSpan.FromHours(4)); Assert.True(await Tick());
@@ -102,7 +205,15 @@ public sealed class BackupServiceTests : IDisposable
     [Fact]
     public async Task The_first_check_before_two_waits_even_when_the_previous_success_was_days_ago()
     {
-        Service.GetType().GetProperty("TimeZone")!.SetValue(Service, TimeZoneInfo.Utc);
+        Assert.True(await Tick()); // the previous scheduled success, 26 November 09:00
+        _h.Kit.Advance(TimeSpan.FromDays(3).Add(TimeSpan.FromHours(16)).Add(TimeSpan.FromMinutes(50))); // 30 November 01:50
+        Assert.False(await Tick());
+        _h.Kit.Advance(TimeSpan.FromMinutes(10)); Assert.True(await Tick());
+    }
+
+    [Fact]
+    public async Task A_store_with_no_scheduled_backup_yet_waits_for_two_as_well()
+    {
         _h.Kit.Advance(TimeSpan.FromHours(16).Add(TimeSpan.FromMinutes(50))); // tomorrow 01:50
         Assert.False(await Tick());
         _h.Kit.Advance(TimeSpan.FromMinutes(10)); Assert.True(await Tick());

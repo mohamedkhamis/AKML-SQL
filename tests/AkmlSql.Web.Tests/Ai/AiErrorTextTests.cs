@@ -20,7 +20,7 @@ public class AiErrorTextTests
         var code = AiErrorText.ExtractCode(GoogleBadKey);
 
         Assert.Equal("API_KEY_INVALID", code);
-        Assert.Equal("gemini rejected the API key. Check the key in Settings › AI (HTTP 400, API_KEY_INVALID).",
+        Assert.Equal("Gemini rejected the API key. Check the API key in Settings › AI assistance (HTTP 400, API_KEY_INVALID).",
             AiErrorText.ForStatus("gemini", HttpStatusCode.BadRequest, code));
     }
 
@@ -36,6 +36,6 @@ public class AiErrorTextTests
     {
         Assert.Equal("invalid_api_key", AiErrorText.ExtractCode("{\"error\":{\"message\":\"x\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}"));
         Assert.Equal("authentication_error", AiErrorText.ExtractCode("{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"x\"}}"));
-        Assert.Equal("openai refused the request (HTTP 400, bad_input).", AiErrorText.ForStatus("openai", HttpStatusCode.BadRequest, "bad_input"));
+        Assert.Equal("OpenAI refused the request (HTTP 400, bad_input).", AiErrorText.ForStatus("openai", HttpStatusCode.BadRequest, "bad_input"));
     }
 }

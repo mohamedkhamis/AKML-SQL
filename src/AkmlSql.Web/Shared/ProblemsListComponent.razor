@@ -19,7 +19,9 @@
             {
                 <li class="akml-problems-row akml-severity-error" data-testid="problem-execution"
                     data-line="@error.Line" data-column="@error.Column" title="@error.Title"
-                    @onclick="@(() => JumpToExecutionAsync(error))">
+                    tabindex="0" aria-label="@error.Title"
+                    @onclick="@(() => JumpToExecutionAsync(error))"
+                    @onkeydown="@(e => IsActivation(e) ? JumpToExecutionAsync(error) : Task.CompletedTask)">
                     <span class="akml-problems-rule">@error.Code</span>
                     <span class="akml-problems-message">@error.Message</span>
                     <span class="akml-problems-location">L@(error.Line):@(error.Column)</span>
@@ -88,7 +90,9 @@
                     data-line="@issue.Line"
                     data-column="@issue.Column"
                     title="@($"{issue.RuleId} — {issue.Message} (line {issue.Line})")"
-                    @onclick="@(() => JumpAsync(issue))">
+                    tabindex="0" aria-label="@($"{issue.RuleId} — {issue.Message} (line {issue.Line})")"
+                    @onclick="@(() => JumpAsync(issue))"
+                    @onkeydown="@(e => IsActivation(e) ? JumpAsync(issue) : Task.CompletedTask)">
                     <span class="akml-problems-rule">@issue.RuleId</span>
                     <span class="akml-problems-message">@issue.Message</span>
                     <span class="akml-problems-location">L@(issue.Line)</span>
@@ -105,18 +109,19 @@
                                    data-testid="problem-doc"
                                    href="@documentation" target="_blank" rel="noopener noreferrer"
                                    title="@($"{issue.RuleId} in the documentation")"
-                                   @onclick:stopPropagation="true">docs</a>
+                                   @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">docs</a>
                             }
+                            @* UI review 2026-12-03 (IT6): their Enter and Space are theirs, not the row's jump. *@
                             <button class="akml-problems-suppress"
                                     data-testid="suppress-line"
                                     title="@($"Suppress {issue.RuleId} for this line")"
                                     @onclick="@(() => SuppressLineAsync(issue))"
-                                    @onclick:stopPropagation="true">⊘line</button>
+                                    @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">⊘line</button>
                             <button class="akml-problems-suppress"
                                     data-testid="suppress-global"
                                     title="@($"Disable rule {issue.RuleId} globally")"
                                     @onclick="@(() => SuppressGlobalAsync(issue))"
-                                    @onclick:stopPropagation="true">⊘all</button>
+                                    @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">⊘all</button>
                         </span>
                     }
                 </li>
@@ -183,6 +188,10 @@
     .akml-problems-row:hover {
         background-color: var(--akml-surface-hover);
     }
+    /* UI review 2026-12-03 (TH4/PS2): high contrast fills the hovered row with CanvasText, so its text inverts (the rule id,
+       message and location were black on black, 1:1). Placed in a selector stronger than the severity colours below. */
+    [data-akml-theme="high-contrast"] .akml-problems-row:hover,
+    [data-akml-theme="high-contrast"] .akml-problems-row:hover * { color: var(--akml-text-onaccent); }
     .akml-problems-rule { color: var(--akml-text-secondary); font-family: var(--akml-type-editor-family); }
     .akml-problems-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .akml-problems-location { color: var(--akml-text-secondary); text-align: right; }
@@ -198,8 +207,11 @@
     .akml-problems-suppress:hover { background-color: var(--akml-surface-hover); color: var(--akml-text-primary); }
     .akml-problems-doc { text-decoration: none; }
     .akml-problems-row:focus-within .akml-problems-actions { opacity: 1; }
-    .akml-severity-error .akml-problems-rule { color: var(--akml-status-danger); font-weight: bold; }
-    .akml-severity-warning .akml-problems-rule { color: var(--akml-status-warning); font-weight: bold; }
+    .akml-severity-error .akml-problems-rule { color: var(--akml-statustext-danger); font-weight: bold; }
+    /* UI review 2026-12-03 (IT6): a row is a tab stop; its focus is drawn like the other lists'. */
+    .akml-problems-row:focus-visible { outline: 2px solid var(--akml-border-focus); outline-offset: -2px; }
+    /* UI review 2026-12-03 (TH4): the readable warning text colour; the fill colour read 3.56:1 in light. */
+    .akml-severity-warning .akml-problems-rule { color: var(--akml-statustext-warning); font-weight: bold; }
     .akml-severity-info .akml-problems-rule { color: var(--akml-status-info); }
     /* Severity glyph paired with color (not color alone) — rendered as an in-cell ::before
        so the row's 80px/1fr/40px/auto grid template is unaffected. */
@@ -348,6 +360,10 @@
     private void ToggleInfo() { _showInfo = !_showInfo; Recompute(); }
     private void ToggleWarn() { _showWarn = !_showWarn; Recompute(); }
     private void ToggleError() { _showError = !_showError; Recompute(); }
+
+    /// <summary>UI review 2026-12-03 (IT6): Enter on a focused row goes to its place, as a click does. (Space is left to
+    /// the list: its default scrolls, and a per-key cancel would need a script.)</summary>
+    private static bool IsActivation(KeyboardEventArgs e) => e.Key == "Enter" && !e.Repeat;
 
     private Task JumpAsync(CodeIssueInfo issue) =>
         OnJumpToIssue.InvokeAsync(new IssueLocation(issue.Line, issue.Column, issue.RuleId));

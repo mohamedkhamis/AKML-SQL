@@ -28,6 +28,8 @@ The check runs on every statement of every batch the existing GO split produced.
 | `SELECT` (no `INTO`), `WITH … SELECT`, `PRINT`, `RAISERROR`, `THROW`, `DECLARE`, `SET @var`, `SET` session options, `WAITFOR`, `GOTO`, `RETURN`, `BREAK`, `CONTINUE`, `BEGIN/COMMIT/ROLLBACK/SAVE TRANSACTION`, `DECLARE CURSOR` / `OPEN` / `FETCH` / `CLOSE` / `DEALLOCATE` | read |
 | `USE db` | read, and the database must be allowed (§5) |
 | Any statement whose only targets are `#temp` tables or table variables (`CREATE TABLE #t`, `INSERT/UPDATE/DELETE` on `#t` / `@t`, `SELECT … INTO #t`, `DROP TABLE #t`, `TRUNCATE TABLE #t`) | read (scratch space) |
+| A write whose target only looks like a temp table: the `#` name is also an alias or a CTE of the statement (`UPDATE [#a] … FROM dbo.T AS [#a]`, `WITH [#c] AS (SELECT … FROM dbo.T) DELETE FROM [#c]`). SQL Server resolves the target to the alias or the CTE first. A doubt is a data change | data change |
+| `OUTPUT … INTO` a table that is not scratch space, from a statement on any target; a data change nested in a statement (`INSERT INTO #t SELECT … FROM (DELETE FROM dbo.T OUTPUT deleted.id) AS d`) | data change |
 | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE TABLE`, `BULK INSERT`, `UPDATETEXT`/`WRITETEXT`, `SELECT NEXT VALUE FOR` | data change |
 | `SELECT … INTO dbo.T` (permanent) | schema change + data change |
 | `CREATE`/`ALTER`/`DROP` of table, view, procedure, function, trigger, type, synonym, sequence, index, statistics, schema, constraint, XML/fulltext index; `ENABLE`/`DISABLE TRIGGER`; `UPDATE STATISTICS`; `ALTER INDEX`; `sp_rename` as a procedure call is run procedures (named procedure) | schema change |
@@ -37,6 +39,7 @@ The check runs on every statement of every batch the existing GO split produced.
 | `INSERT`/`UPDATE`/`DELETE`/`MERGE` on scratch space with `OUTPUT … INTO` a permanent table (live QA cycle 2, H1) | data change |
 | `EXEC('…')`, `EXEC (@sql)`, `sp_executesql` | administration (text not checked) |
 | `OPENROWSET`, `OPENQUERY`, `OPENDATASOURCE`, `OPENXML` with a file, four-part names to linked servers | administration |
+| `WAITFOR (RECEIVE …)` and `WAITFOR (GET CONVERSATION GROUP …)` (Service Broker, as `RECEIVE` alone) | administration |
 | `GRANT`, `DENY`, `REVOKE`, `CREATE`/`ALTER`/`DROP` `LOGIN`/`USER`/`ROLE`/`APPLICATION ROLE`/`CERTIFICATE`/`KEY`/`CREDENTIAL`, `ALTER ROLE … ADD MEMBER`, `ALTER AUTHORIZATION`, `EXECUTE AS`, `REVERT`, `SETUSER` | administration |
 | `CREATE`/`ALTER`/`DROP DATABASE`, `BACKUP`, `RESTORE`, `DBCC`, `CHECKPOINT`, `KILL`, `SHUTDOWN`, `RECONFIGURE`, `ALTER SERVER CONFIGURATION`, server triggers, endpoints, Service Broker, `CREATE ASSEMBLY`, `ALTER DATABASE SCOPED CONFIGURATION` | administration |
 | Anything else ScriptDom parses but the table does not name | administration |
@@ -48,14 +51,18 @@ Each top-level statement of `PgParser.Parse` is classed by its parse node.
 
 | Parse node (libpg_query) | Class |
 | --- | --- |
-| `SelectStmt` (no `INTO`, no data-modifying CTE), `ExplainStmt` without `ANALYZE`, `ShowStmt`, `VariableSetStmt` (except the ones below), `TransactionStmt` (except `READ WRITE`), `DeclareCursorStmt`, `FetchStmt`, `ClosePortalStmt`, `ListenStmt`, `UnlistenStmt`, `PrepareStmt` and `DeallocateStmt` of a read statement | read |
+| `SelectStmt` (no `INTO`, no data change nested in it), `ExplainStmt` without `ANALYZE`, `ShowStmt`, `VariableSetStmt` (except the ones below), `TransactionStmt` (except `READ WRITE`), `DeclareCursorStmt`, `FetchStmt`, `ClosePortalStmt`, `ListenStmt`, `UnlistenStmt`, `PrepareStmt` and `DeallocateStmt` of a read statement | read |
 | `SelectStmt` with a data-modifying CTE (`WITH x AS (DELETE …)`), `InsertStmt`, `UpdateStmt`, `DeleteStmt`, `MergeStmt`, `TruncateStmt`, `CopyStmt` FROM stdin, `NotifyStmt` | data change |
+| A data change nested in any statement, whatever its own target: a `WITH` query at any depth (also on `MERGE`, and on the `SELECT` an `INSERT` or a `CREATE TABLE AS` takes its rows from). `COPY (query) TO …` has the classes of its query (`COPY (DELETE … RETURNING …) TO STDOUT`) | data change |
 | `CreateTableAsStmt`, `SelectStmt … INTO`, every `Create*Stmt` / `Alter*Stmt` / `Drop*Stmt` / `RenameStmt` / `CommentStmt` / `IndexStmt` / `RefreshMatViewStmt` / `ReindexStmt` / `VacuumStmt` / `ClusterStmt` on objects of the database | schema change (plus data change for `CREATE TABLE AS`) |
 | Temporary objects (`CREATE TEMP TABLE`, writes to temp tables) | read (scratch). On a read-only session the server itself refuses `CREATE` (R12). |
+| A write to a name the script created as a temp table, once the name can mean something else: the table was created `ON COMMIT DROP` outside a `BEGIN … COMMIT` of the script (one command per statement, so it is gone at once) or its transaction has ended; a `ROLLBACK`; any statement after it that is a schema change, run procedures or administration (a `DROP`, a rename, a rule or a trigger, code the check does not read). `pg_temp.name` is always scratch. `EXPLAIN (ANALYZE false)` creates nothing. A prepared statement is forgotten with the names | data change (the `EXECUTE`: run procedures) |
 | `CallStmt`, `ExecuteStmt` of a prepared statement (classed by what it prepared) | run procedures |
 | `DoStmt` | administration (anonymous code) |
 | `GrantStmt`, `GrantRoleStmt`, `CreateRoleStmt`, `AlterRoleStmt`, `DropRoleStmt`, `AlterDefaultPrivilegesStmt`, `CreatedbStmt`, `DropdbStmt`, `AlterSystemStmt`, `CopyStmt` to or from a file or program, `LoadStmt`, `CreateExtensionStmt`, `CreateFdwStmt`, `CreateForeignServerStmt`, `CreateUserMappingStmt`, `CreateSubscriptionStmt`, `CreatePublicationStmt`, `CheckPointStmt` | administration |
 | `VariableSetStmt` / `VariableShowStmt` setting `default_transaction_read_only`, `transaction_read_only`, `session_authorization` or `role`; `SET SESSION CHARACTERISTICS`; `RESET ALL`; `BEGIN`/`START TRANSACTION … READ WRITE`; `SET TRANSACTION READ WRITE` | administration (would lift R12) |
+| A call anywhere in a statement of `set_config` for one of those settings, or with a setting name that is not a constant (the function form of `SET`); of a function that runs its text argument as SQL (`query_to_xml`, `query_to_xmlschema`, `query_to_xml_and_xmlschema`, `ts_stat`, `ts_rewrite`); of `dblink…` (another session). Judged by the function's name, whatever its schema | administration |
+| `SET search_path` (or `set_config('search_path', …)`) that names `pg_temp` behind another schema, or with a value that is not a constant: a permanent table would then hide a temp table of its name | administration |
 | Anything else | administration |
 | A script that does not parse | unclassifiable (§4) |
 
@@ -125,9 +132,10 @@ When the shared connection lists allowed databases:
   - strings and comments that contain keywords;
   - dollar-quoted bodies;
   - nested blocks;
-  - temporary objects;
+  - temporary objects, and names that only look like one (aliases, CTEs, a temp table that is gone, `search_path`);
+  - `OUTPUT … INTO` and data changes nested in another statement;
   - dynamic SQL;
-  - read-only lifting;
+  - read-only lifting, by statement and by function call;
   - three-part names.
 - **The gate.** `StatementClassCorpusTests` (Engine.Tests for T-SQL, PostgreSql.Tests for PostgreSQL) must match
   100%. A new row added to a table above lands with its corpus case.

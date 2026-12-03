@@ -55,7 +55,8 @@ public sealed class TsqlStatementClassCorpusTests
                      "001-read", "002-temp-objects", "003-dml", "004-select-into", "005-ddl", "006-exec-proc", "007-dynamic-sql",
                      "008-openrowset", "009-security", "010-server-admin", "011-use", "012-three-part-names", "013-nested-blocks",
                      "014-keywords-in-strings-and-comments", "015-unparseable", "016-insert-exec", "017-create-procedure-body",
-                     "018-go-batches", "019-output-into", "020-system-procedures",
+                     "018-go-batches", "019-temp-named-aliases", "020-output-into-and-nested-dml", "021-output-into",
+                     "022-system-procedures",
                  })
             Assert.Contains(name, names);
     }
@@ -69,6 +70,8 @@ public sealed class TsqlStatementClassCorpusTests
     [InlineData("UPDATE STATISTICS dbo.T;", "UPDATE STATISTICS")]
     [InlineData("TRUNCATE TABLE dbo.T;", "TRUNCATE TABLE")]
     [InlineData("EXECUTE AS USER = 'dbo';", "EXECUTE AS")]
+    [InlineData("SELECT * INTO dbo.Copy FROM dbo.T;", "SELECT INTO")]            // UI review TM12: the refusal names it
+    [InlineData("WITH x AS (SELECT 1 AS a) SELECT a INTO dbo.Copy FROM x;", "SELECT INTO")]
     public void The_verb_is_the_first_one_or_two_keywords_in_capitals(string sql, string verb)
     {
         Assert.Equal(verb, Assert.Single(Classifier.Classify(sql).Statements).Verb);

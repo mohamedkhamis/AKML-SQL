@@ -24,14 +24,18 @@ namespace AkmlSql.Engine.Execution
         private readonly Func<string, DatabaseKind> _kindOf;
         private readonly PgApplyRunner _postgresRunner = new();
         private readonly AkmlSql.Engine.Team.Statements.IStatementGate? _gate;
+        private readonly AkmlSql.Engine.Team.TeamServices? _team;
         private readonly ExecutionAudit? _audit;
 
         /// <param name="kindOf">Spec 042: the kind of server a session is connected to; a PostgreSQL session's edits are written by
         /// <see cref="PgApplyRunner"/>. Null means every session is SQL Server.</param>
         /// <param name="gate">Spec 048 (T107): in Team mode, editing needs grid.edit and run.data on the session's connection.</param>
+        /// <param name="team">Spec 048: the Team services of a web engine — the audit entry of each Apply, and the allowed
+        /// databases of the shared connection its session is on. Null checks and records nothing.</param>
         public ApplyChangesHandler(SessionConnectionRegistry registry, Func<string, DatabaseKind>? kindOf = null,
             AkmlSql.Engine.Team.Statements.IStatementGate? gate = null, AkmlSql.Engine.Team.TeamServices? team = null)
         {
+            _team = team;
             _audit = team == null ? null : new ExecutionAudit(team);
             _gate = gate;
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -43,16 +47,19 @@ namespace AkmlSql.Engine.Execution
             Func<string, (string? ConnectionString, string? DatabaseName)> sessionLookup,
             CancellationToken ct)
         {
-            AkmlSql.Engine.Team.Audit.AuditEvent? entry = null;
-            ApplyChangesRequest? applied = null;
+            // Review of PR #262 (GA1): the entry is written before the edits run, as a statement's is (research R16), so an Apply
+            // nobody could record does not run; it is completed once afterwards. R33: a completion that cannot be written
+            // never replaces the reply of edits that are already committed.
+            long auditId = 0;
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var reply = await HandleCoreAsync(request, sessionLookup, ct, (req, connection, database) =>
+            var reply = await HandleCoreAsync(request, sessionLookup, ct,
+                (req, connection, database) => auditId = _audit?.BeginApply(req, connection, database) ?? 0).ConfigureAwait(false);
+            if (auditId > 0 && reply?.Payload != null)
             {
-                applied = req;
-                entry = _audit?.Event(req.SessionId, connection, database, AkmlSql.Engine.Team.Audit.AuditEvents.GridApplied, AkmlSql.Engine.Team.Audit.AuditOutcomes.Started);
-            }).ConfigureAwait(false);
-            if (entry != null && reply?.Payload != null)
-                _audit!.Applied(entry, applied!, MessagePackSerializer.Deserialize<ApplyChangesResult>(reply.Payload), sw.ElapsedMilliseconds);
+                var payload = reply.Payload;
+                ExecutionAudit.AfterTheRun("ApplyChanges", auditId,
+                    () => _audit!.CompleteApply(auditId, MessagePackSerializer.Deserialize<ApplyChangesResult>(payload), sw.ElapsedMilliseconds));
+            }
             return reply;
         }
 
@@ -81,6 +88,9 @@ namespace AkmlSql.Engine.Execution
 
                 if (_gate?.CheckApply(req.SessionId) is { } notPermitted)
                     return Respond(request.RequestId, Err(ExecuteStatus.Error, notPermitted));
+
+                if (CheckSharedDatabase(req) is { } notAllowed)
+                    return Respond(request.RequestId, Err(ExecuteStatus.Error, notAllowed));
 
                 if (req.Edits.Length == 0)
                     return Respond(request.RequestId, new ApplyChangesResult { Status = ExecuteStatus.Ok, Results = Array.Empty<CrudEditResult>() });
@@ -116,6 +126,16 @@ namespace AkmlSql.Engine.Execution
                 return Respond(request.RequestId, Err(ExecuteStatus.Error, ex.Message));
             }
         }
+
+        /// <summary>
+        /// Review of PR #262 (GA1), spec 048 (FR-027, statement-classes.md §5): the grid names the database of its table
+        /// (<see cref="ApplyChangesRequest.BaseCatalog"/>: where a set was read from) and the edits are written with a three-part
+        /// name. On a shared connection that database must be one the connection allows, and the grant must still be held —
+        /// what Execute, <c>USE</c> and the database selector check. With no database named the edits go to the one the
+        /// session is in, which those already keep inside the list. Null: allowed, or nothing to check.
+        /// </summary>
+        private string? CheckSharedDatabase(ApplyChangesRequest req) =>
+            AkmlSql.Engine.Team.Connections.TeamConnections.SharedDatabaseRefusal(_team?.Context, req.SessionId, req.BaseCatalog);
 
         /// <summary>Spec 042 (T141): the edits of a PostgreSQL session, on its persistent connection under the same gate as its queries.</summary>
         private async Task<RpcMessage?> ApplyPostgresAsync(int requestId, ApplyChangesRequest req, string connStr, CancellationToken ct)

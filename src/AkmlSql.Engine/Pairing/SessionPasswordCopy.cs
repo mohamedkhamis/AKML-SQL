@@ -19,7 +19,8 @@ namespace AkmlSql.Engine.Pairing
     ///   server, login, encryption, certificate checking and authentication as the source (<see cref="BridgeSqlSecurity.SameSecurity"/>),
     ///   so a password given to a validated server is never sent to one whose certificate is not checked, or anywhere else;</item>
     ///   <item>for PostgreSQL: the same host, port, user, TLS mode and root certificate;</item>
-    ///   <item>the request carries no password of its own.</item>
+    ///   <item>the request carries no password of its own;</item>
+    ///   <item>in Team mode (spec 048): the source is the same user's session, and is not on a shared connection.</item>
     /// </list>
     /// Nothing else is copied: the database is the request's. The password never leaves the engine.
     /// </summary>
@@ -33,10 +34,14 @@ namespace AkmlSql.Engine.Pairing
 
         /// <summary>
         /// Whether a request from the current bridge page may take the password of <paramref name="source"/>. Spec 048
-        /// (authorization.md §5): with a principal on the connection, the source must also be that user's session.
+        /// (authorization.md §5): with a principal on the connection, the source must also be that user's session — and never
+        /// a session on a shared connection (review of PR #262, R04). The engine signed in for that one with the password an
+        /// administrator stored; in any other session it would run without the grant's level, the connection's allowed
+        /// databases and its revocation. A new tab on a shared connection connects by the connection's id again
+        /// (<c>SharedConnectionResolver.Resolve</c>). Every copy, SQL Server's and PostgreSQL's, asks here first.
         /// </summary>
         public static bool MayCopyFrom(SessionState? source) =>
-            source is { IsConnected: true, BridgeOrigin: { } origin }
+            source is { IsConnected: true, BridgeOrigin: { } origin, SharedConnectionId: null }
             && BridgeConnection.Current is { } current
             && string.Equals(origin, current, StringComparison.Ordinal)
             && SameOwner(source);

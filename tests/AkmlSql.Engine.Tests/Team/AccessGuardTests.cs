@@ -9,10 +9,11 @@ using Xunit;
 namespace AkmlSql.Engine.Tests.Team;
 
 /// <summary>
-/// Spec 048 (T029, contracts/authorization.md §1): the access guard runs before every handler. It refuses nothing unless
-/// Team mode is on and the request came over the bridge; then it needs a principal with a valid sign-in session, allows only
-/// the account requests while a password change is due, and checks the message type's rule against the principal's
-/// permissions. A refusal is the router's error envelope; an ended session also asks for the connection to close.
+/// Spec 048 (T029, contracts/authorization.md §1): the access guard runs before every handler. It refuses nothing that did
+/// not come over the bridge. With Team mode not on it refuses the Team-only requests ("Team mode is off.") and nothing else;
+/// with Team mode on it needs a principal with a valid sign-in session, allows only the account requests while a password
+/// change is due, and checks the message type's rule against the principal's permissions. A refusal is the router's error
+/// envelope; an ended session also asks for the connection to close.
 /// </summary>
 public class AccessGuardTests
 {
@@ -44,21 +45,114 @@ public class AccessGuardTests
     private static string? RefusalText(RpcMessage? reply) =>
         reply == null ? null : MessagePackSerializer.Deserialize<ErrorInfo>(reply.Payload!).Message;
 
-    [Fact]
-    public void With_team_mode_not_on_nothing_is_refused()
+    /// <summary>Review R01: the classic requests keep their classic behavior, also the ones a permission guards in Team mode.</summary>
+    [Theory]
+    [InlineData(MessageTypes.Ping)]
+    [InlineData(MessageTypes.Shutdown)]
+    [InlineData(MessageTypes.ExecuteQuery)]
+    [InlineData(MessageTypes.ApplyChanges)]
+    [InlineData(MessageTypes.EngineLogTailRequest)]
+    [InlineData(MessageTypes.RedactRequest)]
+    [InlineData(MessageTypes.PairingListRequest)]
+    [InlineData(999)]
+    public void With_team_mode_not_on_a_classic_request_is_not_refused(int type)
     {
         _teamOn = false;
-        _principal = null;
+        foreach (var principal in new[] { null, TeamPrincipal.Owner })
+        {
+            _principal = principal;
 
-        Assert.Null(Guard().Check(Request(MessageTypes.UserAdminRequest)));
-        Assert.Null(Guard().Check(Request(MessageTypes.Shutdown)));
-        Assert.Null(Guard().Check(Request(999)));
+            Assert.Null(Guard().Check(Request(type)));
+        }
         Assert.Empty(_closes);
     }
 
-    [Fact]
-    public void A_request_that_did_not_come_over_the_bridge_is_never_refused()
+    /// <summary>
+    /// Review R01, R05, R12 (authorization.md, introduction): the account, session and administration requests answer
+    /// "Team mode is off." — to a browser with no principal, to a classic browser bound to the owner, and to a connection
+    /// that still carries the session it had while Team mode was on. Nobody is closed for asking.
+    /// </summary>
+    [Theory]
+    [InlineData(MessageTypes.SignOutRequest)]
+    [InlineData(MessageTypes.SessionListRequest)]
+    [InlineData(MessageTypes.TeamDisableRequest)]
+    [InlineData(MessageTypes.UserAdminRequest)]
+    [InlineData(MessageTypes.RoleAdminRequest)]
+    [InlineData(MessageTypes.SharedConnectionAdminRequest)]
+    [InlineData(MessageTypes.TeamPolicyRequest)]
+    [InlineData(MessageTypes.BackupRequest)]
+    [InlineData(MessageTypes.AuditSearchRequest)]
+    [InlineData(MessageTypes.PreferencesRequest)]
+    [InlineData(MessageTypes.TeamContentRequest)]
+    [InlineData(MessageTypes.DirectoryRequest)]
+    public void With_team_mode_not_on_a_team_only_request_is_refused_whoever_asks(int type)
     {
+        _teamOn = false;
+        _permissions.Users["user-alice"] = new UserAccess(new HashSet<string>(TeamPermissions.All), MustChangePassword: false);
+        _permissions.Users[TeamPrincipal.Owner.UserId] = new UserAccess(new HashSet<string>(TeamPermissions.All), MustChangePassword: false);
+        foreach (var principal in new[] { null, TeamPrincipal.Owner, Alice })
+        {
+            _principal = principal;
+
+            var reply = Guard().Check(Request(type, id: 4));
+
+            Assert.NotNull(reply);
+            Assert.Equal(MessageTypes.Error, reply!.MessageType);
+            Assert.Equal(4, reply.RequestId);
+            Assert.Equal(AccessGuard.TeamModeOffText, RefusalText(reply));
+        }
+        Assert.Empty(_closes);
+    }
+
+    /// <summary>
+    /// Review R06: after Team mode is turned off, a connection that still carries its Team sign-in (in the moment before the
+    /// engine closes it) is not the owner's classic browser: it gets nothing classic either — no query run without the Team
+    /// statement checks, no grid edit, no log — and the connection is closed with "team mode turned off".
+    /// </summary>
+    [Theory]
+    [InlineData(MessageTypes.Ping)]
+    [InlineData(MessageTypes.ExecuteQuery)]
+    [InlineData(MessageTypes.ApplyChanges)]
+    [InlineData(MessageTypes.EngineLogTailRequest)]
+    [InlineData(MessageTypes.LibraryRequest)]
+    public void With_team_mode_not_on_a_request_over_a_team_sign_in_ends_it(int type)
+    {
+        _teamOn = false;
+        _principal = Alice;
+
+        var reply = Guard().Check(Request(type, id: 6));
+
+        Assert.Equal(AccessGuard.SessionEndedText, RefusalText(reply));
+        Assert.Equal(6, reply!.RequestId);
+        Assert.Equal(new[] { "team mode turned off" }, _closes);
+    }
+
+    /// <summary>What the off state needs: the sign-in's own answer, the status, turning Team mode on, and the owner's library.</summary>
+    [Theory]
+    [InlineData(MessageTypes.HandshakeRequest)]
+    [InlineData(MessageTypes.SignInRequest)]
+    [InlineData(MessageTypes.TeamStatusRequest)]
+    [InlineData(MessageTypes.TeamEnableRequest)]
+    [InlineData(MessageTypes.LibraryRequest)]
+    [InlineData(MessageTypes.LibraryActionRequest)]
+    public void With_team_mode_not_on_the_requests_the_off_state_serves_pass(int type)
+    {
+        _teamOn = false;
+        foreach (var principal in new[] { null, TeamPrincipal.Owner })
+        {
+            _principal = principal;
+
+            Assert.Null(Guard().Check(Request(type)));
+        }
+        Assert.Empty(_closes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_request_that_did_not_come_over_the_bridge_is_never_refused(bool teamOn)
+    {
+        _teamOn = teamOn;
         _overBridge = false;
         _principal = null;
 
@@ -156,6 +250,8 @@ public class AccessGuardTests
 
     [Theory]
     [InlineData(MessageTypes.UserAdminRequest, "manage users")]
+    [InlineData(MessageTypes.SharedConnectionAdminRequest, "manage shared connections")]   // review R38
+    [InlineData(MessageTypes.BackupRequest, "manage backups")]
     [InlineData(MessageTypes.AuditSearchRequest, "review activity")]
     [InlineData(MessageTypes.ApplyChanges, "edit data in the results grid")]
     [InlineData(MessageTypes.EngineLogTailRequest, "read the engine log")]

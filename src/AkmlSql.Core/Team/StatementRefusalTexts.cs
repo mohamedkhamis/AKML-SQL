@@ -40,8 +40,21 @@ namespace AkmlSql.Core.Team
             $"Line {line}: {verb} reaches the database {database} — {connectionName} is limited to {string.Join(", ", allowed)}. {NothingRunSuffix}";
 
         /// <summary>The role does not hold the permission a class needs.</summary>
+        /// <remarks>
+        /// UI review 2026-12-03, TM12: a plain SELECT is a read, so a SELECT refused for creating a table is a
+        /// <c>SELECT … INTO</c>, and one refused for changing data is a <c>SELECT … INTO</c> or (PostgreSQL) a SELECT whose
+        /// <c>WITH</c> changes data. It is named that way so the text does not read as if SELECT itself were refused.
+        /// </remarks>
         public static string MissingPermission(int line, string verb, string statementClass) =>
-            $"Line {line}: {verb} needs the \"{TeamPermissions.Label(StatementClasses.PermissionFor(statementClass))}\" permission. {NothingRunSuffix}";
+            $"Line {line}: {WritingVerb(verb, statementClass)} needs the \"{TeamPermissions.Label(StatementClasses.PermissionFor(statementClass))}\" permission. {NothingRunSuffix}";
+
+        private static string WritingVerb(string verb, string statementClass)
+        {
+            if (!string.Equals(verb, "SELECT", StringComparison.OrdinalIgnoreCase)) return verb;
+            if (statementClass == StatementClasses.Schema) return "SELECT INTO";
+            if (statementClass == StatementClasses.Data) return "A SELECT that writes data";
+            return verb;
+        }
 
         /// <summary>The role allows it, the connection's grant level does not.</summary>
         public static string NotOnConnection(int line, string verb, string connectionName, string level) =>

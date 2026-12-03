@@ -2,65 +2,77 @@
     Spec 048 (T109, contracts/web-ui.md §10, FR-019): add or change a custom role — its name and its permissions, in the two
     groups and the words of the spec. A built-in role opens read-only (it can only be copied). The engine's problems are
     listed; a conflict says someone else changed the role.
+    UI review 2026-12-03 (TA3, TV3, R18; TV13, R52; TV14): it takes the keyboard through the akml-ui.js focus stack, keeps its
+    footer outside the scrolling body and lists problems inside an alert.
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
 @using AkmlSql.Web.Services
 @inject ITeamAdminClient Admin
 @inject IServiceProvider Services
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
-<ModalDialog LabelledBy="role-editor-title" TestId="admin-role-editor" Class="akml-role-editor"
-             InitialFocus="[data-testid=admin-role-name]:not([disabled])" OnEscape="CancelAsync">
+<div class="akml-scrim">
+    <div @ref="_panel" tabindex="-1" class="akml-dialog akml-role-editor" role="dialog" aria-modal="true" aria-labelledby="role-editor-title" data-testid="admin-role-editor" @onkeydown="OnKeyDownAsync">
         <div class="akml-dialog-header">
             <h2 id="role-editor-title" class="akml-dialog-title">@Title</h2>
         </div>
-        <form class="akml-dialog-body akml-role-editor-form" @onsubmit="SaveAsync" @onsubmit:preventDefault="true">
-            <label class="akml-field"><span class="akml-field-label">Name</span>
-                <input class="akml-input" data-testid="admin-role-name" maxlength="64" @bind="_name" @bind:event="oninput" disabled="@ReadOnly" /></label>
+        <form class="akml-role-editor-form" @onsubmit="SaveAsync" @onsubmit:preventDefault="true">
+            <div class="akml-dialog-body akml-role-editor-body">
+                <label class="akml-field"><span class="akml-field-label">Name</span>
+                    <input @ref="_nameInput" class="akml-input" data-testid="admin-role-name" maxlength="64" @bind="_name" @bind:event="oninput" disabled="@ReadOnly" /></label>
 
-            @foreach (var group in Groups)
-            {
-                <fieldset class="akml-role-editor-group" data-testid="@($"admin-role-group-{group.Id}")">
-                    <legend>@group.Title</legend>
-                    @foreach (var permission in group.Permissions)
-                    {
-                        var beyond = Beyond(permission);
-                        <label class="akml-field-inline @(beyond ? "akml-field-inline--off" : null)" title="@(beyond ? BeyondText : null)">
-                            <input type="checkbox" data-testid="@($"admin-role-permission-{permission}")" checked="@_permissions.Contains(permission)"
-                                   disabled="@(ReadOnly || beyond)" @onchange="e => Toggle(permission, e.Value is true)" />
-                            @TeamPermissions.Label(permission)
-                        </label>
-                    }
-                </fieldset>
-            }
+                @foreach (var group in Groups)
+                {
+                    <fieldset class="akml-role-editor-group" data-testid="@($"admin-role-group-{group.Id}")">
+                        <legend>@group.Title</legend>
+                        @foreach (var permission in group.Permissions)
+                        {
+                            var beyond = Beyond(permission);
+                            <label class="akml-field-inline @(beyond ? "akml-field-inline--off" : null)" title="@(beyond ? BeyondText : null)">
+                                <input type="checkbox" data-testid="@($"admin-role-permission-{permission}")" checked="@_permissions.Contains(permission)"
+                                       disabled="@(ReadOnly || beyond)" @onchange="e => Toggle(permission, e.Value is true)" />
+                                @TeamPermissions.Label(permission)
+                            </label>
+                        }
+                    </fieldset>
+                }
 
-            @if (!ReadOnly && TeamPermissions.All.Any(Beyond))
-            {
-                <p class="akml-hint" data-testid="admin-role-beyond-note">@BeyondText</p>
-            }
+                @if (!ReadOnly && TeamPermissions.All.Any(Beyond))
+                {
+                    @* Live QA cycle 2 (C3): a role gets only the permissions the administrator holds. *@
+                    <p class="akml-hint" data-testid="admin-role-beyond-note">@BeyondText</p>
+                }
 
-            @if (_problems.Count > 0)
-            {
-                <ul class="akml-field-error" role="alert" data-testid="admin-role-problems">
-                    @foreach (var p in _problems) { <li>@p</li> }
-                </ul>
-            }
+                @if (_problems.Count > 0)
+                {
+                    <div @ref="_feedback" class="akml-field-error akml-dialog-problems" role="alert" data-testid="admin-role-problems">
+                        <ul>@foreach (var p in _problems) { <li>@p</li> }</ul>
+                    </div>
+                }
+            </div>
 
             <div class="akml-dialog-footer">
-                <button type="button" class="akml-btn" data-testid="admin-role-cancel" @onclick="CancelAsync">@(ReadOnly ? "Close" : "Cancel")</button>
+                <button @ref="_cancel" type="button" class="akml-btn" data-testid="admin-role-cancel" @onclick="CancelAsync">@(ReadOnly ? "Close" : "Cancel")</button>
                 @if (!ReadOnly)
                 {
-                    <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-role-save" disabled="@_busy">@(Role == null ? "Add role" : "Save")</button>
+                    <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-role-save" aria-disabled="@(_busy ? "true" : null)">@(Role == null ? "Add role" : "Save")</button>
                 }
             </div>
         </form>
-</ModalDialog>
+    </div>
+</div>
 
 <style>
-    .akml-role-editor { width: min(480px, calc(100vw - 32px)); }
-    .akml-role-editor-form { display: grid; gap: var(--akml-scalar-spacing-s); }
-    .akml-role-editor-group { display: grid; gap: 2px; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
+    .akml-role-editor-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .akml-role-editor-body { display: grid; gap: var(--akml-scalar-spacing-s); }
+    /* A rule beside every message, not only its colour: in high contrast an error and a hint are the same colour (TA15). */
+    .akml-dialog-problems { border-left: 3px solid currentColor; padding-left: var(--akml-scalar-spacing-s); }
+    .akml-dialog-problems ul { margin: 0; padding-left: 1.25em; }
+    .akml-role-editor .akml-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; pointer-events: none; }
     .akml-role-editor .akml-field-inline--off { color: var(--akml-text-secondary); }
+    .akml-role-editor-group { display: grid; gap: 2px; margin: 0; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
 </style>
 
 @code {
@@ -85,6 +97,10 @@
     private HashSet<string> _permissions = new(StringComparer.Ordinal);
     private List<string> _problems = new();
     private bool _busy;
+    private ElementReference _panel, _nameInput, _cancel, _feedback;
+    private bool _reveal;
+    private IJSObjectReference? _ui;
+    private bool _focusStashed;
 
     private bool ReadOnly => Role is { IsBuiltIn: true };
 
@@ -103,6 +119,48 @@
             _held = new HashSet<string>(account.Permissions, StringComparer.Ordinal);
         _name = Role?.Name ?? string.Empty;
         _permissions = new HashSet<string>(Role?.Permissions ?? Array.Empty<string>(), StringComparer.Ordinal);
+    }
+
+    /// <summary>Contracts/web-ui.md: the existing focus stack — the opener is remembered, Tab stays inside, focus starts in the
+    /// name (on Close for a built-in role, whose boxes are all disabled).</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            await RevealFeedbackAsync();
+            return;
+        }
+        try
+        {
+            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (_ui != null)
+            {
+                _focusStashed = await _ui.InvokeAsync<bool>("stashFocus", ".akml-role-editor");
+                await _ui.InvokeVoidAsync("trapTab", _panel);
+            }
+            await (ReadOnly ? _cancel : _nameInput).FocusAsync();
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
+    }
+
+    /// <summary>The fields scroll and the footer does not (R52), so what a Test or Save says is brought into view.</summary>
+    private async Task RevealFeedbackAsync()
+    {
+        if (!_reveal || _ui == null) return;
+        _reveal = false;
+        try { await _ui.InvokeVoidAsync("scrollToElement", _feedback); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ui == null) return;
+        try
+        {
+            if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus");
+            await _ui.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
     }
 
     private void Toggle(string permission, bool on)
@@ -134,6 +192,7 @@
             if (!reply.Ok)
             {
                 _problems = reply.Problems.Length > 0 ? reply.Problems.ToList() : new List<string> { reply.Message ?? "The role was not saved." };
+                _reveal = true;
                 return;
             }
             await OnSaved.InvokeAsync(reply.Roles.FirstOrDefault() ?? dto);
@@ -145,4 +204,6 @@
     }
 
     private Task CancelAsync() => _busy ? Task.CompletedTask : OnCancel.InvokeAsync();
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
 }

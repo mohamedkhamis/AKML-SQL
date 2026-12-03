@@ -17,6 +17,8 @@ computer require HTTPS. The owner is a protected recovery account and retains ad
 To turn Team mode off, use **Administration → Team mode** from a browser on the server, confirm `TURN OFF`, and
 allow running statements the same 30-second grace. Everyone is signed out. Team data is kept. The single-user
 workspace uses the owner's library, history and content; turning Team mode back on keeps the accounts and data.
+While Team mode is off the server refuses account, activity, backup and other administration requests from every
+browser ("Team mode is off."); they are available again once Team mode is back on.
 
 ## Users, roles and permissions
 
@@ -67,7 +69,8 @@ browser-to-provider calls.
 In **Administration → Connections**, create a connection and grant users or roles **Read only**, **Read and change
 data**, or **Full access**. The most generous grant a person holds applies, intersected with their role's statement
 permissions. Limit the allowed databases where appropriate. The browser receives the connection definition and
-its identifier, never its saved password. Test the connection before sharing it.
+its identifier, never its saved password. Test the connection before sharing it. A test uses the saved password
+only for the server, port and login it was saved for; after changing one of them, type the password again.
 
 For a read-only connection, use a database login that itself has read-only database permissions. Taking a grant
 away disconnects affected tabs and removes the connection from that person's list.
@@ -86,10 +89,13 @@ for 30 days before removal. You can also import SQL files.
 
 Create shared folders with `folders.share`. Their owner or an administrator grants **View** or **Edit** to users
 and roles. Subfolders inherit the root folder's grants. Viewers can open, run and copy a query into My queries;
-editors can save changes. Administrators can manage every shared folder.
+editors can save changes. Administrators can manage every shared folder. An editor can delete a shared folder into
+Recently deleted and restore it; only the folder's owner or an administrator can delete it permanently.
 
 **History** contains the signed-in user's query runs. An authorized administrator can select another user for
 read-only review, including SQL text and versions. AKML tells users that administrators can view their history.
+The history retention period applies to everyone's runs; the entry limit (`history.maxEntries`) counts each
+account's runs separately, so one person's volume does not shorten another's history.
 Private saved-query review is also read-only; it does not let an administrator save into someone else's library.
 
 ## Settings and team content
@@ -117,7 +123,8 @@ and audit retention. Defaults are a 12-character password, lockout after 5 failu
 
 Open **Administration → Backups** with `team.manage`. Set or change the backup passphrase, choose an absolute
 writable folder on the server, and select **Back up now**. The default is the Team store's `backups` folder;
-custom folders must be outside the Team store and web root. Downloads are encrypted `.akmlbackup` files.
+custom folders must be outside the Team store and web root. The web root includes the installed `Web` folder,
+whichever way the page is hosted. Downloads are encrypted `.akmlbackup` files.
 
 While the engine is running, it checks every 15 minutes for the daily backup after 02:00 server-local time,
 at least 20 hours after the last completed scheduled backup. It keeps the newest 14 archives after a new archive
@@ -139,14 +146,20 @@ To move servers, install AKML on the new server, copy the encrypted archive, the
 passwords and saved database passwords remain usable. Sessions end, the master key is protected on the destination
 machine, and backup settings reset to that destination's default folder. Review the connection addresses and backup
 folder for the new server. The old Team folder is kept as `team.before-restore-...` for administrator review.
+The archives of the default `backups` folder move into the restored store, so they stay listed in
+**Administration → Backups** and the old folder holds no backups when you remove it.
 Only restore stops/restarts the installed AKML service, and only for its default canonical config path.
 
 ## Server support commands
 
 Run these from an elevated console on the server. The executable is in the installation's **Engine** folder.
 The default config is `%ProgramData%\AKML SQL Web\config.json`; add `--config "<path>"` for another engine/store.
-Passwords and passphrases go on standard input, never in command-line arguments. Commands are audited with the
-Windows account that ran them.
+Passwords and passphrases go on standard input, one line each, never in command-line arguments. Input from a pipe
+or a file is read as UTF-8, and a UTF-8 byte-order mark in front of it is ignored. Input that is not UTF-8 is
+refused with exit code 1, for example the UTF-16 that Windows PowerShell's `>` or `cmd /u` writes. Commands are
+audited with the Windows account that ran them. Without elevation every command returns exit code 5 and asks for
+it, whatever the state of Team mode; `restore` does so before it asks for the passphrase. `team` alone, or with a
+word that is not a command, prints the usage and needs no elevation.
 
 | Command after `AkmlSql.Engine.exe` | Use |
 | --- | --- |
@@ -158,6 +171,10 @@ Windows account that ran them.
 | `team restore --file <archive> [--yes]` | Authenticate and restore the encrypted archive |
 
 On/off/reset-password/unlock apply to a running engine within its five-second poll without restarting the service.
+A first `team on` copies nothing itself. The engine gives the owner the earlier single-user web history, styles and
+snippets of its own Windows account when it applies the change, or when it next starts; nothing is taken from the
+profile of the administrator who ran the command. If one of these copies fails, the engine log has a warning and
+the engine keeps trying it again, at least every ten minutes, until it succeeds.
 Uninstall keeps machine data, including `%ProgramData%\AKML SQL Web\team`. Remove kept data separately when it is
 no longer needed.
 

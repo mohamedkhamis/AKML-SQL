@@ -147,4 +147,31 @@ public sealed class AdminRolesPageTests : AdminPageTestBase
         Assert.NotNull(page.Find("[data-testid=admin-not-available]"));
         Assert.DoesNotContain(Admin.Calls, c => c.StartsWith("RoleAdmin", StringComparison.Ordinal));
     }
+
+    // UI review 2026-12-03, TA12: Delete asked "Delete the role Reporting?" and then passed on "Remove it from 1 user first."
+    [Fact]
+    public void A_role_in_use_says_so_instead_of_asking()
+    {
+        Admin.Roles = Admin.Roles.Append(new RoleDto { Id = "ops", Name = "Ops", Permissions = new[] { TeamPermissions.RunRead }, MemberCount = 1 }).ToArray();
+        var page = Page();
+
+        page.Find("[data-testid=admin-role-ops] [data-testid=admin-role-delete]").Click();
+
+        Assert.Empty(Dialogs.Confirms);
+        Assert.DoesNotContain(Admin.RoleRequests, r => r.Action == RoleAdminActions.Delete);
+        Assert.Contains("Ops is held by 1 user", page.Find("[data-testid=admin-roles-message]").TextContent);
+    }
+
+    // UI review 2026-12-03, TA12: the row read "AdministratorBuilt in". TA4 / TV15 item 4: the actions cell was itself a flex
+    // box, and the row Delete was the solid confirm style.
+    [Fact]
+    public void The_name_and_its_pill_are_apart_and_the_row_buttons_sit_in_a_box()
+    {
+        var page = Page();
+
+        Assert.Contains("Administrator Built in", page.Find($"[data-testid=admin-role-{BuiltInRoles.Administrator}]").TextContent);
+        var delete = page.Find("[data-testid=admin-role-rep] [data-testid=admin-role-delete]");
+        Assert.Contains("akml-admin-row-actions", delete.ParentElement!.ClassList);
+        Assert.Contains("akml-btn--destructive", delete.ClassList);
+    }
 }

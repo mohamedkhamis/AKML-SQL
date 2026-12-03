@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
+using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Pairing;
@@ -292,6 +293,58 @@ public sealed class TeamModeServiceTests : IDisposable
         Assert.True(right.Ok);
         Assert.Equal(TeamStates.On, Mode.State);
         Assert.Equal("khamis", _kit.Services.Accounts.Get(TeamStore.OwnerUserId)!.Username);
+    }
+
+    /// <summary>
+    /// Review R24: a wrong owner password at turn-on counts like a failed sign-in of the owner and is audited as a failed
+    /// turn-on; at the policy's threshold the owner is locked and even the right password is refused until the lock ends.
+    /// </summary>
+    [Fact]
+    public async Task Wrong_owner_passwords_at_turn_on_are_counted_audited_and_lock_the_owner()
+    {
+        await TurnOnAsync();
+        await Mode.DisableAsync(new TeamDisableArgs(TeamStore.OwnerUserId, true, TeamDisableRequest.ConfirmText));
+
+        for (var i = 0; i < 5; i++)
+            Assert.Equal(TeamModeTexts.OwnerPasswordWrong,
+                (await Mode.EnableAsync(new TeamEnableArgs(null, null, "guess number " + i, null, true, SourceAddress: "10.0.0.5"))).Message);
+
+        Assert.NotNull(_kit.Services.Accounts.Get(TeamStore.OwnerUserId)!.LockedUntilUtc);
+        Assert.Equal(5, _audit.Of(AuditEvents.TeamEnabled).Count(e => e.Outcome == AuditOutcomes.Failed));
+        var right = await Mode.EnableAsync(new TeamEnableArgs(null, null, OwnerPassword, null, true, SourceAddress: "10.0.0.5"));
+        Assert.False(right.Ok);
+        Assert.Equal(TeamModeTexts.OwnerLocked, right.Message);
+        Assert.Equal(TeamStates.Off, Mode.State);
+
+        _kit.Advance(TimeSpan.FromMinutes(16));
+        Assert.True((await Mode.EnableAsync(new TeamEnableArgs(null, null, OwnerPassword, null, true, SourceAddress: "10.0.0.6"))).Ok);
+    }
+
+    /// <summary>
+    /// Review R06: once Team mode is off, a connection that still carries a Team sign-in is refused everything — the
+    /// administration request it may have been polling with and the classic requests alike — until the engine closes it.
+    /// </summary>
+    [Fact]
+    public async Task After_turning_off_a_connection_with_a_team_sign_in_gets_nothing()
+    {
+        using var h = new AkmlSql.Engine.Tests.Team.Handlers.TeamEngineHarness(on: true, captureAudit: false);
+        var analyst = h.SignedInUser("anna", BuiltInRoles.Analyst);
+        Assert.True((await h.Team.Mode.DisableAsync(new TeamDisableArgs(TeamStore.OwnerUserId, true, TeamDisableRequest.ConfirmText))).Ok);
+        var users = h.Team.Accounts.List(includeDeleted: true).Count;
+
+        var create = h.SendRaw(analyst.Principal, MessageTypes.UserAdminRequest, new UserAdminRequest
+        {
+            Action = UserAdminActions.Create, TemporaryPassword = "temporary amber falcon",
+            User = new UserEditDto { Username = "mallory", DisplayName = "Mallory", RoleIds = new[] { BuiltInRoles.Administrator } },
+        });
+        var ping = h.SendRaw(analyst.Principal, MessageTypes.Ping, new EngineStatusInfo());
+
+        Assert.Equal(MessageTypes.Error, create!.MessageType);
+        Assert.Equal(users, h.Team.Accounts.List(includeDeleted: true).Count);
+        Assert.NotNull(ping);
+        Assert.Equal(MessageTypes.Error, ping!.MessageType);
+        Assert.Equal(AkmlSql.Engine.Team.Access.AccessGuard.SessionEndedText,
+            MessagePack.MessagePackSerializer.Deserialize<ErrorInfo>(ping.Payload!).Message);
     }
 
     // --- page manifest ---------------------------------------------------------------------------------

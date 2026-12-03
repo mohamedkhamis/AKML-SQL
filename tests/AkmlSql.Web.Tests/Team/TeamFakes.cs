@@ -45,6 +45,11 @@ internal sealed class FakeTeamAccount : ITeamAccount
 
     public Task InitializeAsync() => Task.CompletedTask;
 
+    /// <summary>Review R41: false for a page opened over plain HTTP from another computer.</summary>
+    public bool CanSignInHere { get; set; } = true;
+
+    public Task<bool> CanSignInHereAsync() => Task.FromResult(CanSignInHere);
+
     public Task<SignInAttempt> SignInAsync(string username, string password)
     {
         SignIns.Add((username, password));

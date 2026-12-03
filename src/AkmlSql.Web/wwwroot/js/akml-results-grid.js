@@ -96,6 +96,34 @@ export function init(rootEl, dotNetRef) {
     rootEl.addEventListener('keydown', state.onKeyDown);
     rootEl.addEventListener('contextmenu', state.onContextMenu);
     rootEl.addEventListener('click', state.onClick);
+
+    // UI review 2026-12-03 (EG7): keep aria-activedescendant pointing at a cell that is in the page. The body is virtualised,
+    // so after a scroll the active cell may not be rendered and axe reported aria-valid-attr-value.
+    state.onScroll = () => {
+        if (state.syncRaf) return;
+        state.syncRaf = requestAnimationFrame(() => { state.syncRaf = 0; syncActiveDescendant(rootEl); });
+    };
+    rootEl.addEventListener('scroll', state.onScroll, { passive: true });
+    if (typeof MutationObserver === 'function') {
+        state.observer = new MutationObserver(() => state.onScroll());
+        state.observer.observe(rootEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-active-id'] });
+    }
+    syncActiveDescendant(rootEl);
+}
+
+/**
+ * UI review 2026-12-03 (EG7): the grid writes the active cell's id to data-active-id; aria-activedescendant carries it only while
+ * that cell is rendered (a virtualised row scrolled out of view is not). Returns whether the attribute is set.
+ */
+export function syncActiveDescendant(rootEl) {
+    if (!rootEl) return false;
+    const id = rootEl.getAttribute('data-active-id');
+    if (id && byId(rootEl, id)) {
+        if (rootEl.getAttribute('aria-activedescendant') !== id) rootEl.setAttribute('aria-activedescendant', id);
+        return true;
+    }
+    if (rootEl.getAttribute('aria-activedescendant') !== null) rootEl.removeAttribute('aria-activedescendant');
+    return false;
 }
 
 /** Remove the listeners (the set left the page). */
@@ -109,6 +137,9 @@ export function dispose(rootEl) {
     rootEl.removeEventListener('keydown', state.onKeyDown);
     rootEl.removeEventListener('contextmenu', state.onContextMenu);
     rootEl.removeEventListener('click', state.onClick);
+    rootEl.removeEventListener('scroll', state.onScroll);
+    if (state.observer) state.observer.disconnect();
+    if (state.syncRaf) cancelAnimationFrame(state.syncRaf);
     if (state.raf) cancelAnimationFrame(state.raf);
     _grids.delete(rootEl);
 }

@@ -156,7 +156,7 @@ public sealed class AdminDelegationUiTests : AdminPageTestBase
 
         page.Find("[data-testid=admin-role-helpdesk] [data-testid=admin-role-delete]").Click();
 
-        Assert.Equal("1 account holds Helpdesk. Remove the role from it in Users, then delete the role.",
+        Assert.Equal("Helpdesk is held by 1 user. Take it away from them on the Users page, then delete it.",
             page.Find("[data-testid=admin-roles-message]").TextContent);
         Assert.Equal(before, Dialogs.Confirms.Count);
         Assert.DoesNotContain(Admin.RoleRequests, r => r.Action == RoleAdminActions.Delete);
@@ -169,7 +169,8 @@ public sealed class AdminDelegationUiTests : AdminPageTestBase
         var page = Ctx.Render<AdminRoles>();
         page.WaitForElement("[data-testid=admin-roles]");
 
-        Assert.Contains("akml-roles-name", page.Find($"[data-testid=admin-role-{BuiltInRoles.Analyst}] td").ClassList);
-        Assert.Contains(".akml-roles-name .akml-pill { margin-left:", page.Markup);
+        // Review TV-badge and live QA cycle 2 (L8): a space separates the name from its badge.
+        var cell = page.Find($"[data-testid=admin-role-{BuiltInRoles.Analyst}] td");
+        Assert.Equal("Analyst Built in", System.Text.RegularExpressions.Regex.Replace(cell.TextContent, @"\s+", " ").Trim());
     }
 }

@@ -63,15 +63,15 @@ public static class AiErrorText
         string suffix = code != null ? $", {code}" : string.Empty;
         string what = n switch
         {
-            _ when string.Equals(code, GoogleRejectedKey, StringComparison.Ordinal) => "rejected the API key. Check the key in Settings › AI",
-            401 or 403 => "rejected the API key. Check the key in Settings › AI",
-            404 => "does not know the endpoint or the model. Check them in Settings › AI",
+            _ when string.Equals(code, GoogleRejectedKey, StringComparison.Ordinal) => "rejected the API key. Check the API key in Settings › AI assistance",
+            401 or 403 => "rejected the API key. Check the API key in Settings › AI assistance",
+            404 => "does not know the endpoint or the model. Check them in Settings › AI assistance",
             408 or 504 => "did not answer in time. Try again",
             429 => "is rate-limiting or out of quota. Try again later, or check the plan",
             >= 500 => "is unavailable at the moment. Try again later",
             _ => "refused the request",
         };
-        return $"{providerId} {what} (HTTP {n}{suffix}).";
+        return $"{AkmlSql.Core.Config.AiProviderIds.DisplayName(providerId)} {what} (HTTP {n}{suffix}).";
     }
 
     /// <summary>

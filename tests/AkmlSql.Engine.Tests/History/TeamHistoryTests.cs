@@ -255,6 +255,90 @@ public sealed class TeamHistoryTests : IAsyncLifetime
         Assert.False(File.Exists(Path.Combine(_kit.Folder, "out.csv")));
     }
 
+    // ── retention (review R35) ──────────────────────────────────────────────────────────────────────────
+
+    /// <summary>One run in <paramref name="db"/> (a user's view, or the classic database) made <paramref name="age"/> ago.</summary>
+    private static async Task<long> SeedRunAsync(HistoryDatabase db, string path, string sql, TimeSpan age, bool favourite = false)
+    {
+        var id = await db.InsertEntryAsync(sql, false, "srv", "Northwind", null, 3, 1, (int)ExecutionStatus.Success, null, source: null, tabTitle: null);
+        await using var conn = new SqliteConnection($"Data Source={path}");
+        await conn.OpenAsync();
+        await using var cmd = new SqliteCommand("UPDATE history SET executed_at = @at, is_favorite = @fav WHERE id = @id;", conn);
+        cmd.Parameters.AddWithValue("@at", (DateTime.UtcNow - age).ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("@fav", favourite ? 1 : 0);
+        cmd.Parameters.AddWithValue("@id", id);
+        await cmd.ExecuteNonQueryAsync();
+        return id;
+    }
+
+    private static async Task<long[]> RunIdsAsync(string path, string where)
+    {
+        await using var conn = new SqliteConnection($"Data Source={path}");
+        await conn.OpenAsync();
+        await using var cmd = new SqliteCommand($"SELECT id FROM history WHERE {where} ORDER BY id;", conn);
+        var ids = new List<long>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) ids.Add(reader.GetInt64(0));
+        return ids.ToArray();
+    }
+
+    /// <summary>
+    /// Review R35 (data-model §3): the Team database holds every user's history, and <c>history.maxEntries</c> was sized for
+    /// one person's, so the cap counts each user's rows. One user's volume never removes another user's history.
+    /// </summary>
+    [Fact]
+    public async Task Retention_applies_the_entry_cap_to_each_user_and_never_removes_another_users_rows()
+    {
+        var history = _kit.Services.History;
+        await history.EnsureInitializedAsync();
+        var (ana, ben) = (history.Database.ForUser(_ana), history.Database.ForUser(_ben));
+        // Ben ran two queries three weeks ago. Ana ran five today. The cap is three.
+        var bens = new[]
+        {
+            await SeedRunAsync(ben, TeamDbPath, "SELECT 'ben 1'", TimeSpan.FromDays(21)),
+            await SeedRunAsync(ben, TeamDbPath, "SELECT 'ben 2'", TimeSpan.FromDays(20)),
+        };
+        var anas = new List<long>();
+        for (var i = 1; i <= 5; i++) anas.Add(await SeedRunAsync(ana, TeamDbPath, $"SELECT 'ana {i}'", TimeSpan.FromMinutes(60 - i)));
+
+        await history.StartRetentionAsync(new AkmlSql.Core.Config.HistorySettings { Enabled = true, RetentionDays = 90, MaxEntries = 3 });
+
+        Assert.Equal(bens, await RunIdsAsync(TeamDbPath, $"user_id = '{_ben}'"));                  // under the cap: untouched
+        Assert.Equal(anas.Skip(2).ToArray(), await RunIdsAsync(TeamDbPath, $"user_id = '{_ana}'")); // over it: her two oldest go
+    }
+
+    [Fact]
+    public async Task Retention_keeps_starred_rows_and_still_removes_every_users_rows_past_the_age_limit()
+    {
+        var history = _kit.Services.History;
+        await history.EnsureInitializedAsync();
+        var (ana, ben) = (history.Database.ForUser(_ana), history.Database.ForUser(_ben));
+        var benOld = await SeedRunAsync(ben, TeamDbPath, "SELECT 'ben old'", TimeSpan.FromDays(100));
+        var benStar = await SeedRunAsync(ben, TeamDbPath, "SELECT 'ben starred'", TimeSpan.FromDays(100), favourite: true);
+        // Ana is two over the cap of three; her oldest row is starred, so the two oldest unstarred rows go instead.
+        var anaStar = await SeedRunAsync(ana, TeamDbPath, "SELECT 'ana starred'", TimeSpan.FromMinutes(60), favourite: true);
+        var anas = new List<long>();
+        for (var i = 1; i <= 4; i++) anas.Add(await SeedRunAsync(ana, TeamDbPath, $"SELECT 'ana {i}'", TimeSpan.FromMinutes(50 - i)));
+
+        await history.StartRetentionAsync(new AkmlSql.Core.Config.HistorySettings { Enabled = true, RetentionDays = 90, MaxEntries = 3 });
+
+        Assert.Equal(new[] { benStar }, await RunIdsAsync(TeamDbPath, $"user_id = '{_ben}'"));
+        Assert.DoesNotContain(benOld, await RunIdsAsync(TeamDbPath, "1 = 1"));
+        Assert.Equal(new[] { anaStar, anas[2], anas[3] }, await RunIdsAsync(TeamDbPath, $"user_id = '{_ana}'"));
+    }
+
+    /// <summary>Review R35: the classic database (SSMS, and a browser before any activation) keeps its one cap over all rows.</summary>
+    [Fact]
+    public async Task The_classic_database_keeps_one_entry_cap_over_all_its_rows()
+    {
+        var ids = new List<long>();
+        for (var i = 1; i <= 5; i++) ids.Add(await SeedRunAsync(_classic.Database, _classic.Path, $"SELECT 'classic {i}'", TimeSpan.FromMinutes(60 - i)));
+
+        await _classic.Database.PurgeExpiredEntriesAsync(retentionDays: 90, maxEntries: 3);
+
+        Assert.Equal(ids.Skip(2).ToArray(), await RunIdsAsync(_classic.Path, "1 = 1"));
+    }
+
     // ── activation, Team mode off, never on, the pipe ───────────────────────────────────────────────────
 
     [Fact]

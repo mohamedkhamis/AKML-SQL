@@ -2,8 +2,12 @@
     Spec 048 (T082, web-ui.md §6): "Save to Saved queries" — the name (the tab's document name), the folder, an optional
     description, and "Link this connection", on when the tab is connected. A connection that cannot be linked says why.
     The name has focus on open; Enter in it saves, Escape cancels.
+    UI review 2026-12-03, PS11: the engine keeps two saved queries of one name in a folder (data-model §1.9 sets no rule), so
+    a name the chosen folder already has is a warning, not an error: Save still works, and keeps both.
 *@
+@using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
+@inject IServiceProvider Services
 
 <div class="akml-scrim" data-testid="library-save-scrim">
     <div class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="library-save-title" tabindex="-1"
@@ -16,12 +20,18 @@
                 <span class="akml-field-label">Name</span>
                 <input @ref="_nameInput" class="akml-input" type="text" spellcheck="false" maxlength="200" data-testid="library-save-name"
                        value="@_name" aria-invalid="@(NameError != null ? "true" : "false")"
-                       aria-describedby="@(NameError != null ? "library-save-name-error" : null)"
+                       aria-describedby="@DescribedBy"
                        @oninput="e => _name = e.Value?.ToString() ?? string.Empty" @onkeydown="OnNameKeyDownAsync" />
             </label>
             @if (NameError != null && _touched)
             {
                 <p class="akml-field-error" id="library-save-name-error" role="alert" data-testid="library-save-name-error">@NameError</p>
+            }
+            @if (NameTaken)
+            {
+                <p class="akml-hint" id="library-save-name-taken" role="status" data-testid="library-save-name-taken">
+                    This folder already has a saved query named “@_name.Trim()”. Saving keeps both.
+                </p>
             }
             <label class="akml-field">
                 <span class="akml-field-label">Folder</span>
@@ -68,6 +78,34 @@
     private bool _link;
     private bool _touched;
     private LibrarySaveQuestion? _shown;
+    private IReadOnlyList<QueryHeaderDto> _existing = Array.Empty<QueryHeaderDto>();
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The names already saved, to warn about a second one in the same folder; without a library to ask, no warning.
+        if (Services.GetService(typeof(ILibraryService)) is not ILibraryService { IsAvailable: true } library) return;
+        try
+        {
+            var tree = await library.TreeAsync();
+            if (tree.Ok) _existing = tree.Queries;
+        }
+        catch (Exception) { /* the warning is a help, never a reason not to save */ }
+    }
+
+    /// <summary>The chosen folder holds a saved query of this name (trimmed, any letter case).</summary>
+    private bool NameTaken => NameError == null && _existing.Any(q => q.FolderId == _folderId
+        && string.Equals(q.Name.Trim(), _name.Trim(), StringComparison.CurrentCultureIgnoreCase));
+
+    private string? DescribedBy
+    {
+        get
+        {
+            var ids = new List<string>();
+            if (NameError != null) ids.Add("library-save-name-error");
+            if (NameTaken) ids.Add("library-save-name-taken");
+            return ids.Count == 0 ? null : string.Join(" ", ids);
+        }
+    }
 
     protected override void OnParametersSet()
     {

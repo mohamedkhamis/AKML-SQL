@@ -1,13 +1,24 @@
+@*
+    Spec 048 (US7, contracts/web-ui.md §10): the audit log's page of entries, with a row's details expanded in place. Times
+    are UTC, as the header says. Review 2026-12-03 (TA7, TV5): the details name only what the entry has — no empty labels,
+    no lone "/" for a server and database it never had, no "-1" for a statement without a row count — and the details JSON
+    is laid out with its text readable (Blazor writes it as text, never as markup).
+*@
+@using System.Globalization
+@using System.Text
+@using System.Text.Encodings.Web
+@using System.Text.Json
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
+@using AkmlSql.Web.Pages.Admin
 
 <table class="akml-table akml-table--stack" data-testid="admin-audit">
-    <thead><tr><th scope="col">Time (UTC)</th><th scope="col">User</th><th scope="col">Event</th><th scope="col">Outcome</th><th scope="col">Connection</th><th scope="col">Detail</th></tr></thead>
+    <thead><tr><th scope="col">Time (@AdminTime.Zone)</th><th scope="col">User</th><th scope="col">Event</th><th scope="col">Outcome</th><th scope="col">Connection</th><th scope="col">Detail</th></tr></thead>
     <tbody>
         @foreach (var entry in Entries)
         {
             <tr data-testid="@($"audit-row-{entry.Id}")">
-                <td data-label="Time (UTC)">@entry.AtUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td><td data-label="User">@AuditCsv.UserLabel(entry, Users)</td>
+                <td data-label="Time (@AdminTime.Zone)" class="akml-admin-nowrap">@AdminTime.Seconds(entry.AtUtc)</td><td data-label="User">@AuditCsv.UserLabel(entry, Users)</td>
                 @* Live QA cycle 2 (M10): the event and outcome in words; the id stays in the tooltip and the CSV. *@
                 <td data-label="Event" class="akml-audit-event" title="@entry.Event">@AuditLabels.Event(entry.Event)</td><td data-label="Outcome">@AuditLabels.Outcome(entry.Outcome)</td><td data-label="Connection">@entry.ConnectionName</td>
                 <td class="akml-table-actions"><button type="button" class="akml-btn akml-btn--compact" data-testid="@($"audit-detail-{entry.Id}")"
@@ -16,13 +27,24 @@
             </tr>
             @if (_detail == entry.Id)
             {
-                <tr class="akml-audit-detail-row"><td colspan="6"><div id="@($"audit-detail-content-{entry.Id}")" data-testid="@($"audit-detail-content-{entry.Id}")">
-                    <dl><dt>Source address</dt><dd>@entry.SourceAddress</dd><dt>Target</dt><dd>@entry.Target</dd>
-                    <dt>Server / database</dt><dd>@entry.Server / @entry.Database</dd><dt>Rows affected</dt><dd>@entry.RowsAffected</dd>
-                    <dt>Duration (ms)</dt><dd>@entry.DurationMs</dd></dl>
-                    @if (entry.Shortened) { <p class="akml-hint">Statement shortened to 64 KB.</p> }
-                    <pre style="white-space:pre-wrap;overflow-wrap:anywhere">@entry.StatementText</pre>
-                    <pre style="white-space:pre-wrap;overflow-wrap:anywhere">@entry.Details</pre>
+                var facts = Facts(entry);
+                var hasStatement = !string.IsNullOrWhiteSpace(entry.StatementText);
+                var hasDetails = !string.IsNullOrWhiteSpace(entry.Details);
+                <tr class="akml-admin-detail-row"><td colspan="6"><div class="akml-admin-audit-detail" id="@($"audit-detail-content-{entry.Id}")" data-testid="@($"audit-detail-content-{entry.Id}")">
+                    @if (facts.Count > 0 || hasStatement || hasDetails)
+                    {
+                        <dl class="akml-admin-facts">
+                            @foreach (var (label, value) in facts) { <dt>@label</dt><dd>@value</dd> }
+                            @if (hasStatement)
+                            {
+                                <dt>Statement</dt>
+                                <dd><pre class="akml-admin-audit-text">@entry.StatementText</pre>
+                                    @if (entry.Shortened) { <span class="akml-hint">Statement shortened to 64 KB.</span> }</dd>
+                            }
+                            @if (hasDetails) { <dt>Details</dt><dd><pre class="akml-admin-audit-text">@Readable(entry.Details!)</pre></dd> }
+                        </dl>
+                    }
+                    else { <p class="akml-hint">Nothing more was recorded for this entry.</p> }
                 </div></td></tr>
             }
         }
@@ -33,11 +55,42 @@
 <style>
     /* Event names are dotted words with no spaces (connection.grant.changed): let them break at a narrow width. */
     .akml-audit-event { overflow-wrap: anywhere; }
-    .akml-audit-detail-row dd { margin-left: var(--akml-scalar-spacing-m); overflow-wrap: anywhere; }
 </style>
 
 @code {
     [Parameter] public AuditEntryDto[] Entries { get; set; } = Array.Empty<AuditEntryDto>();
     [Parameter] public DirectoryUserDto[] Users { get; set; } = Array.Empty<DirectoryUserDto>();
     private long? _detail;
+
+    /// <summary>The labelled values an entry really has, in reading order.</summary>
+    internal static List<(string Label, string Value)> Facts(AuditEntryDto entry)
+    {
+        var facts = new List<(string, string)>();
+        void Add(string label, string? value) { if (!string.IsNullOrWhiteSpace(value)) facts.Add((label, value!)); }
+        Add("Source address", entry.SourceAddress);
+        Add("Target", entry.Target);
+        var hasServer = !string.IsNullOrWhiteSpace(entry.Server);
+        var hasDatabase = !string.IsNullOrWhiteSpace(entry.Database);
+        if (hasServer && hasDatabase) facts.Add(("Server / database", $"{entry.Server} / {entry.Database}"));
+        else if (hasServer) facts.Add(("Server", entry.Server!));
+        else if (hasDatabase) facts.Add(("Database", entry.Database!));
+        // The engine stores -1 for a statement that reports no count (a SELECT): that is "no count", not a number to show.
+        if (entry.RowsAffected is >= 0) facts.Add(("Rows affected", entry.RowsAffected.Value.ToString("N0", CultureInfo.InvariantCulture)));
+        if (entry.DurationMs is { } ms) facts.Add(("Duration", ms.ToString("N0", CultureInfo.InvariantCulture) + " ms"));
+        return facts;
+    }
+
+    /// <summary>The details JSON indented, with its text unescaped ("ل…" reads as the name it is); anything else as stored.</summary>
+    internal static string Readable(string details)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(details);
+            using var stream = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+                document.RootElement.WriteTo(writer);
+            return Encoding.UTF8.GetString(stream.ToArray());
+        }
+        catch (JsonException) { return details; }
+    }
 }

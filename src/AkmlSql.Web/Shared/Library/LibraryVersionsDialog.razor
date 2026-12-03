@@ -2,14 +2,21 @@
     Spec 048 (T082, FR-036, web-ui.md §5): a saved query's versions, newest first (the last 100, the current one included).
     Tick two to Compare them side by side (TextCompareView, as History compares); "Restore this version" saves the one ticked
     as the newest. A reviewed library is read-only: no restore. Escape and Close close it.
+    UI review 2026-12-03 (PS6, TM8): it uses the focus stack (akml-ui.js) as the other dialogs do: it remembers who opened it,
+    keeps Tab inside, puts the focus on the button that replaces the one pressed (Compare and Back to the list swap the
+    footer, which used to drop the focus to the page, where Escape no longer reached the dialog), and gives the focus back
+    exactly once when it closes or the page removes it.
 *@
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
 @using System.Globalization
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
 @inject ILibraryService Library
 
 <div class="akml-scrim" data-testid="library-versions-scrim">
-    <div class="akml-dialog akml-dialog--wide akml-library-versions" role="dialog" aria-modal="true" aria-labelledby="library-versions-title"
+    <div @ref="_panel" class="akml-dialog akml-dialog--wide akml-library-versions" role="dialog" aria-modal="true" aria-labelledby="library-versions-title"
          tabindex="-1" data-testid="library-versions-dialog" @onkeydown="OnKeyDownAsync">
         <div class="akml-dialog-header">
             <h2 class="akml-dialog-title" id="library-versions-title">Versions of @Query.Name</h2>
@@ -60,7 +67,7 @@
         <div class="akml-dialog-footer">
             @if (_compare != null)
             {
-                <button type="button" class="akml-btn" data-testid="library-versions-back" @onclick="() => _compare = null">Back to the list</button>
+                <button type="button" class="akml-btn" data-testid="library-versions-back" @onclick="BackToList">Back to the list</button>
             }
             else
             {
@@ -108,11 +115,60 @@
         _versions = reply.Versions.OrderByDescending(v => v.Version).ToArray();
     }
 
+    private ElementReference _panel;
+    private IJSObjectReference? _ui;
+    private string? _focusNext;
+    private bool _restored;
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
-        try { await _close.FocusAsync(); }
-        catch (Exception) { /* not attached */ }
+        try
+        {
+            if (firstRender)
+            {
+                _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                if (_ui != null)
+                {
+                    await _ui.InvokeVoidAsync("stashFocus", ".akml-library-versions");
+                    await _ui.InvokeVoidAsync("trapTab", _panel);
+                }
+                await _close.FocusAsync();
+            }
+            else if (_focusNext is { } selector && _ui != null)
+            {
+                _focusNext = null;
+                await _ui.InvokeVoidAsync("focusFirst", _panel, selector);
+            }
+        }
+        catch (JSDisconnectedException) { /* tab closing */ }
+        catch (JSException) { /* element gone */ }
+        catch (InvalidOperationException) { /* no JS (prerender, a test host) */ }
+    }
+
+    private void BackToList()
+    {
+        _compare = null;
+        _focusNext = "[data-testid=library-versions-compare]";
+    }
+
+    private async Task RestoreFocusOnceAsync()
+    {
+        if (_restored) return;
+        _restored = true;
+        try { if (_ui != null) await _ui.InvokeVoidAsync("restoreFocus"); }
+        catch (JSDisconnectedException) { }
+        catch (JSException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // Removed by the page without Close (a version was restored): the focus still goes back.
+        await RestoreFocusOnceAsync();
+        if (_ui != null)
+        {
+            try { await _ui.DisposeAsync(); }
+            catch (JSDisconnectedException) { }
+        }
     }
 
     private void Pick(int version, bool on)
@@ -140,6 +196,7 @@
             }
             _compare = (left.Versions.FirstOrDefault()?.SqlText ?? string.Empty, right.Versions.FirstOrDefault()?.SqlText ?? string.Empty,
                 $"Version {older}", $"Version {newer}");
+            _focusNext = "[data-testid=library-versions-back]";
         }
         finally
         {
@@ -167,7 +224,11 @@
         }
     }
 
-    private Task CloseAsync() => OnClose.InvokeAsync();
+    private async Task CloseAsync()
+    {
+        await RestoreFocusOnceAsync();
+        await OnClose.InvokeAsync();
+    }
 
     private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CloseAsync() : Task.CompletedTask;
 

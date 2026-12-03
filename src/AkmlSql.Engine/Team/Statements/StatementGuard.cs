@@ -133,7 +133,7 @@ public sealed class StatementGuard : IStatementGate
             }
         }
 
-        if (refusals.Count > 0) Audit(userId, session, sql, refusals);
+        if (refusals.Count > 0) Audit(userId, session, sql, kind, refusals);
         return refusals;
     }
 
@@ -153,7 +153,7 @@ public sealed class StatementGuard : IStatementGate
     /// <summary>How many parse errors a refusal lists (the first is the one to fix; later ones often follow from it).</summary>
     private const int MaxSyntaxErrors = 3;
 
-    private void Audit(string userId, SessionState? session, string sql, IReadOnlyList<StatementRefusal> refusals)
+    private void Audit(string userId, SessionState? session, string sql, DatabaseKind kind, IReadOnlyList<StatementRefusal> refusals)
     {
         var text = sql ?? string.Empty;
         var shortened = text.Length > MaxAuditedText;
@@ -165,6 +165,8 @@ public sealed class StatementGuard : IStatementGate
             ConnectionName = session?.SharedConnectionId,
             Database = session?.DatabaseName,
             StatementText = shortened ? text[..MaxAuditedText] : text,
+            // The sanitizer reads the text with this server's quoting rules (review R09/R28).
+            StatementKind = kind,
             Details = JsonSerializer.Serialize(new
             {
                 refusals = refusals.Select(r => new

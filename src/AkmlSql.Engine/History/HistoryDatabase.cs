@@ -1047,6 +1047,11 @@ public sealed class HistoryDatabase : IDisposable
     /// 1. Deletes non-favorite entries older than <paramref name="retentionDays"/>.
     /// 2. If total count exceeds <paramref name="maxEntries"/>, deletes oldest non-favorite entries.
     /// FTS cleanup is handled automatically by the AFTER DELETE trigger.
+    /// <para>
+    /// Spec 048 (review R35, data-model §3): in the Team store's per-user database the cap of step 2 counts each user's
+    /// rows. It was sized for one person's history, and one user's volume must not remove another user's rows before the
+    /// age limit of step 1 does.
+    /// </para>
     /// </summary>
     public async Task PurgeExpiredEntriesAsync(int retentionDays, int maxEntries)
     {
@@ -1066,6 +1071,36 @@ public sealed class HistoryDatabase : IDisposable
                 Log.Information("History purge: deleted {Count} entries older than {Days} days",
                     expiredCount, retentionDays);
             }
+        }
+
+        // Step 2 in the Team store's database: the same rule, once for each user who is over the cap.
+        if (_perUser)
+        {
+            var over = new List<(string UserId, long Total)>();
+            await using (var usersCmd = new SqliteCommand(
+                "SELECT user_id, COUNT(*) FROM history WHERE user_id IS NOT NULL GROUP BY user_id HAVING COUNT(*) > @max;", conn))
+            {
+                usersCmd.Parameters.AddWithValue("@max", maxEntries);
+                await using var reader = await usersCmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync()) over.Add((reader.GetString(0), reader.GetInt64(1)));
+            }
+
+            foreach (var (userId, userTotal) in over)
+            {
+                await using var deleteCmd = new SqliteCommand(@"
+                    DELETE FROM history WHERE id IN (
+                        SELECT id FROM history
+                        WHERE is_favorite = 0 AND user_id = @uid
+                        ORDER BY executed_at ASC
+                        LIMIT @limit
+                    );", conn);
+                deleteCmd.Parameters.AddWithValue("@uid", userId);
+                deleteCmd.Parameters.AddWithValue("@limit", userTotal - maxEntries);
+                var deletedCount = await deleteCmd.ExecuteNonQueryAsync();
+                Log.Information("History purge: deleted {Count} excess entries of user {User} (total was {Total}, limit is {Max} per user)",
+                    deletedCount, userId, userTotal, maxEntries);
+            }
+            return;
         }
 
         // Step 2: If still over limit, delete oldest non-favorite entries

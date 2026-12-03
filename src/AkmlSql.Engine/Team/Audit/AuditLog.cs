@@ -88,7 +88,7 @@ public sealed class AuditLog : IAuditLog, IDisposable
                 check.Parameters.AddWithValue("$since", TeamStore.Iso(now - TimeSpan.FromMinutes(10)));
                 if (check.ExecuteScalar() != null) return 0;
             }
-            var sql = AuditSanitizer.Limit(AuditSanitizer.Text(auditEvent.StatementText), 65_536, out var shortened);
+            var sql = AuditSanitizer.Limit(AuditSanitizer.Statement(auditEvent.StatementText, auditEvent.StatementKind == AkmlSql.Core.DatabaseKind.PostgreSql), 65_536, out var shortened);
             using var cmd = connection.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO audit_events(at_utc,event,user_id,username,source_address,outcome,target,details,connection_name,server,database_name,statement_text,shortened,rows_affected,duration_ms)
@@ -101,7 +101,8 @@ public sealed class AuditLog : IAuditLog, IDisposable
             Add(cmd, "$connection", Safe(auditEvent.ConnectionName)); Add(cmd, "$server", Safe(auditEvent.Server)); Add(cmd, "$database", Safe(auditEvent.Database));
             Add(cmd, "$sql", sql); Add(cmd, "$short", shortened ? 1 : 0); Add(cmd, "$rows", auditEvent.RowsAffected); Add(cmd, "$duration", auditEvent.DurationMs);
             var id = (long)cmd.ExecuteScalar()!;
-            if (auditEvent.Event == AuditEvents.StatementRun && auditEvent.Outcome == AuditOutcomes.Started) _running.Add(id);
+            // A statement run and a grid Apply are written before they run and completed once (review of PR #262, GA1).
+            if (auditEvent.Outcome == AuditOutcomes.Started && auditEvent.Event is AuditEvents.StatementRun or AuditEvents.GridApplied) _running.Add(id);
             return id;
         }
     }
@@ -114,54 +115,64 @@ public sealed class AuditLog : IAuditLog, IDisposable
         {
             using var connection = Open();
             using var cmd = connection.CreateCommand();
-            cmd.CommandText = "UPDATE audit_events SET outcome=$outcome,rows_affected=$rows,duration_ms=$duration,details=COALESCE($details,details) WHERE id=$id AND event='statement.run' AND outcome='started'";
+            cmd.CommandText = "UPDATE audit_events SET outcome=$outcome,rows_affected=$rows,duration_ms=$duration,details=COALESCE($details,details) WHERE id=$id AND event IN ('statement.run','grid.applied') AND outcome='started'";
             Add(cmd, "$outcome", outcome); Add(cmd, "$rows", rowsAffected); Add(cmd, "$duration", durationMs); Add(cmd, "$details", AuditSanitizer.Details(details)); Add(cmd, "$id", id);
             if (cmd.ExecuteNonQuery() == 0) Log.Debug("Ignored completion of audit entry {AuditId}", id);
             _running.Remove(id);
         }
     }
 
+    /// <summary>
+    /// Reads one page from its own connection. WAL lets a reader work beside the writer, so only the start is serialized with
+    /// writes: the first read fixes the snapshot, and the copy of the runs in flight must describe that same moment (a
+    /// <c>started</c> row is this engine's only while its id is in the set). The filtered count and the page, which a text
+    /// filter or an export turns into a scan of the whole log, are then read without holding up the entry every statement
+    /// writes before it runs (review R29). The transaction is deferred: the default one would take SQLite's write lock.
+    /// </summary>
     public AuditSearchResponse Search(AuditSearchRequest request)
     {
+        using var connection = Open();
+        using var tx = connection.BeginTransaction(deferred: true);
+        using var cmd = connection.CreateCommand(); cmd.Transaction = tx;
+        cmd.CommandText = "SELECT COALESCE(MAX(id),0) FROM audit_events";
+        long max;
+        HashSet<long> running;
         lock (_sync)
         {
-            using var connection = Open();
-            using var tx = connection.BeginTransaction();
-            using var cmd = connection.CreateCommand(); cmd.Transaction = tx;
-            cmd.CommandText = "SELECT COALESCE(MAX(id),0) FROM audit_events";
-            var max = (long)cmd.ExecuteScalar()!;
-            var snapshot = request.SnapshotId.HasValue ? Math.Clamp(request.SnapshotId.Value, 0, max) : max;
-            var where = new StringBuilder("id<=$snapshot"); Add(cmd, "$snapshot", snapshot);
-            void Filter(string clause, string key, object? value) { if (value == null) return; where.Append(" AND " + clause); Add(cmd, key, value); }
-            Filter("user_id=$user", "$user", request.UserId);
-            Filter("connection_name=$connection", "$connection", request.ConnectionName);
-            Filter("at_utc>=$from", "$from", request.FromUtc.HasValue ? TeamStore.Iso(request.FromUtc.Value) : null);
-            Filter("at_utc<=$to", "$to", request.ToUtc.HasValue ? TeamStore.Iso(request.ToUtc.Value) : null);
-            Filter("instr(lower(COALESCE(statement_text,'')),lower($text))>0", "$text", request.Text);
-            if (request.Events is { Length: > 0 })
-            {
-                var events = request.Events.Take(100).ToArray();
-                where.Append(" AND event IN (" + string.Join(",", events.Select((_, i) => "$e" + i)) + ")");
-                for (var i = 0; i < events.Length; i++) Add(cmd, "$e" + i, events[i]);
-            }
-            cmd.CommandText = "SELECT COUNT(*) FROM audit_events WHERE " + where;
-            var total = Convert.ToInt32(cmd.ExecuteScalar());
-            cmd.CommandText = "SELECT id,at_utc,event,user_id,username,source_address,outcome,target,details,connection_name,server,database_name,statement_text,shortened,rows_affected,duration_ms FROM audit_events WHERE " + where + " ORDER BY at_utc DESC,id DESC LIMIT $limit OFFSET $offset";
-            Add(cmd, "$limit", Math.Clamp(request.Limit, 1, 1000)); Add(cmd, "$offset", Math.Max(request.Offset, 0));
-            var entries = new List<AuditEntryDto>(); var bytes = 0;
-            using (var reader = cmd.ExecuteReader())
-                while (reader.Read())
-                {
-                    string? Str(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
-                    var entry = new AuditEntryDto { Id = reader.GetInt64(0), AtUtc = TeamStore.ParseIso(Str(1))!.Value, Event = reader.GetString(2), UserId = Str(3), Username = Str(4), SourceAddress = Str(5), Outcome = reader.GetString(6), Target = Str(7), Details = Str(8), ConnectionName = Str(9), Server = Str(10), Database = Str(11), StatementText = Str(12), Shortened = reader.GetBoolean(13), RowsAffected = reader.IsDBNull(14) ? null : reader.GetInt64(14), DurationMs = reader.IsDBNull(15) ? null : reader.GetInt64(15) };
-                    if (entry.Outcome == AuditOutcomes.Started && !_running.Contains(entry.Id)) entry.Outcome = AuditOutcomes.Unknown;
-                    var size = Encoding.UTF8.GetByteCount(entry.StatementText ?? "") + Encoding.UTF8.GetByteCount(entry.Details ?? "") + 48_000;
-                    if (entries.Count > 0 && bytes + size > 12_000_000) break;
-                    entries.Add(entry); bytes += size;
-                }
-            tx.Commit();
-            return new() { Entries = entries.ToArray(), Total = total, SnapshotId = snapshot };
+            max = (long)cmd.ExecuteScalar()!;
+            running = new HashSet<long>(_running);
         }
+        var snapshot = request.SnapshotId.HasValue ? Math.Clamp(request.SnapshotId.Value, 0, max) : max;
+        var where = new StringBuilder("id<=$snapshot"); Add(cmd, "$snapshot", snapshot);
+        void Filter(string clause, string key, object? value) { if (value == null) return; where.Append(" AND " + clause); Add(cmd, key, value); }
+        Filter("user_id=$user", "$user", request.UserId);
+        Filter("connection_name=$connection", "$connection", request.ConnectionName);
+        Filter("at_utc>=$from", "$from", request.FromUtc.HasValue ? TeamStore.Iso(request.FromUtc.Value) : null);
+        Filter("at_utc<=$to", "$to", request.ToUtc.HasValue ? TeamStore.Iso(request.ToUtc.Value) : null);
+        Filter("instr(lower(COALESCE(statement_text,'')),lower($text))>0", "$text", request.Text);
+        if (request.Events is { Length: > 0 })
+        {
+            var events = request.Events.Take(100).ToArray();
+            where.Append(" AND event IN (" + string.Join(",", events.Select((_, i) => "$e" + i)) + ")");
+            for (var i = 0; i < events.Length; i++) Add(cmd, "$e" + i, events[i]);
+        }
+        cmd.CommandText = "SELECT COUNT(*) FROM audit_events WHERE " + where;
+        var total = Convert.ToInt32(cmd.ExecuteScalar());
+        cmd.CommandText = "SELECT id,at_utc,event,user_id,username,source_address,outcome,target,details,connection_name,server,database_name,statement_text,shortened,rows_affected,duration_ms FROM audit_events WHERE " + where + " ORDER BY at_utc DESC,id DESC LIMIT $limit OFFSET $offset";
+        Add(cmd, "$limit", Math.Clamp(request.Limit, 1, 1000)); Add(cmd, "$offset", Math.Max(request.Offset, 0));
+        var entries = new List<AuditEntryDto>(); var bytes = 0;
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read())
+            {
+                string? Str(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+                var entry = new AuditEntryDto { Id = reader.GetInt64(0), AtUtc = TeamStore.ParseIso(Str(1))!.Value, Event = reader.GetString(2), UserId = Str(3), Username = Str(4), SourceAddress = Str(5), Outcome = reader.GetString(6), Target = Str(7), Details = Str(8), ConnectionName = Str(9), Server = Str(10), Database = Str(11), StatementText = Str(12), Shortened = reader.GetBoolean(13), RowsAffected = reader.IsDBNull(14) ? null : reader.GetInt64(14), DurationMs = reader.IsDBNull(15) ? null : reader.GetInt64(15) };
+                if (entry.Outcome == AuditOutcomes.Started && !running.Contains(entry.Id)) entry.Outcome = AuditOutcomes.Unknown;
+                var size = Encoding.UTF8.GetByteCount(entry.StatementText ?? "") + Encoding.UTF8.GetByteCount(entry.Details ?? "") + 48_000;
+                if (entries.Count > 0 && bytes + size > 12_000_000) break;
+                entries.Add(entry); bytes += size;
+            }
+        tx.Commit();
+        return new() { Entries = entries.ToArray(), Total = total, SnapshotId = snapshot };
     }
 
     public void PurgeExpired()

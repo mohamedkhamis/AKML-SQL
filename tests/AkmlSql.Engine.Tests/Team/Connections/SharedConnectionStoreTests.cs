@@ -51,6 +51,26 @@ public sealed class SharedConnectionStoreTests : IDisposable
         Assert.Equal(Secret, Store.Password(created.Connection.Id));
     }
 
+    /// <summary>
+    /// Review of R31 (2026-12-03): without an id the store read every row and answered with the first, so a form or a request
+    /// without an id stood for whichever connection came first (its stored password for Test, its record as the "before" of
+    /// an update, a delete that reported success).
+    /// </summary>
+    [Fact]
+    public void No_id_names_no_connection()
+    {
+        var created = Store.Create(Sales(), Secret).Connection!;
+        var form = created.ToDto();
+        form.Id = null!;
+        form.DefaultDatabase = "SalesArchive";
+
+        Assert.Null(Store.Get(null!));
+        Assert.Null(Store.Get(string.Empty));
+        Assert.Equal(ConnectionTexts.NotFound, Store.Update(form, null).Message);
+        Assert.Equal(ConnectionTexts.NotFound, Store.Delete(null!).Message);
+        Assert.Equal(created.DefaultDatabase, Store.Get(created.Id)!.DefaultDatabase);
+    }
+
     [Fact]
     public void A_secret_copied_to_another_row_does_not_open()
     {

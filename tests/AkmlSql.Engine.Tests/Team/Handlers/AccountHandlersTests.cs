@@ -219,6 +219,28 @@ public sealed class AccountHandlersTests : IDisposable
         Assert.Contains(PasswordPolicy.TooShortText(12), reply.Problems);
     }
 
+    /// <summary>
+    /// Review R24: wrong current passwords in password changes count towards the sign-in throttle of the caller's address,
+    /// so a stolen session is not an unlimited password oracle; a throttled address's change checks nothing.
+    /// </summary>
+    [Fact]
+    public void Wrong_current_passwords_throttle_the_address_like_failed_sign_ins()
+    {
+        var (_, guesser, _) = _h.SignedInUser("hugo", BuiltInRoles.Developer);
+        var (victimId, victim, _) = _h.SignedInUser("hilda", BuiltInRoles.Developer);
+        for (var i = 0; i < 10; i++)
+            Assert.False(_h.Send<PasswordChangeRequest, PasswordChangeResponse>(guesser, MessageTypes.PasswordChangeRequest,
+                new PasswordChangeRequest { CurrentPassword = "guess number " + i, NewPassword = "a brand new long phrase" })!.Ok);
+        var hash = _h.Team.Accounts.Get(victimId)!.PasswordHash;
+
+        var reply = _h.Send<PasswordChangeRequest, PasswordChangeResponse>(victim, MessageTypes.PasswordChangeRequest,
+            new PasswordChangeRequest { CurrentPassword = TeamEngineHarness.UserPassword, NewPassword = "a brand new long phrase" });
+
+        Assert.False(reply!.Ok);
+        Assert.Equal(SignInService.ThrottledText, reply.Message);
+        Assert.Equal(hash, _h.Team.Accounts.Get(victimId)!.PasswordHash);
+    }
+
     [Fact]
     public void A_password_change_ends_the_other_sessions_and_keeps_this_one()
     {

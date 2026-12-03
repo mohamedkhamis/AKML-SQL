@@ -5,16 +5,20 @@
 @inject IJSRuntime JS
 
 <div class="akml-scrim">
-    <div class="akml-dialog akml-dialog-body" role="dialog" aria-modal="true" aria-labelledby="legacy-import-title"
+    <div class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="legacy-import-title" tabindex="-1"
          data-testid="legacy-import-dialog" @ref="_panel" @onkeydown="KeyAsync">
-        <h2 id="legacy-import-title">Bring this browser's data into your account?</h2>
-        <p>The originals stay in this browser. Imported items will follow your account on the AKML server.</p>
-        <ul><li>@Offer.SettingsSections settings sections</li><li>@Offer.Styles styles</li><li>@Offer.Snippets snippets</li><li>@Offer.Connections saved connections</li></ul>
-        <p class="akml-hint">Saved connections are imported when your account can add personal connections. Passwords are not imported.</p>
-        @if (_error != null) { <p class="akml-field-error" role="alert">@_error</p> }
-        <div class="akml-dialog-actions">
-            <button type="button" class="akml-btn" data-testid="legacy-import-decline" disabled="@_busy" @onclick="DeclineAsync" @ref="_decline">Not now</button>
-            <button type="button" class="akml-btn akml-btn--primary" data-testid="legacy-import-accept" disabled="@_busy" @onclick="AcceptAsync">@(_busy ? "Importing…" : "Import")</button>
+        <div class="akml-dialog-header">
+            <h2 class="akml-dialog-title" id="legacy-import-title">Bring this browser's data into your account?</h2>
+        </div>
+        <div class="akml-dialog-body">
+            <p>The originals stay in this browser. Imported items will follow your account on the AKML server.</p>
+            <ul><li>@Offer.SettingsSections settings sections</li><li>@Offer.Styles styles</li><li>@Offer.Snippets snippets</li><li>@Offer.Connections saved connections</li></ul>
+            <p class="akml-hint">Saved connections are imported when your account can add personal connections. Passwords are not imported.</p>
+            @if (_error != null) { <p class="akml-field-error" role="alert">@_error</p> }
+        </div>
+        <div class="akml-dialog-footer">
+            <button type="button" class="akml-btn" data-testid="legacy-import-decline" aria-disabled="@(_busy ? "true" : null)" @onclick="DeclineAsync" @ref="_decline">Not now</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="legacy-import-accept" aria-disabled="@(_busy ? "true" : null)" @onclick="AcceptAsync">@(_busy ? "Importing…" : "Import")</button>
         </div>
     </div>
 </div>

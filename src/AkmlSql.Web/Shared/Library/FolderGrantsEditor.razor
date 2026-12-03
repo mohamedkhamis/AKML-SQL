@@ -1,4 +1,8 @@
-@* Spec 048 (T139): shared-root grants. Subfolders inherit; the engine checks the owner/administrator on every call. *@
+@*
+    Spec 048 (T139): shared-root grants. Subfolders inherit; the engine checks the owner/administrator on every call.
+    UI review 2026-12-03: focus stays in the dialog after Add, Remove and Save (TA3, TV3, R18); a long name cannot push Add out
+    of the dialog (TV2); an access box keeps its text in a hovered row in high contrast (R47).
+*@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
 @using AkmlSql.Web.Services
@@ -9,7 +13,7 @@
 @inject IJSRuntime JS
 
 <div class="akml-scrim">
-    <div @ref="_panel" class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="folder-grants-title"
+    <div @ref="_panel" tabindex="-1" class="akml-dialog akml-folder-grants" role="dialog" aria-modal="true" aria-labelledby="folder-grants-title"
          data-testid="folder-grants-editor" @onkeydown="OnKeyDownAsync">
         <div class="akml-dialog-header"><h2 id="folder-grants-title" class="akml-dialog-title">Who has access to @Folder.Name</h2></div>
         <div class="akml-dialog-body akml-folder-grants-body">
@@ -27,20 +31,20 @@
                         {
                             var r = row;
                             <tr data-testid="@($"folder-grant-{r.PrincipalType}-{r.PrincipalId}")">
-                                <td>@NameOf(r.PrincipalType, r.PrincipalId)</td>
+                                <td class="akml-folder-grants-name">@NameOf(r.PrincipalType, r.PrincipalId)</td>
                                 <td><select class="akml-select" aria-label="@($"Access for {NameOf(r.PrincipalType, r.PrincipalId)}")" data-testid="folder-grant-access"
                                             value="@r.Access" @onchange="e => r.Access = e.Value?.ToString() ?? FolderAccessLevels.View">
                                     <option value="view">View</option><option value="edit">Edit</option>
                                 </select></td>
-                                <td><button type="button" class="akml-btn akml-btn--compact" aria-label="@($"Remove {NameOf(r.PrincipalType, r.PrincipalId)}")"
-                                            data-testid="folder-grant-remove" @onclick="() => _rows.Remove(r)">Remove</button></td>
+                                <td><button type="button" id="@RemoveId(r)" class="akml-btn akml-btn--compact" aria-label="@($"Remove {NameOf(r.PrincipalType, r.PrincipalId)}")"
+                                            data-testid="folder-grant-remove" @onclick="() => Remove(r)">Remove</button></td>
                             </tr>
                         }
                     </tbody>
                 </table>
             }
             <div class="akml-folder-grants-add">
-                <select class="akml-select" aria-label="Role or user to add" data-testid="folder-grant-principal" @bind="_adding">
+                <select id="@PickerId" class="akml-select" aria-label="Role or user to add" data-testid="folder-grant-principal" @bind="_adding">
                     <option value="">Add a role or user…</option>
                     <optgroup label="Roles">
                         @foreach (var role in _roles.Where(r => !_rows.Any(g => g.PrincipalType == PrincipalTypes.Role && g.PrincipalId == r.Id)))
@@ -58,14 +62,23 @@
         </div>
         <div class="akml-dialog-footer">
             <button @ref="_cancel" type="button" class="akml-btn" data-testid="folder-grants-cancel" @onclick="CancelAsync">Cancel</button>
-            <button type="button" class="akml-btn akml-btn--primary" data-testid="folder-grants-save" disabled="@(_busy || !_loaded)" @onclick="SaveAsync">Save</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="folder-grants-save" disabled="@(!_loaded)" aria-disabled="@(_busy ? "true" : null)" @onclick="SaveAsync">Save</button>
         </div>
     </div>
 </div>
 
 <style>
-    .akml-folder-grants-body { display: grid; gap: var(--akml-scalar-spacing-s); }
+    /* One column no wider than the body: an auto track grows to the widest content (TV2). */
+    .akml-folder-grants-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--akml-scalar-spacing-s); }
     .akml-folder-grants-add { display: flex; gap: var(--akml-scalar-spacing-xs); }
+    /* A select is as wide as its longest option unless told otherwise: a long user name pushed Add out of the dialog (TV2). */
+    .akml-folder-grants-add select { flex: 1 1 0; min-width: 0; }
+    .akml-folder-grants-name { overflow-wrap: anywhere; }
+    .akml-folder-grants .akml-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; pointer-events: none; }
+    /* shell.css turns every descendant of a hovered table row to the inverse text colour in high contrast; a select keeps its
+       field fill, so its value vanished (R47). The field keeps the field's own text colour. */
+    [data-akml-theme="high-contrast"] .akml-folder-grants .akml-table tbody tr:hover select,
+    [data-akml-theme="high-contrast"] .akml-folder-grants .akml-table tbody tr:hover select option { color: var(--akml-text-primary); }
 </style>
 
 @code {
@@ -82,6 +95,12 @@
     private ElementReference _panel;
     private ElementReference _cancel;
     private IJSObjectReference? _ui;
+    private bool _focusStashed;
+    private string? _focusNext;
+
+    private const string PickerId = "folder-grants-principal";
+
+    private static string RemoveId(FolderGrantDto g) => $"folder-grant-remove-{g.PrincipalType}-{g.PrincipalId}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -96,16 +115,24 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
         try
         {
-            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
-            if (_ui != null)
+            if (firstRender)
             {
-                await _ui.InvokeVoidAsync("stashFocus", ".akml-dialog");
-                await _ui.InvokeVoidAsync("trapTab", _panel);
+                _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                if (_ui != null)
+                {
+                    // Its own class: ".akml-dialog" would skip the opener when that is itself in a dialog.
+                    _focusStashed = await _ui.InvokeAsync<bool>("stashFocus", ".akml-folder-grants");
+                    await _ui.InvokeVoidAsync("trapTab", _panel);
+                }
+                await _cancel.FocusAsync();
             }
-            await _cancel.FocusAsync();
+            if (_focusNext is { } id && _ui != null)
+            {
+                _focusNext = null;
+                await _ui.InvokeVoidAsync("focusById", id);
+            }
         }
         catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
     }
@@ -120,6 +147,16 @@
         if (parts.Length != 2) return;
         _rows.Add(new() { PrincipalType = parts[0], PrincipalId = parts[1], Access = FolderAccessLevels.View });
         _adding = string.Empty;
+        _focusNext = PickerId;   // Add turns disabled under the focus
+    }
+
+    /// <summary>The removed row's button leaves with it: focus goes to the row that takes its place, the one before it after the
+    /// last row, or the picker when none is left.</summary>
+    private void Remove(FolderGrantDto g)
+    {
+        var at = _rows.IndexOf(g);
+        _rows.Remove(g);
+        _focusNext = _rows.Count == 0 ? PickerId : RemoveId(_rows[Math.Min(at, _rows.Count - 1)]);
     }
 
     private async Task SaveAsync()
@@ -141,7 +178,7 @@
     public async ValueTask DisposeAsync()
     {
         if (_ui == null) return;
-        try { await _ui.InvokeVoidAsync("restoreFocus"); await _ui.DisposeAsync(); }
+        try { if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus"); await _ui.DisposeAsync(); }
         catch (JSDisconnectedException) { /* host closing */ }
     }
 }

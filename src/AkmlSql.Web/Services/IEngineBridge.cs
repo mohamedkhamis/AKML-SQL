@@ -95,6 +95,13 @@ public interface IEngineBridge : IAsyncDisposable
         string? sessionToken,
         CancellationToken ct) => ConnectAsync(connection, bearerToken, pairingPin, ct);
 
+    /// <summary>
+    /// Spec 048 (review R44): the engine record the bridge was last pointed at (connected, waiting for a sign-in, or dialling
+    /// again after a drop); null before a connect and after a disconnect. Settings › Connections can point the bridge at
+    /// another engine than the one that was active when the page started, so a sign-in is filed under this one.
+    /// </summary>
+    EngineConnection? ConnectedEngine => null;
+
     /// <summary>Spec 048: the most recent handshake reply; null before one and after a disconnect.</summary>
     HandshakeResponse? LastHandshake => null;
 
@@ -157,7 +164,8 @@ public enum BridgeState
 
     /// <summary>
     /// Spec 048: the engine has Team mode on and this browser has no valid session. The socket stays open for the sign-in;
-    /// nothing reconnects or backs off.
+    /// nothing reconnects or backs off while it is open. A socket that is lost in this state is dialled again like an open
+    /// bridge's (review R43), and the engine's answer brings this state back.
     /// </summary>
     SignInRequired,
 }
@@ -264,6 +272,7 @@ internal sealed class EngineBridge : IEngineBridge
     public event Action<TlsFingerprintMismatch>? FingerprintMismatchDetected;
     public event Action<RpcMessage>? NotificationReceived;
 
+    public EngineConnection? ConnectedEngine => _lastConnection;
     public HandshakeResponse? LastHandshake { get; private set; }
     public string? TeamMode => LastHandshake?.TeamMode;
     public AccountDto? Account => LastHandshake?.Account;
@@ -570,6 +579,9 @@ internal sealed class EngineBridge : IEngineBridge
         //   3) Initial handshake never reached Open (Failed/Connecting at drop) — no
         //      auto-reconnect; surface Disconnected and let the user retry manually.
         //   4) Unexpected close from an established (Open) session — reconnect.
+        //   5) Spec 048 (review R43): unexpected close while waiting for a sign-in — reconnect too. The engine restarted
+        //      under the sign-in page; without this the form stayed disabled ("Can't reach the AKML server") with nothing
+        //      dialling again. The loop replays this page's own token and ends in SignInRequired again.
         if (!ReferenceEquals(socket, _socket)) return;
 
         if (_userDisconnectRequested)
@@ -578,7 +590,7 @@ internal sealed class EngineBridge : IEngineBridge
             return;
         }
 
-        if (State != BridgeState.Open || _lastConnection == null)
+        if (State is not (BridgeState.Open or BridgeState.SignInRequired) || _lastConnection == null)
         {
             State = BridgeState.Disconnected;
             return;
@@ -606,6 +618,10 @@ internal sealed class EngineBridge : IEngineBridge
                 catch (TaskCanceledException) { return; }
 
                 if (ct.IsCancellationRequested || _userDisconnectRequested) return;
+
+                // Someone else connected during the wait (auto-connect on a wake, Settings › Connections): dialling again
+                // would only close the socket a sign-in may be typed into (review R43).
+                if (State is BridgeState.Open or BridgeState.SignInRequired) return;
 
                 RetryScheduled?.Invoke(null);   // "trying now…"
 

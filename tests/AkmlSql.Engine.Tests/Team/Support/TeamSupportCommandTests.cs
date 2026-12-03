@@ -1,8 +1,13 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Team;
 using AkmlSql.Engine.Team.Accounts;
 using AkmlSql.Engine.Team.Audit;
+using AkmlSql.Engine.Team.Backup;
 using AkmlSql.Engine.Team.Support;
 using Xunit;
 
@@ -51,6 +56,139 @@ public sealed class TeamSupportCommandTests : IDisposable
         Assert.Equal(0, _kit.Services.Sessions.CountOf(TeamStore.OwnerUserId));   // the tool signs nobody in
         Assert.DoesNotContain(OwnerPassword, _out.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(Passphrase, _out.ToString(), StringComparison.Ordinal);
+    }
+
+    // --- a byte-order mark in front of the first line (finding C1) --------------------------------------
+
+    [Fact]
+    public async Task On_drops_a_byte_order_mark_in_front_of_the_owners_password()
+    {
+        // PowerShell 5.1's pipe under a UTF-8 console, or a "UTF-8 with BOM" file, puts U+FEFF in front of the first line.
+        Assert.Equal(0, await Run($"\uFEFF{OwnerPassword}\n{Passphrase}\n", "on", "--owner", "khamis"));
+
+        var owner = _kit.Services.Accounts.Get(TeamStore.OwnerUserId)!;
+        Assert.Equal(PasswordVerification.Succeeded, _kit.Services.Hasher.Verify(OwnerPassword, owner.PasswordHash));
+        Assert.Equal(PasswordVerification.Failed, _kit.Services.Hasher.Verify("\uFEFF" + OwnerPassword, owner.PasswordHash));
+    }
+
+    [Fact]
+    public async Task On_again_drops_a_byte_order_mark_in_front_of_the_owners_password()
+    {
+        Assert.Equal(0, await Run($"{OwnerPassword}\n{Passphrase}\n", "on", "--owner", "khamis"));
+        Assert.Equal(0, await Run("", "off", "--yes"));
+
+        Assert.Equal(0, await Run($"\uFEFF{OwnerPassword}\n", "on"));
+    }
+
+    [Fact]
+    public async Task Only_a_mark_in_front_of_the_first_line_is_dropped_and_nothing_is_trimmed()
+    {
+        var password = $" {OwnerPassword} ";          // spaces are part of a secret
+        var passphrase = "\uFEFF" + Passphrase;       // the second line is not the start of the stream
+
+        Assert.Equal(0, await Run($"{password}\n{passphrase}\n", "on", "--owner", "khamis"));
+
+        var owner = _kit.Services.Accounts.Get(TeamStore.OwnerUserId)!;
+        Assert.Equal(PasswordVerification.Succeeded, _kit.Services.Hasher.Verify(password, owner.PasswordHash));
+        Assert.Equal(PasswordVerification.Failed, _kit.Services.Hasher.Verify(OwnerPassword, owner.PasswordHash));
+        var archive = Snapshot();
+        Assert.ThrowsAny<Exception>(() => BackupArchive.ExtractVerified(archive, Passphrase, Path.Combine(_kit.Folder, "wrong-phrase")).Dispose());
+        BackupArchive.ExtractVerified(archive, passphrase, Path.Combine(_kit.Folder, "right-phrase")).Dispose();
+    }
+
+    [Fact]
+    public async Task Restore_drops_a_byte_order_mark_in_front_of_the_passphrase()
+    {
+        Assert.Equal(0, await Run($"{OwnerPassword}\n{Passphrase}\n", "on", "--owner", "khamis"));
+        var archive = Snapshot();
+        var destination = Path.Combine(_kit.Folder, "restored", "config.json");
+        var tool = new TeamSupportCommand(new StringReader($"\uFEFF{Passphrase}\n"), _out, _err,
+            _ => throw new InvalidOperationException("Restore must not open the old store."), _service, () => @"SERVER\admin",
+            () => (new TeamTestKit.TestKeyProtector(), new TeamTestKit.TestKeyProtector()));
+
+        var code = await tool.RunAsync(new[] { "restore", "--file", archive, "--config", destination, "--yes" });
+
+        Assert.True(code == 0, _err.ToString());
+        Assert.True(File.Exists(Path.Combine(_kit.Folder, "restored", "team", "team.db")));
+    }
+
+    [Fact]
+    public void Redirected_standard_input_is_read_as_utf8_without_its_preamble()
+    {
+        var bytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes("pässwörd ünïcode \nsecond line\n")).ToArray();
+        using var reader = TeamSupportCommand.RedirectedInput(new MemoryStream(bytes));
+        var started = false;
+
+        Assert.Equal("pässwörd ünïcode ", TeamSupportCommand.ReadSecretLine(reader, ref started));
+        Assert.Equal("second line", TeamSupportCommand.ReadSecretLine(reader, ref started));
+        Assert.Equal(string.Empty, TeamSupportCommand.ReadSecretLine(reader, ref started));   // the end of the input
+    }
+
+    [Fact]
+    public async Task Standard_input_that_is_not_utf8_exits_1_and_changes_nothing()
+    {
+        // "pässwort …" as cmd.exe pipes it under code page 850: 0x84 is not UTF-8, and must not become U+FFFD in a password.
+        var oem = Encoding.ASCII.GetBytes("p").Append((byte)0x84).Concat(Encoding.ASCII.GetBytes($"sswort violet harbor\n{Passphrase}\n")).ToArray();
+        var command = new TeamSupportCommand(TeamSupportCommand.RedirectedInput(new MemoryStream(oem)), _out, _err, _ => _kit.Services,
+            _service, () => @"SERVER\admin");
+
+        Assert.Equal(1, await command.RunAsync(new[] { "on", "--owner", "khamis" }));
+
+        Assert.Contains(TeamSupportCommand.InputEncodingText, _err.ToString(), StringComparison.Ordinal);
+        Assert.Equal(TeamStates.Never, _kit.Services.Mode.State);
+    }
+
+    /// <summary>
+    /// A mark never chooses the encoding: UTF-16 is refused with its mark (PowerShell 5.1's <c>&gt;</c> writes such files), and
+    /// a UTF-8 preamble does not make the reader forgiving about the bytes behind it.
+    /// </summary>
+    [Theory]
+    [InlineData(new byte[] { 0xFF, 0xFE, (byte)'p', 0, (byte)'w', 0, (byte)'\r', 0, (byte)'\n', 0 })]   // UTF-16, little endian
+    [InlineData(new byte[] { 0xFE, 0xFF, 0, (byte)'p', 0, (byte)'w', 0, (byte)'\n' })]                    // UTF-16, big endian
+    [InlineData(new byte[] { 0xEF, 0xBB, 0xBF, (byte)'p', 0xFF, (byte)'\n' })]                            // a UTF-8 preamble, then not UTF-8
+    public void Redirected_standard_input_in_another_encoding_is_refused_whatever_mark_it_starts_with(byte[] bytes)
+    {
+        using var reader = TeamSupportCommand.RedirectedInput(new MemoryStream(bytes));
+        var started = false;
+
+        Assert.Throws<DecoderFallbackException>(() => TeamSupportCommand.ReadSecretLine(reader, ref started));
+    }
+
+    /// <summary>
+    /// UTF-16 without a mark (what <c>cmd /u</c> pipes) is valid UTF-8 byte for byte: every other character is U+0000. Nobody
+    /// types that character, and the password policy would count it, so a secret that holds one is refused as the wrong
+    /// encoding instead of being stored.
+    /// </summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public async Task Utf16_without_a_mark_is_refused_and_not_stored_with_its_nul_characters(string newline)
+    {
+        var utf16 = Encoding.Unicode.GetBytes($"{OwnerPassword}{newline}{Passphrase}{newline}");
+        Assert.NotEqual(0xFF, utf16[0]);   // no mark
+        var command = new TeamSupportCommand(TeamSupportCommand.RedirectedInput(new MemoryStream(utf16)), _out, _err, _ => _kit.Services,
+            _service, () => @"SERVER\admin");
+
+        Assert.Equal(1, await command.RunAsync(new[] { "on", "--owner", "khamis" }));
+
+        Assert.Contains(TeamSupportCommand.InputEncodingText, _err.ToString(), StringComparison.Ordinal);
+        _kit.Services.Mode.Refresh();
+        Assert.Equal(TeamStates.Never, _kit.Services.Mode.State);
+    }
+
+    [Fact]
+    public void A_secret_line_with_a_nul_character_in_it_is_refused()
+    {
+        var started = false;
+
+        Assert.Throws<DecoderFallbackException>(() => TeamSupportCommand.ReadSecretLine(new StringReader("pass\0word\n"), ref started));
+    }
+
+    private string Snapshot()
+    {
+        var path = Path.Combine(_kit.Folder, "support-test.akmlbackup");
+        BackupArchive.CreateSnapshot(_kit.Services, path, "manual");
+        return path;
     }
 
     [Fact]
@@ -161,11 +299,183 @@ public sealed class TeamSupportCommandTests : IDisposable
         Assert.Contains("Run this from an elevated command prompt on the AKML server.", _err.ToString(), StringComparison.Ordinal);
     }
 
+    // --- the installed server's folder ACL, for real (review R25) ---------------------------------------
+
+    /// <summary>
+    /// On the installed server the folder that holds the store admits only SYSTEM and Administrators. Without elevation
+    /// Windows then answers "no such file" for <c>team.db</c>, which must not read as "Team mode was never turned on".
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("status")]
+    [InlineData("off --yes")]
+    [InlineData("unlock --user khamis")]
+    [InlineData("reset-password --user khamis")]
+    [InlineData("on --owner khamis")]
+    [SupportedOSPlatform("windows")]
+    public async Task Without_access_to_the_stores_folder_every_verb_exits_5_with_the_elevation_text(string commandLine)
+    {
+        var args = commandLine.Split(' ');
+        Skip.IfNot(OperatingSystem.IsWindows(), "The folder ACL is a Windows one.");
+        Assert.Equal(0, await Run($"{OwnerPassword}\n{Passphrase}\n", "on", "--owner", "khamis"));
+        _out.GetStringBuilder().Clear();
+
+        int code;
+        using (AdministratorsOnly.Lock(_kit.Folder))
+        {
+            Skip.If(File.Exists(_kit.Location.TeamDbPath), "This account reads the folder whatever its ACL says (an elevated run).");
+            // The tool's own process: its own services over the store it may not read.
+            using var services = TeamServices.Create(_kit.Location, webMode: true, keyProtector: new TeamTestKit.TestKeyProtector(), kdfIterations: 1_000);
+            code = await Command($"{OwnerPassword}\n{Passphrase}\n", open: _ => services).RunAsync(args);
+        }
+
+        Assert.Equal(5, code);
+        Assert.Contains(TeamSupportCommand.ElevationText, _err.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("never", _out.ToString(), StringComparison.OrdinalIgnoreCase);
+        _kit.Services.Mode.Refresh();
+        Assert.Equal(TeamStates.On, _kit.Services.Mode.State);   // nothing was changed
+    }
+
+    [SkippableFact]
+    [SupportedOSPlatform("windows")]
+    public async Task Without_access_a_store_that_was_never_used_exits_5_too()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The folder ACL is a Windows one.");
+        using var fresh = new TeamTestKit(create: false);
+        File.WriteAllText(Path.Combine(fresh.Folder, "probe.txt"), "x");
+
+        int code;
+        using (AdministratorsOnly.Lock(fresh.Folder))
+        {
+            Skip.If(File.Exists(Path.Combine(fresh.Folder, "probe.txt")), "This account reads the folder whatever its ACL says (an elevated run).");
+            code = await Command(open: _ => fresh.Services).RunAsync(new[] { "status" });
+        }
+
+        Assert.Equal(5, code);
+        Assert.Contains(TeamSupportCommand.ElevationText, _err.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Restore asks the ACL first as well: without elevation the answer is 5 whatever was typed, not "the passphrase is not
+    /// correct" (6) for a passphrase that is wrong or mistyped, and the passphrase is not even asked for.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(Passphrase)]
+    [InlineData("not the passphrase at all")]
+    [SupportedOSPlatform("windows")]
+    public async Task Without_access_restore_exits_5_before_it_touches_the_service(string typed)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The folder ACL is a Windows one.");
+        Assert.Equal(0, await Run($"{OwnerPassword}\n{Passphrase}\n", "on", "--owner", "khamis"));
+        _out.GetStringBuilder().Clear();
+        var elsewhere = Directory.CreateTempSubdirectory("akml-team-archive-").FullName;
+        try
+        {
+            var archive = Path.Combine(elsewhere, "kept.akmlbackup");
+            BackupArchive.CreateSnapshot(_kit.Services, archive, "manual");
+            var tool = new TeamSupportCommand(new StringReader(typed + "\n"), _out, _err,
+                _ => throw new InvalidOperationException("Restore must not open the old store."), _service, () => @"SERVER\admin",
+                () => (new TeamTestKit.TestKeyProtector(), new TeamTestKit.TestKeyProtector()));
+
+            int code;
+            using (AdministratorsOnly.Lock(_kit.Folder))
+            {
+                Skip.If(File.Exists(_kit.Location.TeamDbPath), "This account reads the folder whatever its ACL says (an elevated run).");
+                code = await tool.RunAsync(new[] { "restore", "--file", archive, "--config", _kit.Location.ConfigPath!, "--yes" });
+            }
+
+            Assert.Equal(5, code);
+            Assert.Contains(TeamSupportCommand.ElevationText, _err.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("passphrase", _out.ToString(), StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(_service.Calls);
+            Assert.True(File.Exists(_kit.Location.TeamDbPath));   // the store is as it was
+        }
+        finally
+        {
+            Directory.Delete(elsewhere, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_store_that_was_never_used_in_a_readable_folder_is_reported_as_never_and_nothing_is_created()
+    {
+        using var fresh = new TeamTestKit(create: false);
+
+        var code = await Command(open: _ => fresh.Services).RunAsync(new[] { "status" });
+
+        Assert.Equal(0, code);
+        Assert.Contains("State: never", _out.ToString(), StringComparison.Ordinal);
+        Assert.False(Directory.Exists(fresh.Location.Root));
+    }
+
+    /// <summary>
+    /// Review R30 (storage-and-backup.md §1, SC-010): a classic install creates team.db at its first saved query, so setup's
+    /// summary reads the state from this verb and not from the file. That store must still say <c>never</c>.
+    /// </summary>
+    [Fact]
+    public async Task A_store_created_by_saved_queries_alone_is_reported_as_never()
+    {
+        Assert.True(_kit.Services.Library.Act(new(TeamStore.OwnerUserId, true),
+            new() { Action = LibraryActions.SaveAs, Name = "Classic query", SqlText = "SELECT 30;" }).Ok);
+        Assert.True(File.Exists(_kit.Location.TeamDbPath));
+
+        Assert.Equal(0, await Run("", "status"));
+
+        Assert.Contains("State: never" + Environment.NewLine, _out.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Gives a folder the ACL setup gives <c>%ProgramData%\AKML SQL Web</c> — SYSTEM and Administrators only, nothing inherited —
+    /// and puts the inherited one back on dispose (the folder's owner may always rewrite its ACL).
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private sealed class AdministratorsOnly : IDisposable
+    {
+        private readonly DirectoryInfo _folder;
+
+        private AdministratorsOnly(DirectoryInfo folder) => _folder = folder;
+
+        public static IDisposable Lock(string folder)
+        {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            foreach (var sid in new[] { WellKnownSidType.BuiltinAdministratorsSid, WellKnownSidType.LocalSystemSid })
+                security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid, null), FileSystemRights.FullControl, inherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+            var info = new DirectoryInfo(folder);
+            info.SetAccessControl(security);
+            return new AdministratorsOnly(info);
+        }
+
+        public void Dispose()
+        {
+            var inherited = new DirectorySecurity();
+            inherited.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
+            _folder.SetAccessControl(inherited);
+        }
+    }
+
     [Fact]
     public async Task An_unknown_verb_prints_the_usage()
     {
         Assert.Equal(1, await Run("", "frobnicate"));
         Assert.Contains("team status", _err.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>Asking how the tool is used needs no elevation: only a verb the tool has opens the store (review R25).</summary>
+    [Theory]
+    [InlineData("help")]
+    [InlineData("--help")]
+    [InlineData("frobnicate")]
+    public async Task What_is_not_a_verb_prints_the_usage_and_never_opens_the_store(string word)
+    {
+        var tool = Command(open: _ => throw new UnauthorizedAccessException("The store must not be opened."));
+
+        Assert.Equal(1, await tool.RunAsync(new[] { word, "--config", @"C:\somewhere\config.json" }));
+
+        Assert.Contains("team status", _err.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(TeamSupportCommand.ElevationText, _err.ToString(), StringComparison.Ordinal);
     }
 
     [Theory]

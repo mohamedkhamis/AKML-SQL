@@ -10,9 +10,9 @@ using Xunit;
 namespace AkmlSql.Web.Tests.Team;
 
 /// <summary>
-/// Spec 048 live QA 2026-12-02 (QA-02): every Administration dialog behaves like Add user — on open it stashes the opener,
-/// traps Tab and moves focus to its first field (Cancel for a delete); Escape closes it; closing hands focus back. The
-/// browser half (real focus, both Tab directions) is in the E2E suite; this checks each dialog asks for it.
+/// Spec 048 live QA 2026-12-02 (QA-01, QA-04): Add user is form-sized and every Administration table names its columns for
+/// the narrow (stacked) layout. Each dialog's keyboard behaviour (QA-02) is in TeamDialogKeyboardTests and the browser half
+/// in the E2E suite.
 /// </summary>
 public sealed class AdminDialogFocusTests : AdminPageTestBase
 {
@@ -27,45 +27,6 @@ public sealed class AdminDialogFocusTests : AdminPageTestBase
             Id = "c1", Name = "Sales", Kind = ConnectionKinds.SqlServer, Server = "sql01", DefaultDatabase = "Sales",
             AuthMode = SharedConnectionAuthModes.Sql, Login = "reporting", HasPassword = true, RowVersion = 1,
         });
-    }
-
-    public static TheoryData<Type, string, string, string> Dialogs => new()
-    {
-        // page, opener, dialog, the field focused on open
-        { typeof(AdminRoles), "[data-testid=admin-role-add]", "admin-role-editor", "[data-testid=admin-role-name]:not([disabled])" },
-        { typeof(AdminRoles), "[data-testid=admin-role-view]", "admin-role-editor", "[data-testid=admin-role-name]:not([disabled])" },
-        { typeof(AdminConnections), "[data-testid=admin-connection-add]", "admin-connection-editor", "[data-testid=admin-connection-name]" },
-        { typeof(AdminConnections), "[data-testid=admin-connection-edit]", "admin-connection-editor", "[data-testid=admin-connection-name]" },
-        { typeof(AdminConnections), "[data-testid=admin-connection-access]", "admin-connection-grants", "[data-testid=admin-connection-grant-principal]" },
-        { typeof(AdminUsers), "[data-testid=admin-user-add]", "admin-user-editor", "[data-testid=admin-user-username]" },
-        { typeof(AdminUsers), "[data-testid=admin-user-delete-u2]", "admin-user-delete-dialog", "[data-testid=admin-user-delete-cancel]" },
-    };
-
-    [Theory]
-    [MemberData(nameof(Dialogs))]
-    public void A_dialog_takes_focus_traps_tab_closes_on_escape_and_hands_focus_back(Type page, string opener, string dialog, string focus)
-    {
-        var ui = Ctx.JSInterop.SetupModule("./js/akml-ui.js");
-        ui.Mode = JSRuntimeMode.Loose;
-        ui.Setup<bool>("stashFocus", _ => true).SetResult(true);
-        var cut = Ctx.Render(builder => { builder.OpenComponent(0, page); builder.CloseComponent(); });
-        cut.WaitForElement(opener).Click();
-        var panel = cut.WaitForElement($"[data-testid={dialog}]");
-
-        Assert.Equal("dialog", panel.GetAttribute("role"));
-        Assert.Equal("true", panel.GetAttribute("aria-modal"));
-        Assert.NotNull(cut.Find($"#{panel.GetAttribute("aria-labelledby")}"));
-        cut.WaitForAssertion(() =>
-        {
-            Assert.Single(ui.Invocations["stashFocus"]);
-            Assert.Single(ui.Invocations["trapTab"]);
-            Assert.Equal(focus, Assert.Single(ui.Invocations["focusFirst"]).Arguments[1]);
-        });
-
-        cut.Find($"[data-testid={dialog}]").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Escape" });
-
-        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll($"[data-testid={dialog}]")));
-        cut.WaitForAssertion(() => Assert.Single(ui.Invocations["restoreFocus"]));
     }
 
     [Fact]

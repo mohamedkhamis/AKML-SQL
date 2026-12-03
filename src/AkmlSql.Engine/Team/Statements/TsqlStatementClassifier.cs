@@ -112,6 +112,7 @@ public sealed class TsqlStatementClassifier
         var found = new Found();
         var c = found.Classes;
         var scan = true;
+        var writesPermanent = Writes.ReachPermanent(statement);
         switch (statement)
         {
             case SelectStatement select:
@@ -131,22 +132,14 @@ public sealed class TsqlStatementClassifier
             case TruncateTableStatement truncate:
                 c.Add(IsTemp(truncate.TableName) ? StatementClasses.Read : StatementClasses.Data);
                 break;
-            case InsertStatement insert:
-                c.Add(IsScratch(insert.InsertSpecification?.Target) ? StatementClasses.Read : StatementClasses.Data);
-                OutputInto(insert.InsertSpecification, c);
-                if (insert.InsertSpecification?.InsertSource is ExecuteInsertSource exec) ExecClasses(exec.Execute, found);
+            case InsertStatement or UpdateStatement or DeleteStatement or MergeStatement:
+                // Live QA cycle 2 (H1) and review TM: Writes sees the target, nested data changes and OUTPUT … INTO.
+                c.Add(writesPermanent ? StatementClasses.Data : StatementClasses.Read);
+                if (statement is InsertStatement { InsertSpecification.InsertSource: ExecuteInsertSource exec }) ExecClasses(exec.Execute, found);
                 break;
-            case UpdateStatement update:
-                c.Add(IsScratch(update.UpdateSpecification?.Target) ? StatementClasses.Read : StatementClasses.Data);
-                OutputInto(update.UpdateSpecification, c);
-                break;
-            case DeleteStatement delete:
-                c.Add(IsScratch(delete.DeleteSpecification?.Target) ? StatementClasses.Read : StatementClasses.Data);
-                OutputInto(delete.DeleteSpecification, c);
-                break;
-            case MergeStatement merge:
-                c.Add(IsScratch(merge.MergeSpecification?.Target) ? StatementClasses.Read : StatementClasses.Data);
-                OutputInto(merge.MergeSpecification, c);
+            case WaitForStatement { Statement: not null }:
+                // WAITFOR (RECEIVE …) takes messages off a Service Broker queue, as RECEIVE alone does.
+                c.Add(StatementClasses.Admin);
                 break;
             case BulkInsertStatement or InsertBulkStatement or UpdateTextStatement or WriteTextStatement:
                 c.Add(StatementClasses.Data);
@@ -170,7 +163,12 @@ public sealed class TsqlStatementClassifier
                 c.Add(IsRead(statement) ? StatementClasses.Read : IsSchema(statement) ? StatementClasses.Schema : StatementClasses.Admin);
                 break;
         }
-        if (scan) Scan(statement, found);
+        if (scan)
+        {
+            // A data change nested in any other statement is still a data change (the server refuses most of these shapes).
+            if (writesPermanent) c.Add(StatementClasses.Data);
+            Scan(statement, found);
+        }
         return found;
     }
 
@@ -245,24 +243,54 @@ public sealed class TsqlStatementClassifier
         }
     }
 
-    /// <summary>Live QA cycle 2 (H1): <c>OUTPUT … INTO</c> a permanent table writes to it, whatever the statement's own target.</summary>
-    private static void OutputInto(DataModificationSpecification? spec, HashSet<string> c)
-    {
-        if (spec?.OutputIntoClause?.IntoTable is not { } into || IsScratch(into)) return;
-        c.Remove(StatementClasses.Read);   // the scratch target made it "read"; the OUTPUT table makes it a data change
-        c.Add(StatementClasses.Data);
-    }
-
     private static bool IsTemp(SchemaObjectName? name) =>
         name?.BaseIdentifier?.Value is { } table && table.StartsWith("#", StringComparison.Ordinal);
 
-    /// <summary>A <c>#temp</c> table or a table variable: scratch space, read.</summary>
-    private static bool IsScratch(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? target) => target switch
+    /// <summary>
+    /// Every table a statement writes: the target of its INSERT, UPDATE, DELETE or MERGE, the targets of the data changes nested
+    /// in it (<c>INSERT … SELECT … FROM (DELETE … OUTPUT …) AS d</c>) and the tables of <c>OUTPUT … INTO</c>. A table variable is
+    /// scratch space. A <c>#temp</c> name is scratch space only when no CTE and no alias of the statement carries that name:
+    /// SQL Server resolves a target to those first, so <c>UPDATE [#a] … FROM dbo.T AS [#a]</c> and
+    /// <c>WITH [#c] AS (SELECT … FROM dbo.T) DELETE FROM [#c]</c> change dbo.T. A doubt is a data change.
+    /// </summary>
+    private sealed class Writes : TSqlFragmentVisitor
     {
-        NamedTableReference named => IsTemp(named.SchemaObject),
-        VariableTableReference => true,
-        _ => false,
-    };
+        private readonly HashSet<string> _taken = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference?> _targets = new();
+
+        /// <summary>True when the statement writes anything other than scratch space.</summary>
+        public static bool ReachPermanent(TSqlFragment statement)
+        {
+            var writes = new Writes();
+            statement.Accept(writes);
+            return writes._targets.Exists(t => !writes.IsScratch(t));
+        }
+
+        public override void Visit(TSqlFragment fragment)
+        {
+            switch (fragment)
+            {
+                case CommonTableExpression { ExpressionName.Value: { } cte }:
+                    _taken.Add(cte);
+                    break;
+                case TableReferenceWithAlias { Alias.Value: { } alias }:
+                    _taken.Add(alias);
+                    break;
+                case DataModificationSpecification write:
+                    _targets.Add(write.Target);
+                    if (write.OutputIntoClause != null) _targets.Add(write.OutputIntoClause.IntoTable);
+                    break;
+            }
+            base.Visit(fragment);
+        }
+
+        private bool IsScratch(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? target) => target switch
+        {
+            VariableTableReference => true,
+            NamedTableReference named => IsTemp(named.SchemaObject) && !_taken.Contains(named.SchemaObject.BaseIdentifier.Value),
+            _ => false,
+        };
+    }
 
     private static readonly HashSet<Type> ReadStatements = new()
     {
@@ -366,6 +394,8 @@ public sealed class TsqlStatementClassifier
             }
         }
         if (words.Count == 0) return string.Empty;
+        // A SELECT that makes a table says so, so a refusal reads "SELECT INTO needs …" (UI review 2026-12-03, TM12).
+        if (statement is SelectStatement { Into: not null }) return "SELECT INTO";
         var first = words[0];
         if (first == "WITH")
         {

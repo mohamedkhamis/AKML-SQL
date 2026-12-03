@@ -198,6 +198,96 @@ public sealed class AccountStoreTests : IDisposable
         Assert.Equal(AccountTexts.LastAdministrator, _accounts.Disable(second.Id, second.Id).Message);
     }
 
+    /// <summary>
+    /// Review R08: the owner account cannot be deleted, even with another administrator: turning Team mode on again after it
+    /// was turned off checks the owner's password, and a tombstone has none.
+    /// </summary>
+    [Fact]
+    public void The_owner_account_cannot_be_deleted()
+    {
+        Create("olga", BuiltInRoles.Administrator);
+        var hash = _accounts.Get(TeamStore.OwnerUserId)!.PasswordHash;
+
+        var result = _accounts.Delete(TeamStore.OwnerUserId, TeamStore.OwnerUserId);
+
+        Assert.False(result.Ok);
+        Assert.Equal(AccountTexts.OwnerCannotBeDeleted, result.Message);
+        var owner = _accounts.Get(TeamStore.OwnerUserId)!;
+        Assert.Equal(UserStatuses.Active, owner.Status);
+        Assert.Equal(hash, owner.PasswordHash);
+        Assert.Empty(_audit.Of(AuditEvents.UserDeleted));
+    }
+
+    /// <summary>
+    /// Review R23: the last-administrator check and the change are one transaction. While another writer holds the store and
+    /// disables the second administrator, disabling the owner waits for it, then sees that no other administrator is left.
+    /// </summary>
+    [Fact]
+    public async Task The_last_administrator_check_is_atomic_with_a_status_change()
+    {
+        var second = Create("pavel", BuiltInRoles.Administrator);
+        var disable = await RaceWith("UPDATE users SET status = 'disabled' WHERE id = $u", second.Id,
+            () => _accounts.Disable(TeamStore.OwnerUserId, second.Id));
+
+        Assert.Equal(AccountTexts.LastAdministrator, disable.Message);
+        Assert.Equal(UserStatuses.Active, _accounts.Get(TeamStore.OwnerUserId)!.Status);
+    }
+
+    /// <summary>Review R23: the same for removing the Administrator role.</summary>
+    [Fact]
+    public async Task The_last_administrator_check_is_atomic_with_a_role_change()
+    {
+        var second = Create("petra", BuiltInRoles.Administrator);
+        var owner = _accounts.Get(TeamStore.OwnerUserId)!;
+        var demote = await RaceWith("DELETE FROM user_roles WHERE user_id = $u", second.Id,
+            () => _accounts.Update(owner.Id, new UserEdit
+            {
+                Username = owner.Username, DisplayName = owner.DisplayName, RoleIds = new[] { BuiltInRoles.Developer }, RowVersion = owner.RowVersion,
+            }, second.Id));
+
+        Assert.Contains(AccountTexts.LastAdministrator, demote.Problems);
+        Assert.Contains(BuiltInRoles.Administrator, _accounts.Get(TeamStore.OwnerUserId)!.RoleIds);
+    }
+
+    /// <summary>Runs <paramref name="change"/> while another connection holds a write transaction that applies <paramref name="sql"/>.</summary>
+    private async Task<AccountResult> RaceWith(string sql, string userId, Func<AccountResult> change)
+    {
+        using var other = _kit.Store.Open();
+        using var tx = other.BeginTransaction();
+        using (var cmd = other.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("$u", userId);
+            cmd.ExecuteNonQuery();
+        }
+        var running = Task.Run(change);
+        await Task.Delay(400);
+        tx.Commit();
+        return await running;
+    }
+
+    /// <summary>
+    /// Review R24: a wrong current password in a password change counts like a failed sign-in: the policy's threshold locks
+    /// the account, a locked account's change is refused before any check, and each refusal is audited as failed.
+    /// </summary>
+    [Fact]
+    public void Wrong_current_passwords_in_a_change_lock_the_account_and_are_audited()
+    {
+        var user = Create("quentin");
+
+        for (var i = 0; i < 5; i++)
+            Assert.Equal(AccountTexts.CurrentPasswordWrong, _accounts.ChangeOwnPassword(user.Id, "guess number " + i, "new violet harbor one").Message);
+
+        Assert.NotNull(_accounts.Get(user.Id)!.LockedUntilUtc);
+        var locked = _accounts.ChangeOwnPassword(user.Id, Temporary, "new violet harbor one");
+        Assert.False(locked.Ok);
+        Assert.Equal(AccountTexts.TooManyWrongPasswords, locked.Message);
+        Assert.Equal(user.PasswordHash, _accounts.Get(user.Id)!.PasswordHash);
+        Assert.Equal(6, _audit.Of(AuditEvents.PasswordChanged).Count(e => e.Outcome == AuditOutcomes.Failed));
+        Assert.Single(_audit.Of(AuditEvents.AccountLocked));
+    }
+
     [Fact]
     public void A_disabled_administrator_does_not_count_as_another()
     {
@@ -259,7 +349,8 @@ public sealed class AccountStoreTests : IDisposable
 
         Assert.True(ok.Ok);
         Assert.False(_accounts.Get(user.Id)!.MustChangePassword);
-        Assert.Single(_audit.Of(AuditEvents.PasswordChanged));
+        // Review R24: the refused attempts above are audited as failed changes.
+        Assert.Single(_audit.Of(AuditEvents.PasswordChanged), e => e.Outcome == AuditOutcomes.Succeeded);
     }
 }
 

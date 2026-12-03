@@ -41,6 +41,57 @@ public sealed class TextCompareViewTests : BunitContext
         Assert.Contains("akml-text-compare--labelled", cut.Find("[data-testid=library-versions-compare-view]").ClassList);
     }
 
+    // UI review 2026-12-03, TM8: the lines that differ are marked, so a change in a long query can be found.
+
+    private static string[] Kinds(IRenderedComponent<TextCompareView> cut, string side) =>
+        cut.FindAll($"[data-testid=text-compare-{side}] [data-diff]").Select(e => e.GetAttribute("data-diff")!).ToArray();
+
+    [Fact]
+    public void An_added_line_is_marked_on_the_right_and_left_blank_on_the_left()
+    {
+        var cut = Render<TextCompareView>(p => p
+            .Add(c => c.Left, "SELECT c, COUNT(*)\nFROM t\nGROUP BY c;")
+            .Add(c => c.Right, "SELECT c, COUNT(*)\nFROM t\nGROUP BY c\nHAVING COUNT(*) > 2;"));
+
+        Assert.Equal(new[] { "same", "same", "changed", "filler" }, Kinds(cut, "left"));
+        Assert.Equal(new[] { "same", "same", "changed", "added" }, Kinds(cut, "right"));
+        var added = cut.Find("[data-testid=text-compare-right] [data-diff=added]");
+        Assert.Equal("HAVING COUNT(*) > 2;", added.TextContent);
+    }
+
+    [Fact]
+    public void A_removed_line_is_marked_on_the_left()
+    {
+        var cut = Render<TextCompareView>(p => p
+            .Add(c => c.Left, "a\nb\nc")
+            .Add(c => c.Right, "a\nc"));
+
+        Assert.Equal(new[] { "same", "removed", "same" }, Kinds(cut, "left"));
+        Assert.Equal(new[] { "same", "filler", "same" }, Kinds(cut, "right"));
+        Assert.Equal("b", cut.Find("[data-testid=text-compare-left] [data-diff=removed]").TextContent);
+    }
+
+    [Fact]
+    public void The_texts_read_as_they_are_when_no_line_is_missing_on_either_side()
+    {
+        var cut = Render<TextCompareView>(p => p
+            .Add(c => c.Left, "SELECT 1\nFROM t;")
+            .Add(c => c.Right, "SELECT 2\nFROM t;"));
+
+        Assert.Equal("SELECT 1\nFROM t;", cut.Find("[data-testid=text-compare-left]").TextContent);
+        Assert.Equal("SELECT 2\nFROM t;", cut.Find("[data-testid=text-compare-right]").TextContent);
+        Assert.Contains("1 line changed", cut.Find("[data-testid=text-compare-summary]").TextContent);
+    }
+
+    [Fact]
+    public void Two_equal_texts_say_so()
+    {
+        var cut = Render<TextCompareView>(p => p.Add(c => c.Left, "SELECT 1;").Add(c => c.Right, "SELECT 1;"));
+
+        Assert.Equal("The two texts are the same.", cut.Find("[data-testid=text-compare-summary]").TextContent.Trim());
+        Assert.Empty(cut.FindAll("[data-diff=changed], [data-diff=added], [data-diff=removed]"));
+    }
+
     [Fact]
     public void Text_is_shown_as_text_never_as_markup()
     {

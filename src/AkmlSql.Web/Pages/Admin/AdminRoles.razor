@@ -3,6 +3,8 @@
     Spec 048 (T109, contracts/web-ui.md §10, FR-019–FR-021, FR-024): Administration › Roles. The built-in roles are listed
     first, read-only, with Copy; custom roles can be edited, copied and deleted. A change applies to the holders' next action.
     The note says the statement check is a safeguard and the real data permissions belong to each connection's SQL login.
+    UI review 2026-12-03: a role in use says so instead of asking and then refusing (TA12); the name and its pill are apart
+    (TA12); the row buttons sit in a box inside the cell (TA4) and Delete is the quiet destructive style (TV15 item 4).
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
@@ -39,13 +41,12 @@
             {
                 var r = role;
                 <tr data-testid="@($"admin-role-{r.Id}")">
-                    <td data-label="Role" class="akml-roles-name">
-                        @r.Name
-                        @if (r.IsBuiltIn) { <span class="akml-pill akml-pill--neutral" data-testid="admin-role-builtin">Built in</span> }
+                    <td data-label="Role">
+                        <span class="akml-admin-name">@r.Name</span>@if (r.IsBuiltIn) { @(" ")<span class="akml-pill akml-pill--neutral" data-testid="admin-role-builtin">Built in</span>}
                     </td>
                     <td data-label="Permissions" class="akml-roles-permissions">@PermissionsText(r)</td>
                     <td data-label="Users">@r.MemberCount</td>
-                    <td class="akml-table-actions">
+                    <td class="akml-table-actions"><div class="akml-admin-row-actions">
                         @{ var above = Reach?.RoleRefusal(r); var copyRefusal = Reach == null ? null : CopyRefusal(r); }
                         @if (r.IsBuiltIn)
                         {
@@ -72,7 +73,7 @@
                             @* Live QA cycle 2 (C3): a role above this administrator offers nothing that would be refused. *@
                             <span class="akml-hint" title="@(above ?? copyRefusal)" data-testid="admin-role-above">Has permissions you don't have.</span>
                         }
-                    </td>
+                    </div></td>
                 </tr>
             }
         </tbody>
@@ -87,8 +88,6 @@
 <style>
     .akml-roles-note { display: flex; gap: var(--akml-scalar-spacing-xs); align-items: flex-start; max-width: 72ch; }
     .akml-roles-permissions { color: var(--akml-text-secondary); max-width: 48ch; }
-    /* Live QA cycle 2 (L8): the badge keeps its distance from the name. */
-    .akml-roles-name .akml-pill { margin-left: var(--akml-scalar-spacing-xs); }
 </style>
 
 @code {
@@ -148,14 +147,13 @@
 
     private async Task DeleteAsync(RoleDto role)
     {
-        // Live QA cycle 2 (M7): a role in use can't be deleted (the engine refuses it), so say who holds it instead of asking.
+        // The row already knows who holds the role: say so now rather than ask and then pass on the engine's refusal (TA12).
         if (role.MemberCount > 0)
         {
-            _message = role.MemberCount == 1
-                ? $"1 account holds {role.Name}. Remove the role from it in Users, then delete the role."
-                : $"{role.MemberCount} accounts hold {role.Name}. Remove the role from them in Users, then delete the role.";
+            _message = $"{role.Name} is held by {role.MemberCount} {(role.MemberCount == 1 ? "user" : "users")}. Take it away from them on the Users page, then delete it.";
             return;
         }
+        _message = null;
         var sure = await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = $"Delete the role {role.Name}?",

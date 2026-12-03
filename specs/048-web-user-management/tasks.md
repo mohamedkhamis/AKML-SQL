@@ -419,6 +419,8 @@ on them.
   bridge fakes:
   - `ConnectAsync` sends `SessionToken` (key 7);
   - `sign_in_required` gives `BridgeState.SignInRequired`, with the socket kept and no reconnect loop or backoff;
+    (review R43, 2026-12-03: that is the open socket. When it is lost in that state the bridge dials again on its usual
+    backoff and ends in `SignInRequired` again; the test that pinned "no retry" was replaced.)
   - `TeamMode`, `Account` and `CanManageTeamHere` from the handshake are exposed;
   - a frame of type 277 raises `NotificationReceived`;
   - `EngineAutoConnect` reports `SignInRequired` as its own non-failure state, with no "Failed" pill.

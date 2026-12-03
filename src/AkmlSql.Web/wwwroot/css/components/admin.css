@@ -1,0 +1,144 @@
+/*
+  AKML SQL — web edition: the Administration pages (spec 048, contracts/web-ui.md §10).
+
+  Layout for Pages/Admin/*.razor and Shared/Admin/AuditTable.razor: the page rhythm, the filter bar and pager of
+  Activity, row actions in the list tables, fact lists, section headings and the messages beside a control
+  (UI review 2026-12-03: TA4, TA6, TA8, TA11, TV5, TV12, TV15; review R50, R53).
+  Token-only colours, like shell.css; the buttons, fields, tables and dialogs themselves stay in shell.css.
+  A Razor <style> block is emitted after this file and would win, so these classes have no copy in a page.
+*/
+
+/* ── Page rhythm ─────────────────────────────────────────────────────────────
+   One step between the title, the actions, the notes and the table of every Administration page. A dialog's scrim
+   is fixed to the window and takes no step. */
+.akml-admin-main > * + *:not(.akml-scrim),
+.akml-admin-stack > * + * { margin-top: var(--akml-scalar-spacing-m); }
+.akml-admin-main > p,
+.akml-admin-stack > p { margin-bottom: 0; }
+
+/* A section inside a page ("Turn off Team mode"): smaller than the page title, like Settings › Account. */
+.akml-admin-heading {
+    margin-bottom: 0;
+    font-size: 1em;
+    font-weight: var(--akml-type-chrometitle-weight);
+}
+
+/* A form or a single field that should not run the width of the page. */
+.akml-admin-narrow { max-width: 360px; }
+.akml-admin-form { display: grid; gap: var(--akml-scalar-spacing-s); max-width: 640px; }
+.akml-admin-form .akml-field { margin-bottom: 0; }
+/* A button keeps its own width instead of stretching across the form (TA15: Save was 360 px wide). */
+.akml-admin-form > .akml-btn { justify-self: start; }
+
+/* ── Fact lists (Team mode state, backup status, an audit entry's details) ─── */
+.akml-admin-facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m);
+    margin: 0;
+}
+.akml-admin-facts dt { color: var(--akml-text-secondary); }
+.akml-admin-facts dd { margin: 0; overflow-wrap: anywhere; }
+
+/* ── Messages beside the control that caused them ──────────────────────────── */
+.akml-admin-status { margin: 0; color: var(--akml-statustext-success); font-size: 12px; }
+/* A problem list is a list inside the alert, so its items stay list items for assistive technology (TV14). */
+.akml-admin-problems { margin: 0; padding-left: var(--akml-scalar-spacing-l); }
+
+/* ── List tables ───────────────────────────────────────────────────────────── */
+.akml-admin-main .akml-table caption {
+    padding: 0 0 var(--akml-scalar-spacing-xs);
+    text-align: left;
+    font-weight: var(--akml-type-chrometitle-weight);
+    color: var(--akml-text-secondary);
+}
+/* The buttons of a row sit in a box inside the cell: a cell that is itself a flex box stops short of the row line. */
+.akml-admin-row-actions { display: flex; flex-wrap: wrap; gap: var(--akml-scalar-spacing-xs); }
+.akml-admin-name { margin-right: var(--akml-scalar-spacing-xs); }
+/* A username or a file name has no spaces: it may break anywhere instead of pushing the table out of the window. */
+.akml-admin-break { overflow-wrap: anywhere; }
+.akml-admin-nowrap { white-space: nowrap; }
+/* Below this width the table scrolls inside its own box instead of moving the whole page sideways (TV12). Wider than
+   that there is no scroll box, so the sticky table header keeps following the page. */
+@media (max-width: 1100px) {
+    .akml-admin-table-wrap { overflow-x: auto; }
+}
+
+/* The box that finds a user, beside Add user (TA4). */
+.akml-admin-search { flex: 0 1 280px; min-width: 160px; }
+
+/* ── Activity: the audit filters, the event names and the pager ────────────── */
+.akml-admin-filters {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m);
+    align-items: start;
+}
+.akml-admin-filters .akml-field { min-width: 0; margin-bottom: 0; }
+/* A list sized by its longest user name moved every other filter: the fields share the row evenly instead. */
+.akml-admin-filters .akml-input,
+.akml-admin-filters .akml-select { width: 100%; min-width: 0; }
+.akml-admin-filter-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--akml-scalar-spacing-s);
+    margin-top: var(--akml-scalar-spacing-m);
+}
+.akml-admin-events { margin-top: var(--akml-scalar-spacing-s); font-size: 12px; color: var(--akml-text-secondary); }
+.akml-admin-events > summary { cursor: pointer; width: fit-content; }
+.akml-admin-events-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--akml-scalar-spacing-xs);
+    margin: var(--akml-scalar-spacing-xs) 0 0;
+    padding: 0;
+    list-style: none;
+}
+.akml-admin-pager { display: flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-s); }
+.akml-admin-audit-detail { display: grid; gap: var(--akml-scalar-spacing-s); padding: var(--akml-scalar-spacing-xs) 0; }
+.akml-admin-audit-text {
+    margin: 0;
+    padding: var(--akml-scalar-spacing-s);
+    font-family: var(--akml-type-editor-family);
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--akml-text-primary);
+    background-color: var(--akml-surface-inputreadonly);
+    border: 1px solid var(--akml-border-subtle);
+    border-radius: var(--akml-scalar-radius-xs);
+}
+/* The detail row is not a list row: no hover fill, and in high contrast its text keeps the page colours. */
+.akml-table tbody tr.akml-admin-detail-row:hover { background-color: transparent; }
+[data-akml-theme="high-contrast"] .akml-table tbody tr.akml-admin-detail-row:hover,
+[data-akml-theme="high-contrast"] .akml-table tbody tr.akml-admin-detail-row:hover * { color: var(--akml-text-primary); }
+[data-akml-theme="high-contrast"] .akml-table tbody tr.akml-admin-detail-row:hover dt { color: var(--akml-text-secondary); }
+
+/* ── Users: the temporary password shown once ──────────────────────────────── */
+.akml-admin-temporary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--akml-scalar-spacing-s);
+    padding: var(--akml-scalar-spacing-s);
+    border: 1px solid var(--akml-border-default);
+    border-radius: var(--akml-scalar-radius-xs);
+}
+.akml-admin-temporary p { margin: 0; flex-basis: 100%; }
+.akml-admin-temporary-value { font-family: var(--akml-type-editor-family); font-size: 1.1em; user-select: all; overflow-wrap: anywhere; }
+
+/* ── The delete-user dialog and its choice ─────────────────────────────────── */
+.akml-admin-delete { width: 480px; }
+.akml-admin-choice {
+    display: grid;
+    gap: var(--akml-scalar-spacing-s);
+    margin: var(--akml-scalar-spacing-m) 0 0;
+    padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-m);
+    border: 1px solid var(--akml-border-default);
+    border-radius: var(--akml-scalar-radius-xs);
+}
+.akml-admin-choice .akml-select { width: 100%; min-width: 0; }
+.akml-admin-dialog-text { margin: 0; }
+.akml-admin-dialog-text + .akml-field-error,
+.akml-admin-choice + .akml-field-error { margin-top: var(--akml-scalar-spacing-s); }
