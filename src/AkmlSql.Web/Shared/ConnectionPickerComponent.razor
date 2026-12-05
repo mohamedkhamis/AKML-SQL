@@ -42,7 +42,16 @@
     @if (_connections == null || _connections.Count == 0)
     {
         <p class="akml-connections-empty">
-            No connections yet. Click <b>Add</b> to pair with a local or LAN engine.
+            @if (Bridge.State == BridgeState.Open)
+            {
+                @* UI review 2026-12-03, PS13: the list can be empty while the page still uses the engine it was opened
+                   from (its record was removed); say so instead of contradicting the status bar. *@
+                <text>No saved engine connections. This page is still connected to the engine it is using. Click <b>Add</b> to save it or to pair with another engine.</text>
+            }
+            else
+            {
+                <text>No connections yet. Click <b>Add</b> to pair with a local or LAN engine.</text>
+            }
         </p>
     }
     else
@@ -172,12 +181,14 @@
     }
     .akml-connections-name { font-weight: bold; }
     .akml-connections-host { color: var(--akml-text-secondary); font-family: var(--akml-type-editor-family); }
-    /* On the active row the background is --akml-surface-selection, which is a saturated system
-       Highlight in the high-contrast theme. The de-emphasised host colour (text-secondary = GrayText)
-       drops to ~1.15:1 on it — effectively invisible. Promote it to text-primary on the active row so
-       it reads against the selection fill in every theme (light/dark selection tints are subtle, so
-       primary text stays readable there too). */
+    /* The host is de-emphasised (text-secondary); on the active row's selection tint it reads as primary text. */
     .akml-connections-row-active .akml-connections-host { color: var(--akml-text-primary); }
+    /* UI review 2026-12-03, PS2/TH2: in high contrast --akml-surface-selection and --akml-text-primary are both
+       CanvasText, so the active row was black text on black. Use the selection pair, as the settings navigation does. */
+    [data-akml-theme="high-contrast"] .akml-connections-row-active,
+    [data-akml-theme="high-contrast"] .akml-connections-row-active .akml-connections-name,
+    [data-akml-theme="high-contrast"] .akml-connections-row-active .akml-connections-host { color: var(--akml-text-onaccent); }
+    [data-akml-theme="high-contrast"] .akml-connections-row-active { box-shadow: none; }
     .akml-connections-badge {
         font-size: 11px;
         padding: 0 var(--akml-scalar-spacing-xs);
@@ -462,7 +473,7 @@
         {
             Title = "Remove engine connection",
             Message = $"Remove the engine connection “{c.Name}” ({c.Host}:{c.Port})?",
-            Details = c.IsLocalhost ? null : new[] { "Its pairing token is deleted: adding it again needs the engine's PIN." },
+            Details = RemoveDetails(c),
             ConfirmLabel = "Remove",
             Destructive = true,
         });
@@ -479,6 +490,17 @@
             _lastError = ex.Message;
             StateHasChanged();
         }
+    }
+
+    // UI review 2026-12-03, PS13: the dialog says when this page is using the engine; removing the record does not
+    // disconnect the page, which keeps working with it until it is closed.
+    private string[]? RemoveDetails(EngineConnection c)
+    {
+        var details = new List<string>();
+        if (c.Id == _activeId && Bridge.State == BridgeState.Open)
+            details.Add("This page is using this engine. It stays connected until you close or reload it; after that, add the engine again to use it.");
+        if (!c.IsLocalhost) details.Add("Its pairing token is deleted: adding it again needs the engine's PIN.");
+        return details.Count == 0 ? null : details.ToArray();
     }
 
     /// <summary>Spec 041 (FR-057): pair again with a new PIN; the new token replaces the stored one.</summary>

@@ -85,7 +85,7 @@ public sealed class PublishedAnalyzerFixture : IAsyncLifetime
 
         var result = await CliRunner.RunAsync(
             "dotnet",
-            ["publish", project, "-c", "Release", "-r", "win-x64", "-o", _publishDir, "--nologo", "-v", "q"],
+            ["publish", project, "-c", "Release", "-r", "win-x64", "-o", _publishDir, "--nologo", "-v", "q", "-nr:false"],
             timeoutMs: 900_000);
         if (result.ExitCode != 0)
             throw new InvalidOperationException(

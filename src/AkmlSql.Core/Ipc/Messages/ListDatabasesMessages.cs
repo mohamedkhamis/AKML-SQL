@@ -10,7 +10,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// over the ACL'd pipe/bridge and is never logged (the handler logs via ConnectionDiagnostics).
     /// </summary>
     [MessagePackObject]
-    public class ListDatabasesRequest
+    public class ListDatabasesRequest : ISessionScoped
     {
         [Key(0)]
         public string ConnectionString { get; set; } = string.Empty;
@@ -33,6 +33,14 @@ namespace AkmlSql.Core.Ipc.Messages
         /// login without one <c>dialect.password-required</c> (they never open a connection with an empty password).</summary>
         [Key(3)]
         public string? CopyPasswordFromSessionId { get; set; }
+
+        /// <summary>Spec 048: list the databases of this shared connection, filtered to its allowed databases.</summary>
+        [Key(4)]
+        public string? SharedConnectionId { get; set; }
+
+        /// <summary>Spec 048: list the databases of this personal connection of the signed-in account (its remembered password).</summary>
+        [Key(5)]
+        public string? PersonalConnectionId { get; set; }
     }
 
     /// <summary>Engine → Web/Shell (spec 030): result of <see cref="ListDatabasesRequest"/>.</summary>

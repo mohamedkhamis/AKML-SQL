@@ -1,0 +1,366 @@
+@*
+    Spec 048 (T130, contracts/web-ui.md §10, FR-027, FR-028, research R12): add or change a shared connection — name, kind,
+    server, port, default database, the databases it is limited to, and how it signs in (a SQL login with a password stored on
+    the AKML server, or the server's own Windows account, chosen explicitly). A stored password is never shown: the box says
+    "Stored. Leave empty to keep it." Test opens the connection as it is in the form (with the stored password when none is
+    typed and the server, port and login are unchanged; otherwise the server asks for the password again) and, for SQL Server, says whether the login can change data — the warning a read-only grant needs.
+    UI review 2026-12-03 (TA3, TV3, R18; TV13, R52; TV14): it takes the keyboard through the akml-ui.js focus stack, keeps Test,
+    Cancel and Save in a footer outside the scrolling fields, and lists problems inside an alert.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@inject ITeamAdminClient Admin
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="akml-scrim">
+    <div @ref="_panel" tabindex="-1" class="akml-dialog akml-conn-editor" role="dialog" aria-modal="true" aria-labelledby="conn-editor-title"
+         data-testid="admin-connection-editor" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header">
+            <h2 id="conn-editor-title" class="akml-dialog-title">@(Connection == null ? "Add shared connection" : $"Edit {Connection.Name}")</h2>
+        </div>
+        <form class="akml-conn-editor-form" @onsubmit="SaveAsync" @onsubmit:preventDefault="true">
+            <div class="akml-dialog-body akml-conn-editor-body">
+                <label class="akml-field"><span class="akml-field-label">Name</span>
+                    <input @ref="_nameInput" class="akml-input" data-testid="admin-connection-name" maxlength="100" @bind="_name" @bind:event="oninput" /></label>
+
+                <label class="akml-field"><span class="akml-field-label">Kind</span>
+                    <select class="akml-input" data-testid="admin-connection-kind" value="@_kind" @onchange="OnKindChanged">
+                        <option value="@ConnectionKinds.SqlServer">SQL Server</option>
+                        <option value="@ConnectionKinds.PostgreSql">PostgreSQL</option>
+                    </select></label>
+
+                <div class="akml-conn-editor-row">
+                    <label class="akml-field"><span class="akml-field-label">Server</span>
+                        <input class="akml-input" data-testid="admin-connection-server" @bind="_server" @bind:event="oninput"
+                               placeholder="@(IsPostgres ? "host name or address" : "host, host\\instance")" /></label>
+                    <label class="akml-field akml-conn-editor-port"><span class="akml-field-label">Port</span>
+                        <input class="akml-input" data-testid="admin-connection-port" inputmode="numeric" @bind="_port" @bind:event="oninput"
+                               placeholder="@(IsPostgres ? "5432" : "default")" /></label>
+                </div>
+
+                <label class="akml-field"><span class="akml-field-label">Default database</span>
+                    <input class="akml-input" data-testid="admin-connection-database" @bind="_database" @bind:event="oninput" /></label>
+
+                <label class="akml-field"><span class="akml-field-label">Limit to these databases</span>
+                    <input class="akml-input" data-testid="admin-connection-allowed" @bind="_allowed" @bind:event="oninput"
+                           placeholder="Any database the login can open" aria-describedby="conn-editor-allowed-hint" />
+                    <span class="akml-hint" id="conn-editor-allowed-hint">Separate names with commas. The default database must be one of them.</span></label>
+
+                <fieldset class="akml-conn-editor-group" data-testid="admin-connection-auth">
+                    <legend>Sign-in</legend>
+                    <label class="akml-field-inline">
+                        <input type="radio" name="conn-editor-auth" data-testid="admin-connection-auth-sql" checked="@(!_engineWindows)"
+                               @onchange="() => SetEngineWindows(false)" />
+                        @(IsPostgres ? "A login and password" : "SQL Server login and password")
+                    </label>
+                    <label class="akml-field-inline">
+                        <input type="radio" name="conn-editor-auth" data-testid="admin-connection-auth-engine" checked="@_engineWindows"
+                               disabled="@IsPostgres" @onchange="() => SetEngineWindows(true)" />
+                        This server's Windows account
+                    </label>
+                    @if (_engineWindows)
+                    {
+                        <span class="akml-hint" data-testid="admin-connection-engine-hint">Everyone granted this connection signs in to SQL Server as the AKML server's own Windows account, from any computer.</span>
+                    }
+                    else
+                    {
+                        <label class="akml-field"><span class="akml-field-label">Login</span>
+                            <input class="akml-input" data-testid="admin-connection-login" autocomplete="off" @bind="_login" @bind:event="oninput" /></label>
+                        <label class="akml-field"><span class="akml-field-label">Password</span>
+                            <input class="akml-input" type="password" data-testid="admin-connection-password" autocomplete="new-password"
+                                   @bind="_password" @bind:event="oninput" placeholder="@(HasStoredPassword ? StoredPasswordText : null)" />
+                            @if (HasStoredPassword)
+                            {
+                                <span class="akml-hint" data-testid="admin-connection-password-stored">@StoredPasswordText</span>
+                            }
+                        </label>
+                    }
+                </fieldset>
+
+                <fieldset class="akml-conn-editor-group">
+                    <legend>Security</legend>
+                    @if (IsPostgres)
+                    {
+                        <label class="akml-field"><span class="akml-field-label">TLS mode</span>
+                            <select class="akml-input" data-testid="admin-connection-sslmode" @bind="_sslMode">
+                                @foreach (var mode in SavedSqlConnection.SslModes) { <option value="@mode">@mode</option> }
+                            </select></label>
+                    }
+                    else
+                    {
+                        <label class="akml-field-inline">
+                            <input type="checkbox" data-testid="admin-connection-trust" @bind="_trust" />
+                            Trust the server certificate without validating it
+                        </label>
+                    }
+                </fieldset>
+
+                @if (_test is { } test)
+                {
+                    <p @ref="_feedback" class="@(test.Ok ? "akml-hint" : "akml-field-error")" role="status" data-testid="admin-connection-test-result">
+                        @(test.Ok ? $"Connection test succeeded: {test.Message}." : test.Message ?? "The connection test failed.")
+                    </p>
+                    @if (test.Ok)
+                    {
+                        @* Live QA (QA-05): the three answers the probe gives, each said; "unknown" is never left silent. *@
+                        @switch (test.LoginCanWrite)
+                        {
+                            case true:
+                                <p class="akml-conn-warning" role="note" data-testid="admin-connection-canwrite">@CanWriteText(_database, test.LoginWriteScope)</p>
+                                break;
+                            case false:
+                                <p class="akml-hint" role="note" data-testid="admin-connection-readonly-login">@ReadOnlyLoginText(_database)</p>
+                                break;
+                            default:
+                                <p class="akml-conn-warning" role="note" data-testid="admin-connection-canwrite-unknown">@UnknownWriteText(_database, IsPostgres)</p>
+                                break;
+                        }
+                    }
+                }
+
+                @if (_problems.Count > 0)
+                {
+                    <div @ref="_feedback" class="akml-field-error akml-dialog-problems" role="alert" data-testid="admin-connection-problems">
+                        <ul>@foreach (var p in _problems) { <li>@p</li> }</ul>
+                    </div>
+                }
+            </div>
+
+            <div class="akml-dialog-footer">
+                <button type="button" class="akml-btn" data-testid="admin-connection-test" aria-disabled="@Busy" @onclick="TestAsync">Test</button>
+                <span class="akml-dialog-footer-spacer"></span>
+                <button type="button" class="akml-btn" data-testid="admin-connection-cancel" @onclick="CancelAsync">Cancel</button>
+                <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-connection-save" aria-disabled="@Busy">@(Connection == null ? "Add connection" : "Save")</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<style>
+    .akml-conn-editor { width: min(560px, calc(100vw - 32px)); }
+    .akml-conn-editor-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .akml-conn-editor-body { display: grid; gap: var(--akml-scalar-spacing-s); }
+    /* A rule beside every message, not only its colour: in high contrast an error and a hint are the same colour (TA15). */
+    .akml-dialog-problems { border-left: 3px solid currentColor; padding-left: var(--akml-scalar-spacing-s); }
+    .akml-dialog-problems ul { margin: 0; padding-left: 1.25em; }
+    .akml-conn-editor .akml-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; pointer-events: none; }
+    .akml-conn-editor-row { display: grid; grid-template-columns: 1fr 120px; gap: var(--akml-scalar-spacing-s); }
+    .akml-conn-editor-group { display: grid; gap: var(--akml-scalar-spacing-xs); border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
+    .akml-dialog-footer-spacer { flex: 1 1 auto; }
+    .akml-conn-warning { margin: 0; padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); border-left: 3px solid var(--akml-status-warning); color: var(--akml-text-primary); }
+</style>
+
+@code {
+    /// <summary>The connection to change; null adds one.</summary>
+    [Parameter] public SharedConnectionDto? Connection { get; set; }
+
+    /// <summary>Saved: the connection as stored (and the last test, for the grants editor's warning).</summary>
+    [Parameter] public EventCallback<(SharedConnectionDto Connection, ConnectionTestDto? Test)> OnSaved { get; set; }
+
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    internal const string StoredPasswordText = "Stored. Leave empty to keep it.";
+
+    private const string SafeguardText = "A read-only grant is only a safeguard: for read-only users, share a login that cannot change data.";
+
+    private static string DatabaseName(string database) => string.IsNullOrWhiteSpace(database) ? "its default database" : database.Trim();
+
+    /// <summary>
+    /// Research R12: the warning when the login can change data — on the whole database, or (live QA QA-05) through grants on
+    /// some tables or views only, which a database-wide check missed.
+    /// </summary>
+    internal static string CanWriteText(string database, string? scope = null) => scope == LoginWriteScopes.Objects
+        ? $"This login can change data in some tables or views of {DatabaseName(database)}, through permissions granted on them. {SafeguardText}"
+        : $"This login can change data in {DatabaseName(database)}. {SafeguardText}";
+
+    /// <summary>QA-05: a SQL Server login checked and found to hold no write permission. Procedures are not part of the check.</summary>
+    internal static string ReadOnlyLoginText(string database) =>
+        $"This login has no permission to insert, update, delete or alter in {DatabaseName(database)}. Procedures it can run are not checked.";
+
+    /// <summary>QA-05: the check could not answer (or, for PostgreSQL, is not made). Said, never left out.</summary>
+    internal static string UnknownWriteText(string database, bool postgres) => postgres
+        ? $"Sessions of read-only users open read only on PostgreSQL. Whether this login can change data in {DatabaseName(database)} was not checked."
+        : $"Couldn't tell whether this login can change data in {DatabaseName(database)}. {SafeguardText}";
+
+    private string _name = string.Empty;
+    private string _kind = ConnectionKinds.SqlServer;
+    private string _server = string.Empty;
+    private string _port = string.Empty;
+    private string _database = string.Empty;
+    private string _allowed = string.Empty;
+    private bool _engineWindows;
+    private string _login = string.Empty;
+    private string _password = string.Empty;
+    private bool _trust;
+    private string _sslMode = "prefer";
+    private ConnectionTestDto? _test;
+    private List<string> _problems = new();
+    private bool _busy;
+    private ElementReference _panel, _nameInput, _feedback;
+    private bool _reveal;
+    private IJSObjectReference? _ui;
+    private bool _focusStashed;
+
+    /// <summary>A running Test or Save is marked busy, not disabled: a disabled button that has focus drops it to the page (TA3).</summary>
+    private string? Busy => _busy ? "true" : null;
+
+    private bool IsPostgres => _kind == ConnectionKinds.PostgreSql;
+
+    private bool HasStoredPassword => Connection is { HasPassword: true } && !_engineWindows;
+
+    protected override void OnInitialized()
+    {
+        if (Connection is not { } c) return;
+        _name = c.Name;
+        _kind = c.Kind;
+        _server = c.Server;
+        _port = c.Port?.ToString() ?? string.Empty;
+        _database = c.DefaultDatabase;
+        _allowed = string.Join(", ", c.AllowedDatabases);
+        _engineWindows = c.AuthMode == SharedConnectionAuthModes.EngineWindows;
+        _login = c.Login ?? string.Empty;
+        var options = TeamSavedSqlConnectionStore.Options.Parse(c.Options);
+        _trust = options.TrustServerCertificate;
+        _sslMode = options.SslMode ?? "prefer";
+    }
+
+    /// <summary>Contracts/web-ui.md: the existing focus stack — the opener is remembered, Tab stays inside, focus starts in Name.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            await RevealFeedbackAsync();
+            return;
+        }
+        try
+        {
+            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (_ui != null)
+            {
+                _focusStashed = await _ui.InvokeAsync<bool>("stashFocus", ".akml-conn-editor");
+                await _ui.InvokeVoidAsync("trapTab", _panel);
+            }
+            await _nameInput.FocusAsync();
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
+    }
+
+    /// <summary>The fields scroll and the footer does not (R52), so what a Test or Save says is brought into view.</summary>
+    private async Task RevealFeedbackAsync()
+    {
+        if (!_reveal || _ui == null) return;
+        _reveal = false;
+        try { await _ui.InvokeVoidAsync("scrollToElement", _feedback); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ui == null) return;
+        try
+        {
+            if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus");
+            await _ui.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    private void OnKindChanged(ChangeEventArgs e)
+    {
+        _kind = e.Value?.ToString() == ConnectionKinds.PostgreSql ? ConnectionKinds.PostgreSql : ConnectionKinds.SqlServer;
+        if (IsPostgres) _engineWindows = false;
+        _test = null;
+    }
+
+    private void SetEngineWindows(bool on)
+    {
+        _engineWindows = on && !IsPostgres;
+        _test = null;
+    }
+
+    /// <summary>The form as a definition; problems with the port are reported, not guessed.</summary>
+    internal SharedConnectionDto? Definition(out string? problem)
+    {
+        problem = null;
+        int? port = null;
+        if (!string.IsNullOrWhiteSpace(_port))
+        {
+            if (!int.TryParse(_port.Trim(), out var p) || p < 1 || p > 65535) { problem = "The port is a number from 1 to 65535."; return null; }
+            port = p;
+        }
+        return new SharedConnectionDto
+        {
+            Id = Connection?.Id ?? string.Empty,
+            Name = _name.Trim(),
+            Kind = _kind,
+            Server = _server.Trim(),
+            Port = port,
+            DefaultDatabase = _database.Trim(),
+            AllowedDatabases = _allowed.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            AuthMode = _engineWindows ? SharedConnectionAuthModes.EngineWindows : SharedConnectionAuthModes.Sql,
+            Login = _engineWindows ? null : _login.Trim(),
+            Options = new TeamSavedSqlConnectionStore.Options(true, !IsPostgres && _trust, IsPostgres ? _sslMode : null).ToJson(),
+            RowVersion = Connection?.RowVersion ?? 0,
+        };
+    }
+
+    private async Task TestAsync()
+    {
+        if (_busy) return;
+        var dto = Definition(out var problem);
+        if (dto == null) { _problems = new List<string> { problem! }; _reveal = true; return; }
+        _busy = true;
+        _problems.Clear();
+        _test = null;
+        try
+        {
+            var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest
+            {
+                Action = SharedConnectionAdminActions.Test, ConnectionId = Connection?.Id, Connection = dto,
+                NewPassword = _engineWindows || string.IsNullOrEmpty(_password) ? null : _password,
+            });
+            _test = reply.Test ?? new ConnectionTestDto { Ok = false, Message = reply.Message ?? "The connection test failed." };
+            _reveal = true;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_busy) return;
+        var dto = Definition(out var problem);
+        if (dto == null) { _problems = new List<string> { problem! }; _reveal = true; return; }
+        _busy = true;
+        _problems.Clear();
+        try
+        {
+            var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest
+            {
+                Action = Connection == null ? SharedConnectionAdminActions.Create : SharedConnectionAdminActions.Update,
+                ConnectionId = Connection?.Id,
+                Connection = dto,
+                NewPassword = _engineWindows || string.IsNullOrEmpty(_password) ? null : _password,
+            });
+            if (!reply.Ok)
+            {
+                _problems = reply.Problems.Length > 0 ? reply.Problems.ToList() : new List<string> { reply.Message ?? "The connection was not saved." };
+                _reveal = true;
+                return;
+            }
+            _password = string.Empty;   // never kept in the page once the server has it
+            await OnSaved.InvokeAsync((reply.Connections.FirstOrDefault() ?? dto, _test));
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task CancelAsync() => OnCancel.InvokeAsync();
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
+}

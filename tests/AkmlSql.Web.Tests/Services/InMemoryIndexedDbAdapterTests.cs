@@ -74,4 +74,54 @@ public sealed class InMemoryIndexedDbAdapterTests
         Assert.Equal(0, db.Count("s1"));
         Assert.Equal(1, db.Count("s2"));
     }
+
+    /// <summary>
+    /// Review R45: as in <c>akml-indexeddb.js</c>, a page whose user database was deleted ("Remove this browser's data") has
+    /// no user stores until it starts again: its late writes neither land in the shared database nor bring the deleted one
+    /// back, and the browser's own stores go on working.
+    /// </summary>
+    [Fact]
+    public async Task After_the_selected_user_database_is_deleted_user_stores_are_shut_until_a_database_is_selected_again()
+    {
+        const string userDb = "AkmlSqlWeb.u.0123456789abcdef";
+        var db = new InMemoryIndexedDbAdapter();
+        await db.SelectUserDatabaseAsync(userDb);
+        await db.SetAsync(StoreNames.Diagnostics, "ring", "before");
+        await db.SetAsync(StoreNames.Connections, "engine", "{}");
+
+        await db.DeleteUserDatabaseAsync(userDb);
+        await db.SetAsync(StoreNames.Diagnostics, "ring", "late");
+        var added = await db.AddAsync(StoreNames.EditorTabs, "set", "late");
+        await db.DeleteAsync(StoreNames.Profiles, "p");
+        await db.ClearAsync(StoreNames.SchemaEntries);
+
+        Assert.False(added, "nothing was written");
+        Assert.Null(db.SelectedUserDatabase);
+        Assert.False(db.HasDatabase(userDb), "the deleted database is not created again");
+        Assert.Equal(0, db.Count(StoreNames.SharedDatabase, StoreNames.Diagnostics));
+        Assert.Equal(0, db.Count(StoreNames.SharedDatabase, StoreNames.EditorTabs));
+        Assert.Null(await db.GetAsync(StoreNames.Diagnostics, "ring"));
+        Assert.Empty(await db.ListAsync(StoreNames.Diagnostics));
+        Assert.Equal("{}", await db.GetAsync(StoreNames.Connections, "engine"));
+
+        // The next page start selects again (no user database after the removal): the stores are back.
+        await db.SelectUserDatabaseAsync(null);
+        await db.SetAsync(StoreNames.Diagnostics, "ring", "next start");
+        Assert.Equal(1, db.Count(StoreNames.SharedDatabase, StoreNames.Diagnostics));
+    }
+
+    [Fact]
+    public async Task Deleting_another_users_database_leaves_this_pages_stores_open()
+    {
+        const string mine = "AkmlSqlWeb.u.0123456789abcdef";
+        const string theirs = "AkmlSqlWeb.u.fedcba9876543210";
+        var db = new InMemoryIndexedDbAdapter();
+        await db.SelectUserDatabaseAsync(mine);
+
+        await db.DeleteUserDatabaseAsync(theirs);
+        await db.SetAsync(StoreNames.Diagnostics, "ring", "mine");
+
+        Assert.Equal(mine, db.SelectedUserDatabase);
+        Assert.Equal(1, db.Count(mine, StoreNames.Diagnostics));
+    }
 }

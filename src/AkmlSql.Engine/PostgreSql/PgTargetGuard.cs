@@ -102,7 +102,7 @@ internal static class PgTargetGuard
     /// A rooted local path equal to its own canonical form. Canonical comparison is the rule the rest of the engine uses for
     /// paths (never a substring test for "..", which a different spelling defeats); UNC and device paths are excluded.
     /// </summary>
-    private static bool IsLocalCanonicalPath(string path)
+    internal static bool IsLocalCanonicalPath(string path)
     {
         try
         {

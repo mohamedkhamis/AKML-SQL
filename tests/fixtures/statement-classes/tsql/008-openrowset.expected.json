@@ -1,0 +1,53 @@
+{
+  "statements": [
+    {
+      "line": 2,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 3,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 4,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 5,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 6,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 7,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 8,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    }
+  ],
+  "parseable": true
+}

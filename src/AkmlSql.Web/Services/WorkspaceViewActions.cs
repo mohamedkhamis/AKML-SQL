@@ -16,6 +16,9 @@ public interface IWorkspaceViewHost
     Task ToggleAiAsync();
     Task ToggleMaximiseResultsAsync();
 
+    /// <summary>Spec 048 (FR-025): why the AI panel cannot be shown (the role lacks ai.use); null when it can.</summary>
+    string? AiUnavailableReason => null;
+
     /// <summary>F6 / Shift+F6: focus the next (or previous) pane.</summary>
     Task CyclePanesAsync(bool backwards);
 
@@ -47,7 +50,7 @@ public static class WorkspaceViewActions
             Toggle(ToggleNav, "Navigation bar", "menu", host.ToggleNavAsync, () => host.Layout.NavVisible),
             Toggle(ToggleSchema, "Schema panel", "folder-tree", host.ToggleSchemaAsync, () => host.Layout.SchemaVisible),
             Toggle(ToggleResults, "Results pane", "panel-bottom", host.ToggleResultsAsync, () => host.Layout.ResultsVisible),
-            Toggle(ToggleAi, "AI panel", "bot", host.ToggleAiAsync, () => host.Layout.AiVisible),
+            WithReason(Toggle(ToggleAi, "AI panel", "bot", host.ToggleAiAsync, () => host.Layout.AiVisible), () => host.AiUnavailableReason),
             new CommandAction
             {
                 Id = MaximiseResults, Title = "Maximise results / Restore results", Group = CommandGroup.View,
@@ -71,6 +74,20 @@ public static class WorkspaceViewActions
             },
         };
     }
+
+    /// <summary>A command that is off, with its reason, while <paramref name="reason"/> says so.</summary>
+    private static CommandAction WithReason(CommandAction action, Func<string?> reason) => new()
+    {
+        Id = action.Id,
+        Title = action.Title,
+        Group = action.Group,
+        Icon = action.Icon,
+        Shortcut = action.Shortcut,
+        Run = action.Run,
+        IsChecked = action.IsChecked,
+        IsEnabled = () => reason() == null,
+        DisabledReason = reason,
+    };
 
     private static CommandAction Toggle(string id, string title, string icon, Func<Task> run, Func<bool> isChecked) => new()
     {

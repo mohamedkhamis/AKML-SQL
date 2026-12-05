@@ -40,6 +40,29 @@ public static class PgConnectionFactory
     /// <summary>A new, unopened connection. Throws <see cref="ArgumentException"/> for a string the driver cannot parse.</summary>
     public static NpgsqlConnection Create(string connectionString) => new(Normalize(connectionString));
 
+    /// <summary>The server option that makes every transaction of a session read-only (spec 048, research R12).</summary>
+    public const string ReadOnlyOption = "-c default_transaction_read_only=on";
+
+    /// <summary>
+    /// Spec 048 (T122, research R12): <paramref name="connectionString"/> for a session whose effective rights are read only. The
+    /// server then refuses a write the statement check could not see (a volatile function called from a SELECT); lifting the
+    /// setting is an administration statement. A browser cannot send <c>Options</c> (<c>PgTargetGuard</c>), so only the engine sets it.
+    /// </summary>
+    public static string WithReadOnly(string connectionString, bool readOnly)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        builder.Options = readOnly ? ReadOnlyOption : null;
+        return builder.ConnectionString;
+    }
+
+    /// <summary>The string opens its sessions read-only (<see cref="WithReadOnly"/>).</summary>
+    public static bool IsReadOnly(string? connectionString)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString)) return false;
+        try { return string.Equals(new NpgsqlConnectionStringBuilder(connectionString).Options, ReadOnlyOption, StringComparison.Ordinal); }
+        catch (ArgumentException) { return false; }
+    }
+
     /// <summary>
     /// Opens a connection, asks the server who and what it is, and closes it. A failure to open throws the driver's
     /// exception unchanged, so the caller can word it (wrong port, bad password, untrusted certificate).

@@ -129,6 +129,7 @@ namespace AkmlSql.Engine.Execution
             }
 
             AppendWhereKeys(sb, cmd, edit.KeyCells);
+            AppendWhereOriginals(sb, cmd, edit.OriginalCells);
             // SELECT @@ROWCOUNT so the handler reads the affected count via ExecuteScalar. Unlike
             // ExecuteNonQuery's return value, @@ROWCOUNT is NOT suppressed by SET NOCOUNT ON — which a
             // prior batch can leave active on the persistent session, making ExecuteNonQuery return -1.
@@ -230,6 +231,36 @@ namespace AkmlSql.Engine.Execution
                 }
             }
         }
+
+        /// <summary>
+        /// Live QA cycle 2 (H3): the row must still hold the values the grid fetched for the columns being set, so a change
+        /// another user applied in between is not silently overwritten (0 rows → <see cref="CrudTexts.RowChanged"/>). Types SQL
+        /// Server cannot compare with <c>=</c> (text, ntext, image, xml, CLR types, sql_variant) are not compared.
+        /// </summary>
+        private static void AppendWhereOriginals(StringBuilder sb, SqlCommand cmd, IReadOnlyList<CrudCellDto>? originals)
+        {
+            if (originals == null) return;
+            for (int i = 0; i < originals.Count; i++)
+            {
+                var cell = originals[i];
+                if (!IsComparable(cell.ProviderType)) continue;
+                var column = QuoteName(cell.BaseColumnName);
+                if (cell.Value is null)
+                {
+                    sb.Append(" AND ").Append(column).Append(" IS NULL");
+                    continue;
+                }
+                var oName = "@o" + i;
+                sb.Append(" AND ").Append(column).Append(" = ").Append(oName);
+                cmd.Parameters.Add(MakeParameter(oName, cell));
+            }
+        }
+
+        /// <summary>Whether a column of this type can be compared with <c>=</c> in a WHERE.</summary>
+        internal static bool IsComparable(int providerType) =>
+            Enum.IsDefined(typeof(SqlDbType), providerType)
+            && (SqlDbType)providerType is not (SqlDbType.Text or SqlDbType.NText or SqlDbType.Image or SqlDbType.Xml
+                or SqlDbType.Udt or SqlDbType.Structured or SqlDbType.Variant);
 
         private static SqlParameter MakeParameter(string name, CrudCellDto cell)
         {

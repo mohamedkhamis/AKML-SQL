@@ -16,9 +16,22 @@ internal static class SqlOpen
 {
     public static Task OpenAsync(DbConnection connection, CancellationToken ct)
     {
+        if (connection is not SqlConnection sql || !UsesWindowsIdentity(sql.ConnectionString)) return connection.OpenAsync(ct);
+
+        // Spec 048 (T125): a shared connection the administrator set to the engine's Windows account opens as that account,
+        // whoever's browser asked — never as the browser's Windows user.
+        if (Team.Connections.EngineAccountConnections.IsEngineAccount(sql.ConnectionString)) return connection.OpenAsync(ct);
+
         var caller = BridgeCaller.Current;
-        if (caller == null || !OperatingSystem.IsWindows() || connection is not SqlConnection sql || !UsesWindowsIdentity(sql.ConnectionString))
+        if (caller == null || !OperatingSystem.IsWindows())
+        {
+            // Spec 048 (FR-032): a signed-in Team user's own Windows connection signs in as their Windows user or not at all. It
+            // was allowed from a browser on the server; a request from anywhere else (the same tab on another computer) must
+            // not open it as the engine's account.
+            if (Team.Sessions.TeamPrincipal.Current is { SessionId: not null } && !BridgeConnection.IsBrowserTheEngineUser)
+                throw new InvalidOperationException(Team.Connections.ConnectionTexts.WindowsFromAnotherComputer);
             return connection.OpenAsync(ct);
+        }
         return WindowsIdentity.RunImpersonatedAsync(caller.AccessToken, () => sql.OpenAsync(ct));
     }
 

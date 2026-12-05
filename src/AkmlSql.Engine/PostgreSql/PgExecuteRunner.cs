@@ -214,6 +214,26 @@ public sealed class PgExecuteRunner
         catch (Exception ex) { Log.Warning("PostgreSQL schema reload after a run could not start ({Type})", ex.GetType().Name); }
     }
 
+    /// <summary>
+    /// Spec 048 (research R12; review 2026-12-03, S3): a session opened read only holds that as a session default, and code the
+    /// statement check cannot read (a function whose body calls <c>set_config</c>) can switch a default off for the statements
+    /// after it. So the default is set again before every statement. A statement outside a transaction block starts its own
+    /// transaction, and a transaction takes its mode from the default when it starts; inside a block the mode is already
+    /// fixed. While the transaction is aborted every command fails: that is the statement's to report, so it is let through.
+    /// Any other failure stops the statement, as its own error would.
+    /// </summary>
+    private static async Task KeepReadOnlyAsync(NpgsqlConnection connection, int timeoutSeconds, CancellationToken ct)
+    {
+        try
+        {
+            await using var keep = new NpgsqlCommand("SET default_transaction_read_only = on", connection) { CommandTimeout = timeoutSeconds };
+            await keep.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
+        {
+        }
+    }
+
     private async Task<StatementFate> RunStatementAsync(NpgsqlConnection connection, string script, PgStatement statement,
         TransactionState state, int maxRows, int timeoutSeconds, ExecuteOutcome outcome, bool includeProvenance, CancellationToken ct)
     {
@@ -228,6 +248,8 @@ public sealed class PgExecuteRunner
 
         try
         {
+            if (PgConnectionFactory.IsReadOnly(connection.ConnectionString))
+                await KeepReadOnlyAsync(connection, timeoutSeconds, ct).ConfigureAwait(false);
             await using var command = new NpgsqlCommand(statement.Text, connection)
             {
                 CommandTimeout = timeoutSeconds,

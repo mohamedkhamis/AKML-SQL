@@ -230,6 +230,216 @@ test('revealTab scrolls the named tab into view and tolerates a missing one', ()
     }
 });
 
+// UI review 2026-12-03 (IT3): the close button is a sibling of the role=tab element, both inside .akml-tab-item. Scrolling only
+// the tab into view left its close button cut off at the strip's edge, where it could not be clicked.
+test('revealTab scrolls the whole tab item into view, so the close button beside the tab is shown too', () => {
+    const calls = [];
+    const item = { scrollIntoView: (o) => calls.push(['item', o]) };
+    const tab = { scrollIntoView: (o) => calls.push(['tab', o]), closest: (sel) => (sel === '.akml-tab-item' ? item : null) };
+    const saved = globalThis.document;
+    globalThis.document = { getElementById: (id) => (id === 'doc-tab-q12' ? tab : null) };
+    try {
+        ui.revealTab({}, 'doc-tab-q12');
+        assert.deepEqual(calls, [['item', { block: 'nearest', inline: 'nearest' }]]);
+    } finally {
+        globalThis.document = saved;
+    }
+});
+
+test('revealTab scrolls the tab itself when it has no item around it (a strip that is not closable)', () => {
+    const calls = [];
+    const tab = { scrollIntoView: (o) => calls.push(o), closest: () => null };
+    const saved = globalThis.document;
+    globalThis.document = { getElementById: () => tab };
+    try {
+        ui.revealTab({}, 'ai-tab-chat');
+        assert.deepEqual(calls, [{ block: 'nearest', inline: 'nearest' }]);
+    } finally {
+        globalThis.document = saved;
+    }
+});
+
+// UI review 2026-12-03 (IT3): after the window (or a side panel) narrowed the strip, the active tab was left out of view.
+function observedStrip(active, size = { scrollWidth: 1334, clientWidth: 1150 }) {
+    const listeners = {};
+    return {
+        dataset: {},
+        scrollLeft: 0,
+        ...size,
+        querySelector(sel) { assert.equal(sel, '.akml-tab-item[data-active="true"]'); return active; },
+        addEventListener(type, fn, opts) { listeners[type] = { fn, opts }; },
+        listeners,
+    };
+}
+
+function wheel(init) {
+    return { deltaX: 0, deltaY: 0, shiftKey: false, ctrlKey: false, prevented: false, preventDefault() { this.prevented = true; }, ...init };
+}
+
+test('watchClosableStrip shows the active tab again whenever the strip changes size', () => {
+    const observers = [];
+    const saved = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { constructor(fn) { this.fn = fn; this.targets = []; observers.push(this); } observe(el) { this.targets.push(el); } };
+    try {
+        const calls = [];
+        const list = observedStrip({ scrollIntoView: (o) => calls.push(o) });
+        ui.watchClosableStrip(list);
+        ui.watchClosableStrip(list);
+        assert.equal(observers.length, 1, 'one observer per strip');
+        assert.deepEqual(observers[0].targets, [list]);
+
+        observers[0].fn();
+        assert.deepEqual(calls, [{ block: 'nearest', inline: 'nearest' }]);
+
+        const empty = observedStrip(null);
+        ui.watchClosableStrip(empty);
+        assert.doesNotThrow(() => observers[1].fn(), 'a strip with no active tab is left alone');
+    } finally {
+        if (saved) globalThis.ResizeObserver = saved; else delete globalThis.ResizeObserver;
+    }
+});
+
+test('watchClosableStrip lets a vertical wheel scroll an overflowing strip sideways', () => {
+    const list = observedStrip(null);
+    ui.watchClosableStrip(list);
+    const handler = list.listeners.wheel;
+    assert.ok(handler, 'a wheel listener');
+    assert.equal(handler.opts?.passive, false, 'it must be able to cancel the page scroll');
+
+    const down = wheel({ deltaY: 100 });
+    handler.fn(down);
+    assert.equal(list.scrollLeft, 100);
+    assert.equal(down.prevented, true);
+
+    // A horizontal wheel (or Shift+wheel) is the browser's own; Ctrl+wheel is zoom.
+    for (const e of [wheel({ deltaX: 40 }), wheel({ deltaY: 100, shiftKey: true }), wheel({ deltaY: 100, ctrlKey: true })]) {
+        handler.fn(e);
+        assert.equal(e.prevented, false);
+    }
+    assert.equal(list.scrollLeft, 100);
+
+    // A strip that fits leaves the wheel to the page.
+    const fits = observedStrip(null, { scrollWidth: 600, clientWidth: 600 });
+    ui.watchClosableStrip(fits);
+    const e = wheel({ deltaY: 100 });
+    fits.listeners.wheel.fn(e);
+    assert.equal(e.prevented, false);
+    assert.equal(fits.scrollLeft, 0);
+});
+
+test('watchClosableStrip tolerates a missing strip and a browser without ResizeObserver', () => {
+    const saved = globalThis.ResizeObserver;
+    delete globalThis.ResizeObserver;
+    try {
+        assert.doesNotThrow(() => ui.watchClosableStrip(null));
+        assert.doesNotThrow(() => ui.watchClosableStrip(observedStrip(null)));
+    } finally {
+        if (saved) globalThis.ResizeObserver = saved;
+    }
+});
+
+// UI review 2026-12-03 (IT1 = PS3 = TV7): the dialog's prompt confirms on the Enter key-down, closes and hands focus back to the
+// control that opened it. Unless that key-down's default is cancelled, the browser sends the same press's keypress to the
+// control that has focus now: a button is clicked (the prompt opens again), the editor gets a blank line.
+function promptInput() {
+    const listeners = [];
+    return {
+        dataset: {},
+        addEventListener(type, fn) { assert.equal(type, 'keydown'); listeners.push(fn); },
+        fire(init) {
+            const e = { prevented: false, preventDefault() { this.prevented = true; }, ...init };
+            listeners.forEach(fn => fn(e));
+            return e.prevented;
+        },
+        count: () => listeners.length,
+    };
+}
+
+test('suppressEnterDefault cancels the default of Enter in a prompt input, and of no other key', () => {
+    const input = promptInput();
+    ui.suppressEnterDefault(input);
+    assert.equal(input.fire({ key: 'Enter' }), true);
+    assert.equal(input.fire({ key: 'Enter', repeat: true }), true, 'a held Enter must not reach the opener either');
+    assert.equal(input.fire({ key: 'Enter', shiftKey: true }), true);
+    for (const key of ['a', ' ', 'Tab', 'Escape', 'Backspace', 'ArrowLeft', 'Process']) {
+        assert.equal(input.fire({ key }), false, `${key} keeps its default`);
+    }
+});
+
+test('suppressEnterDefault leaves an Enter that ends an IME composition to the browser', () => {
+    const input = promptInput();
+    ui.suppressEnterDefault(input);
+    assert.equal(input.fire({ key: 'Enter', isComposing: true }), false);
+    assert.equal(input.fire({ key: 'Enter', keyCode: 229 }), false);
+});
+
+test('suppressEnterDefault is idempotent per element and tolerates a missing one', () => {
+    const input = promptInput();
+    ui.suppressEnterDefault(input);
+    ui.suppressEnterDefault(input);
+    assert.equal(input.count(), 1);
+    assert.doesNotThrow(() => ui.suppressEnterDefault(null));
+});
+
+// UI review 2026-12-03 (TH7): the keyboard help of a focused toolbar button was appended to <body>, outside every landmark
+// (axe: region). It belongs in the landmark of the control it describes.
+function helpDocument() {
+    const listeners = {};
+    const body = { children: [], appendChild(el) { this.children.push(el); } };
+    const doc = {
+        body,
+        addEventListener(type, fn) { listeners[type] = fn; },
+        removeEventListener(type) { delete listeners[type]; },
+        createElement() {
+            return { style: {}, attrs: {}, offsetWidth: 80, offsetHeight: 20, setAttribute(k, v) { this.attrs[k] = v; }, remove() { this.removed = true; } };
+        },
+    };
+    return { doc, body, fire: (type, e) => listeners[type]?.(e) };
+}
+
+function helpOwner(main) {
+    const owner = {
+        title: 'AI assistance (Ctrl+Shift+A)',
+        attrs: {},
+        getAttribute(k) { return this.attrs[k] ?? null; },
+        setAttribute(k, v) { this.attrs[k] = v; },
+        removeAttribute(k) { delete this.attrs[k]; },
+        getBoundingClientRect: () => ({ left: 100, bottom: 40 }),
+        closest: (sel) => (sel === 'main' ? main : owner),
+    };
+    return owner;
+}
+
+test('keyboard help is added inside the main landmark of the control it describes', () => {
+    const { doc, body, fire } = helpDocument();
+    const main = { children: [], appendChild(el) { this.children.push(el); } };
+    const savedDoc = globalThis.document;
+    const savedWindow = globalThis.window;
+    globalThis.document = doc;
+    globalThis.window = { innerWidth: 1440, innerHeight: 900 };
+    try {
+        ui.installHelpTooltips();
+        const owner = helpOwner(main);
+        fire('focusin', { target: owner });
+        assert.equal(main.children.length, 1);
+        assert.equal(body.children.length, 0);
+        assert.equal(main.children[0].attrs.role, 'tooltip');
+        assert.equal(owner.attrs['aria-describedby'], 'akml-keyboard-help');
+
+        fire('focusout', {});
+        assert.equal(main.children[0].removed, true);
+
+        // A control outside <main> (none today) still gets its help, on the page body.
+        const outside = helpOwner(null);
+        fire('focusin', { target: outside });
+        assert.equal(body.children.length, 1);
+    } finally {
+        ui.disposeHelpTooltips();
+        globalThis.document = savedDoc;
+        globalThis.window = savedWindow;
+    }
+});
+
 // Spec 043 (review of US1): a closed query tab that had focus hands it to the tab now active.
 function fakeStrip() {
     const body = { name: 'body' };

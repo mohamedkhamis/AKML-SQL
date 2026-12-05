@@ -68,7 +68,13 @@ namespace AkmlSql.Engine.Pairing
             }
             catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException)
             {
-                return "The connection string is not valid.";
+                return InvalidString;
+            }
+
+            // Spec 048 (T125): only the engine makes the strings of shared connections that sign in as its own account.
+            if (string.Equals(builder.ApplicationName?.Trim(), Team.Connections.EngineAccountConnections.ApplicationName, StringComparison.OrdinalIgnoreCase))
+            {
+                return InvalidString;
             }
 
             var (host, overTcp) = ParseDataSource(builder.DataSource);
@@ -88,6 +94,52 @@ namespace AkmlSql.Engine.Pairing
             }
 
             return null;
+        }
+
+        internal const string InvalidString = "The connection string is not valid.";
+
+        /// <summary>
+        /// Spec 048 (T125, authorization.md §7, FR-032): the rule for a personal connection, or a typed connection string, of a
+        /// signed-in user in Team mode. Windows authentication (and every other ambient identity) is allowed only for a browser on
+        /// the AKML server whose Windows user was resolved — it then signs in as that user — even for a SQL Server on the engine's
+        /// own machine; anywhere else it is refused with the FR-032 text and never falls back to the engine's account. The
+        /// classic rules (<see cref="Check(string, bool)"/>) apply as well.
+        /// </summary>
+        /// <param name="onServer">The browser runs on the AKML server (<c>BridgeConnection.IsOnServer</c>).</param>
+        /// <param name="callerResolved">Its Windows user was resolved (<c>BridgeCaller.Current</c> is set).</param>
+        internal static string? CheckTeam(string connectionString, bool onServer, bool callerResolved)
+        {
+            SqlConnectionStringBuilder builder;
+            try
+            {
+                builder = new SqlConnectionStringBuilder(connectionString);
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException)
+            {
+                return InvalidString;
+            }
+
+            if ((builder.IntegratedSecurity || UsesAmbientIdentity(builder.Authentication)) && !(onServer && callerResolved))
+            {
+                return Team.Connections.ConnectionTexts.WindowsFromAnotherComputer;
+            }
+
+            return Check(connectionString, fromBridge: true);
+        }
+
+        /// <summary>True for a string that signs in with an ambient identity (Windows, Entra integrated, managed or default).</summary>
+        internal static bool UsesAmbient(string? connectionString)
+        {
+            if (string.IsNullOrWhiteSpace(connectionString)) return false;
+            try
+            {
+                var builder = new SqlConnectionStringBuilder(connectionString);
+                return builder.IntegratedSecurity || UsesAmbientIdentity(builder.Authentication);
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or System.Collections.Generic.KeyNotFoundException)
+            {
+                return false;
+            }
         }
 
         /// <summary>Entra modes that sign in with whatever identity the engine process has.</summary>

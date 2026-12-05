@@ -148,8 +148,10 @@
         padding: 0 var(--akml-scalar-spacing-xs); white-space: nowrap;
     }
     .akml-rpv-empty { padding: var(--akml-scalar-spacing-m); color: var(--akml-text-secondary); font-style: italic; }
-    .akml-rpv-diff { flex: 1 1 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; min-height: 0; overflow: hidden; }
-    .akml-rpv-pane { display: flex; flex-direction: column; min-height: 0; }
+    /* UI review 2026-12-03 (IT2): minmax(0, 1fr), not 1fr: a 1fr track grows to the min-content of its white-space: pre
+       code, so one long line pushed After out of the dialog. Each pane now scrolls sideways on its own. */
+    .akml-rpv-diff { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1px; min-height: 0; overflow: hidden; }
+    .akml-rpv-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
     .akml-rpv-pane-head {
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
         color: var(--akml-text-secondary);
@@ -163,7 +165,7 @@
         background-color: var(--akml-surface-editor, var(--akml-surface-panel));
     }
     .akml-rpv-before { border-right: 1px solid var(--akml-border-default); }
-    .akml-rpv-warnings { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-l, var(--akml-scalar-spacing-m)); list-style: none; color: var(--akml-status-warning); }
+    .akml-rpv-warnings { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-l, var(--akml-scalar-spacing-m)); list-style: none; color: var(--akml-statustext-warning); }   /* UI review 2026-12-03 (TH4) */
     .akml-rpv-footer {
         display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-s);
         padding: var(--akml-scalar-spacing-s);
@@ -178,9 +180,9 @@
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
         color: var(--akml-text-secondary); font-size: 11px;
     }
-    .akml-rpv-del { color: var(--akml-status-danger); }
-    .akml-rpv-add { color: var(--akml-status-success); }
-    .akml-rpv-errors { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); list-style: none; color: var(--akml-status-danger); }
+    .akml-rpv-del { color: var(--akml-statustext-danger); }   /* UI review 2026-12-03 (TH4) */
+    .akml-rpv-add { color: var(--akml-statustext-success); }
+    .akml-rpv-errors { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); list-style: none; color: var(--akml-statustext-danger); }
 </style>
 
 @code {

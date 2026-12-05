@@ -77,6 +77,17 @@ builder.Services.AddSingleton<IPairingTokenVault, PairingTokenVault>();
 // Spec 047 (WEB-003): asked once to keep the browser's data, when the first connection or engine is saved.
 builder.Services.AddSingleton<IBrowserStorageState, BrowserStorageState>();
 builder.Services.AddSingleton<IConnectionStore, ConnectionStore>();
+// Spec 048 (R19): picks this page's browser database (shared, or the signed-in Team user's) before anything reads a store.
+builder.Services.AddSingleton<IBrowserUserData, BrowserUserData>();
+// Spec 048 (T064, T065): the signed-in Team account, and the account and administration calls.
+builder.Services.AddSingleton<ITeamAccount, TeamAccount>();
+builder.Services.AddSingleton<ITeamAdminClient, TeamAdminClient>();
+// Spec 048 (US2): the saved-queries library, its two save questions (Shared/Library/LibraryDialogHost) and the editor's use of it.
+builder.Services.AddSingleton<ILibraryService, LibraryService>();
+builder.Services.AddSingleton<ILibraryDialogs, LibraryDialogs>();
+builder.Services.AddSingleton<LibraryEditorFlow>(sp => new LibraryEditorFlow(
+    sp.GetRequiredService<ILibraryService>(), sp.GetRequiredService<ILibraryDialogs>(), sp.GetRequiredService<IDialogService>(),
+    sp.GetRequiredService<INotificationService>(), sp.GetRequiredService<IWorkspaceStatus>(), sp.GetRequiredService<ISavedSqlConnectionStore>()));
 builder.Services.AddTransient<IBridgeWebSocket, JsBridgeWebSocket>();
 builder.Services.AddSingleton<Func<IBridgeWebSocket>>(sp => () => sp.GetRequiredService<IBridgeWebSocket>());
 builder.Services.AddSingleton<IEngineBridge, EngineBridge>();
@@ -112,7 +123,11 @@ builder.Services.AddSingleton<IHistoryService, HistoryService>();
 
 // Phase 4 (web connection manager): saved SQL-Server connections (IndexedDB, no password) + the
 // modal-opener singleton that the command palette / Settings / StatusBar call to surface the modal.
-builder.Services.AddSingleton<ISavedSqlConnectionStore, SavedSqlConnectionStore>();
+// Spec 048 (US5): in Team mode the rows are the account's on the AKML server (shared + personal), never this browser's.
+builder.Services.AddSingleton<SavedSqlConnectionStore>();
+builder.Services.AddSingleton<ITeamConnections, TeamConnections>();
+builder.Services.AddSingleton<ISavedSqlConnectionStore>(sp => new TeamSavedSqlConnectionStore(
+    sp.GetRequiredService<SavedSqlConnectionStore>(), sp.GetRequiredService<ITeamAccount>(), sp.GetRequiredService<ITeamConnections>()));
 builder.Services.AddSingleton<IConnectionManagerController, ConnectionManagerController>();
 
 // M3.5 bridge-routed services (T072, T073, T074). Each routes through the bridge
@@ -177,7 +192,13 @@ builder.Services.AddSingleton<ISettingsSection, CodeAnalysisSettingsSection>();
 builder.Services.AddSingleton<ISettingsSection, AiAssistanceSettingsSection>();
 builder.Services.AddSingleton<ISettingsSection, LayoutSettingsSection>();
 builder.Services.AddSingleton<ISettingsPortability, SettingsPortabilityService>();
+builder.Services.AddSingleton<IPreferencesSync, PreferencesSync>();
+builder.Services.AddSingleton<ILegacyImport, LegacyImport>();
 // Spec 028 (M6) T031 (US5): direct-to-provider inline ghost-text completion.
 builder.Services.AddSingleton<IAiGhostTextService, AiGhostTextService>();
 
-await builder.Build().RunAsync();
+// Spec 048 (T037): the browser database is chosen before the first component reads a store.
+var host = builder.Build();
+await host.Services.GetRequiredService<IBrowserUserData>().InitializeAsync();
+_ = host.Services.GetRequiredService<ITeamAccount>().InitializeAsync();
+await host.RunAsync();

@@ -1,0 +1,161 @@
+/*
+  Spec 048 (US2, web-ui.md §5–§6) — the saved-queries page, its dialogs, and the two-text comparison History shares
+  (Shared/TextCompareView.razor). Token-only, as the other component sheets.
+*/
+
+/* ── Two texts side by side (History's comparison, the versions dialog) ───────────────────────────── */
+.akml-text-compare {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--akml-scalar-spacing-s);
+    min-height: 0;
+}
+.akml-text-compare { grid-template-rows: auto minmax(0, 1fr); }
+.akml-text-compare--labelled { grid-template-rows: auto auto minmax(0, 1fr); }
+.akml-text-compare-summary { grid-column: 1 / -1; margin: 0; color: var(--akml-text-primary); }
+/* UI review 2026-12-03, TM8: a line that differs has a sign (+ added, − removed, ~ changed) as well as the match fill, so it
+   is found without relying on colour; a filler keeps the two sides aligned. High contrast takes the inverse pair. */
+.akml-diff-line::before { content: "\00a0\00a0"; color: var(--akml-text-secondary); }
+.akml-diff-line[data-diff="added"]::before { content: "+\00a0"; }
+.akml-diff-line[data-diff="removed"]::before { content: "\2212\00a0"; }
+.akml-diff-line[data-diff="changed"]::before { content: "~\00a0"; }
+.akml-diff-line[data-diff="added"], .akml-diff-line[data-diff="removed"], .akml-diff-line[data-diff="changed"] {
+    background-color: var(--akml-history-matchhighlight); color: var(--akml-text-primary);
+}
+.akml-diff-line[data-diff="added"]::before, .akml-diff-line[data-diff="removed"]::before, .akml-diff-line[data-diff="changed"]::before {
+    color: inherit; font-weight: var(--akml-type-chrometitle-weight);
+}
+[data-akml-theme="high-contrast"] .akml-diff-line[data-diff="added"],
+[data-akml-theme="high-contrast"] .akml-diff-line[data-diff="removed"],
+[data-akml-theme="high-contrast"] .akml-diff-line[data-diff="changed"] { color: var(--akml-text-onaccent); }
+.akml-text-compare > pre {
+    margin: 0;
+    min-height: 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    padding: var(--akml-scalar-spacing-m);
+    font-family: var(--akml-editor-font-family, var(--akml-type-editor-family));
+    font-size: var(--akml-editor-font-size, var(--akml-type-editor-size));
+    line-height: var(--akml-type-editor-line-height);
+    color: var(--akml-text-primary);
+    background-color: var(--akml-editor-popupbackground);
+    border: 1px solid var(--akml-border-subtle);
+    border-radius: var(--akml-scalar-radius-xs);
+}
+.akml-text-compare-label { color: var(--akml-text-secondary); font-weight: var(--akml-type-chrometitle-weight); }
+
+/* ── The page ────────────────────────────────────────────────────────────────────────────────────── */
+.akml-library { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: var(--akml-scalar-spacing-s); }
+/* UI review 2026-12-03, TH13: the header sits where History's and Snippets' do (their 8px 12px 4px), so it does not jump
+   between the three list pages; the rest of the page keeps the same left edge as the header. */
+.akml-library-header { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-xs); }
+.akml-library > :not(.akml-library-header) { margin-left: var(--akml-scalar-spacing-m); margin-right: var(--akml-scalar-spacing-m); }
+.akml-library-notice { display: flex; align-items: center; gap: var(--akml-scalar-spacing-xs); }
+.akml-library-banner {
+    display: flex; align-items: center; flex-wrap: wrap; gap: var(--akml-scalar-spacing-s);
+    padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m);
+    border: 1px solid var(--akml-status-warning);
+    border-radius: var(--akml-scalar-radius-xs);
+    background-color: var(--akml-surface-elevated);
+    color: var(--akml-text-primary);
+}
+.akml-library-body {
+    flex: 1 1 auto; min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(200px, 18rem) minmax(260px, 1fr) minmax(260px, 1.3fr);
+    gap: var(--akml-scalar-spacing-m);
+}
+@media (max-width: 960px) {
+    .akml-library-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
+}
+.akml-library-side, .akml-library-list, .akml-library-preview-pane {
+    display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: var(--akml-scalar-spacing-s);
+}
+.akml-library-search { width: 100%; box-sizing: border-box; }
+
+/* The tree: buttons in nested lists. */
+.akml-library-tree { overflow: auto; }
+.akml-library-tree-list { list-style: none; margin: 0; padding: 0; }
+.akml-library-node {
+    display: flex; align-items: center; gap: var(--akml-scalar-spacing-xs); width: 100%;
+    padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
+    padding-left: calc(var(--akml-scalar-spacing-s) + var(--akml-library-depth, 0) * var(--akml-scalar-spacing-m));
+    border: 0; border-radius: var(--akml-scalar-radius-xs);
+    background: transparent; color: var(--akml-text-primary); text-align: left; cursor: pointer;
+    font-family: var(--akml-type-chrome-family); font-size: var(--akml-type-chrome-size);
+}
+.akml-library-node:hover { background-color: var(--akml-surface-hover); }
+.akml-library-node.is-selected { background-color: var(--akml-surface-selection); }
+.akml-library-node:focus-visible { outline: 2px solid var(--akml-border-focus); outline-offset: -2px; }
+.akml-library-node-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.akml-library-node-count { color: var(--akml-text-secondary); font-size: 11px; }
+
+/* The list. */
+.akml-library-list-header { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); }
+.akml-library-list-title {
+    margin: 0; flex: 1 1 auto;
+    font-size: var(--akml-type-chrome-size); font-weight: var(--akml-type-chrometitle-weight);
+}
+/* UI review 2026-12-03 (PS1, TV12): the one column may not grow past the list (minmax(0, 1fr)); without it the widest row's
+   name set the column's width, and every row's buttons moved out of sight. A name is cut with its ellipsis and its title. */
+.akml-library-rows { list-style: none; margin: 0; padding: 0; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; align-content: start; }
+/* TM6: when the name and the buttons do not fit on one line (a view-only shared query's Copy to My queries), the buttons go
+   under the name instead of past the list's edge; the name keeps at least 12rem. */
+.akml-library-row {
+    display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--akml-scalar-spacing-s);
+    padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
+    border: 1px solid var(--akml-border-subtle); border-radius: var(--akml-scalar-radius-xs);
+    background-color: var(--akml-surface-panel);
+}
+.akml-library-row.is-selected { background-color: var(--akml-surface-selection); border-color: var(--akml-border-focus); }
+.akml-library-row-main {
+    flex: 1 1 12rem; min-width: 0;
+    display: flex; flex-direction: column; gap: 2px;
+    border: 0; padding: 0; background: transparent; color: inherit; text-align: left; cursor: pointer;
+    font-family: var(--akml-type-chrome-family); font-size: var(--akml-type-chrome-size);
+}
+span.akml-library-row-main { cursor: default; }
+.akml-library-row-name { font-weight: var(--akml-type-chrome-weight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.akml-library-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-xs); flex: 0 0 auto; margin-left: auto; }
+.akml-library-excerpt {
+    color: var(--akml-text-secondary);
+    font-family: var(--akml-editor-font-family, var(--akml-type-editor-family));
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.akml-library-hit { background-color: var(--akml-history-matchhighlight); color: var(--akml-text-primary); }
+
+/* Selected and hovered items use the inverse system-color pair in high contrast. */
+[data-akml-theme="high-contrast"] .akml-library-node:hover,
+[data-akml-theme="high-contrast"] .akml-library-node.is-selected,
+[data-akml-theme="high-contrast"] .akml-library-node:hover .akml-library-node-count,
+[data-akml-theme="high-contrast"] .akml-library-node.is-selected .akml-library-node-count,
+[data-akml-theme="high-contrast"] .akml-library-row.is-selected .akml-library-row-main,
+[data-akml-theme="high-contrast"] .akml-library-row.is-selected .akml-hint,
+[data-akml-theme="high-contrast"] .akml-library-row.is-selected .akml-library-excerpt { color: var(--akml-text-onaccent); }
+[data-akml-theme="high-contrast"] .akml-library-hit { color: var(--akml-text-onaccent); }
+
+/* The preview. */
+.akml-library-preview-header { display: flex; flex-direction: column; gap: 2px; }
+.akml-library-preview-name { font-weight: var(--akml-type-chrometitle-weight); }
+.akml-library-preview-description { margin: 0; color: var(--akml-text-secondary); }
+.akml-library-preview {
+    flex: 1 1 auto; min-height: 8rem; margin: 0; overflow: auto; white-space: pre-wrap;
+    padding: var(--akml-scalar-spacing-m);
+    font-family: var(--akml-editor-font-family, var(--akml-type-editor-family));
+    font-size: var(--akml-editor-font-size, var(--akml-type-editor-size));
+    line-height: var(--akml-type-editor-line-height);
+    color: var(--akml-text-primary);
+    background-color: var(--akml-editor-popupbackground);
+    border: 1px solid var(--akml-border-subtle); border-radius: var(--akml-scalar-radius-xs);
+}
+
+/* ── Dialogs ─────────────────────────────────────────────────────────────────────────────────────── */
+.akml-library-form { display: grid; gap: var(--akml-scalar-spacing-s); }
+.akml-library-versions { height: 70vh; display: flex; flex-direction: column; }
+.akml-library-versions-body { flex: 1 1 auto; overflow: auto; }
+/* Open saved query…: the item Up and Down mark, which Enter opens. */
+.akml-picker-item.is-active { background-color: var(--akml-surface-selection); }
+/* Review R20: in high contrast the selection fill is CanvasText, so the item's text takes the inverse colour with it. */
+[data-akml-theme="high-contrast"] .akml-picker-item.is-active,
+[data-akml-theme="high-contrast"] .akml-picker-item.is-active .akml-picker-code { color: var(--akml-text-onaccent); }

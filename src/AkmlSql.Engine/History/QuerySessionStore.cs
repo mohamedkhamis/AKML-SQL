@@ -8,7 +8,9 @@ namespace AkmlSql.Engine.History;
 
 /// <summary>
 /// Owns the <c>query_sessions</c> table: maps a client-supplied SessionKey to a session row,
-/// assigning the per-local-day ordinal and display name on first sight.
+/// assigning the per-local-day ordinal and display name on first sight. Spec 048: in the Team store's history database a
+/// session belongs to one user — its key and its day's ordinal are that user's (<c>user_id IS @uid</c>; a classic
+/// database's sessions have none, and null matches null).
 /// </summary>
 internal sealed class QuerySessionStore
 {
@@ -30,8 +32,13 @@ internal sealed class QuerySessionStore
     private const int SqliteLocked = 6;
 
     private readonly string _connectionString;
+    private readonly string? _userId;
 
-    internal QuerySessionStore(string connectionString) => _connectionString = connectionString;
+    internal QuerySessionStore(string connectionString, string? userId = null)
+    {
+        _connectionString = connectionString;
+        _userId = userId;
+    }
 
     /// <summary>
     /// Returns the id of the session for <paramref name="sessionKey"/>, creating it if new.
@@ -47,7 +54,7 @@ internal sealed class QuerySessionStore
         await using var conn = new SqliteConnection(_connectionString);
         await conn.OpenAsync();
 
-        var existing = await FindAsync(conn, sessionKey);
+        var existing = await FindAsync(conn, sessionKey, _userId);
         if (existing.HasValue)
         {
             await MaybeUpgradeNameAsync(conn, existing.Value, tabTitle);
@@ -78,12 +85,12 @@ internal sealed class QuerySessionStore
 
             try
             {
-                return await InsertAsync(conn, sessionKey, localDate, tabTitle, server, database, kind);
+                return await InsertAsync(conn, sessionKey, localDate, tabTitle, server, database, kind, _userId);
             }
             catch (SqliteException ex) when (IsRetryableRaceError(ex))
             {
                 lastError = ex;
-                var raced = await FindAsync(conn, sessionKey);
+                var raced = await FindAsync(conn, sessionKey, _userId);
                 if (raced.HasValue)
                 {
                     await MaybeUpgradeNameAsync(conn, raced.Value, tabTitle);
@@ -106,18 +113,19 @@ internal sealed class QuerySessionStore
     private static bool IsBusyOrLocked(SqliteException ex) =>
         ex.SqliteErrorCode == SqliteBusy || ex.SqliteErrorCode == SqliteLocked;
 
-    private static async Task<long?> FindAsync(SqliteConnection conn, string sessionKey)
+    private static async Task<long?> FindAsync(SqliteConnection conn, string sessionKey, string? userId)
     {
         await using var cmd = new SqliteCommand(
-            "SELECT id FROM query_sessions WHERE session_key = @key", conn);
+            "SELECT id FROM query_sessions WHERE session_key = @key AND user_id IS @uid", conn);
         cmd.Parameters.AddWithValue("@key", sessionKey);
+        cmd.Parameters.AddWithValue("@uid", (object?)userId ?? DBNull.Value);
         var result = await cmd.ExecuteScalarAsync();
         return result == null || result == DBNull.Value ? null : Convert.ToInt64(result);
     }
 
     private static async Task<long> InsertAsync(
         SqliteConnection conn, string sessionKey, string localDate,
-        string? tabTitle, string? server, string? database, string kind)
+        string? tabTitle, string? server, string? database, string kind, string? userId)
     {
         var isScratch = QuerySessionNamer.IsScratchTabTitle(tabTitle);
 
@@ -135,9 +143,10 @@ internal sealed class QuerySessionStore
         await using var tx = conn.BeginTransaction(deferred: false);
 
         await using var maxCmd = new SqliteCommand(
-            "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM query_sessions WHERE local_date = @d",
+            "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM query_sessions WHERE local_date = @d AND user_id IS @uid",
             conn, tx);
         maxCmd.Parameters.AddWithValue("@d", localDate);
+        maxCmd.Parameters.AddWithValue("@uid", (object?)userId ?? DBNull.Value);
         var ordinal = Convert.ToInt32(await maxCmd.ExecuteScalarAsync());
 
         var name = isScratch ? QuerySessionNamer.FormatName(ordinal) : tabTitle!.Trim();
@@ -145,8 +154,8 @@ internal sealed class QuerySessionStore
 
         await using var insert = new SqliteCommand(@"
             INSERT INTO query_sessions
-                (session_key, local_date, ordinal, name, name_source, server, database_name, created_at, kind)
-            VALUES (@key, @d, @ord, @name, @src, @server, @db, @created, @kind);
+                (session_key, local_date, ordinal, name, name_source, server, database_name, created_at, kind, user_id)
+            VALUES (@key, @d, @ord, @name, @src, @server, @db, @created, @kind, @uid);
             SELECT last_insert_rowid();", conn, tx);
         insert.Parameters.AddWithValue("@key", sessionKey);
         insert.Parameters.AddWithValue("@d", localDate);
@@ -156,6 +165,7 @@ internal sealed class QuerySessionStore
         insert.Parameters.AddWithValue("@server", (object?)server ?? DBNull.Value);
         insert.Parameters.AddWithValue("@db", (object?)database ?? DBNull.Value);
         insert.Parameters.AddWithValue("@kind", kind);
+        insert.Parameters.AddWithValue("@uid", (object?)userId ?? DBNull.Value);
         insert.Parameters.AddWithValue("@created",
             DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
 

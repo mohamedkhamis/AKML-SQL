@@ -15,7 +15,7 @@ public sealed class ThemeContrastScanTests
     /// <summary>Rules whose text is secondary or a hover state: held to 3:1, not 4.5:1.</summary>
     private static readonly HashSet<string> SecondaryText = new(StringComparer.Ordinal)
     {
-        ".akml-results-set-header",   // "Result set 2 · 21 rows": secondary text on the elevated surface, 4.0:1 in dark
+        // ".akml-results-set-header" was here at 4.0:1 in dark; it names a result set and is held to 4.5:1 now (UI review 2026-12-03, EG7).
         ".akml-nav-link:hover",       // a navigation link while the pointer is on it, 4.1:1 in dark
     };
 

@@ -31,15 +31,16 @@
     _pointerRender = false;
 }
 @* Why the result cannot be edited (spec 042, FR-130): shown when the engine gave a reason; SQL Server results carry none. *@
-@if (!set.IsEditable && !string.IsNullOrEmpty(set.ReadOnlyReason))
+@* Spec 048 (T111): in Team mode a role without grid.edit or run.data reads every result read-only, and says so. *@
+@if (!Editable && !string.IsNullOrEmpty(ReadOnlyText))
 {
     <div class="akml-results-readonly" role="note" data-testid="results-readonly-reason">
-        <Icon Name="info" Size="12" /> <span>Read-only: @set.ReadOnlyReason</span>
+        <Icon Name="info" Size="12" /> <span>Read-only: @ReadOnlyText</span>
     </div>
 }
 @* Why an editable result can't be changed right now (review WEB-01/WEB-08): a run in flight, or rows read through an
    earlier connection. Pending edits stay visible and can be discarded, never applied. *@
-@if (set.IsEditable && FrozenReason != null)
+@if (Editable && FrozenReason != null)
 {
     <div class="akml-results-readonly" role="note" data-testid="results-frozen-reason">
         <Icon Name="info" Size="12" /> <span>@FrozenReason</span>
@@ -48,7 +49,7 @@
 @* CRUD bar — only when the set is editable. Until something is changed it says how to edit (a red struck-through "deleted"
    on every editable result read like an error); once there are changes, the legend explains their marks, each a glyph with
    the colour. *@
-@if (set.IsEditable)
+@if (Editable)
 {
     <div class="akml-results-legend" data-testid="results-legend">
         @if (HasPendingEdits)
@@ -69,16 +70,18 @@
 
 <div class="akml-results-grid" role="grid" data-testid="results-grid" tabindex="0"
      aria-label="@($"Result {SetIndex + 1}")" aria-multiselectable="true"
-     aria-readonly="@(set.IsEditable && CanMutate ? null : "true")"
+     aria-readonly="@(Editable && CanMutate ? null : "true")"
      aria-rowcount="@(set.Rows.Length + 1 + _inserts.Count)" aria-colcount="@(colCount + 1)"
-     aria-activedescendant="@ActiveDescendantId"
+     aria-activedescendant="@ActiveDescendantId" data-active-id="@ActiveDescendantId"
      style="@($"--akml-grid-cols:{_layout.ToCssTracks()}")"
      @ref="_root" @onkeydown="OnGridKeyDownAsync">
     @* Header row (aria-rowindex 1; data rows start at 2). *@
     <div class="akml-results-row akml-results-headerrow" role="row" aria-rowindex="1">
+        @* UI review 2026-12-03 (EG7, TH7): the corner was a column header with no text (axe empty-table-header); the words are for
+           assistive technology. *@
         <div class="akml-results-cell akml-results-rowmarker akml-results-corner @(_selection.IsAll ? "akml-cell-selected" : null)"
              role="columnheader" data-testid="results-corner" title="Select all"
-             @onmousedown="OnCornerMouseDown"></div>
+             @onmousedown="OnCornerMouseDown"><span class="akml-visually-hidden">Select all</span></div>
         @for (int c = 0; c < colCount; c++)
         {
             var col = c;
@@ -153,14 +156,12 @@
 
 @* Footer: row count + truncation banner + apply result message. *@
 <div class="akml-results-footer">
-    <span class="akml-results-stat" data-testid="results-rowcount">
-        showing @set.Rows.Length row@(set.Rows.Length == 1 ? "" : "s")
-    </span>
+    @* UI review 2026-12-03 (EG12): the number format of the set header and the status bar, and the omitted count as exact as the
+       engine knows it (ResultsFooterText). *@
+    <span class="akml-results-stat" data-testid="results-rowcount">@ResultsFooterText.Showing(set.Rows.Length)</span>
     @if (set.Truncated)
     {
-        <span class="akml-results-truncated" data-testid="results-truncated">
-            result capped (~@(set.RowsOmitted)+ rows omitted) — raise rows in the toolbar to fetch more
-        </span>
+        <span class="akml-results-truncated" data-testid="results-truncated">@ResultsFooterText.Capped(set.RowsOmitted)</span>
     }
     @* The apply result message lives HERE, not in the apply-bar: a SUCCESSFUL apply clears the pending
        edits, which removes the apply-bar entirely, so the confirmation must render in the always-present
@@ -175,7 +176,7 @@
 
 @* Apply bar — only when there are pending edits. RUN-IMMEDIATELY (no confirm); blocked while a cell is
    invalid (FR-014), and the bar says why. *@
-@if (set.IsEditable && HasPendingEdits)
+@if (Editable && HasPendingEdits)
 {
     var invalid = InvalidCellCount;
     <div class="akml-results-applybar" data-testid="results-applybar">
@@ -221,8 +222,23 @@
     /// <summary>The set's position in its batch (0-based).</summary>
     [Parameter] public int SetIndex { get; set; }
 
-    /// <summary>Raised after a successful Apply so the page can re-run the query to refresh the grid.</summary>
-    [Parameter] public EventCallback OnApplied { get; set; }
+    /// <summary>
+    /// Raised after a successful Apply so the page can re-run the query to refresh the grid, with the confirmation ("Applied 4
+    /// changes."). UI review 2026-12-03 (EG1): the re-run replaces this set and with it the footer's message, so the page says it
+    /// in the status bar.
+    /// </summary>
+    [Parameter] public EventCallback<string> OnApplied { get; set; }
+
+    /// <summary>UI review 2026-12-03 (EG11): raised after a rejected Apply with the footer's message (the page marks it in the
+    /// status bar, beside the last run's outcome).</summary>
+    [Parameter] public EventCallback<string> OnApplyFailed { get; set; }
+
+    /// <summary>UI review 2026-12-03 (EG11): the engine applies a grid's changes in one transaction, so a rejected Apply wrote none of
+    /// them — the valid ones included. Said after the failed edit's message.</summary>
+    public const string NothingSavedNote = "Nothing was saved: Apply writes all the changes or none.";
+
+    /// <summary>UI review 2026-12-03 (EG15): the room an invalid cell's alert mark takes (12 px icon and its 2 px margin).</summary>
+    public const int InvalidGlyphPx = 14;
 
     /// <summary>The document the result came from; names the files Save results writes.</summary>
     [Parameter] public string? DocumentName { get; set; }
@@ -282,6 +298,30 @@
     private sealed record CellValueView(string Column, string? Type, bool? AllowsNull, string Value, bool IsEngineCut, bool IsBinary);
 
     private INotificationService? Notifications => Services.GetService<INotificationService>();
+
+    // Spec 048 (T111, web-ui.md §7): editing needs grid.edit and run.data in Team mode (until US5, the role's permissions; the
+    // engine refuses the Apply too). A permissions change re-renders the grid (the pane re-renders on ITeamAccount.Changed).
+    private ITeamAccount? TeamAccount => Services.GetService<ITeamAccount>();
+
+    internal const string TeamReadOnlyText = "your role does not include editing data in the results grid.";
+
+    // Spec 048 (T131, statement-classes.md §1): on a shared connection the grant level narrows it too — read only has no data changes.
+    internal const string TeamReadOnlyLevelText = "your access to this shared connection is read only.";
+
+    private string? TeamReadOnlyReason =>
+        TeamAccount is not { IsTeamOn: true } team ? null
+        : !(team.HasPermission(AkmlSql.Core.Team.TeamPermissions.GridEdit) && team.HasPermission(AkmlSql.Core.Team.TeamPermissions.RunData))
+            ? TeamReadOnlyText
+        : Session?.GrantLevel is { } level
+          && !AkmlSql.Core.Team.GrantLevels.ClassesOf(level).Contains(AkmlSql.Core.Team.StatementClasses.Data)
+            ? TeamReadOnlyLevelText
+        : null;
+
+    /// <summary>The set can be edited here: the engine says so, and the user's role allows it.</summary>
+    private bool Editable => Set.IsEditable && TeamReadOnlyReason == null;
+
+    /// <summary>Why the set is read-only: the role first, else the engine's reason.</summary>
+    private string? ReadOnlyText => Set.IsEditable ? TeamReadOnlyReason : Set.ReadOnlyReason;
     private IDialogService? Dialogs => Services.GetService<IDialogService>();
 
     // ── Per-set state ──────────────────────────────────────────────────────────────────────────────
@@ -415,8 +455,25 @@
     private bool IsEditing => _editCol >= 0;
     private IReadOnlyList<int> AllColumns => Enumerable.Range(0, ColumnCount).ToArray();
 
+    // Spec 048 (T111): a permissions change re-renders the grid, read-only or editable, without a reload.
+    private ITeamAccount? _teamWatched;
+
+    private void OnTeamChanged() => _ = InvokeAsync(() =>
+    {
+        if (_disposed) return;
+        DropEditsIfNoLongerEditable();   // live QA cycle 2 (M1)
+        StateHasChanged();
+    });
+
+    protected override void OnInitialized()
+    {
+        _teamWatched = TeamAccount;
+        if (_teamWatched != null) _teamWatched.Changed += OnTeamChanged;
+    }
+
     protected override void OnParametersSet()
     {
+        DropEditsIfNoLongerEditable();
         if (ReferenceEquals(Set, _boundSet)) return;
         _boundSet = Set;
         _unconfirmed = UnconfirmedRows.GetOrCreateValue(Set);
@@ -456,6 +513,27 @@
     private const string UnconfirmedExportMessage = "Some inserted rows could not be read back. Run a SELECT query before copying or saving those rows.";
 
     private bool IsUnconfirmed(int row) => _unconfirmed.ContainsKey(row);
+
+    /// <summary>Whether the set was editable at the last render; a change of access is told by the pane's re-render.</summary>
+    private bool _wasEditable;
+
+    /// <summary>
+    /// Live QA cycle 2 (M1): when the user's access changes (a role or a shared connection's grant) and this result stops being
+    /// editable, its unapplied edits can no longer be applied or discarded here. They are dropped, the fetched values come back
+    /// and the user is told, instead of a typed value staying on screen as if it were saved.
+    /// </summary>
+    private void DropEditsIfNoLongerEditable()
+    {
+        var editable = Editable;
+        if (_wasEditable && !editable && ReferenceEquals(Set, _boundSet) && HasPendingEdits && !_applying)
+        {
+            int n = PendingEditCount;
+            ResetEditState();
+            Notify($"This result is now read-only ({ReadOnlyText?.TrimEnd('.') ?? "your access changed"}). " +
+                   $"{Plural(n, "unapplied change")} {(n == 1 ? "was" : "were")} discarded.", NotificationKind.Warning);
+        }
+        _wasEditable = editable;
+    }
 
     private void ResetEditState()
     {
@@ -666,7 +744,7 @@
     private bool IsAutoIncrement(int col) => Provenance(col)?.IsAutoIncrement == true;
 
     private bool IsCellEditable(int row, int col) =>
-        Set.IsEditable && CanMutate && IsColumnEditable(col) && !_deletes.Contains(row) && !IsUnconfirmed(row);
+        Editable && CanMutate && IsColumnEditable(col) && !_deletes.Contains(row) && !IsUnconfirmed(row);
 
     // ── Rendering helpers ──────────────────────────────────────────────────────────────────────────
 
@@ -696,6 +774,18 @@
     /// <summary>The value the column width hides (estimated from its length) — it gets a hover title.</summary>
     private bool IsCutByWidth(string text, int c) =>
         text.Length > 0 && GridColumnLayout.EstimatePx(text) + GridColumnLayout.CellPaddingPx + GridColumnLayout.CellBorderPx > _layout.WidthPx(c);
+
+    /// <summary>UI review 2026-12-03 (EG3): a fetched row's cell that holds a pending value.</summary>
+    private bool IsPendingCell(int row, int col) => _edits.TryGetValue(row, out var pending) && pending.Cells.ContainsKey(col);
+
+    /// <summary>A changed cell's tooltip: the value it replaces, after what the cell would say anyway (its whole text). An invalid or
+    /// refused cell keeps only its reason, which is what the user has to act on.</summary>
+    private string ChangedCellTitle(int row, int col, string? title)
+    {
+        var original = Set.Rows[row].ElementAtOrDefault(col);
+        string was = original == null ? GridTextFormats.NullText : GridCellText.Tooltip(Format(original, col, false).Text);
+        return (string.IsNullOrEmpty(title) ? string.Empty : title + "\n") + "Changed; was: " + was;
+    }
 
     private string? CellTitle(DisplayValue v, int c, string? invalidReason)
     {
@@ -770,7 +860,7 @@
                     <span title="@UnconfirmedTitle" data-testid="@($"results-unconfirmed-{r}")"><Icon Name="circle-alert" Size="12" Class="akml-row-glyph" Label="@UnconfirmedTitle" /></span>
                 }
                 <span class="akml-rownum">@(d + 1)</span>
-                @if (Set.IsEditable)
+                @if (Editable)
                 {
                     <button type="button" class="akml-rowmarker-btn" tabindex="-1" disabled="@(!CanMutate || knownCols != null)"
                             title="@(LockReason ?? (knownCols != null ? UnconfirmedTitle : deleted ? "Restore row" : "Delete row"))" aria-label="@(deleted ? "Restore row" : "Delete row")"
@@ -814,8 +904,11 @@
                 var v = CellDisplay(r, col);
                 string? reason = ShownEditReason(r, col);
                 bool invalid = reason != null;
+                // UI review 2026-12-03 (EG3): the changed cell itself is marked, not only its row (Apply runs at once, unconfirmed).
+                bool changed = IsPendingCell(r, col);
                 string cellClass = "akml-results-cell"
                     + (editable ? " akml-cell-editable" : string.Empty)
+                    + (changed ? " akml-cell-edited" : string.Empty)
                     + (v.IsNull ? " akml-cell-null" : string.Empty)
                     + (v.IsEmptyString ? " akml-cell-empty" : string.Empty)
                     + (v.IsEngineCut ? " akml-cell-cut" : string.Empty)
@@ -826,7 +919,8 @@
                 {
                     <div id="@CellId(d, col)" class="@cellClass" role="gridcell" aria-selected="@(selected ? "true" : "false")"
                          aria-invalid="@(invalid ? "true" : null)" aria-describedby="@(focus && tooltip != null ? TooltipId : null)"
-                         title="@CellTitle(v, col, reason)" data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col"
+                         title="@(changed && !invalid ? ChangedCellTitle(r, col, CellTitle(v, col, reason)) : CellTitle(v, col, reason))"
+                         data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col"
                          @ondblclick="() => OnCellDoubleClick(d, col)">
                         @if (invalid)
                         {
@@ -1165,7 +1259,7 @@
                 _selection.ClickRowHeader(row, shift, false);
                 break;
             case "Delete":
-                if (Set.IsEditable) ToggleDelete(_rowIndexes[row]);
+                if (Editable) ToggleDelete(_rowIndexes[row]);
                 break;
         }
     }
@@ -1473,10 +1567,10 @@
             new() { Label = "Select all", Shortcut = "Ctrl+A", TestId = "results-menu-select-all", OnSelect = Command(SelectAll) },
             ViewValueItem(),
         };
-        if (Set.IsEditable) items.Add(SetNullItem());
+        if (Editable) items.Add(SetNullItem());
         items.Add(new MenuItem { Label = "Save results as CSV…", TestId = "results-save-csv", OnSelect = Command(() => SaveResultsAsync(',')) });
         items.Add(new MenuItem { Label = "Save results as tab-delimited…", TestId = "results-save-tsv", OnSelect = Command(() => SaveResultsAsync('\t')) });
-        if (Set.IsEditable)
+        if (Editable)
         {
             items.Add(MenuItem.Separator());
             items.Add(DeleteRowsItem());
@@ -1581,7 +1675,7 @@
     /// given only for a column that comes from a table, so exotic sources show no false reason (R14).</summary>
     private string? SetNullBlockedReason(int row, int col)
     {
-        if (!Set.IsEditable) return Set.ReadOnlyReason ?? "This result can't be edited.";
+        if (!Editable) return ReadOnlyText ?? "This result can't be edited.";
         if (LockReason != null) return LockReason;
         if (_deletes.Contains(row)) return "The row is marked for deletion.";
         if (IsUnconfirmed(row)) return UnconfirmedTitle;
@@ -1599,7 +1693,7 @@
         if (reason != null)
         {
             // A read-only result stays quiet unless the engine said why (spec 042): then the key press gets its answer.
-            if (Set.IsEditable || !string.IsNullOrEmpty(Set.ReadOnlyReason)) Notify(reason, NotificationKind.Info);
+            if (Editable || !string.IsNullOrEmpty(ReadOnlyText)) Notify(reason, NotificationKind.Info);
             return;
         }
         CommitEdit(row, f.Col, null);
@@ -1618,7 +1712,7 @@
     {
         int row = _rowIndexes[displayRow];
         if (_editInsert < 0 && _editRow == row && _editCol == col) return;   // already editing it
-        if (Set.IsEditable && RefuseWhileLocked()) return;
+        if (Editable && RefuseWhileLocked()) return;
         if (!IsCellEditable(row, col)) return;
         _editSession++;
         _editRow = row;
@@ -1756,11 +1850,7 @@
             rowEdits.Set(col, value, reason);
             // A value longer than its column widens it, so the edit is not shown cut short ("beta ed…"). A width the user
             // set stays: WidthPx keeps returning it.
-            if (value != null)
-            {
-                int px = GridColumnLayout.Fit(GridColumnLayout.EstimatePx(ColumnLabel(col)), GridColumnLayout.EstimatePx(FormatEdited(value, col, reason != null, false).Text));
-                if (px > _layout.WidthPx(col)) _layout.ApplyFit(col, px);
-            }
+            if (value != null) WidenToShow(col, FormatEdited(value, col, reason != null, false).Text, reason != null);
         }
         else if (_edits.TryGetValue(row, out var rowEdits))
         {
@@ -1774,8 +1864,23 @@
     {
         if (RefuseWhileLocked()) return;
         if (insIdx < 0 || insIdx >= _inserts.Count) return;
-        _inserts[insIdx].Set(col, ToWire(value, col), Judge(col, value));
+        var reason = Judge(col, value);
+        var wire = ToWire(value, col);
+        _inserts[insIdx].Set(col, wire, reason);
         _rejected.Remove((CrudOp.Insert, insIdx, col));
+        WidenToShow(col, FormatEdited(wire, col, reason != null, false).Text, reason != null);
+    }
+
+    /// <summary>
+    /// A value longer than its column widens it, so an edit is not shown cut short ("beta ed…"); a width the user set stays (WidthPx
+    /// keeps returning it). UI review 2026-12-03 (EG15): an invalid value also needs room for its alert mark, which took its last
+    /// characters ("99999999…"), and a new row's cells for their placeholders ("(not s…").
+    /// </summary>
+    private void WidenToShow(int col, string text, bool withAlertMark)
+    {
+        int px = GridColumnLayout.Fit(GridColumnLayout.EstimatePx(ColumnLabel(col)), GridColumnLayout.EstimatePx(text))
+            + (withAlertMark ? InvalidGlyphPx : 0);
+        if (px > _layout.WidthPx(col)) _layout.ApplyFit(col, Math.Min(px, GridColumnLayout.MaxColumnPx));
     }
 
     private void ToggleDelete(int row)
@@ -1794,6 +1899,11 @@
     {
         if (RefuseWhileLocked()) return;
         _inserts.Add(new PendingRow());
+        for (int c = 0; c < ColumnCount; c++)
+        {
+            string? placeholder = IsAutoIncrement(c) ? "(auto)" : HasDefault(c) ? "(default)" : DefaultUnknown(c) ? "(not set)" : null;
+            if (placeholder != null) WidenToShow(c, placeholder, withAlertMark: false);
+        }
     }
 
     private void RemoveInsert(int insIdx)
@@ -1902,7 +2012,7 @@
     private async Task ApplyEditsAsync()
     {
         var set = Set;
-        if (set == null || !set.IsEditable || _applying || FrozenReason != null || InvalidCellCount > 0) return;
+        if (set == null || !Editable || _applying || FrozenReason != null || InvalidCellCount > 0) return;
 
         _applying = true;
         _applyMessage = null;
@@ -1953,7 +2063,7 @@
                         ? " 1 new row could not be read back — use a SELECT query to check what was stored."
                         : $" {notReadBack} new rows could not be read back — use a SELECT query to check what was stored.";
                 // Caller may re-run the query to refresh; we surface the success and clear tints.
-                await OnApplied.InvokeAsync();
+                await OnApplied.InvokeAsync(_applyMessage);
             }
             else
             {
@@ -1968,6 +2078,9 @@
                 _applyMessage = failed != null ? DescribeFailure(req, failed) : result.ErrorMessage ?? "Apply failed.";
                 if (result.ConnectionWasReset)
                     _applyMessage += " (connection was reset — #temp/SET state lost.)";
+                // UI review 2026-12-03 (EG11): the message named the refused edit but not that the valid ones were not written either.
+                _applyMessage = _applyMessage.TrimEnd() + " " + NothingSavedNote;
+                await OnApplyFailed.InvokeAsync(_applyMessage);
             }
         }
         finally
@@ -2076,6 +2189,12 @@
                 Op = CrudOp.Update,
                 SetCells = setCells,
                 KeyCells = keyProv.Select(p => KeyCell(set, kv.Key, p)).ToArray(),
+                // Live QA cycle 2 (H3): the values fetched for the edited columns, so the engine refuses to overwrite a row
+                // another user changed in between.
+                OriginalCells = kv.Value.Cells.Keys
+                    .Where(c => IsUpdatable(set.Provenance[c]))
+                    .Select(c => KeyCell(set, kv.Key, set.Provenance[c]))
+                    .ToArray(),
             });
             _applyTargets.Add((CrudOp.Update, kv.Key));
         }
@@ -2171,6 +2290,14 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_disposed) return;
+        // Live QA cycle 2 (M1): a grant changed on the session (a re-render without new parameters) is caught here too.
+        if (_wasEditable && !Editable && HasPendingEdits && !_applying)
+        {
+            DropEditsIfNoLongerEditable();
+            StateHasChanged();
+            return;
+        }
+        _wasEditable = Editable;
         if (HasPendingEdits != _reportedPending)
         {
             _reportedPending = HasPendingEdits;
@@ -2208,6 +2335,7 @@
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
+        if (_teamWatched != null) _teamWatched.Changed -= OnTeamChanged;
         if (_module != null)
         {
             try

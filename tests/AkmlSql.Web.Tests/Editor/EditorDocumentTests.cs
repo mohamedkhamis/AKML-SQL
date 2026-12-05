@@ -145,4 +145,45 @@ public sealed class EditorDocumentTests
         Assert.Equal(string.Empty, result.Text);
         Assert.Null(result.Error);
     }
+
+    // UI review 2026-12-03 (IT13): a picture chosen through "All files" (or dragged in) opened as a tab of garbage characters
+    // with "Opened photo.png.". A file that is not text is refused, as a file over the limit is.
+    private static readonly byte[] OnePixelPng =
+    {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0x0F, 0x00, 0x00,
+        0x01, 0x01, 0x00, 0x05, 0x18, 0xD8, 0x4D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+    };
+
+    [Fact]
+    public void A_binary_file_is_refused_as_not_text()
+    {
+        var result = EditorDocument.DecodeFile(OnePixelPng);
+
+        Assert.Null(result.Text);
+        Assert.Equal(EditorDocument.NotTextError, result.Error);
+    }
+
+    [Fact]
+    public void Text_with_tabs_form_feeds_and_a_trailing_end_of_file_mark_is_still_text()
+    {
+        // Old editors end a file with Ctrl+Z; a form feed separates printed pages. Neither makes a script binary.
+        var text = "SELECT 1;\t-- one\r\n\fSELECT 2;\r\n\u001A";
+
+        var result = EditorDocument.DecodeFile(Encoding.UTF8.GetBytes(text));
+
+        Assert.Equal(text, result.Text);
+        Assert.Null(result.Error);
+    }
+
+    [Fact]
+    public void UTF16_without_a_BOM_is_refused_rather_than_shown_with_a_NUL_between_every_letter()
+    {
+        var result = EditorDocument.DecodeFile(Encoding.Unicode.GetBytes("SELECT 1;"));
+
+        Assert.Null(result.Text);
+        Assert.Equal(EditorDocument.NotTextError, result.Error);
+    }
 }

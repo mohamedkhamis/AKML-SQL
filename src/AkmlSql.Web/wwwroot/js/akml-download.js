@@ -30,6 +30,11 @@ export function downloadText(filename, mimeType, text, withBom) {
     saveBlob(filename, new Blob(parts, { type: mimeType || 'text/plain;charset=utf-8' }));
 }
 
+/** Download ordered binary chunks, preserving their bytes without a base64 conversion. */
+export function downloadBytes(filename, chunks) {
+    saveBlob(filename, new Blob(chunks, { type: 'application/octet-stream' }));
+}
+
 function saveBlob(filename, blob) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

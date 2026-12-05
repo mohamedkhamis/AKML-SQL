@@ -114,8 +114,11 @@ No keyboard shortcut is bound; the control is reachable by Tab. Accessible name 
 - Change → `IAiPreference.SetActiveAsync(id)` (the shared active agent — all web AI actions
   follow, per spec Assumptions) → the panel re-reads `_hasProvider` and adds the FR-034 line as a
   non-persisted notice.
-- When no usable agent exists the selector shows only `Manage agents…` and the existing
-  "No AI provider configured" state stays.
+- When no usable agent exists the selector shows only `Manage agents…` and the panel shows its
+  empty state. UI review 2026-12-03 (IT8, TH10): both tabs (Actions and Chat) show the same centred
+  "No AI agent configured" block, with an underlined "Add one in Settings" link
+  (`data-testid="chat-no-agent"` in Chat); it was "No AI provider configured" in Actions and a one-line
+  orange notice in Chat.
 
 ## Part 7 — Acceptance mapping
 

@@ -50,6 +50,11 @@ public interface ISettingsPortability
     string ExportFileName(DateTimeOffset now);
 
     Task<SettingsImportResult> ImportAsync(string json);
+
+    async Task<string> ExportSubsetAsync(DateTimeOffset now, IReadOnlyCollection<string> keys) =>
+        SettingsPortabilityService.SelectSections(await ExportAsync(now).ConfigureAwait(false), keys);
+    Task<SettingsImportResult> ImportSubsetAsync(string json, IReadOnlyCollection<string> keys) =>
+        ImportAsync(SettingsPortabilityService.SelectSections(json, keys));
 }
 
 internal sealed class SettingsPortabilityService : ISettingsPortability
@@ -85,9 +90,12 @@ internal sealed class SettingsPortabilityService : ISettingsPortability
         $"akmlsql-web-settings-{now.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.json";
 
     public async Task<string> ExportAsync(DateTimeOffset now)
+        => await ExportSubsetAsync(now, _sections.Select(s => s.ExportKey).ToArray()).ConfigureAwait(false);
+
+    public async Task<string> ExportSubsetAsync(DateTimeOffset now, IReadOnlyCollection<string> keys)
     {
         var sections = new JsonObject();
-        foreach (var s in _sections)
+        foreach (var s in _sections.Where(s => keys.Contains(s.ExportKey)))
         {
             var dto = await s.ExportAsync().ConfigureAwait(false);
             sections[s.ExportKey] = JsonSerializer.SerializeToNode(dto, dto.GetType(), SettingsJson.Options);
@@ -101,6 +109,19 @@ internal sealed class SettingsPortabilityService : ISettingsPortability
             ["sections"] = sections,
         };
         return envelope.ToJsonString(SettingsJson.Options);
+    }
+
+    public Task<SettingsImportResult> ImportSubsetAsync(string json, IReadOnlyCollection<string> keys)
+    {
+        try { return ImportAsync(SelectSections(json, keys)); }
+        catch (JsonException) { return Task.FromResult(new SettingsImportResult(false, "That file is not a settings export (it is not JSON).", 0, 0)); }
+    }
+    internal static string SelectSections(string json, IReadOnlyCollection<string> keys)
+    {
+        var root = JsonNode.Parse(json);
+        if (root is JsonObject obj && obj["sections"] is JsonObject sections)
+            foreach (var key in sections.Select(s => s.Key).Where(k => !keys.Contains(k)).ToArray()) sections.Remove(key);
+        return root?.ToJsonString() ?? "null";
     }
 
     public async Task<SettingsImportResult> ImportAsync(string json)

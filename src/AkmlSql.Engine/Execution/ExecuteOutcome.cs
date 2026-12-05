@@ -329,9 +329,59 @@ namespace AkmlSql.Engine.Execution
             Add(new ExecuteMessageDto { Kind = ExecuteMessageKind.Error, Text = text ?? string.Empty });
         }
 
+        /// <summary>
+        /// Spec 048 (statement-classes.md §4): the script was refused before anything ran. Its batches are listed as Skipped (so
+        /// the browser maps each line), and each refused statement is an Error line at its batch and line. A PostgreSQL line is the
+        /// script's (with SQLSTATE 42501, insufficient_privilege, as the browser reads a PostgreSQL position); a T-SQL line is its
+        /// batch's.
+        /// </summary>
+        public void RefuseStatements(IReadOnlyList<SqlBatchSpan>? batches, IEnumerable<AkmlSql.Engine.Team.Statements.StatementRefusal> refusals,
+            bool postgres)
+        {
+            if (!postgres && batches != null)
+            {
+                foreach (var span in batches)
+                {
+                    _batches.Add(new ExecuteBatchDto
+                    {
+                        Index = _batches.Count,
+                        StartLine = span.StartLine,
+                        StartOffset = span.StartOffset,
+                        EndOffset = span.EndOffset,
+                        Status = ExecuteStatus.Skipped,
+                        RepeatCount = Math.Max(1, Math.Min(span.RepeatCount, MaxBatchRepeat)),
+                    });
+                }
+            }
+            foreach (var refusal in refusals)
+            {
+                _currentBatch = postgres ? 0 : Math.Max(0, refusal.BatchIndex);
+                Add(new ExecuteMessageDto
+                {
+                    Kind = ExecuteMessageKind.Error,
+                    Text = refusal.Text,
+                    Line = postgres ? refusal.Line : refusal.BatchLine,
+                    SqlState = postgres && refusal.Line > 0 ? "42501" : null,
+                });
+            }
+        }
+
         /// <summary>An error the engine raises itself (the script reached its time limit).</summary>
         public void AddEngineError(string text) =>
             Add(new ExecuteMessageDto { Kind = ExecuteMessageKind.Error, Text = text ?? string.Empty });
+
+        /// <summary>
+        /// An error of the engine's own on a line of the current batch (Parse refusing a statement, <see cref="ParseScriptGuard"/>):
+        /// it has no server number, points at its line as a server message does, and marks its batch.
+        /// </summary>
+        public void AddEngineError(string text, int line)
+        {
+            Add(new ExecuteMessageDto { Kind = ExecuteMessageKind.Error, Text = text ?? string.Empty, Line = Math.Max(0, line) });
+            if (_currentBatch < 0) return;
+            var batch = _batches[_currentBatch];
+            batch.ErrorCount++;
+            if (batch.Status == ExecuteStatus.Ok) batch.Status = ExecuteStatus.Error;
+        }
 
         private void Add(ExecuteMessageDto message)
         {

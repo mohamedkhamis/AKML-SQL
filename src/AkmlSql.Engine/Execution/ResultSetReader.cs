@@ -364,6 +364,12 @@ namespace AkmlSql.Engine.Execution
 
                 set.Provenance = prov;
                 set.IsEditable = editable;
+                // Live QA cycle 2 (L3): a result read from a table that still can't be edited says why, in PostgreSQL's words; a
+                // computed result (SELECT 1) says nothing, as before.
+                set.ReadOnlyReason = editable || !anyRealBaseTable ? null
+                    : multipleBaseTables ? AkmlSql.Engine.PostgreSql.PgReadOnlyReasons.ManyTables
+                    : !anyKey ? NoKeyReason
+                    : null;
                 set.BaseCatalog = baseCatalog;
                 set.BaseSchema = baseSchema;
                 set.BaseTable = baseTable;
@@ -376,6 +382,9 @@ namespace AkmlSql.Engine.Execution
                 set.IsEditable = false;
             }
         }
+
+        /// <summary>Live QA cycle 2 (L3): a SQL Server table (or a result of it) without a primary key or unique index among its columns.</summary>
+        internal const string NoKeyReason = "The result has no primary key or unique column, so a row cannot be identified.";
 
         /// <summary>The schema of <paramref name="catalog"/>; the fixed cache for a single-database reader.</summary>
         private DatabaseCache? SchemaFor(string? catalog)

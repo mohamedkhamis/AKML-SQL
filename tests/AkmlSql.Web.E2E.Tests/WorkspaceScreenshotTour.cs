@@ -14,7 +14,7 @@ public sealed class WorkspaceScreenshotTour(ITestOutputHelper output)
         await using var s = await WebAppFixture.WithSqlOrSkipAsync(output,
             contextOptions: new() { ViewportSize = new() { Width = 1440, Height = 900 }, ReducedMotion = ReducedMotion.Reduce });
         var page = s.Page;
-        var folder = Path.Combine(SandboxEngine.RepoRoot(), "specs", "041-web-ssms-ux-parity", "baseline", "after");
+        var folder = ScreenshotOutput.Resolve(Path.Combine(SandboxEngine.RepoRoot(), "specs", "041-web-ssms-ux-parity", "baseline", "after"), "workspace");
         Directory.CreateDirectory(folder);
         foreach (var theme in new[] { "Light", "Dark", "HighContrast" })
         foreach (var size in new[] { (1440, 900), (1100, 700) })
@@ -61,7 +61,7 @@ public sealed class WorkspaceScreenshotTour(ITestOutputHelper output)
         await using var s = await WebAppFixture.WithSqlOrSkipAsync(output,
             contextOptions: new() { ViewportSize = new() { Width = 1280, Height = 720 }, ReducedMotion = ReducedMotion.Reduce });
         var page = s.Page;
-        var folder = Path.Combine(SandboxEngine.RepoRoot(), "specs", "043-web-query-tabs-polish", "baseline", "dark");
+        var folder = ScreenshotOutput.Resolve(Path.Combine(SandboxEngine.RepoRoot(), "specs", "043-web-query-tabs-polish", "baseline", "dark"), "dark-walk");
         Directory.CreateDirectory(folder);
         await ShellPolishTests.NavigateAsync(page, "settings/general");
         await page.Locator("#setting-theme-control").SelectOptionAsync("Dark");

@@ -10,10 +10,44 @@ namespace AkmlSql.Engine.History;
 /// <summary>
 /// Handles MessageType 40 (HistoryRecord) and MessageType 41 (HistorySearch) requests from the shell.
 /// Deserializes requests, delegates to the SQLite history database, and returns responses.
+/// <para>
+/// Spec 048 (T091, research R16): with <paramref name="scopes"/>, a request that has a Team scope uses the Team store's
+/// history database instead: a record is stamped with the caller, a search lists only the caller's rows (or, with
+/// <c>activity.review</c>, the <c>ForUserId</c> user's, read-only and audited), and an action whose entries are not all the
+/// caller's is refused whole — except a read by a reviewer. Without a scope (the named pipe, a browser before Team mode was
+/// ever on) nothing changes.
+/// </para>
 /// </summary>
-public class HistoryRequestHandler(HistoryDatabase database)
+public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? scopes = null)
 {
     private readonly HistoryDatabase _database = database ?? throw new ArgumentNullException(nameof(database));
+    private readonly IHistoryScopes? _scopes = scopes;
+
+    private async Task<HistoryCallerScope?> ScopeAsync() =>
+        _scopes == null ? null : await _scopes.ResolveAsync().ConfigureAwait(false);
+
+    /// <summary>The actions that only read; a reviewer may run them on another user's entries.</summary>
+    private static bool IsRead(int action) => action is HistoryActions.GetFullSql or HistoryActions.GetEntries
+        or HistoryActions.GetDiff or HistoryActions.GetVersions or HistoryActions.GetFilterValues;
+
+    /// <summary>
+    /// The database a Team-scoped action runs on, or why it is refused: every entry it names must be the caller's; a reviewer's
+    /// read of one other user's entries runs on that user's rows and is audited; Export and ReconcileOpen are for SSMS.
+    /// </summary>
+    private async Task<(HistoryDatabase? Database, string? Refusal)> ScopeActionAsync(HistoryCallerScope scope, HistoryActionRequest request)
+    {
+        if (request.Action is HistoryActions.Export or HistoryActions.ReconcileOpen) return (null, HistoryTeamTexts.NotFromBrowser);
+        var ids = request.EntryIds ?? Array.Empty<long>();
+        if (await scope.Database.OwnsAllAsync(ids, scope.UserId).ConfigureAwait(false))
+            return (scope.Database.ForUser(scope.UserId), null);
+        if (!scope.CanReview) return (null, HistoryTeamTexts.NotFound);
+        var owners = await scope.Database.OwnersOfAsync(ids).ConfigureAwait(false);
+        if (owners.Count != 1 || !await scope.Database.OwnsAllAsync(ids, owners[0]).ConfigureAwait(false))
+            return (null, HistoryTeamTexts.NotFound);
+        if (!IsRead(request.Action)) return (null, HistoryTeamTexts.ReviewReadOnly);
+        _scopes!.AuditReview(scope.UserId, owners[0]);
+        return (scope.Database.ForUser(owners[0]), null);
+    }
 
     /// <summary>
     /// Handles a HistoryRecord RPC request. Inserts the execution record into the
@@ -34,7 +68,10 @@ public class HistoryRequestHandler(HistoryDatabase database)
 
             var recordRequest = MessagePackSerializer.Deserialize<HistoryRecordRequest>(request.Payload);
 
-            var entryId = await _database.InsertEntryAsync(
+            // Spec 048: the engine stamps the caller; the browser never names a user.
+            var scope = await ScopeAsync();
+            var db = scope == null ? _database : scope.Database.ForUser(scope.UserId);
+            var entryId = await db.InsertEntryAsync(
                 recordRequest.SqlText,
                 recordRequest.Truncated,
                 recordRequest.Server,
@@ -135,7 +172,27 @@ public class HistoryRequestHandler(HistoryDatabase database)
                 filter.DateTo = dateTo;
             }
 
-            var (entries, totalCount, hasMore) = await _database.SearchPageAsync(filter);
+            // Spec 048 (FR-043): the caller's own rows, or with activity.review another user's, read-only and audited.
+            var db = _database;
+            if (await ScopeAsync() is { } scope)
+            {
+                var target = string.IsNullOrEmpty(searchRequest.ForUserId) ? scope.UserId : searchRequest.ForUserId!;
+                if (!string.Equals(target, scope.UserId, StringComparison.Ordinal))
+                {
+                    if (!scope.CanReview)
+                    {
+                        return CreateSearchResponse(request.RequestId, new HistorySearchResponse
+                        {
+                            Success = false,
+                            Error = HistoryTeamTexts.ReviewNotAllowed
+                        });
+                    }
+                    _scopes!.AuditReview(scope.UserId, target);
+                }
+                db = scope.Database.ForUser(target);
+            }
+
+            var (entries, totalCount, hasMore) = await db.SearchPageAsync(filter);
 
             Log.Debug("History search: {Count} results returned (total={Total}), SearchText={Search}, Server={Server}",
                 entries.Count, totalCount, searchRequest.SearchText, searchRequest.Server);
@@ -179,6 +236,21 @@ public class HistoryRequestHandler(HistoryDatabase database)
 
             var actionRequest = MessagePackSerializer.Deserialize<HistoryActionRequest>(request.Payload);
 
+            var db = _database;
+            if (await ScopeAsync() is { } scope)
+            {
+                var (scoped, refusal) = await ScopeActionAsync(scope, actionRequest);
+                if (refusal != null)
+                {
+                    return CreateActionResponse(request.RequestId, new HistoryActionResponse
+                    {
+                        Success = false,
+                        Error = refusal
+                    });
+                }
+                db = scoped!;
+            }
+
             switch (actionRequest.Action)
             {
                 case HistoryActions.GetFullSql:
@@ -192,7 +264,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                         });
                     }
 
-                    var fullSql = await _database.GetFullSqlAsync(actionRequest.EntryIds[0]);
+                    var fullSql = await db.GetFullSqlAsync(actionRequest.EntryIds[0]);
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = fullSql != null,
@@ -204,7 +276,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                 case HistoryActions.GetEntries:
                 {
                     // Spec 040 (HIS-14): restore on start reopens these.
-                    var entries = await _database.GetEntriesAsync(actionRequest.EntryIds ?? Array.Empty<long>());
+                    var entries = await db.GetEntriesAsync(actionRequest.EntryIds ?? Array.Empty<long>());
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = true,
@@ -223,7 +295,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                         });
                     }
 
-                    var (sql1, sql2) = await _database.GetEntriesForDiffAsync(
+                    var (sql1, sql2) = await db.GetEntriesForDiffAsync(
                         actionRequest.EntryIds[0], actionRequest.EntryIds[1]);
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
@@ -247,8 +319,8 @@ public class HistoryRequestHandler(HistoryDatabase database)
 
                     // Spec 040 (HIS-04): GroupScope stars the whole grouped query.
                     var isFavorite = actionRequest.GroupScope == true
-                        ? await _database.ToggleFavoriteGroupAsync(actionRequest.EntryIds[0])
-                        : await _database.ToggleFavoriteAsync(actionRequest.EntryIds[0]);
+                        ? await db.ToggleFavoriteGroupAsync(actionRequest.EntryIds[0])
+                        : await db.ToggleFavoriteAsync(actionRequest.EntryIds[0]);
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = true,
@@ -270,8 +342,8 @@ public class HistoryRequestHandler(HistoryDatabase database)
                     // Spec 040 (HIS-04): GroupScope deletes the whole grouped query of each id
                     // (several when the user selected several rows).
                     var deletedCount = actionRequest.GroupScope == true
-                        ? await _database.DeleteGroupsAsync(actionRequest.EntryIds)
-                        : await _database.DeleteEntriesAsync(actionRequest.EntryIds);
+                        ? await db.DeleteGroupsAsync(actionRequest.EntryIds)
+                        : await db.DeleteEntriesAsync(actionRequest.EntryIds);
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = true,
@@ -281,7 +353,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
 
                 case HistoryActions.DeleteAll:
                 {
-                    await _database.DeleteAllNonFavoriteAsync();
+                    await db.DeleteAllNonFavoriteAsync();
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = true
@@ -299,7 +371,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                         });
                     }
 
-                    var removed = await _database.DeleteEntriesOlderThanAsync(
+                    var removed = await db.DeleteEntriesOlderThanAsync(
                         actionRequest.EntryIds[0], actionRequest.KeepFavorites ?? true);
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
@@ -345,7 +417,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                     var filter = BuildFilterFromRequest(actionRequest);
 
                     var exportFormat = (ExportFormat)actionRequest.ExportFormat.Value;
-                    await _database.ExportAsync(filter, exportFormat, canonicalPath);
+                    await db.ExportAsync(filter, exportFormat, canonicalPath);
 
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
@@ -374,7 +446,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                         });
                     }
 
-                    await _database.UpdateTabTitleAsync(actionRequest.EntryIds[0], actionRequest.NewName);
+                    await db.UpdateTabTitleAsync(actionRequest.EntryIds[0], actionRequest.NewName);
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = true
@@ -395,9 +467,9 @@ public class HistoryRequestHandler(HistoryDatabase database)
                     // Spec 040 (HIS-04): GroupScope lists the grouped query's runs and snapshots,
                     // each with the server and database it ran on (HIS-12).
                     var versions = actionRequest.GroupScope == true
-                        ? (await _database.GetVersionsForGroupAsync(actionRequest.EntryIds[0]))
+                        ? (await db.GetVersionsForGroupAsync(actionRequest.EntryIds[0]))
                             .Select(v => new HistoryVersionDto { Id = v.Id, SqlText = v.SqlText, SavedAt = v.SavedAt, Server = v.Server, Database = v.Database })
-                        : (await _database.GetVersionsAsync(actionRequest.EntryIds[0]))
+                        : (await db.GetVersionsAsync(actionRequest.EntryIds[0]))
                             .Select(v => new HistoryVersionDto { Id = v.Id, SqlText = v.SqlText, SavedAt = v.SavedAt });
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
@@ -412,7 +484,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                     if (!string.IsNullOrEmpty(actionRequest.SessionKey) && actionRequest.OwnerPid.HasValue
                         && actionRequest.IsOpen.HasValue)
                     {
-                        await _database.SetOpenStatusBySessionAsync(
+                        await db.SetOpenStatusBySessionAsync(
                             actionRequest.SessionKey!, actionRequest.IsOpen.Value, actionRequest.OwnerPid.Value);
                         return CreateActionResponse(request.RequestId, new HistoryActionResponse
                         {
@@ -429,7 +501,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                         });
                     }
 
-                    await _database.SetOpenStatusAsync(actionRequest.EntryIds, actionRequest.IsOpen.Value);
+                    await db.SetOpenStatusAsync(actionRequest.EntryIds, actionRequest.IsOpen.Value);
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = true
@@ -447,7 +519,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                         });
                     }
 
-                    var saved = await _database.SaveVersionBySourceAsync(
+                    var saved = await db.SaveVersionBySourceAsync(
                         actionRequest.NewName, actionRequest.SqlText, actionRequest.SessionKey);
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
@@ -458,7 +530,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                 case HistoryActions.GetFilterValues:
                 {
                     // Spec 040 (HIS-07): the lists behind the filter menu.
-                    var (servers, databases) = await _database.GetFilterValuesAsync();
+                    var (servers, databases) = await db.GetFilterValuesAsync();
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = true,
@@ -479,7 +551,7 @@ public class HistoryRequestHandler(HistoryDatabase database)
                         });
                     }
 
-                    var restorable = await _database.ReconcileOpenAsync(
+                    var restorable = await db.ReconcileOpenAsync(
                         actionRequest.OwnerPid.Value, actionRequest.OpenSessionKeys ?? Array.Empty<string>());
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {

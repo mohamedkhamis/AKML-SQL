@@ -5,6 +5,12 @@ Author: Mohamed Khamis | License: MIT | Version: stamped per build as 1.YY.MMDD.
 
 ## Project Structure
 
+Spec 048 (`048-web-user-management`, implemented and locally deployed; physical LAN/hallway checks pending) adds optional Team
+mode to the web engine: AKML accounts, roles, shared connections and folders,
+per-user library/history/settings, audit and encrypted recovery. The desktop shell keeps its classic account and
+named-pipe behavior. Public setup and recovery: `doc/topics/team-mode.md`; acceptance evidence:
+`specs/048-web-user-management/baseline.md`.
+
 ```text
 AKML-SQL.slnx                          # Solution file (.slnx format)
 src/
@@ -128,6 +134,36 @@ dotnet run --project src/AkmlSql.Web/AkmlSql.Web.csproj --no-build -c Debug --no
 - **SSMS can run an engine other than the installed one (installed run 2026-11-22, F8)**: `EngineProcessManager.FindEnginePath` tries `…\Extensions\AkmlSql\Engine\AkmlSql.Engine.exe` before `{app}\Engine`. A hand-placed engine there (the 2026-10-10 private update) shadowed the 1.26.1122.1400 install, so SSMS ran the October formatter and Find Invalid Objects while the web service ran the new engine. Setup now deletes that folder (`[InstallDelete]`) and the shell prefers the engine of its own FileVersion, logging `Engine: <path> (<version>)` or a warning. When SSMS behaves like an older build, compare the two engine folders' versions first.
 - **Browser Windows sign-in is the browser's user, like SSMS (owner request 2026-11-23)**: the installed engine service runs as LocalSystem, so Windows authentication from the web used to sign in as `NT AUTHORITY\SYSTEM` (in the owner's `aqmar` it saw none of the 4 tables). Now `WebSocketTransport` resolves a loopback browser with `Pairing/LoopbackCaller` (Windows' TCP table → the process at the browser's end → `WTSQueryUserToken` of its session, after checking the process runs as that user) and carries it as the `Pairing/BridgeCaller` ambient; every SQL Server open goes through `Execution/SqlOpen.OpenAsync`, which impersonates that user for Integrated Security. The periodic schema check keeps the identity it was registered under (`SchemaCacheManager`), and the handshake's `RunsAs` names the user (the Connect dialog says "Windows authentication signs in as …"). A browser on another computer, a caller that cannot be placed (session 0, a process of another user) and `bridge.windowsSignInAsBrowserUser: false` sign in as the engine's account, as before. The engine log says which: `browser process <pid> signs in to SQL Server as <user>` or `… uses the engine's account (<reason>)`. A Debug engine started by hand cannot read session tokens (no SeTcbPrivilege) and signs in as its own user, which is then the browser's too. Any new `SqlConnection` in the engine must open through `SqlOpen.OpenAsync`.
 - **The axe gate (spec 047)**: `tests/AkmlSql.Web.E2E.Tests/AxeAccessibilityTests.cs` (package `Deque.AxeCore.Playwright`, test project only) runs axe with `wcag2a`, `wcag2aa` and `best-practice` on six routes in three themes and must report zero violations. It needs Debug builds of the web app and the engine (it pairs a sandbox engine for Settings › Connections). A browser test that presses Tab to accept a completion must wait for a settled list: CodeMirror ignores an accept key for a moment after the list changes (`interactionDelay`).
+
+- **Team account content (spec 048, US8)**: once a web store is activated, formatting/snippet handlers resolve
+  `TeamServices.Content.For(principal.UserId)` per request (the owner while Team mode is off). Named-pipe and
+  never-activated handlers keep classic paths and mutation behavior. Enable shared read-only checks only on the
+  Team instances; publishers use TeamContent (273). In Team mode browser styles/snippets are engine-authoritative,
+  and PreferencesSync sends only General, Editor, Format, Queries and Code analysis through Preferences (271).
+  LegacyImport reads global IndexedDB without switching the selected account database and preserves its originals.
+  See spec 048's contracts and baseline before extending these paths.
+
+- **Team backups (spec 048, Phase 11)**: `Team/Backup/BackupService` starts after the web listener, checks every
+  15 minutes and makes encrypted online SQLite snapshots daily after 02:00, with a 20-hour interval between scheduled
+  successes and newest-14 retention. Backup (257) and `/admin/backups` require `team.manage`. The exact default
+  `team/backups` is the exception to the custom-folder exclusion rule. Restore is offline CLI work:
+  `AkmlSql.Engine.exe team restore --file <archive> [--yes] [--config <path>]`, passphrase on standard input.
+  It authenticates and stages before replacing the store, rewraps the key on this machine, ends sessions and keeps
+  the previous folder. Only the canonical installed-service config may stop/start AkmlSqlWebEngine; tests use
+  temporary configs and never that service. See `contracts/storage-and-backup.md` for path checks and restore rules.
+
+Team-mode extension rules (spec 048): register each new request in `TeamAccessMap` as well as the router, and add
+`ISessionScoped` to every engine-session payload. The reflection ratchets enforce both. Only Library 261/263 from
+231–275 are wired in the desktop composition; `AllMessageTypesInProcessTests.ExpectedUnwired` contains exactly
+the other Team-only requests. Any administration permission can manage every shared folder (owner clarification).
+`AKML_TEST_PEERS_ARE_REMOTE` can only restrict local privileges; it must never grant them. CLI and browser tests
+use explicit temporary configs/app-data roots, never the installed service's config. Setup keeps the manifest's
+existing boolean `teamMode`; uninstall keeps all machine data, including the Team store. A published-engine test
+uses `-nr:false` so MSBuild child nodes do not keep its redirected output pipe open.
+The audit log keeps an idle SQLite connection until disposal to avoid a WAL checkpoint after every event;
+per-operation connections and synchronous commits remain. The 50-user load test uses the production 600,000
+password iterations and real WebSockets/SELECT loops. Installed Team acceptance can set `AKML_E2E_INSTALLED_ROOT`;
+this selects installed Engine/Web bytes while retaining temporary configs, keys, stores and browser contexts.
 
 ## AutoLoad UI Contexts (Critical)
 

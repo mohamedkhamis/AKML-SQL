@@ -12,8 +12,14 @@ public interface IEngineAutoConnect
     /// <summary>Why the last attempt did not end in a live bridge. Null while things are fine.</summary>
     EngineConnectFailure? LastFailure { get; }
 
-    /// <summary>Raised whenever <see cref="LastFailure"/> changes, so the status bar can re-render.</summary>
+    /// <summary>Raised whenever <see cref="LastFailure"/> or <see cref="SignInRequired"/> changes, so the status bar can re-render.</summary>
     event Action? FailureChanged;
+
+    /// <summary>
+    /// Spec 048: the engine has Team mode on and this browser must sign in. Not a failure: nothing retries, and the sign-in
+    /// page takes over on the socket the bridge keeps open.
+    /// </summary>
+    bool SignInRequired => false;
 
     /// <summary>
     /// Begin keeping the bridge up. Idempotent — safe to call from every page that loads.
@@ -122,6 +128,7 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
     private readonly IPairingTokenVault _vault;
     private readonly IDiagnosticsRingBuffer _diagnostics;
     private readonly IPageEngine? _pageEngine;
+    private readonly IBrowserUserData? _userData;
 
     // Released by RetryNowAsync to cut a backoff wait short. A semaphore rather than a
     // CancellationToken because a wake must INTERRUPT the delay, not tear the loop down: an earlier
@@ -141,15 +148,22 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
         IConnectionStore connections,
         IPairingTokenVault vault,
         IDiagnosticsRingBuffer diagnostics,
-        IPageEngine? pageEngine = null)
+        IPageEngine? pageEngine = null,
+        IBrowserUserData? userData = null)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _connections = connections ?? throw new ArgumentNullException(nameof(connections));
         _vault = vault ?? throw new ArgumentNullException(nameof(vault));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _pageEngine = pageEngine;
+        _userData = userData;
         _bridge.StateChanged += OnBridgeStateChanged;
     }
+
+    /// <summary>Spec 048: the bridge waits for a sign-in (its own state, never a failure).</summary>
+    public bool SignInRequired => _bridge.State == BridgeState.SignInRequired;
+
+    private bool _wasSignInRequired;
 
     /// <summary>
     /// A working connection ends whatever failed before it. Pairing from Settings › Connections opens the bridge without this
@@ -158,7 +172,15 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
     /// </summary>
     private void OnBridgeStateChanged(BridgeState state)
     {
-        if (state == BridgeState.Open) SetFailure(null);
+        if (state is BridgeState.Open or BridgeState.SignInRequired) SetFailure(null);
+
+        // Spec 048: entering or leaving "sign in required" re-renders the status bar like a failure change does.
+        var signIn = state == BridgeState.SignInRequired;
+        if (signIn != _wasSignInRequired)
+        {
+            _wasSignInRequired = signIn;
+            FailureChanged?.Invoke();
+        }
     }
 
     public EngineConnectFailure? LastFailure { get; private set; }
@@ -223,7 +245,8 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
             var attempt = 0;
             while (!ct.IsCancellationRequested)
             {
-                if (_bridge.State == BridgeState.Open)
+                // Spec 048: a bridge waiting for a sign-in keeps its socket; reconnecting would only throw it away.
+                if (_bridge.State is BridgeState.Open or BridgeState.SignInRequired)
                 {
                     SetFailure(null);
                     return;
@@ -311,8 +334,34 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
                 catch (Exception) { bearer = null; }
             }
 
+            // Spec 048: the Team session this browser remembers for the engine, if any.
+            string? sessionToken = null;
+            if (_userData != null && !isNew)
+            {
+                try { sessionToken = await _userData.GetSessionTokenAsync(conn.Id).ConfigureAwait(false); }
+                catch (Exception) { sessionToken = null; }
+            }
+
             tried = $"{conn.Host}:{conn.Port}";
-            var response = await _bridge.ConnectAsync(conn, bearer, pairingPin: null, ct).ConfigureAwait(false);
+            var response = await _bridge.ConnectAsync(conn, bearer, pairingPin: null, sessionToken, ct).ConfigureAwait(false);
+            await RememberTeamModeAsync(conn, response).ConfigureAwait(false);
+
+            if (response.Status == HandshakeStatus.SignInRequired)
+            {
+                // Spec 048: the engine is reachable and wants a sign-in. Keep the record (the sign-in is saved against it) and
+                // stop: the sign-in page takes over on the open socket. Not a failure.
+                await ApplyHandshakeAsync(conn, response).ConfigureAwait(false);
+                if (isNew) await _connections.AddAsync(conn).ConfigureAwait(false);
+                else { try { await _connections.UpdateAsync(conn).ConfigureAwait(false); } catch (Exception) { } }
+                if (pageInfo != null) await _connections.SetActiveIdAsync(conn.Id).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(sessionToken) && _userData != null)
+                {
+                    // The remembered session was refused (expired or ended): forget it, keep the user name for the form.
+                    try { await _userData.ClearSignInAsync(conn.Id).ConfigureAwait(false); } catch (Exception) { }
+                }
+                _diagnostics.Log(DiagnosticLevel.Info, "bridge", "The engine has Team mode on: waiting for a sign-in.");
+                return null;
+            }
 
             if (response.Status == HandshakeStatus.Ok)
             {
@@ -438,6 +487,20 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
         connection.LastConnectedAt = DateTimeOffset.UtcNow;
         connection.LastKnownEngineVersion = response.EngineVersion;
         connection.LastKnownCapabilities = response.EngineCapabilities;
+    }
+
+    /// <summary>Spec 048: remembers whether the engine runs Team mode, from each handshake that says.</summary>
+    private async Task RememberTeamModeAsync(EngineConnection conn, HandshakeResponse response)
+    {
+        if (_userData == null || response.TeamMode == null) return;
+        try
+        {
+            await _userData.RememberTeamModeAsync(conn.Id, response.TeamMode == TeamStates.On).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _diagnostics.Log(DiagnosticLevel.Warn, "bridge", $"Could not remember the engine's Team mode: {ex.Message}");
+        }
     }
 
     private void SetFailure(EngineConnectFailure? failure)

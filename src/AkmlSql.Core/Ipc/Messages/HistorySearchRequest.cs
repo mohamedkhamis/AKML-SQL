@@ -82,5 +82,12 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Spec 042 (FR-070): only entries of this <see cref="DatabaseKind"/>; null for both kinds. Appended key.</summary>
         [Key(15)]
         public int? Kind { get; set; }
+
+        /// <summary>
+        /// Spec 048 (FR-043): review another account's history, read-only. Allowed only with <c>activity.review</c>; the engine
+        /// otherwise filters every search to the signed-in account. Older engines ignore it. Appended key.
+        /// </summary>
+        [Key(16)]
+        public string? ForUserId { get; set; }
     }
 }

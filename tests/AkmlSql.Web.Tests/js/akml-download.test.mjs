@@ -36,7 +36,16 @@ beforeEach(() => {
     };
 });
 
-const { downloadText } = await import('../../../src/AkmlSql.Web/wwwroot/js/akml-download.js');
+const { downloadText, downloadBytes } = await import('../../../src/AkmlSql.Web/wwwroot/js/akml-download.js');
+
+test('binary chunks become one download without base64 or text conversion', () => {
+    const chunks = [new Uint8Array([0, 128, 255]), new Uint8Array([1, 2])];
+    downloadBytes('team.akmlbackup', chunks);
+    assert.deepEqual(clicked, ['team.akmlbackup']);
+    assert.equal(created[0].type, 'application/octet-stream');
+    assert.deepEqual(created[0].parts, chunks);
+    assert.deepEqual(revoked, ['blob:1']);
+});
 
 test('downloads the text under the given name and type', () => {
     downloadText('orders-audit.csv', 'text/csv', 'a,b\r\n1,2\r\n', false);

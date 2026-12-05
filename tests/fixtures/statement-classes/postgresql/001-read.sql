@@ -1,0 +1,17 @@
+-- Reading is always allowed with run.read.
+SELECT 1;
+WITH t AS (SELECT 2 AS n) SELECT n FROM t;
+EXPLAIN SELECT * FROM pg_class;
+SHOW search_path;
+SET search_path TO public;
+BEGIN;
+COMMIT;
+DECLARE c CURSOR FOR SELECT 1;
+FETCH 1 FROM c;
+CLOSE c;
+LISTEN events;
+UNLISTEN events;
+PREPARE q AS SELECT $1::int;
+DEALLOCATE q;
+COPY (SELECT 1) TO STDOUT;
+EXPLAIN ANALYZE SELECT 1;

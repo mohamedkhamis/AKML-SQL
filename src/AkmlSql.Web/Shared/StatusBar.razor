@@ -55,8 +55,14 @@
 
     @* What the last editor action did ("Formatted.", "Applied: …"), for a few seconds. Always rendered, like the outcome, so a
        screen reader announces each message. *@
-    <span class="akml-status-text akml-status-notice" role="status" aria-live="polite" data-testid="status-notice"
-          title="@CurrentNotice">@CurrentNotice</span>
+    @* UI review 2026-12-03 (IT7, EG11): a failure ("Format failed: …", a rejected Apply) carries the danger colour and mark; drawn
+       like "Formatted." it read as a success. *@
+    <span class="@(NoticeIsError ? "akml-status-text akml-status-notice akml-status-notice--error" : "akml-status-text akml-status-notice")"
+          role="status" aria-live="polite" data-testid="status-notice"
+          title="@CurrentNotice">@if (NoticeIsError)
+        {
+            <Icon Name="circle-alert" Size="14" />
+        }@CurrentNotice</span>
 
     @* A stalled bridge used to be a dead end: the pill said "Offline" and nothing said why or what
        to do, so the only way forward was knowing to open Settings. The reason and the way out now
@@ -145,6 +151,8 @@
     {
         <span class="akml-status-text akml-status-login" data-testid="status-login" title="@LoginTitle">@login</span>
     }
+    @* Spec 048 (T067, web-ui.md §2): the signed-in Team account and its menu; nothing without Team mode. *@
+    <AccountMenu />
     @* Spec 042 (FR-016): an open transaction, or one an error has aborted, with a one-click rollback. *@
     @if (SqlConn.IsConnected && SqlConn.TransactionState != TransactionState.None)
     {
@@ -218,6 +226,9 @@
 
     .akml-status-mismatch { display: inline-flex; color: var(--akml-statustext-warning); }
     .akml-status-pill {
+        /* One line, never squeezed: at 768 px "Live · no SQL" broke over two lines and grew the bar. */
+        flex: 0 0 auto;
+        white-space: nowrap;
         text-decoration: none;
         padding: 1px var(--akml-scalar-spacing-xs);
         border-radius: var(--akml-scalar-radius-xs);
@@ -232,6 +243,8 @@
     .akml-status-pill-connecting { background-color: var(--akml-accent-primary); }
     .akml-status-pill-reconnecting { background-color: var(--akml-badge-warning); }
     .akml-status-pill-failed { background-color: var(--akml-badge-error); }
+    /* Spec 048: waiting for a sign-in is not a failure. */
+    .akml-status-pill-signinrequired { background-color: var(--akml-accent-primary); }
     /* Shrinks with an ellipsis when the bar runs out of room (a phone): a fixed-width status
        line used to make every page wider than the screen. The full text is its tooltip. */
     .akml-status-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -240,6 +253,8 @@
        versions, then the login. The outcome, rows and time, caret, server kind and connection keep their words — at 1440 px
        every segment used to shrink alike and the bar read "SQL Servei" and "Ln 1, Co…". */
     .akml-status .akml-status-notice { flex-shrink: 10; }
+    .akml-status .akml-status-notice--error { color: var(--akml-statustext-danger); flex-shrink: 4; }
+    .akml-status .akml-status-notice--error svg { vertical-align: -2px; margin-right: 4px; }
     /* The state's words give way before an issue's: the issue is what the user has to act on ("No engine paired yet."). */
     .akml-status .akml-status-state { flex-shrink: 8; }
     .akml-status .akml-status-version { flex-shrink: 5; }
@@ -291,7 +306,7 @@
     /// Spec 032 (FR-032, campaign finding 5): BridgeOnly = engine bridge up but NO SQL session —
     /// after an F5 reload the bridge auto-reconnects while the SQL session is gone, and the old
     /// binary state showed a full-green "Live" while completions silently degraded.</summary>
-    private enum Availability { Live, BridgeOnly, Cached, Offline, Disconnected, Connecting, Reconnecting, Failed }
+    private enum Availability { Live, BridgeOnly, Cached, Offline, Disconnected, Connecting, Reconnecting, Failed, SignInRequired }
 
     // Spec 041 (R41) — the execute outcome. Resolved optionally so a host without it keeps working.
     private IWorkspaceStatus? Workspace => _workspace ??= Services.GetService<IWorkspaceStatus>();
@@ -336,6 +351,8 @@
     private string? CurrentNotice => Workspace is { Notice: { } notice, NoticeAt: { } at } w && w.Now - at < WorkspaceStatus.NoticeLifetime
         ? notice
         : null;
+
+    private bool NoticeIsError => CurrentNotice != null && Workspace?.NoticeIsError == true;
 
     /// <summary>One render when the message expires, so it leaves the bar without waiting for something else to change.</summary>
     private void ScheduleNoticeExpiry()
@@ -569,6 +586,8 @@
             BridgeState.Connecting => _cachePresent ? Availability.Cached : Availability.Connecting,
             BridgeState.Reconnecting => _cachePresent ? Availability.Cached : Availability.Reconnecting,
             BridgeState.Failed => _cachePresent ? Availability.Cached : Availability.Failed,
+            // Spec 048: Team mode is on and this browser must sign in — its own state, never a failure.
+            BridgeState.SignInRequired => Availability.SignInRequired,
             _ /* Disconnected */ => _cachePresent ? Availability.Cached : Availability.Offline,
         };
     }
@@ -671,7 +690,17 @@
         StateHasChanged();
     });
 
-    private string ConnLabel => SqlConn.IsConnected ? $"{SqlConn.Server}/{SqlConn.Database}" : "Connect";
+    private string ConnLabel => !SqlConn.IsConnected ? "Connect"
+        : SharedName is { } shared ? $"{shared} · {SqlConn.Database}"
+        : $"{SqlConn.Server}/{SqlConn.Database}";
+
+    /// <summary>Live QA cycle 2 (L10): a shared connection is known to its users by its name, not by the server behind it.</summary>
+    private string? SharedName =>
+        SqlConn.ActiveSession?.SharedConnectionId is { } id
+        && Services.GetService(typeof(ITeamConnections)) is ITeamConnections team
+        && team.FindShared(id) is { } summary && !string.IsNullOrWhiteSpace(summary.Name)
+            ? summary.Name
+            : null;
 
     /// <summary>Spec 041 (R65): the web app and the engine are different builds (build metadata aside).</summary>
     private bool VersionsDiffer =>
@@ -726,6 +755,7 @@
         Availability.Offline => "Offline",
         Availability.Connecting => "Connecting",
         Availability.Reconnecting => "Reconnecting",
+        Availability.SignInRequired => "Sign in required",
         // "Failed" said nothing about what failed: the pill names the kind of failure the issue strip beside it explains.
         Availability.Failed => AutoConnect.LastFailure?.Kind switch
         {
@@ -767,6 +797,7 @@
         Availability.Offline => "Keywords only; Format and Analyse still work.",
         Availability.Connecting => "Handshaking with engine…",
         Availability.Reconnecting => ReconnectingText(),
+        Availability.SignInRequired => "Sign in required: this engine has Team mode on.",
         Availability.Failed => FailedText(),
         _ => "Disconnected.",
     };

@@ -56,6 +56,11 @@
                      @onclick="@(() => ActivateAsync(tab.Id, focus: false))"
                      @onkeydown="@(e => OnTabKeyDownAsync(e, tab.Id))"
                      @onmouseup="@(e => OnMouseUpAsync(e, tab.Id))">
+                    @if (tab.Icon != null)
+                    {
+                        @* Spec 048 (US2): a mark before the name — the library icon of a tab linked to a saved query. *@
+                        <span class="akml-tab-icon" role="img" aria-label="@tab.IconLabel" data-testid="@tab.IconTestId"><Icon Name="@tab.Icon" Size="12" /></span>
+                    }
                     <span class="akml-tab-label" data-testid="@tab.LabelTestId">@tab.Label</span>
                     @if (tab.IsModified)
                     {
@@ -221,6 +226,9 @@
             {
                 _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
                 if (_ui != null) await _ui.InvokeVoidAsync("trapTabStripKeys", _list, Closable);
+                // UI review 2026-12-03 (IT3): the active query tab stays in view when the strip changes size, and a
+                // vertical wheel scrolls an overflowing strip sideways.
+                if (Closable && _ui != null) await _ui.InvokeVoidAsync("watchClosableStrip", _list);
             }
             if (Closable && _ui != null && _current != null && _current != _revealed)
             {

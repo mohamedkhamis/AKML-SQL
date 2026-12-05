@@ -67,6 +67,14 @@ public static class PgCrudWriteGenerator
             sql.Append(PgIdentifierQuoting.Quote(edit.SetCells[i].BaseColumnName)).Append(" = ").Append(Placeholder(edit.SetCells[i], parameters));
         }
         AppendWhere(sql, parameters, edit.KeyCells);
+        // Live QA cycle 2 (H3): the row must still hold the values the grid fetched for the columns being set.
+        foreach (var original in edit.OriginalCells ?? Array.Empty<CrudCellDto>())
+        {
+            if (!IsComparable(original.TypeName)) continue;
+            sql.Append(" AND ").Append(PgIdentifierQuoting.Quote(original.BaseColumnName));
+            if (original.Value is null) sql.Append(" IS NULL");
+            else sql.Append(" IS NOT DISTINCT FROM ").Append(Placeholder(original, parameters));
+        }
         var returned = AppendReturning(sql, returnColumns);
         return new PgCrudStatement(sql.ToString(), parameters, returned);
     }
@@ -130,6 +138,22 @@ public static class PgCrudWriteGenerator
             if (keys[i].Value is null) sql.Append(" IS NULL");
             else sql.Append(" = ").Append(Placeholder(keys[i], parameters));
         }
+    }
+
+    /// <summary>Types with no equality operator (json, xml, the geometric types) can't be compared in a WHERE.</summary>
+    private static readonly HashSet<string> NotComparable = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "json", "xml", "point", "line", "lseg", "box", "path", "polygon", "circle",
+    };
+
+    internal static bool IsComparable(string? typeName)
+    {
+        if (string.IsNullOrWhiteSpace(typeName)) return false;
+        var name = typeName!.Trim();
+        if (name.EndsWith("[]", StringComparison.Ordinal)) name = name[..^2];
+        var dot = name.LastIndexOf('.');
+        if (dot >= 0) name = name[(dot + 1)..];
+        return !NotComparable.Contains(name.Trim('"'));
     }
 
     /// <summary>Adds the cell as the next parameter and returns its <c>$n::type</c> text.</summary>

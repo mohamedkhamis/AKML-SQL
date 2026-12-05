@@ -10,7 +10,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// deserialises it only when it needs to serve a completion offline.
     /// </summary>
     [MessagePackObject]
-    public sealed class SchemaPhaseAResponse
+    public sealed class SchemaPhaseAResponse : ISessionScoped
     {
         /// <summary>Echoed from the request for correlation.</summary>
         [Key(0)] public string SessionId { get; set; } = string.Empty;

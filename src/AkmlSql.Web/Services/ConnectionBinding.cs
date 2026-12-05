@@ -29,13 +29,20 @@ public sealed class ConnectionBinding
     [JsonPropertyName("RememberOnEngine")]
     public bool RememberPassword { get; set; }
 
+    /// <summary>Spec 048 (US5): the shared connection of Team mode this tab is on; the engine signs in for it.</summary>
+    public string? SharedConnectionId { get; set; }
+
+    /// <summary>Spec 048 (US5): the account's personal connection this tab is on.</summary>
+    public string? PersonalConnectionId { get; set; }
+
     /// <summary>
     /// Connecting needs nothing the browser does not hold: Windows authentication, or a password the engine remembers
     /// (PostgreSQL, and SQL Server authentication since the spec 043 follow-up). Such a tab reconnects when it is shown; any
     /// other asks for the password on its first run (FR-009).
     /// </summary>
     [JsonIgnore]
-    public bool NeedsNoPassword => Kind == DatabaseKind.SqlServer ? WindowsAuth || RememberPassword : RememberPassword;
+    public bool NeedsNoPassword =>
+        SharedConnectionId != null || (Kind == DatabaseKind.SqlServer ? WindowsAuth || RememberPassword : RememberPassword);
 
     /// <summary>The binding a successful connect to <paramref name="target"/> leaves on the tab (the password is dropped).</summary>
     public static ConnectionBinding FromTarget(ConnectionTarget target, string? savedConnectionId) => new()
@@ -51,6 +58,30 @@ public sealed class ConnectionBinding
         RootCertificatePath = target.RootCertificatePath,
         TrustServerCertificate = target.TrustServerCertificate,
         RememberPassword = target.RememberPassword,
+        SharedConnectionId = target.SharedConnectionId,
+        PersonalConnectionId = target.PersonalConnectionId,
+    };
+
+    /// <summary>
+    /// Spec 048 (US2): the binding of a saved connection, on <paramref name="database"/> when one is given (a saved query's
+    /// linked database) — what a tab opened from the library starts on. The engine remembers the password if it does for the
+    /// saved connection; the browser never holds one.
+    /// </summary>
+    public static ConnectionBinding FromSaved(SavedSqlConnection saved, string? database = null) => new()
+    {
+        SavedConnectionId = saved.Id,
+        Kind = saved.Kind,
+        Server = saved.Server ?? string.Empty,
+        Database = string.IsNullOrWhiteSpace(database) ? saved.Database ?? string.Empty : database!,
+        WindowsAuth = saved.Kind == DatabaseKind.SqlServer && saved.WindowsAuth,
+        Login = saved.Kind == DatabaseKind.SqlServer && saved.WindowsAuth ? null : saved.Login,
+        Port = saved.Kind == DatabaseKind.PostgreSql ? saved.EffectivePort : null,
+        SslMode = saved.Kind == DatabaseKind.PostgreSql ? saved.SslMode : null,
+        RootCertificatePath = saved.Kind == DatabaseKind.PostgreSql ? saved.RootCertificatePath : null,
+        TrustServerCertificate = saved.TrustServerCertificate,
+        RememberPassword = saved.RememberPassword,
+        SharedConnectionId = saved.SharedConnectionId,
+        PersonalConnectionId = saved.PersonalConnectionId,
     };
 
     /// <summary>The target to connect this binding with; <paramref name="password"/> is the one the user just typed, if any.</summary>
@@ -64,7 +95,9 @@ public sealed class ConnectionBinding
         RootCertificatePath: RootCertificatePath,
         RememberPassword: RememberPassword,
         TrustServerCertificate: TrustServerCertificate,
-        SavedConnectionId: SavedConnectionId);
+        SavedConnectionId: SavedConnectionId,
+        SharedConnectionId: SharedConnectionId,
+        PersonalConnectionId: PersonalConnectionId);
 
     /// <summary>A copy, so a tab never shares its binding object with another (New query inherits a copy).</summary>
     public ConnectionBinding Clone() => (ConnectionBinding)MemberwiseClone();
@@ -101,9 +134,12 @@ public sealed class ConnectionBinding
     /// server's choice counts. PostgreSQL: the TLS mode (none is <c>prefer</c>), the root certificate path as typed (trimmed, any
     /// case; sent whatever the mode, as <see cref="SqlConnectionService.ParsePostgresTarget"/> does) and the user name with its
     /// case, which the engine compares exactly. A password is never offered where the engine would refuse to copy it.
+    /// Review of PR #262 (R04): and never from a tab on a shared connection of Team mode — the engine signed in for that one
+    /// and gives its stored password to no other session; such a tab's new tab connects by the connection's id.
     /// </summary>
     public bool CopiesPasswordTo(ConnectionTarget target)
     {
+        if (SharedConnectionId != null) return false;
         if (!SameSignInAs(target)) return false;
         if (Kind == DatabaseKind.SqlServer)   // Windows authentication has no password to copy
             return !WindowsAuth && EffectiveTrust(Server, TrustServerCertificate) == EffectiveTrust(target.Server, target.TrustServerCertificate);

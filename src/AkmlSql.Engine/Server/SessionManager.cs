@@ -1,19 +1,97 @@
 using System.Collections.Concurrent;
 using AkmlSql.Core;
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Engine.Team.Sessions;
 using Serilog;
 
 namespace AkmlSql.Engine.Server;
 
+/// <summary>
+/// The engine sessions (one per query window or web tab). Spec 048 (authorization.md §5, research R10): a session created by
+/// a bridge principal is stamped with its user and sign-in session, and for any other principal it is absent — reads return
+/// nothing and changes are ignored (and logged), so a foreign session is never named or confirmed. A caller with no principal
+/// (the named pipe, in-process calls) sees every session, as before.
+/// </summary>
 public class SessionManager
 {
     private const int MaxDocumentSizeChars = 10 * 1024 * 1024; // 10 MB
     private readonly ConcurrentDictionary<string, SessionState> _sessions = new();
 
+    /// <summary>Spec 048: who the current request acts for; null over the named pipe.</summary>
+    public Func<TeamPrincipal?> Principal { get; init; } = () => TeamPrincipal.Current;
+
     public int SessionCount => _sessions.Count;
+
+    /// <summary>
+    /// Spec 048: whether the current principal may use <paramref name="sessionId"/>. True when there is no principal, no such
+    /// session (a request may create it) or the session is the principal's own.
+    /// </summary>
+    public bool IsAccessible(string? sessionId)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return true;
+        var principal = Principal();
+        return principal == null || !_sessions.TryGetValue(sessionId!, out var session) || Owns(principal, session);
+    }
+
+    /// <summary>Spec 048: the sessions <paramref name="userId"/> created (for ending a sign-in session, revoking a grant).</summary>
+    public IEnumerable<SessionState> SessionsOf(string userId) =>
+        _sessions.Values.Where(s => string.Equals(s.OwnerUserId, userId, StringComparison.Ordinal)).ToList();
+
+    /// <summary>
+    /// Spec 048 (T127): every session, whoever owns it. For the engine's own housekeeping (a revoked grant disconnects the
+    /// sessions on it), never for a request's answer.
+    /// </summary>
+    public IReadOnlyList<SessionState> AllSessionsForEngine() => _sessions.Values.ToList();
+
+    /// <summary>Spec 048: every session id, whoever owns it (Team mode transitions clear them all).</summary>
+    public IReadOnlyList<string> AllSessionIds() => _sessions.Keys.ToList();
+
+    /// <summary>
+    /// Spec 048 (research R8): the engine sessions last connected from any of <paramref name="signInSessionIds"/>, whoever
+    /// asks. For the engine's own housekeeping (ending sign-in sessions), never for a request's answer.
+    /// </summary>
+    public IReadOnlyList<SessionState> SessionsBoundTo(IReadOnlyCollection<string> signInSessionIds)
+    {
+        var ids = new HashSet<string>(signInSessionIds, StringComparer.Ordinal);
+        return _sessions.Values.Where(s => s.SignInSessionId is { } sid && ids.Contains(sid)).ToList();
+    }
+
+    /// <summary>
+    /// Spec 048: the engine itself disconnects a session (its sign-in session ended, its grant was revoked), whoever the
+    /// current request acts for. Like <see cref="Disconnect"/> otherwise.
+    /// </summary>
+    public void DisconnectForEngine(string sessionId)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session)) return;
+        session.IsConnected = false;
+        session.ConnectionString = string.Empty;
+    }
+
+    /// <summary>Spec 048: forgets every session (a Team mode transition or a restore).</summary>
+    public void ClearAll() => _sessions.Clear();
+
+    private static bool Owns(TeamPrincipal principal, SessionState session) =>
+        string.Equals(session.OwnerUserId, principal.UserId, StringComparison.Ordinal);
+
+    /// <summary>The session when the current principal may use it; null when it is absent or someone else's.</summary>
+    private SessionState? Accessible(string sessionId, string operation)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session)) return null;
+        var principal = Principal();
+        if (principal == null || Owns(principal, session)) return session;
+        Log.Warning("SessionManager.{Operation}: ignored for session {Session}: it is not user {User}'s", operation, sessionId, principal.UserId);
+        return null;
+    }
 
     public void UpdateSession(ConnectionInfo info)
     {
+        var principal = Principal();
+        if (principal != null && _sessions.TryGetValue(info.SessionId, out var current) && !Owns(principal, current))
+        {
+            Log.Warning("SessionManager.UpdateSession: ignored for session {Session}: it is not user {User}'s", info.SessionId, principal.UserId);
+            return;
+        }
+
         // Scrub password before logging the connection string so the log is safe
         // to share. This is our primary diagnostic for diagnosing which connection
         // info is being associated with each session.
@@ -34,11 +112,21 @@ public class SessionManager
                     EngineEdition = info.EngineEdition,
                     DatabaseName = info.DatabaseName,
                     IsConnected = true,
-                    Kind = kind
+                    Kind = kind,
+                    // Spec 048: whose session this is, and the sign-in session it was opened in.
+                    OwnerUserId = principal?.UserId,
+                    SignInSessionId = principal?.SessionId,
                 };
             },
             (_, existing) =>
             {
+                if (principal != null && !Owns(principal, existing))
+                {
+                    // Created by someone else between the check above and here: leave it as it is.
+                    Log.Warning("SessionManager.UpdateSession: ignored for session {Session}: it is not user {User}'s",
+                        info.SessionId, principal.UserId);
+                    return existing;
+                }
                 string oldServer = ScrubbedDataSource(existing.Kind, existing.ConnectionString);
                 Log.Information(
                     "SessionManager.UpdateSession (MODIFY): session={Session} oldServer={OldServer} newServer={NewServer} newDb={Db}",
@@ -57,13 +145,19 @@ public class SessionManager
                 // Spec 043 follow-up (review): who connected it is noted again by the caller (SessionPasswordCopy.NoteConnected);
                 // until then no page may copy the new connection's password.
                 existing.BridgeOrigin = null;
+                // Spec 048: the owner may come back from a new sign-in session (after signing in again); its end ends this one.
+                if (principal != null) existing.SignInSessionId = principal.SessionId;
+                // A new connection: the shared connection and grant it used are noted again by the caller.
+                existing.SharedConnectionId = null;
+                existing.SharedConnectionName = null;
+                existing.GrantLevel = null;
                 return existing;
             });
     }
 
     public void UpdateDocument(DocumentChange change)
     {
-        if (_sessions.TryGetValue(change.SessionId, out var session))
+        if (Accessible(change.SessionId, nameof(UpdateDocument)) is { } session)
         {
             if (change is { ChangeType: 0, FullText: not null }) // Full
             {
@@ -85,16 +179,18 @@ public class SessionManager
     /// </summary>
     public void SetDatabase(string sessionId, string databaseName, string connectionString)
     {
-        if (!_sessions.TryGetValue(sessionId, out var session)) return;
+        if (Accessible(sessionId, nameof(SetDatabase)) is not { } session) return;
         Log.Information("SessionManager.SetDatabase: session={Session} {OldDb} -> {NewDb}", sessionId, session.DatabaseName, databaseName);
         session.DatabaseName = databaseName;
         session.ConnectionString = connectionString;
     }
 
+    /// <summary>The session, or null when it does not exist or (spec 048) belongs to another user.</summary>
     public SessionState? GetSession(string sessionId)
     {
-        _sessions.TryGetValue(sessionId, out var session);
-        return session;
+        if (string.IsNullOrEmpty(sessionId) || !_sessions.TryGetValue(sessionId, out var session)) return null;
+        var principal = Principal();
+        return principal == null || Owns(principal, session) ? session : null;
     }
 
     /// <summary>
@@ -104,7 +200,7 @@ public class SessionManager
     public DatabaseKind KindOf(string? sessionId)
     {
         if (string.IsNullOrEmpty(sessionId)) return DatabaseKind.SqlServer;
-        return _sessions.TryGetValue(sessionId, out var session) ? session.Kind : DatabaseKind.SqlServer;
+        return GetSession(sessionId!) is { } session ? session.Kind : DatabaseKind.SqlServer;
     }
 
     /// <summary>
@@ -136,13 +232,14 @@ public class SessionManager
     /// </summary>
     public void Disconnect(string sessionId)
     {
-        if (!_sessions.TryGetValue(sessionId, out var session)) return;
+        if (Accessible(sessionId, nameof(Disconnect)) is not { } session) return;
         session.IsConnected = false;
         session.ConnectionString = string.Empty;
     }
 
     public void RemoveSession(string sessionId)
     {
+        if (Accessible(sessionId, nameof(RemoveSession)) is null) return;
         _sessions.TryRemove(sessionId, out _);
     }
 }
@@ -186,6 +283,24 @@ public class SessionState
     /// one, so a move between the kinds always counts as a move to another server.
     /// </summary>
     public string? SchemaIdentity { get; set; }
+
+    /// <summary>
+    /// Spec 048 (authorization.md §5): the user whose session this is — stamped when a bridge principal creates it (the owner,
+    /// <c>owner</c>, while Team mode is not on); null for a session created over the named pipe. Only this user sees it.
+    /// </summary>
+    public string? OwnerUserId { get; set; }
+
+    /// <summary>Spec 048: the sign-in session it was last connected from; ending that sign-in session closes this one.</summary>
+    public string? SignInSessionId { get; set; }
+
+    /// <summary>Spec 048 (authorization.md §7): the shared connection it is connected through, if any.</summary>
+    public string? SharedConnectionId { get; set; }
+
+    /// <summary>Spec 048: the name of that shared connection when it was connected (what a refusal or a revocation names).</summary>
+    public string? SharedConnectionName { get; set; }
+
+    /// <summary>Spec 048: the grant level (<c>read</c> · <c>readWrite</c> · <c>full</c>) that shared connection gives this user.</summary>
+    public string? GrantLevel { get; set; }
 
     // The PostgreSQL transaction state (FR-016) lives on the session's persistent connection
     // (SessionConnection.TransactionState): it belongs to the connection that holds the transaction.

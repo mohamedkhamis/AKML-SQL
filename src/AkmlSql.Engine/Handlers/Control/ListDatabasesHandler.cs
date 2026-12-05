@@ -8,6 +8,7 @@ using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.PostgreSql;
 using AkmlSql.Engine.Schema;
+using AkmlSql.Engine.Team.Connections;
 using AkmlSql.Engine.Transports;
 using Microsoft.Data.SqlClient;
 using Npgsql;
@@ -33,6 +34,11 @@ namespace AkmlSql.Engine.Handlers.Control
             ListDatabasesRequest request, RpcContext ctx, CancellationToken ct)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
+
+            // Spec 048 (T124): a signed-in Team user lists through the Team gate, and a shared connection's list is limited to
+            // the databases it allows.
+            if (ctx?.Team?.Connections is { } connections && connections.SignedInUser() != null)
+                return await ListTeamAsync(request, ctx, connections, ct).ConfigureAwait(false);
 
             // Spec 042 (T081): the kind is the session's when there is one, otherwise the request's.
             var kind = !string.IsNullOrEmpty(request.SessionId) && ctx?.Sessions.GetSession(request.SessionId!) is { } known
@@ -101,6 +107,66 @@ namespace AkmlSql.Engine.Handlers.Control
             {
                 Log.Warning("ListDatabases error — {ConnDesc}: {Msg}", connDesc, ex.Message);
                 return new ListDatabasesResponse { Ok = false, ErrorMessage = ex.Message };
+            }
+        }
+
+        /// <summary>
+        /// Spec 048 (T124, authorization.md §7): the list for a signed-in Team user. With a session and no string, the session's
+        /// own connection (already decided when it connected); otherwise the target the Team gate decides — a shared connection
+        /// with its stored sign-in, a personal one, or a typed string. A shared connection lists only its allowed databases.
+        /// </summary>
+        private static async Task<ListDatabasesResponse> ListTeamAsync(ListDatabasesRequest request, RpcContext ctx, TeamConnections connections, CancellationToken ct)
+        {
+            string connectionString;
+            DatabaseKind kind;
+            IReadOnlyList<string> allowed;
+            var bySession = string.IsNullOrEmpty(request.ConnectionString) && string.IsNullOrEmpty(request.SharedConnectionId)
+                && string.IsNullOrEmpty(request.PersonalConnectionId) && !string.IsNullOrEmpty(request.SessionId);
+            if (bySession)
+            {
+                var session = ctx.Sessions.GetSession(request.SessionId!);
+                if (session == null || !session.IsConnected || string.IsNullOrEmpty(session.ConnectionString))
+                    return new ListDatabasesResponse { Ok = false, ErrorMessage = "The session is not connected." };
+                connectionString = session.ConnectionString;
+                kind = session.Kind;
+                allowed = session.SharedConnectionId is { } sharedId ? connections.Shared.Get(sharedId)?.AllowedDatabases ?? Array.Empty<string>() : Array.Empty<string>();
+            }
+            else
+            {
+                var decision = connections.Decide(new TeamConnectRequest(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind), null,
+                    request.SharedConnectionId, request.PersonalConnectionId, request.CopyPasswordFromSessionId), ctx);
+                if (decision.Target is not { } target)
+                    return new ListDatabasesResponse { Ok = false, ErrorMessage = decision.Refusal, ErrorCode = decision.ErrorCode };
+                connectionString = target.ConnectionString;
+                kind = target.Kind;
+                allowed = target.AllowedDatabases;
+            }
+
+            if (kind == DatabaseKind.PostgreSql && ctx.PostgresSchemaMetadata == null)
+                return new ListDatabasesResponse { Ok = false, ErrorMessage = DialectErrors.FeatureOffMessage };
+
+            try
+            {
+                var names = await connections.Resolver.ListDatabases(connectionString, kind, ct).ConfigureAwait(false);
+                if (allowed.Count > 0) names = names.Where(n => allowed.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
+                return new ListDatabasesResponse { Ok = true, Databases = names };
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (SqlException sqlEx)
+            {
+                Log.Warning("ListDatabases (Team) failed (err={Num})", sqlEx.Number);
+                return new ListDatabasesResponse { Ok = false, ErrorMessage = sqlEx.Message };
+            }
+            catch (Exception ex)
+            {
+                Log.Warning("ListDatabases (Team) failed ({Type})", ex.GetType().Name);
+                if (kind != DatabaseKind.PostgreSql) return new ListDatabasesResponse { Ok = false, ErrorMessage = ex.Message };
+                var builder = new NpgsqlConnectionStringBuilder(connectionString);
+                var failure = await PgConnectionFailure.DescribeAsync(ex, connectionString, builder.Host ?? string.Empty, builder.Port, ct).ConfigureAwait(false);
+                return new ListDatabasesResponse { Ok = false, ErrorMessage = failure.Message, ErrorCode = failure.ErrorCode };
             }
         }
 

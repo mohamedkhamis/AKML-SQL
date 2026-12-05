@@ -10,6 +10,7 @@ using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.PostgreSql;
 using AkmlSql.Engine.Schema;
 using AkmlSql.Engine.Server;
+using AkmlSql.Engine.Team.Connections;
 using AkmlSql.Engine.Transports;
 using Microsoft.Data.SqlClient;
 using Serilog;
@@ -39,6 +40,24 @@ namespace AkmlSql.Engine.Handlers.Control
             if (ctx.SchemaMetadata == null)
                 throw new InvalidOperationException("RpcContext.SchemaMetadata is required for ConnectionChanged dispatch.");
 
+            // Spec 048 (T124, authorization.md §7): a signed-in Team user's connect is decided by the Team gate — a shared
+            // connection's string is built by the engine (the browser's is ignored), a personal one needs connections.personal and
+            // follows the Windows-authentication rules. A refusal leaves the session disconnected: there is no reply to carry it,
+            // and the browser tested first.
+            var team = TeamDecision(request, ctx);
+            if (team.Applies)
+            {
+                if (team.Target is not { } target)
+                {
+                    Log.Warning("ConnectionChanged refused in Team mode (session={Session}): {Reason}", request.SessionId, team.Refusal);
+                    DisconnectRefused(request.SessionId, ctx);
+                    return Task.FromResult(request);
+                }
+                request.ConnectionString = target.ConnectionString;
+                request.DatabaseName = target.Database;
+                request.Kind = (int)target.Kind;
+            }
+
             // Spec 042 (T056): a PostgreSQL connection takes its own path. None of what follows is meaningful for it: the
             // alias resolver and the T-SQL parser's server version are SQL Server's, and the parser setting is process-wide.
             if (DatabaseKindNames.FromInt(request.Kind) == DatabaseKind.PostgreSql)
@@ -52,50 +71,76 @@ namespace AkmlSql.Engine.Handlers.Control
                     Log.Warning("ConnectionChanged (PostgreSQL) ignored: {Reason} (session={Session})", DialectErrors.FeatureOffMessage, request.SessionId);
                     return Task.FromResult(request);
                 }
-                return Task.FromResult(HandlePostgres(request, ctx));
+                return Task.FromResult(HandlePostgres(request, ctx, team.Target));
             }
+
+            if (team.Target is { } resolved) return Task.FromResult(Connect(request, ctx, resolved));
 
             // A SQL Server client alias ("ServerDemo") becomes the server it points at before anything
             // else — the guard below must judge the real target, and SqlClient can't resolve aliases.
             request.ConnectionString = SqlAliasResolution.Apply(request.ConnectionString);
+            return Task.FromResult(Connect(request, ctx, null));
+        }
 
-            // A notification has no reply to carry a refusal, so a bridge request for a target the
-            // engine will not open under its own identity is logged and ignored: the session keeps
-            // its previous connection. The web client runs the same check first and shows the reason.
-            if (BridgeSqlTargetGuard.Check(request.ConnectionString) is not null)
-            {
-                Log.Warning("ConnectionChanged refused for a bridge request (session={Session}) — {ConnDesc}",
-                    request.SessionId, ConnectionDiagnostics.Describe(request.ConnectionString));
-                return Task.FromResult(request);
-            }
+        /// <summary>The Team gate's decision for a connect (<see cref="TeamConnectDecision.Classic"/> outside Team mode).</summary>
+        internal static TeamConnectDecision TeamDecision(ConnectionInfo request, RpcContext ctx) =>
+            ctx.Team?.Connections is { } connections
+                ? connections.Decide(new TeamConnectRequest(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind), request.DatabaseName,
+                    request.SharedConnectionId, request.PersonalConnectionId, request.CopyPasswordFromSessionId), ctx)
+                : TeamConnectDecision.Classic;
 
-            // A web tab on SQL authentication sends no password when the engine can supply it: from the tab it was opened from
-            // (New query) or remembered on this machine. The browser never holds it.
-            var supplied = BridgeSqlPassword.Supply(request.ConnectionString, request.CopyPasswordFromSessionId, ctx);
-            request.ConnectionString = supplied.ConnectionString;
-            if (supplied.Missing)
+        /// <summary>Spec 048: a refused Team connect leaves the session with no connection (the next run answers "no connection").</summary>
+        private static void DisconnectRefused(string sessionId, RpcContext ctx)
+        {
+            if (ctx.Sessions.GetSession(sessionId) == null) return;
+            ctx.Sessions.Disconnect(sessionId);
+            ctx.SessionConnections?.Dispose(sessionId);
+            DatabaseProvider.InvalidateSession(sessionId);
+        }
+
+        /// <param name="resolved">Spec 048: the Team gate's target (already checked and with its password), or null for the classic path.</param>
+        private static ConnectionInfo Connect(ConnectionInfo request, RpcContext ctx, TeamConnectTarget? resolved)
+        {
+            if (resolved == null)
             {
-                // Spec 043 follow-up (review): nothing supplied it, and an empty password is never sent to the server. The web
-                // client already shows the tab on the new target (its test succeeded a moment ago, but the source tab was
-                // closed, the password forgotten or the page changed since), so keeping the previous connection would run the
-                // next query on the old server. The session holds no connection instead: the next run answers "no connection"
-                // and the tab asks to connect again.
-                //
-                // Spec 043 follow-up (review, second round): the session is first moved to the request's target (kind, database, server — the string
-                // has no password, and UpdateSession logs the data source only), so completion, quick info and wildcard expansion
-                // stop serving the previous server's objects, a PostgreSQL session stops being served as PostgreSQL, and the page
-                // that connected the old target can no longer copy anything from it (UpdateSession clears the origin). Then the
-                // connection goes, and with it the schema caches of the old target, which no load replaces until a connect with
-                // a password.
-                ctx.Sessions.UpdateSession(request);
-                ctx.Sessions.Disconnect(request.SessionId);
-                ctx.SessionConnections?.Dispose(request.SessionId);
-                DatabaseProvider.InvalidateSession(request.SessionId);
-                ctx.SchemaCache.RemoveSession(request.SessionId);
-                if (ctx.Sessions.GetSession(request.SessionId) is { } moved) moved.SchemaIdentity = ServerIdentity(request.ConnectionString);
-                Log.Warning("ConnectionChanged: a SQL login without a password; the session is disconnected (session={Session}) -- {ConnDesc}",
-                    request.SessionId, ConnectionDiagnostics.Describe(request.ConnectionString));
-                return Task.FromResult(request);
+                // A notification has no reply to carry a refusal, so a bridge request for a target the
+                // engine will not open under its own identity is logged and ignored: the session keeps
+                // its previous connection. The web client runs the same check first and shows the reason.
+                if (BridgeSqlTargetGuard.Check(request.ConnectionString) is not null)
+                {
+                    Log.Warning("ConnectionChanged refused for a bridge request (session={Session}) — {ConnDesc}",
+                        request.SessionId, ConnectionDiagnostics.Describe(request.ConnectionString));
+                    return request;
+                }
+
+                // A web tab on SQL authentication sends no password when the engine can supply it: from the tab it was opened from
+                // (New query) or remembered on this machine. The browser never holds it.
+                var supplied = BridgeSqlPassword.Supply(request.ConnectionString, request.CopyPasswordFromSessionId, ctx);
+                request.ConnectionString = supplied.ConnectionString;
+                if (supplied.Missing)
+                {
+                    // Spec 043 follow-up (review): nothing supplied it, and an empty password is never sent to the server. The web
+                    // client already shows the tab on the new target (its test succeeded a moment ago, but the source tab was
+                    // closed, the password forgotten or the page changed since), so keeping the previous connection would run the
+                    // next query on the old server. The session holds no connection instead: the next run answers "no connection"
+                    // and the tab asks to connect again.
+                    //
+                    // Spec 043 follow-up (review, second round): the session is first moved to the request's target (kind, database, server — the string
+                    // has no password, and UpdateSession logs the data source only), so completion, quick info and wildcard expansion
+                    // stop serving the previous server's objects, a PostgreSQL session stops being served as PostgreSQL, and the page
+                    // that connected the old target can no longer copy anything from it (UpdateSession clears the origin). Then the
+                    // connection goes, and with it the schema caches of the old target, which no load replaces until a connect with
+                    // a password.
+                    ctx.Sessions.UpdateSession(request);
+                    ctx.Sessions.Disconnect(request.SessionId);
+                    ctx.SessionConnections?.Dispose(request.SessionId);
+                    DatabaseProvider.InvalidateSession(request.SessionId);
+                    ctx.SchemaCache.RemoveSession(request.SessionId);
+                    if (ctx.Sessions.GetSession(request.SessionId) is { } moved) moved.SchemaIdentity = ServerIdentity(request.ConnectionString);
+                    Log.Warning("ConnectionChanged: a SQL login without a password; the session is disconnected (session={Session}) -- {ConnDesc}",
+                        request.SessionId, ConnectionDiagnostics.Describe(request.ConnectionString));
+                    return request;
+                }
             }
 
             // Spec 029: capture the previous connection string before UpdateSession overwrites it
@@ -115,7 +160,8 @@ namespace AkmlSql.Engine.Handlers.Control
             ctx.Sessions.UpdateSession(request);
             if (ctx.Sessions.GetSession(request.SessionId) is { } updated) updated.SchemaIdentity = identity;
             SessionPasswordCopy.NoteConnected(ctx.Sessions.GetSession(request.SessionId));
-            ctx.ParserService.SetServerVersion(request.ServerVersion);
+            if (resolved != null) TeamConnections.Stamp(ctx.Sessions.GetSession(request.SessionId), resolved);
+            ctx.ParserService!.SetServerVersion(request.ServerVersion);
 
             // Spec 030 — Phase 5: dispose the persistent execute connection when the credential changes.
             // The stale SqlConnection carries the now-wrong identity + #temp/SET/USE state; the next
@@ -178,7 +224,7 @@ namespace AkmlSql.Engine.Handlers.Control
                 ConnectionDiagnostics.Describe(request.ConnectionString));
 
             // Fire-and-forget: populate schema cache Phase A (then Phase B).
-            var captured = (ctx.SchemaCache, ctx.SchemaMetadata, schemaCache, request);
+            var captured = (ctx.SchemaCache, SchemaMetadata: ctx.SchemaMetadata!, schemaCache, request);
             _ = Task.Run(async () =>
             {
                 try
@@ -225,7 +271,7 @@ namespace AkmlSql.Engine.Handlers.Control
                 }
             });
 
-            return Task.FromResult(request);    // placeholder; ResponseMessageType=0 means it is dropped
+            return request;    // placeholder; ResponseMessageType=0 means it is dropped
         }
 
         /// <summary>
@@ -295,19 +341,23 @@ namespace AkmlSql.Engine.Handlers.Control
         /// user asked to remember is saved only once the server has accepted it, and the schema is loaded when a PostgreSQL
         /// catalog provider is registered.
         /// </summary>
-        private static ConnectionInfo HandlePostgres(ConnectionInfo request, RpcContext ctx)
+        /// <param name="resolved">Spec 048: the Team gate's target — checked, with its password and read-only option — or null.</param>
+        private static ConnectionInfo HandlePostgres(ConnectionInfo request, RpcContext ctx, TeamConnectTarget? resolved)
         {
-            var refusal = PgTargetGuard.Check(request.ConnectionString);
-            if (refusal is not null)
-            {
-                Log.Warning("ConnectionChanged (PostgreSQL) refused for a bridge request (session={Session}) — {ConnDesc}: {Code}",
-                    request.SessionId, PgConnectionString.Describe(request.ConnectionString), refusal.Code);
-                return request;
-            }
-
             var resolver = new PgCredentialResolver();
-            request.ConnectionString = CopyPassword(request, ctx);
-            request.ConnectionString = resolver.Resolve(request.ConnectionString).ConnectionString;
+            if (resolved == null)
+            {
+                var refusal = PgTargetGuard.Check(request.ConnectionString);
+                if (refusal is not null)
+                {
+                    Log.Warning("ConnectionChanged (PostgreSQL) refused for a bridge request (session={Session}) — {ConnDesc}: {Code}",
+                        request.SessionId, PgConnectionString.Describe(request.ConnectionString), refusal.Code);
+                    return request;
+                }
+
+                request.ConnectionString = CopyPassword(request, ctx);
+                request.ConnectionString = resolver.Resolve(request.ConnectionString).ConnectionString;
+            }
 
             var previous = ctx.Sessions.GetSession(request.SessionId);
             var previousConnStr = previous?.ConnectionString;
@@ -323,6 +373,7 @@ namespace AkmlSql.Engine.Handlers.Control
             ctx.Sessions.UpdateSession(request);
             if (ctx.Sessions.GetSession(request.SessionId) is { } updated) updated.SchemaIdentity = schemaIdentity;
             SessionPasswordCopy.NoteConnected(ctx.Sessions.GetSession(request.SessionId));
+            if (resolved != null) TeamConnections.Stamp(ctx.Sessions.GetSession(request.SessionId), resolved);
             var identityChanged = !string.Equals(previousConnStr, request.ConnectionString, StringComparison.Ordinal);
 
             // The persistent connection carries the old identity, session settings and any transaction: the next execute
@@ -356,7 +407,8 @@ namespace AkmlSql.Engine.Handlers.Control
 
                     // The server accepted the password: now it is safe to remember it, if the user asked. It never throws (spec 043
                     // follow-up, review): a store that cannot keep it is logged, and the schema below still loads.
-                    resolver.RememberIfRequested(request.ConnectionString, request.RememberPassword);
+                    // Spec 048: never the machine's store for a Team user (their personal connections remember at the test).
+                    if (resolved == null) resolver.RememberIfRequested(request.ConnectionString, request.RememberPassword);
 
                     await PopulateSchemaAsync(ctx, request, identityChanged).ConfigureAwait(false);
                 }

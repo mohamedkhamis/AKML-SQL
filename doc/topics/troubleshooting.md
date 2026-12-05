@@ -1,5 +1,20 @@
 # Troubleshooting
 
+## Team sign-in and recovery
+
+- **Sign in required:** the session expired or was ended by sign-out, an administrator, a password change or restore.
+  Sign in again. If the engine is unreachable, restore connectivity first; a workspace marked for Team mode stays
+  behind its sign-in gate while offline.
+- **The username or password is not correct:** the same message covers an unknown account, a wrong password,
+  disablement and lockout. Wait for lockout expiry or ask a users manager to unlock the account.
+- **Forgotten owner password:** on the server, use an elevated console and the installed engine's
+  `team reset-password --user <owner-name>`. The printed temporary password must be changed at sign-in.
+- **A shared connection vanished:** ask an administrator to check its grant and allowed databases.
+- **A backup failed:** check the server's folder access and space, then retry from Administration → Backups.
+  Restore requires the backup passphrase and runs through the server support tool.
+
+See [Team mode](team-mode.md) for setup, policy, all support commands and backup recovery.
+
 Most problems come down to a stale IDE cache, a stopped engine process, or a missing setting. Work through the sections below in order.
 
 ## Check the logs first

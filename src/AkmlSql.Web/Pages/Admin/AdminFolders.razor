@@ -1,0 +1,78 @@
+@page "/admin/folders"
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@using AkmlSql.Web.Shared.Library
+@inject ILibraryService Library
+@inject ITeamAdminClient Admin
+@inject IServiceProvider Services
+
+<AdminPage PageId="folders" Title="Shared folders">
+    <p class="akml-hint">Shared folders and their owners. Subfolders inherit access from their shared root.</p>
+    @if (_message != null)
+    { <p class="akml-field-error" role="alert">@_message</p> }
+    <table class="akml-table akml-table--stack" data-testid="admin-folders">
+        <thead><tr><th scope="col">Folder</th><th scope="col">Owner</th><th scope="col">Grants</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr></thead>
+        <tbody>
+            @foreach (var root in _folders)
+            {
+                var folder = root;
+                <tr data-testid="@($"admin-folder-row-{folder.Id}")">
+                    <td data-label="Folder">@folder.Name</td><td data-label="Owner">@UserName(folder.OwnerUserId)</td>
+                    <td data-label="Grants">@GrantSummary(folder.Id)</td>
+                    <td class="akml-table-actions"><div class="akml-admin-row-actions">
+                        <a class="akml-btn akml-btn--compact" href="saved-queries">Open Saved queries</a>
+                        @if (folder.Access == FolderAccessLevels.Owner)
+                        { <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-folder-access" @onclick="() => _editing = folder">Who has access</button> }
+                    </div></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    @if (_folders.Length == 0)
+    {
+        @* UI review 2026-12-03, TA15: the empty state said what is missing but not where shared folders are made. *@
+        <p class="akml-hint" data-testid="admin-folders-empty">No shared folders yet. Create one in Saved queries with New shared folder, then choose who has access here or there. <a href="saved-queries" data-testid="admin-folders-open-library">Open Saved queries</a></p>
+    }
+</AdminPage>
+
+@if (_editing is { } editing)
+{ <FolderGrantsEditor Folder="editing" OnSaved="SavedAsync" OnCancel="() => _editing = null" /> }
+
+@code {
+    private FolderDto[] _folders = Array.Empty<FolderDto>();
+    private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
+    private RoleDto[] _roles = Array.Empty<RoleDto>();
+    private readonly Dictionary<string, FolderGrantDto[]> _grants = new();
+    private FolderDto? _editing;
+    private string? _message;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "folders")) return;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var tree = await Library.TreeAsync();
+        if (!tree.Ok) { _message = tree.Message ?? "The shared folders could not be read."; return; }
+        var directory = await Admin.DirectoryAsync();
+        _users = directory.Users;
+        _roles = directory.Roles;
+        _folders = tree.Folders.Where(f => f.Kind == FolderKinds.Shared && f.ParentId == null).ToArray();
+        _grants.Clear();
+        foreach (var folder in _folders.Where(f => f.Access == FolderAccessLevels.Owner))
+        {
+            var reply = await Library.GrantsAsync(new() { FolderId = folder.Id });
+            if (reply.Ok) _grants[folder.Id] = reply.Grants;
+            else _message = reply.Message;
+        }
+    }
+
+    private string UserName(string id) => _users.FirstOrDefault(u => u.Id == id) is { } user ? $"{user.DisplayName} ({user.Username})" : id;
+    private string GrantSummary(string id) => !_grants.TryGetValue(id, out var grants) ? "—" : grants.Length == 0 ? "Owner and administrators" :
+        string.Join(", ", grants.Select(g => $"{(g.PrincipalType == PrincipalTypes.User ? UserName(g.PrincipalId) : _roles.FirstOrDefault(r => r.Id == g.PrincipalId)?.Name ?? g.PrincipalId)}: {g.Access}"));
+    private async Task SavedAsync() { _editing = null; await LoadAsync(); }
+}

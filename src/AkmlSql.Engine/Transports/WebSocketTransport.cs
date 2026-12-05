@@ -359,7 +359,9 @@ namespace AkmlSql.Engine.Transports
             }
 
             using var ws = wsContext.WebSocket;
-            var caller = ResolveCaller(context);
+            // Spec 048 (research R23): whether this browser runs on this computer, decided once when the connection opens.
+            var onServer = IsPeerOnServer(context);
+            var (caller, sameUser) = ResolveCaller(context, onServer);
 
             // Spec 026 (M4 closure) FR-013a: publish this connection's remote IP as a
             // per-connection ambient so the handshake's pinValidator uses the real source
@@ -372,6 +374,8 @@ namespace AkmlSql.Engine.Transports
             // Owner request 2026-11-23: who this browser's Windows authentication signs in to SQL Server as (null: the engine's account).
             using (BridgeCaller.Set(caller))
             {
+                BridgeConnection.SetOnServer(onServer);
+                BridgeConnection.SetBrowserIsTheEngineUser(sameUser);
                 await ServeAsync(ws, ct).ConfigureAwait(false);
             }
         }
@@ -382,27 +386,53 @@ namespace AkmlSql.Engine.Transports
         /// cannot be placed, or <c>bridge.windowsSignInAsBrowserUser</c> off. The identity is not disposed with the connection:
         /// a schema refresh registered for it (<c>SchemaCacheManager</c>) may still use it, and its token closes when it is collected.
         /// </summary>
-        private System.Security.Principal.WindowsIdentity? ResolveCaller(HttpListenerContext context)
+        /// <param name="onServer">
+        /// Spec 048 (T125, research R14): the peer is one of this computer's addresses. With Team mode on, such a browser is placed
+        /// through the TCP table as a loopback one is; classic mode keeps the loopback-only rule.
+        /// </param>
+        private (System.Security.Principal.WindowsIdentity? Identity, bool SameUser) ResolveCaller(HttpListenerContext context, bool onServer)
         {
-            if (!_options.WindowsSignInAsBrowserUser || !OperatingSystem.IsWindows()) return null;
+            if (!_options.WindowsSignInAsBrowserUser || !OperatingSystem.IsWindows()) return (null, false);
             try
             {
-                var resolution = LoopbackCaller.Resolve(context.Request.RemoteEndPoint, context.Request.LocalEndPoint);
+                var teamOn = _options.RequireSignIn?.Invoke() == true;
+                var resolution = LoopbackCaller.Resolve(context.Request.RemoteEndPoint, context.Request.LocalEndPoint, ownAddress: teamOn && onServer);
                 if (resolution.Identity != null)
                     Log.Information("WebSocketTransport: browser process {Pid} signs in to SQL Server as {User}",
                         resolution.ProcessId, resolution.Identity.Name);
                 else
                     Log.Information("WebSocketTransport: Windows authentication for {Remote} uses the engine's account ({Reason})",
                         context.Request.RemoteEndPoint, resolution.Reason);
-                return resolution.Identity;
+                return (resolution.Identity, resolution.SameUserAsEngine);
             }
             catch (Exception ex)
             {
                 Log.Warning(ex, "WebSocketTransport: could not tell who the browser at {Remote} is; using the engine's account",
                     context.Request.RemoteEndPoint);
-                return null;
+                return (null, false);
             }
         }
+
+        private bool IsPeerOnServer(HttpListenerContext context)
+        {
+            try
+            {
+                return _options.LocalAddresses?.IsLocal(context.Request.RemoteEndPoint?.Address) ?? false;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "WebSocketTransport: could not tell whether {Remote} is this computer; treating it as remote",
+                    context.Request.RemoteEndPoint);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Spec 048 (contracts/ipc-team.md §2.2): the requests a connection may send before the Team gate opens. Both are
+        /// answered on the read loop.
+        /// </summary>
+        private static bool IsAdmittedBeforeSignIn(int messageType) =>
+            messageType == MessageTypes.HandshakeRequest || messageType == MessageTypes.SignInRequest;
 
         private async Task ServeAsync(WebSocket socket, CancellationToken ct)
         {
@@ -414,7 +444,14 @@ namespace AkmlSql.Engine.Transports
             // router, so the PIN/bearer handshake is a hard precondition for every data-plane RPC --
             // not an advisory message an attacker can skip. Loopback / named-pipe deployments leave
             // RequirePairingToken false, so the gate opens immediately and their behaviour is unchanged.
-            var authenticated = !_options.RequirePairingToken;
+            //
+            // Spec 048 (contracts/ipc-team.md §2.2): with Team mode on (decided when the connection opens; a Team transition
+            // closes every connection), every connection — loopback too — starts closed and may send only HandshakeRequest and
+            // SignInRequest. The gate opens only when a handler marks the connection (BridgeConnection.IsAuthenticated); a reply
+            // that merely reads as "ok" does not count. A connection open when Team mode turns on is refused by the access guard
+            // until it closes.
+            var teamGate = RequiresSignIn();
+            var authenticated = !_options.RequirePairingToken && !teamGate;
 
             // Spec 043 (research R3, contracts/ipc.md §2): one browser keeps one socket for every query tab, so a request is
             // answered off this read loop and a long query in one tab no longer holds up the others' completion, execute or
@@ -425,7 +462,10 @@ namespace AkmlSql.Engine.Transports
             var sendLock = new SemaphoreSlim(1, 1);
 
             // Spec 047 (ENG-001): a revoke of the pairing this connection authenticated with closes it at once.
-            BridgeConnection.SetCloser(() => CloseForRevokedPairingAsync(socket, sendLock));
+            BridgeConnection.SetCloser(reason => CloseWithReasonAsync(socket, sendLock, reason));
+
+            // Spec 048 (contracts/ipc-team.md §4.7): engine-to-browser notices (request id 0) go out under the same lock.
+            BridgeConnection.SetNotifier(message => NotifyAsync(socket, sendLock, message, ct));
 
             while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
@@ -447,7 +487,10 @@ namespace AkmlSql.Engine.Transports
                 // Auth gate: refuse any non-handshake frame until this connection is authenticated.
                 // The frame is never handed to the router, so unauthenticated callers cannot reach
                 // formatting / schema / AI / session handlers.
-                if (!authenticated && request.MessageType != MessageTypes.HandshakeRequest)
+                var admitted = teamGate
+                    ? IsAdmittedBeforeSignIn(request.MessageType)
+                    : request.MessageType == MessageTypes.HandshakeRequest;
+                if (!authenticated && !admitted)
                 {
                     Log.Warning(
                         "WebSocketTransport: rejected pre-handshake MessageType={Type} from unauthenticated connection",
@@ -458,7 +501,9 @@ namespace AkmlSql.Engine.Transports
                             socket,
                             sendLock,
                             RpcResponseFactory.CreateErrorResponse(
-                                "Authentication required: complete the pairing handshake before sending requests.",
+                                teamGate
+                                    ? "Authentication required: sign in before sending requests."
+                                    : "Authentication required: complete the pairing handshake before sending requests.",
                                 request.RequestId),
                             ct).ConfigureAwait(false);
                     }
@@ -470,8 +515,10 @@ namespace AkmlSql.Engine.Transports
 
                 // A request on an authenticated connection: answered on the thread pool (R3). The loop reads the next frame
                 // at once; the handler keeps the transport's lifetime token, as it did on the loop, so a browser that reloads
-                // mid-query does not cancel the statement (its late reply to the closed socket is dropped).
-                if (authenticated && request.RequestId != 0 && request.MessageType != MessageTypes.HandshakeRequest)
+                // mid-query does not cancel the statement (its late reply to the closed socket is dropped). The handshake and
+                // (spec 048) sign-in stay on the loop, so whatever they settle holds for the next frame.
+                if (authenticated && request.RequestId != 0 && request.MessageType != MessageTypes.HandshakeRequest
+                    && !(teamGate && request.MessageType == MessageTypes.SignInRequest))
                 {
                     var queued = request;
                     _ = Task.Run(() => AnswerAsync(socket, sendLock, handler, queued, ct));
@@ -497,7 +544,14 @@ namespace AkmlSql.Engine.Transports
                 // check is load-bearing: HandshakeResponse.Status defaults to "ok", so an error
                 // envelope (or any other response) blindly deserialised as a HandshakeResponse would
                 // otherwise read as authenticated and re-open the bypass this fix closes.
-                if (!authenticated &&
+                //
+                // Spec 048: with the Team gate only the handler's mark on the connection opens it (an accepted Team handshake or
+                // sign-in sets BridgeConnection.IsAuthenticated).
+                if (!authenticated && teamGate)
+                {
+                    authenticated = BridgeConnection.IsAuthenticated;
+                }
+                else if (!authenticated &&
                     request.MessageType == MessageTypes.HandshakeRequest &&
                     response != null &&
                     response.MessageType == MessageTypes.HandshakeResponse)
@@ -565,17 +619,18 @@ namespace AkmlSql.Engine.Transports
         }
 
         /// <summary>
-        /// Spec 047 (ENG-001): sends the close frame (1008, "pairing revoked") under the connection's send lock. It waits a moment
-        /// first so a page that revoked its own pairing still receives the reply; the read loop then sees the peer's close and ends.
+        /// Spec 047 (ENG-001), spec 048: sends the close frame (1008 with <paramref name="reason"/>: "pairing revoked", "team mode
+        /// turned on", "session ended: …"; contracts/ipc-team.md §2.3) under the connection's send lock. It waits a moment first so
+        /// a page that caused its own close still receives the reply; the read loop then sees the peer's close and ends.
         /// </summary>
-        private static async Task CloseForRevokedPairingAsync(WebSocket socket, SemaphoreSlim sendLock)
+        private static async Task CloseWithReasonAsync(WebSocket socket, SemaphoreSlim sendLock, string reason)
         {
             await Task.Delay(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
             await sendLock.WaitAsync().ConfigureAwait(false);
             try
             {
                 if (socket.State == WebSocketState.Open || socket.State == WebSocketState.CloseReceived)
-                    await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "pairing revoked", CancellationToken.None)
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, reason, CancellationToken.None)
                         .ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException)
@@ -585,6 +640,36 @@ namespace AkmlSql.Engine.Transports
             finally
             {
                 sendLock.Release();
+            }
+        }
+
+        /// <summary>Spec 048: whether Team mode requires sign-in now; a failing check fails closed.</summary>
+        private bool RequiresSignIn()
+        {
+            if (_options.RequireSignIn == null) return false;
+            try
+            {
+                return _options.RequireSignIn();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "WebSocketTransport: could not read the Team state; this connection must sign in");
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Spec 048 (contracts/ipc-team.md §4.7): writes one engine-to-browser notice. A socket that closed meanwhile drops it.
+        /// </summary>
+        private static async Task NotifyAsync(WebSocket socket, SemaphoreSlim sendLock, RpcMessage message, CancellationToken ct)
+        {
+            try
+            {
+                await SendLockedAsync(socket, sendLock, message, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or OperationCanceledException)
+            {
+                // The browser went away; the notice has no one to read it.
             }
         }
 

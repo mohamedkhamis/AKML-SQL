@@ -279,6 +279,32 @@ public sealed class StatusBarSegmentsTests : BunitContext
         Assert.Equal(string.Empty, cut.Find("[data-testid=status-notice]").TextContent.Trim());
     }
 
+    // UI review 2026-12-03 (IT7, EG11): "Format failed: …" and a rejected Apply were drawn exactly like "Formatted." — the same grey
+    // words with no mark — so a click that changed nothing looked like one that worked. A failure carries the danger mark.
+    [Fact]
+    public void A_failed_action_is_marked_as_a_failure_and_a_later_success_is_not()
+    {
+        var cut = Render<StatusBar>();
+
+        cut.InvokeAsync(() => _status.SetNotice("Format failed: line 1: Incorrect syntax near 'FROM'.", isError: true));
+        cut.WaitForAssertion(() =>
+        {
+            var notice = cut.Find("[data-testid=status-notice]");
+            Assert.Contains("akml-status-notice--error", notice.ClassList);
+            Assert.NotNull(notice.QuerySelector("svg"));
+        });
+        Assert.True(_status.NoticeIsError);
+
+        cut.InvokeAsync(() => _status.SetNotice("Formatted."));
+        cut.WaitForAssertion(() =>
+        {
+            var notice = cut.Find("[data-testid=status-notice]");
+            Assert.Equal("Formatted.", notice.TextContent.Trim());
+            Assert.DoesNotContain("akml-status-notice--error", notice.ClassList);
+        });
+        Assert.False(_status.NoticeIsError);
+    }
+
     [Fact]
     public void A_run_replaces_the_last_action_message()
     {

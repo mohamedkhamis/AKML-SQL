@@ -8,7 +8,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// session's connection, then replies. Sent only when the engine advertises <c>session.disconnect.v1</c>.
     /// </summary>
     [MessagePackObject]
-    public class SessionDisconnectRequest
+    public class SessionDisconnectRequest : ISessionScoped
     {
         /// <summary>The canonical web session id.</summary>
         [Key(0)]

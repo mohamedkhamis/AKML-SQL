@@ -14,6 +14,9 @@ import {
     documentationLink,
     quotedReplaceSpan,
     completionWanted,
+    caretInLiteral,
+    literalAtCaret,
+    dialectExtension,
 } from '../../../src/AkmlSql.Web/wwwroot/js/akml-editor.js';
 
 test('only the postgresql kind is PostgreSQL, whatever its case', () => {
@@ -183,4 +186,95 @@ test('an explicit request made at this very position is answered (Ctrl+Space aft
 test('a semicolon ends the statement for every kind of request', () => {
     assert.equal(completionWanted('sqlserver', 'select 1;', { hasWord: false, explicit: true, explicitAt: 9, pos: 9 }), false);
     assert.equal(completionWanted('postgresql', 'select 1;', { hasWord: false, explicit: false, explicitAt: -1, pos: 9 }), false);
+});
+
+// PR #262 review (IT5): a literal is unterminated the whole time it is typed (the editor does not close a single quote), so
+// "inside a string" has to be read from the editor's own syntax tree: the engine's lexer does not see an unclosed literal as
+// one. `SELECT 'abc fro` offered FROM, and Tab rewrote the literal to `SELECT 'abc FROM`.
+const cm = await import('../../../src/AkmlSql.Web/wwwroot/lib/codemirror/akml-cm.js');
+
+/** Whether the caret, where the '|' is in `marked`, is inside a string literal or a comment, read as the editor reads it. */
+function inLiteral(marked, kind) {
+    const pos = marked.indexOf('|');
+    assert.ok(pos >= 0, `no caret marker in ${marked}`);
+    const doc = marked.slice(0, pos) + marked.slice(pos + 1);
+    const state = cm.state.EditorState.create({ doc, selection: { anchor: pos }, extensions: [dialectExtension(cm, kind)] });
+    return literalAtCaret(cm, state, pos);
+}
+
+test('the caret in a string literal that is not closed yet is inside it', () => {
+    for (const marked of [
+        "SELECT 'abc fro|",
+        "SELECT 'copied from |",
+        "SELECT '|",
+        "SELECT N'abc fro|",
+        "SELECT 'it''s fro|",
+        "SELECT * FROM dbo.Customers WHERE Country = 'Ger|",
+        "SELECT 'abc\nfrom |",
+    ]) assert.equal(inLiteral(marked, 'sqlserver'), true, marked);
+    assert.equal(inLiteral("SELECT E'abc fro|", 'postgresql'), true);
+    assert.equal(inLiteral("SELECT 'abc fro|", 'postgresql'), true);
+});
+
+test('the caret between the quotes of a closed literal is inside it, and after its closing quote it is not', () => {
+    assert.equal(inLiteral("SELECT 'abc fro|' FROM t", 'sqlserver'), true);
+    assert.equal(inLiteral("SELECT 'abc|def'", 'sqlserver'), true);
+    assert.equal(inLiteral("SELECT 'abc'|", 'sqlserver'), false);
+    assert.equal(inLiteral("SELECT 'abc' fro|", 'sqlserver'), false);
+    assert.equal(inLiteral("SELECT ''|", 'sqlserver'), false);
+    assert.equal(inLiteral("SELECT |'abc'", 'sqlserver'), false, 'before the opening quote');
+    assert.equal(inLiteral("SELECT 'a' + 'b' + c|", 'sqlserver'), false);
+});
+
+test('the caret in a comment is inside it; after a closed block comment it is not', () => {
+    assert.equal(inLiteral('SELECT 1 -- select fro|', 'sqlserver'), true);
+    assert.equal(inLiteral('SELECT /* sel fro|', 'sqlserver'), true);
+    assert.equal(inLiteral('SELECT /* sel fro| */ 1', 'sqlserver'), true);
+    assert.equal(inLiteral('SELECT /* a */ fro|', 'sqlserver'), false);
+    assert.equal(inLiteral('SELECT /* a */|', 'sqlserver'), false);
+    assert.equal(inLiteral('SELECT 1 -- note\nfro|', 'sqlserver'), false, 'the next line is code again');
+});
+
+test('quoted names and a dollar-quoted body are not literals to keep the list out of', () => {
+    // A name is completed inside its quotes or brackets, and the body between $$ and $$ is SQL (a function, a DO block).
+    assert.equal(inLiteral('SELECT * FROM "Aud|', 'postgresql'), false);
+    assert.equal(inLiteral('SELECT * FROM [Order De|', 'sqlserver'), false);
+    assert.equal(inLiteral('DO $$ select * from |', 'postgresql'), false);
+    assert.equal(inLiteral('CREATE FUNCTION f() RETURNS int AS $body$ select cou|', 'postgresql'), false);
+});
+
+test('plain code is not a literal, and without a syntax tree nothing is ruled out', () => {
+    assert.equal(inLiteral('SELECT 1 fro|', 'sqlserver'), false);
+    assert.equal(inLiteral('|', 'sqlserver'), false);
+    const bare = cm.state.EditorState.create({ doc: "SELECT 'abc fro", selection: { anchor: 15 } });
+    assert.equal(literalAtCaret(cm, bare, 15), false, 'no language, no tree: the text rules decide as before');
+    assert.equal(literalAtCaret(null, bare, 15), false);
+});
+
+test('caretInLiteral judges one node from its name, its ends and the caret offset', () => {
+    const node = (name, text) => ({ name, start: text.slice(0, 4), end: text.slice(-2), length: text.length });
+    assert.equal(caretInLiteral(node('String', "'abc fro"), 8), true, 'not closed: its end is still inside');
+    assert.equal(caretInLiteral(node('String', "'abc'"), 5), false, 'closed: its end is outside');
+    assert.equal(caretInLiteral(node('String', "'abc'"), 3), true);
+    assert.equal(caretInLiteral(node('String', "'abc'"), 0), false);
+    assert.equal(caretInLiteral(node('String', "'"), 1), true, 'only the opening quote so far');
+    assert.equal(caretInLiteral(node('String', "E'abc"), 1), false, 'between the prefix letter and the quote');
+    assert.equal(caretInLiteral(node('String', "E'abc"), 5), true);
+    assert.equal(caretInLiteral(node('String', '$$ select '), 10), false);
+    assert.equal(caretInLiteral(node('LineComment', '-- x'), 4), true);
+    assert.equal(caretInLiteral(node('BlockComment', '/* x */'), 7), false);
+    assert.equal(caretInLiteral(node('BlockComment', '/*'), 2), true);
+    assert.equal(caretInLiteral(node('BlockComment', '/*/'), 3), true, "'/*/' is an opened comment, not a closed one");
+    assert.equal(caretInLiteral(node('Identifier', 'fro'), 3), false);
+    assert.equal(caretInLiteral(null, 3), false);
+});
+
+test('inside a literal nothing wants a completion: not a typed word, a clause word, nor Ctrl+Space', () => {
+    assert.equal(completionWanted('sqlserver', "SELECT 'abc fro", { hasWord: true, explicit: false, explicitAt: -1, pos: 15, inLiteral: true }), false);
+    assert.equal(completionWanted('sqlserver', "SELECT 'copied from ", { hasWord: false, explicit: false, explicitAt: -1, pos: 20, inLiteral: true }), false);
+    assert.equal(completionWanted('sqlserver', "SELECT 'abc fro", { hasWord: true, explicit: true, explicitAt: 15, pos: 15, inLiteral: true }), false);
+    assert.equal(completionWanted('postgresql', "SELECT 'a.", { hasWord: false, explicit: false, explicitAt: -1, pos: 10, inLiteral: true }), false);
+    // Outside one everything is as it was.
+    assert.equal(completionWanted('sqlserver', "SELECT 'abc' fro", { hasWord: true, explicit: false, explicitAt: -1, pos: 16, inLiteral: false }), true);
+    assert.equal(completionWanted('sqlserver', 'select * from ', { hasWord: false, explicit: false, explicitAt: -1, pos: 14 }), true);
 });

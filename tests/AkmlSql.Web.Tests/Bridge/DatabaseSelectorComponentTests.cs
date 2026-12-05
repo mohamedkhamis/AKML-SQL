@@ -182,6 +182,27 @@ public sealed class DatabaseSelectorComponentTests : IDisposable
         Assert.Empty(_sql.Switches);
     }
 
+    // UI review 2026-12-03, EG14: while the list loads the button keeps focus (a disabled button drops it to the page body,
+    // and the menu's Escape then handed focus back to the body); a second press does not ask again.
+    [Fact]
+    public void While_the_list_loads_the_button_stays_focusable_and_a_second_press_does_nothing()
+    {
+        _sql.ListGate = new TaskCompletionSource();
+        var cut = Render();
+
+        cut.Find("[data-testid=db-selector]").Click();
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find("[data-testid=db-selector-busy]")));
+
+        var button = cut.Find("[data-testid=db-selector]");
+        Assert.False(button.HasAttribute("disabled"));
+        Assert.Equal("true", button.GetAttribute("aria-busy"));
+        button.Click();
+        Assert.Equal(1, _sql.ListCalls);
+
+        _sql.ListGate.SetResult();
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find("[data-testid=db-selector-list]")));
+    }
+
     [Fact]
     public void Loading_shows_a_busy_state_and_a_failure_shows_in_place()
     {

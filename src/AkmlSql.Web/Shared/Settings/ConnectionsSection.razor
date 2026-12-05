@@ -20,8 +20,12 @@
 
 <SettingRow Id="connections-engines" Kind="block">
     <ConnectionPickerComponent ShowTitle="false" />
-    @* Spec 047 (ENG-001): the browsers paired with the connected engine, each revocable. *@
-    <PairedBrowsersList />
+    @* Spec 047 (ENG-001): the browsers paired with the connected engine, each revocable. Spec 048: no pairings exist with
+       Team mode on (everyone signs in), so the list is not shown then. *@
+    @if (!(Services.GetService<ITeamAccount>()?.IsTeamOn ?? false))
+    {
+        <PairedBrowsersList />
+    }
 </SettingRow>
 
 <SettingRow Id="connections-sql" Kind="block">

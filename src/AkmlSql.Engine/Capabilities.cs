@@ -129,6 +129,15 @@ namespace AkmlSql.Engine
         public const string PairingManageV1 = "pairing.manage.v1";
 
         /// <summary>
+        /// Spec 048: Team mode — accounts, sign-in, roles, shared connections, the audit log (contracts/ipc-team.md §4.1–§4.7).
+        /// Advertised by a web-mode engine (the one that may turn Team mode on), whatever its state.
+        /// </summary>
+        public const string TeamV1 = "team.v1";
+
+        /// <summary>Spec 048 (US2): the saved-queries library (<c>Library</c>, <c>LibraryAction</c>, <c>FolderGrants</c>).</summary>
+        public const string LibraryV1 = "library.v1";
+
+        /// <summary>
         /// The set of capabilities the current engine build advertises. M3 baseline includes
         /// the always-available capabilities; <see cref="SchemaCacheV1"/> joined the list when
         /// T104 (SchemaIdentify) shipped. Future tasks add to this list:
@@ -162,14 +171,15 @@ namespace AkmlSql.Engine
         /// <see cref="DialectPostgreSqlV1"/> when PostgreSQL support is enabled (spec 042). Null settings
         /// (a context built without a loader) mean the defaults, so PostgreSQL is on.
         /// </summary>
-        public static string[] For(AkmlSql.Core.Config.AppSettings? settings)
+        /// <param name="team">Spec 048: the engine may run Team mode (<see cref="TeamV1"/>).</param>
+        /// <param name="library">Spec 048 (US2): the engine serves the saved-queries library (<see cref="LibraryV1"/>).</param>
+        public static string[] For(AkmlSql.Core.Config.AppSettings? settings, bool team = false, bool library = false)
         {
-            var enabled = settings?.PostgreSql?.Enabled ?? true;
-            if (!enabled) return Current.ToArray();
-
-            var list = new List<string>(Current.Count + 1);
+            var list = new List<string>(Current.Count + 3);
             list.AddRange(Current);
-            list.Add(DialectPostgreSqlV1);
+            if (settings?.PostgreSql?.Enabled ?? true) list.Add(DialectPostgreSqlV1);
+            if (team) list.Add(TeamV1);
+            if (library) list.Add(LibraryV1);
             return list.ToArray();
         }
 

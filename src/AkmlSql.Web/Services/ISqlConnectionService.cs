@@ -257,6 +257,9 @@ public interface ISqlConnectionService
 
     /// <summary>A run on this tab came back without a connection: the tab shows disconnected and reconnects next time.</summary>
     void MarkConnectionLost(SqlSessionState session) { }
+
+    /// <summary>Spec 048 (FR-030): the tab's shared connection was taken away; it shows disconnected with the text and stays so.</summary>
+    void MarkConnectionRevoked(SqlSessionState session, string text) => MarkConnectionLost(session);
 }
 
 internal sealed class SqlConnectionService : ISqlConnectionService
@@ -264,8 +267,11 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     private readonly IEngineBridge _bridge;
     private readonly IDiagnosticsRingBuffer _diagnostics;
 
-    public SqlConnectionService(IEngineBridge bridge, IDiagnosticsRingBuffer diagnostics)
+    /// <param name="team">Spec 048 (US5): the account's Team connections (the level a shared connection gives it).</param>
+    public SqlConnectionService(IEngineBridge bridge, IDiagnosticsRingBuffer diagnostics, ITeamConnections? team = null)
     {
+        _team = team;
+        if (team != null) team.Changed += OnTeamConnectionsChanged;
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _bridge.StateChanged += OnBridgeStateChanged;
@@ -440,11 +446,171 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         Changed(session);
     }
 
+    // ── Spec 048 (US5, T128): Team connections ─────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// What a Team request carries in its connection string: only the database chosen and, for a personal connection, a password
+    /// the user typed. The engine builds everything else from the stored definition and ignores the rest (authorization.md §7).
+    /// </summary>
+    internal static string TeamRequestString(ConnectionTarget target)
+    {
+        var builder = new System.Data.Common.DbConnectionStringBuilder();
+        var pg = target.Kind == AkmlSql.Core.DatabaseKind.PostgreSql;
+        if (!string.IsNullOrWhiteSpace(target.Database)) builder[pg ? "Database" : "Initial Catalog"] = target.Database.Trim();
+        if (target.PersonalConnectionId != null && !string.IsNullOrEmpty(target.Password)) builder["Password"] = target.Password;
+        return builder.ConnectionString;
+    }
+
+    private async Task<ConnectResult> TestTeamAsync(ConnectionTarget target, bool remember, CancellationToken ct)
+    {
+        if (_bridge.State != BridgeState.Open) return ConnectResult.Failed("Can't reach the AKML server.");
+        try
+        {
+            var response = await _bridge.SendAsync<TestSqlConnectionRequest, TestSqlConnectionResponse>(MessageTypes.TestSqlConnection,
+                new TestSqlConnectionRequest
+                {
+                    ConnectionString = TeamRequestString(target),
+                    Kind = (int)target.Kind,
+                    SharedConnectionId = target.SharedConnectionId,
+                    PersonalConnectionId = target.PersonalConnectionId,
+                    RememberPassword = remember,
+                    CopyPasswordFromSessionId = string.IsNullOrEmpty(target.Password) ? target.CopyPasswordFrom : null,
+                }, ct).ConfigureAwait(false);
+            if (response == null) return ConnectResult.Failed("The engine did not return a result for the connection test.");
+            return response.Ok
+                ? new ConnectResult(true, ServerVersion: response.ServerVersion, Remembered: remember && response.Remembered)
+                : new ConnectResult(false, string.IsNullOrEmpty(response.ErrorMessage) ? "The connection test failed." : response.ErrorMessage,
+                    PasswordRequired: response.ErrorCode == DialectErrors.PasswordRequired, ErrorCode: response.ErrorCode);
+        }
+        catch (Exception ex)
+        {
+            _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"TestSqlConnection (Team) send failed: {ex.GetType().Name}");
+            return ConnectResult.Failed("Could not reach the engine: " + ex.Message);
+        }
+    }
+
+    private async Task<(bool Ok, IReadOnlyList<string> Databases, string? Error)> ListTeamDatabasesAsync(ConnectionTarget target, CancellationToken ct)
+    {
+        if (_bridge.State != BridgeState.Open) return (false, Array.Empty<string>(), "Can't reach the AKML server.");
+        try
+        {
+            var response = await _bridge.SendAsync<ListDatabasesRequest, ListDatabasesResponse>(MessageTypes.ListDatabases,
+                new ListDatabasesRequest
+                {
+                    ConnectionString = target.PersonalConnectionId != null && !string.IsNullOrEmpty(target.Password)
+                        ? TeamRequestString(target with { Database = string.Empty }) : string.Empty,
+                    Kind = (int)target.Kind,
+                    SharedConnectionId = target.SharedConnectionId,
+                    PersonalConnectionId = target.PersonalConnectionId,
+                    CopyPasswordFromSessionId = string.IsNullOrEmpty(target.Password) ? target.CopyPasswordFrom : null,
+                }, ct).ConfigureAwait(false);
+            if (response == null) return (false, Array.Empty<string>(), "The engine did not return a database list.");
+            return response.Ok
+                ? (true, response.Databases ?? new List<string>(), null)
+                : (false, Array.Empty<string>(), string.IsNullOrEmpty(response.ErrorMessage) ? "Could not list databases." : response.ErrorMessage);
+        }
+        catch (Exception ex)
+        {
+            _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ListDatabases (Team) send failed: {ex.GetType().Name}");
+            return (false, Array.Empty<string>(), "Could not reach the engine: " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Spec 048 (US5): a connect to a Team connection. As for every connect, the engine first opens it (the test: a refusal says
+    /// why) and only a connection the server accepted becomes the session's; the notification then names the connection by id
+    /// and carries no credentials (a typed personal password only).
+    /// </summary>
+    private async Task<ConnectResult> ConnectTeamAsync(ConnectionTarget target, SqlSessionState session, int epoch, CancellationToken ct)
+    {
+        bool typed = !string.IsNullOrEmpty(target.Password);
+        var tested = await TestTeamAsync(target, remember: target.PersonalConnectionId != null && typed && target.RememberPassword, ct).ConfigureAwait(false);
+        if (!tested.Ok)
+        {
+            if (tested.PasswordRequired || (!typed && tested.ErrorCode == DialectErrors.LoginFailed))
+                return NotePasswordMissing(session, target, tested, refused: !tested.PasswordRequired);
+            return tested;
+        }
+        if (Superseded(session, epoch) is { } superseded) return ConnectResult.Failed(superseded);
+
+        try
+        {
+            await _bridge.SendNotificationAsync(MessageTypes.ConnectionChanged, new ConnectionInfo
+            {
+                SessionId = session.SessionId,
+                ConnectionString = TeamRequestString(target),
+                DatabaseName = target.Database?.Trim() ?? string.Empty,
+                Kind = (int)target.Kind,
+                SharedConnectionId = target.SharedConnectionId,
+                PersonalConnectionId = target.PersonalConnectionId,
+                CopyPasswordFromSessionId = typed ? null : target.CopyPasswordFrom ?? session.CopyPasswordFrom,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ConnectionChanged (Team) send failed: {ex.GetType().Name}");
+            return ConnectResult.Failed("Could not reach the engine: " + ex.Message);
+        }
+
+        var binding = ConnectionBinding.FromTarget(target, target.SavedConnectionId);
+        if (target.PersonalConnectionId != null && typed && target.RememberPassword) binding.RememberPassword = tested.Remembered;
+        session.Server = target.Server?.Trim();
+        session.Database = target.Database?.Trim();
+        session.WindowsAuth = target.Kind == AkmlSql.Core.DatabaseKind.SqlServer && target.WindowsAuth;
+        session.Login = session.WindowsAuth ? null : target.User?.Trim();
+        session.Kind = target.Kind;
+        session.PgServerKey = null;
+        session.ServerVersionText = target.Kind == AkmlSql.Core.DatabaseKind.PostgreSql ? VersionNumberOf(tested.ServerVersion) : null;
+        session.TransactionState = AkmlSql.Core.TransactionState.None;
+        session.IsConnected = true;
+        session.MayBeOnEngine = true;
+        session.Binding = binding;
+        session.SharedConnectionId = target.SharedConnectionId;
+        session.GrantLevel = target.SharedConnectionId == null ? null : _team?.FindShared(target.SharedConnectionId)?.Level;
+        session.RevokedText = null;
+        session.DisconnectedByUser = false;
+        session.NeedsReattach = false;
+        session.CopyPasswordFrom = null;
+        ClearPasswordMissing(session);
+        NewTarget(session);
+        _diagnostics.Log(DiagnosticLevel.Info, "sql-connect",
+            $"Requested engine connect to {(target.SharedConnectionId != null ? "shared" : "personal")} connection {session.Server}/{session.Database}.");
+        Changed(session);
+        return tested;
+    }
+
+    private readonly ITeamConnections? _team;
+
+    // Spec 048 (FR-029): a level an administrator changed applies to the open tabs on that connection (the grid's rule) at once.
+    private void OnTeamConnectionsChanged()
+    {
+        foreach (var session in _sessions.ToList())
+        {
+            if (session.SharedConnectionId is not { } id || _team?.FindShared(id) is not { } shared || shared.Level == session.GrantLevel) continue;
+            session.GrantLevel = shared.Level;
+            Changed(session);
+        }
+    }
+
+    /// <summary>
+    /// Spec 048 (FR-030): an administrator took away the shared connection this session used. It shows disconnected with
+    /// <paramref name="text"/> and does not reconnect by itself: the grant is gone.
+    /// </summary>
+    public void MarkConnectionRevoked(SqlSessionState session, string text)
+    {
+        session.IsConnected = false;
+        session.NeedsReattach = false;
+        session.RevokedText = text;
+        session.ConnectionGeneration++;
+        Changed(session);
+    }
+
     /// <summary>The text when a PostgreSQL connection is attempted against an engine that does not advertise it (FR-006).</summary>
     internal const string PostgresUnavailable =
         "The paired engine does not support PostgreSQL. Update the engine to a version that advertises dialect.postgresql.v1.";
 
     public Task<ConnectResult> TestAsync(ConnectionTarget target, CancellationToken ct) =>
+        target.IsTeamConnection ? TestTeamAsync(target, remember: false, ct) :
         target.Kind == AkmlSql.Core.DatabaseKind.PostgreSql
             ? TestPostgresAsync(target, ct, CopySourceOf(target, null))
             : TestSqlServerAsync(target.Server, target.Database, target.WindowsAuth, target.User, target.Password, target.TrustServerCertificate, ct,
@@ -455,12 +621,14 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     /// the engine to keep the typed password once the server accepts it. PostgreSQL's test does not remember (follow-up).
     /// </summary>
     public Task<ConnectResult> TestAndRememberAsync(ConnectionTarget target, CancellationToken ct) =>
+        target.IsTeamConnection ? TestTeamAsync(target, remember: !string.IsNullOrEmpty(target.Password), ct) :
         target.Kind == AkmlSql.Core.DatabaseKind.PostgreSql
             ? Task.FromResult(ConnectResult.Failed("Remembering a PostgreSQL password is done by Connect."))
             : TestSqlServerAsync(target.Server, target.Database, target.WindowsAuth, target.User, target.Password, target.TrustServerCertificate, ct,
                 copyFrom: null, rememberPassword: !target.WindowsAuth && !string.IsNullOrEmpty(target.Password) && EngineRemembersSqlServerPasswords);
 
     public Task<(bool Ok, IReadOnlyList<string> Databases, string? Error)> ListDatabasesAsync(ConnectionTarget target, CancellationToken ct) =>
+        target.IsTeamConnection ? ListTeamDatabasesAsync(target, ct) :
         target.Kind == AkmlSql.Core.DatabaseKind.PostgreSql
             ? ListPostgresDatabasesAsync(target, ct, CopySourceOf(target, null))
             : ListSqlServerDatabasesAsync(target.Server, target.WindowsAuth, target.User, target.Password, target.TrustServerCertificate, ct,
@@ -528,6 +696,9 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         // and its locks). Whatever connects it first — showing the tab, its first run, or the Connect dialog — releases that first.
         if (session.NeedsReattach) await DisconnectStaleAsync(session, ct).ConfigureAwait(false);
 
+        // Spec 048 (US5): a shared or personal connection of Team mode — the engine decides and signs in.
+        if (target.IsTeamConnection) return await ConnectTeamAsync(target, session, epoch, ct).ConfigureAwait(false);
+
         // Spec 043 follow-up: a new tab opened on a connected tab takes that tab's password on the engine (nothing typed).
         var copyFrom = CopySourceOf(target, session.CopyPasswordFrom);
         bool nothingTyped = string.IsNullOrEmpty(target.Password);
@@ -589,6 +760,9 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         session.IsConnected = true;
         session.MayBeOnEngine = true;
         session.Binding = ConnectionBinding.FromTarget(target, target.SavedConnectionId);
+        session.SharedConnectionId = null;
+        session.GrantLevel = null;
+        session.RevokedText = null;
         session.DisconnectedByUser = false;
         session.NeedsReattach = false;
         session.CopyPasswordFrom = null;
@@ -957,6 +1131,9 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         session.IsConnected = true;
         session.MayBeOnEngine = true;
         session.Binding = binding;
+        session.SharedConnectionId = null;
+        session.GrantLevel = null;
+        session.RevokedText = null;
         session.DisconnectedByUser = false;
         session.NeedsReattach = false;
         session.CopyPasswordFrom = null;
@@ -1229,6 +1406,9 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         session.ServerVersionText = null;
         session.PgServerKey = null;
         session.TransactionState = AkmlSql.Core.TransactionState.None;
+        session.SharedConnectionId = null;
+        session.GrantLevel = null;
+        session.RevokedText = null;
         Changed(session);
     }
 
