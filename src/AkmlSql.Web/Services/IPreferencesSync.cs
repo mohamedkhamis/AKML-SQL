@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -124,27 +125,37 @@ public sealed class PreferencesSync : IPreferencesSync, IDisposable
             // holds the document it was based on; if the account moved since (or this browser had never read it), the
             // account's document wins below and the change is dropped, so the browsers agree again (R15: no old document
             // goes over a newer one).
-            var dropCarried = false;
-            if (_carried)
+            // Restoring a backup can move the server's revision backwards or remove its settings document.
+            // Discard pending changes based on the replaced store before accepting further edits.
+            var restored = _stamp.HasValue && (!response.UpdatedUtc.HasValue || response.UpdatedUtc < _stamp);
+            var dropCarried = restored;
+            if (restored)
+            {
+                _pulling = true;
+                _dirty = false;
+                foreach (var section in _portability.Sections.Where(section => Sections.Contains(section.ExportKey)))
+                    await section.ResetAsync().ConfigureAwait(false);
+            }
+            else if (_carried)
             {
                 // The later of the mark's base and the stamp this browser stored: a save of its own is not "the account moved".
                 var basedOn = _carriedBase.HasValue && _stamp.HasValue ? (_carriedBase > _stamp ? _carriedBase : _stamp) : _carriedBase;
-                var accountMoved = response.UpdatedUtc.HasValue && (!basedOn.HasValue || response.UpdatedUtc > basedOn);
+                var accountMoved = response.UpdatedUtc != basedOn;
                 if (accountMoved) dropCarried = true;
                 else _dirty = true;
-                _carried = false;
             }
 
             // Review R42: a setting changed here since the read first failed is the latest write (last writer wins, R18): it
             // is sent below, and the server's copy is not applied over it.
-            if (!_dirty && response.Json != null && response.UpdatedUtc.HasValue && (!_stamp.HasValue || response.UpdatedUtc > _stamp))
+            if (!_dirty && response.Json != null && response.UpdatedUtc.HasValue && response.UpdatedUtc != _stamp)
             {
                 _pulling = true;
                 var result = await _portability.ImportSubsetAsync(response.Json, Sections).ConfigureAwait(false);
                 if (!result.Ok) { Failed(result.Error ?? ReadError); return; }
-                await RememberAsync(response.UpdatedUtc.Value).ConfigureAwait(false);
             }
             if (dropCarried && !_dirty) await _db.DeleteAsync(StoreNames.AnalysisSettings, OwedKey).ConfigureAwait(false);
+            if (!_dirty && response.UpdatedUtc != _stamp) await RememberAsync(response.UpdatedUtc).ConfigureAwait(false);
+            _carried = false;
             _started = true;
             owed = _dirty;
             if (!owed) Succeeded();
@@ -244,10 +255,13 @@ public sealed class PreferencesSync : IPreferencesSync, IDisposable
         Changed?.Invoke();
     }
 
-    private async Task RememberAsync(DateTimeOffset stamp)
+    private async Task RememberAsync(DateTimeOffset? stamp)
     {
+        if (stamp.HasValue)
+            await _db.SetAsync(StoreNames.AnalysisSettings, StampKey, JsonSerializer.Serialize(stamp)).ConfigureAwait(false);
+        else
+            await _db.DeleteAsync(StoreNames.AnalysisSettings, StampKey).ConfigureAwait(false);
         _stamp = stamp;
-        await _db.SetAsync(StoreNames.AnalysisSettings, StampKey, JsonSerializer.Serialize(stamp)).ConfigureAwait(false);
     }
 
     public void Dispose()

@@ -19,7 +19,11 @@ namespace AkmlSql.Web.Services;
 /// </summary>
 public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
 {
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, ConcurrentDictionary<string, string>>> _databases = new();
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, ConcurrentDictionary<string, string>>> _databases;
+
+    public InMemoryIndexedDbAdapter() => _databases = new();
+    private InMemoryIndexedDbAdapter(InMemoryIndexedDbAdapter browser) => _databases = browser._databases;
+    public InMemoryIndexedDbAdapter OpenTab() => new(this);
 
     private ConcurrentDictionary<string, ConcurrentDictionary<string, string>> Database(string name) =>
         _databases.GetOrAdd(name, _ => new ConcurrentDictionary<string, ConcurrentDictionary<string, string>>());
@@ -38,6 +42,14 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
         SelectedUserDatabase is { } user && !StoreNames.IsGlobal(store) ? user : StoreNames.SharedDatabase;
 
     public string? SelectedUserDatabase { get; private set; }
+
+    private bool _tabSignedOut;
+    public Task<bool> IsTabSignedOutAsync() => Task.FromResult(_tabSignedOut);
+    public Task SetTabSignedOutAsync(bool signedOut)
+    {
+        _tabSignedOut = signedOut;
+        return Task.CompletedTask;
+    }
 
     public Task SelectUserDatabaseAsync(string? name)
     {

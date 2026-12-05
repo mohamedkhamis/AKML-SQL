@@ -85,6 +85,12 @@ internal sealed class JsIndexedDbAdapter : IIndexedDbAdapter
 
     public string? SelectedUserDatabase { get; private set; }
 
+    public async Task<bool> IsTabSignedOutAsync() =>
+        await (await _moduleLoader.Value).InvokeAsync<bool>("isTabSignedOut");
+
+    public async Task SetTabSignedOutAsync(bool signedOut) =>
+        await (await _moduleLoader.Value).InvokeVoidAsync("setTabSignedOut", signedOut);
+
     public async Task SelectUserDatabaseAsync(string? name)
     {
         if (!string.IsNullOrEmpty(name) && !StoreNames.IsUserDatabaseName(name))

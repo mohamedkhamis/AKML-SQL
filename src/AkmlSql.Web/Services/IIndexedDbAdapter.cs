@@ -61,6 +61,10 @@ public interface IIndexedDbAdapter
     /// </summary>
     string? SelectedUserDatabase => null;
 
+    /// <summary>Tab-local sign-out survives reloads until the user signs in again in this tab.</summary>
+    Task<bool> IsTabSignedOutAsync() => Task.FromResult(false);
+    Task SetTabSignedOutAsync(bool signedOut) => Task.CompletedTask;
+
     /// <summary>
     /// Spec 048: routes every store except <see cref="StoreNames.GlobalStores"/> to <paramref name="name"/>; null or empty
     /// routes them back to <c>AkmlSqlWeb</c>. Called at start-up, before the first store access.

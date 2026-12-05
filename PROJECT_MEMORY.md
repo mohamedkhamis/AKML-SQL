@@ -1203,3 +1203,10 @@ return the document and UTC timestamp committed by that request, including when 
 Backup creation fails if an account or shared content directory cannot be read or if the UTF-8 manifest exceeds
 the 16 MiB restore limit. Retention operates on the directory that received the archive even when an administrator
 changes the configured destination during the backup.
+
+### 2026-12-05 — Team sign-out, offline library saves and restored settings
+
+Signing out in a tab keeps that tab on the sign-in screen across reloads until someone signs in there again.
+If the library is unreachable, Save keeps a linked query dirty and offers Save as for downloading a copy.
+After a Team backup restore, settings sync accepts an older server revision or the defaults when the backup
+contains no settings document. It drops pending edits based on the replaced revision.

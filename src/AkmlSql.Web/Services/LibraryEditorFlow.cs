@@ -52,7 +52,12 @@ public sealed class LibraryEditorFlow
     public async Task<bool> SaveAsync(QueryTab tab)
     {
         ArgumentNullException.ThrowIfNull(tab);
-        if (tab.Document.Library is not { } link || !IsAvailable) return await tab.Document.SaveAsync().ConfigureAwait(false);
+        if (tab.Document.Library is not { } link) return await tab.Document.SaveAsync().ConfigureAwait(false);
+        if (!IsAvailable)
+        {
+            _notifications.Notify("Reconnect to save this query to the library, or use Save as to download a copy.", NotificationKind.Warning);
+            return false;
+        }
         var text = await tab.Document.CurrentTextAsync().ConfigureAwait(false);
         return await SaveBackAsync(tab, link, text).ConfigureAwait(false);
     }

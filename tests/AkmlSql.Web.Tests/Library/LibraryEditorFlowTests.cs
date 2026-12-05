@@ -226,6 +226,30 @@ public sealed class LibraryEditorFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task An_offline_save_keeps_the_link_and_edits_until_the_library_accepts_them()
+    {
+        var (tabs, flow) = await OpenAsync();
+        var tab = tabs.Active!;
+        var editor = Show(tab, "SELECT 1;");
+        Assert.True(await flow.SaveToLibraryAsync(tab));
+        var link = tab.Document.Library;
+        editor.Value = "SELECT 2;";
+        tab.Document.OnTextChanged(editor.Value);
+        _library.IsAvailable = false;
+
+        Assert.False(await flow.SaveAsync(tab));
+        Assert.Empty(_downloads.Files);
+        Assert.True(tab.IsModified);
+        Assert.Equal(link, tab.Document.Library);
+        Assert.Equal("SELECT 1;", _library.Queries.Single().SqlText);
+
+        _library.IsAvailable = true;
+        Assert.True(await flow.SaveAsync(tab));
+        Assert.False(tab.IsModified);
+        Assert.Equal("SELECT 2;", _library.Queries.Single().SqlText);
+    }
+
+    [Fact]
     public async Task Ctrl_S_on_an_unlinked_tab_still_downloads()
     {
         var (tabs, flow) = await OpenAsync();

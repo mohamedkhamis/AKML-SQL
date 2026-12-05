@@ -183,7 +183,16 @@ public sealed class PreferencesSyncTests
     {
         var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
         var saved = clock.GetUtcNow();
-        admin.PreferenceAnswer = r => new() { Ok = true, Json = r.Action == "set" ? r.Json : ServerDocument(20), UpdatedUtc = r.Action == "set" ? clock.GetUtcNow() : saved };
+        var server = ServerDocument(20);
+        admin.PreferenceAnswer = r =>
+        {
+            if (r.Action == "set")
+            {
+                server = r.Json!;
+                saved = clock.GetUtcNow();
+            }
+            return new() { Ok = true, Json = server, UpdatedUtc = saved };
+        };
         using (var page = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock))
         {
             await page.StartAsync();
@@ -193,18 +202,20 @@ public sealed class PreferencesSyncTests
         clock.Advance(TimeSpan.FromSeconds(5));
         Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
 
-        using var next = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
-        await next.StartAsync();
-
-        var request = Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
-        Assert.Equal(22, PushedFontSize(request));
-        Assert.Equal(22, (await host.Editor.GetAsync()).FontSize);
+        using (var next = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock))
+        {
+            await next.StartAsync();
+            var request = Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+            Assert.Equal(22, PushedFontSize(request));
+            Assert.Equal(22, (await host.Editor.GetAsync()).FontSize);
+        }
 
         // Once sent, nothing is owed: the page after that sends nothing.
         using var third = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock);
         await third.StartAsync();
         clock.Advance(TimeSpan.FromMinutes(1));
         Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal(22, (await host.Editor.GetAsync()).FontSize);
     }
 
     // TM11: a change made while a save is on its way is owed after that save; its mark must not stay on the stamp from before
@@ -285,6 +296,41 @@ public sealed class PreferencesSyncTests
 
         Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
         Assert.Equal(20, (await host.Editor.GetAsync()).FontSize);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_restore_replaces_cached_settings_before_the_next_local_save(bool noDocument, bool pendingEdit)
+    {
+        var host = new SettingsStoresHost();
+        var clock = new ManualPreferenceTime();
+        var admin = new FakeTeamAdminClient();
+        var defaults = (await host.Editor.GetAsync()).FontSize;
+        var initialRevision = clock.GetUtcNow();
+        admin.PreferenceAnswer = _ => new() { Ok = true, Json = ServerDocument(30), UpdatedUtc = initialRevision };
+        using (var first = (PreferencesSync)Sync(host, admin, clock))
+        {
+            await first.StartAsync();
+            if (pendingEdit) await host.Editor.SetAsync(new() { FontSize = 28 });
+        }
+
+        DateTimeOffset? restoredRevision = noDocument ? null : initialRevision.AddDays(-1);
+        admin.PreferenceAnswer = r => r.Action == "set" ? new() { Ok = true, Json = r.Json, UpdatedUtc = initialRevision }
+            : new() { Ok = true, Json = noDocument ? null : ServerDocument(20), UpdatedUtc = restoredRevision };
+        using var next = (PreferencesSync)Sync(host, admin, clock);
+        await next.StartAsync();
+        clock.Advance(TimeSpan.FromSeconds(3));
+        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal(noDocument ? defaults : 20, (await host.Editor.GetAsync()).FontSize);
+
+        await host.Theme.SetAsync(ThemeMode.Dark);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        var save = Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal(noDocument ? defaults : 20, PushedFontSize(save));
+        Assert.Equal(restoredRevision, save.BaseUpdatedUtc);
     }
 
     // Review R42: nothing read Error. Registered as Program.cs registers it, the service says a failure once in the status

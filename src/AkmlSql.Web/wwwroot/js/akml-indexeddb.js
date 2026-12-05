@@ -25,6 +25,21 @@ const DB_NAME = 'AkmlSqlWeb';
 export const DB_VERSION = 6;
 
 const USER_DB_PATTERN = /^AkmlSqlWeb\.u\.[0-9a-f]{16}$/;
+const SIGNED_OUT_KEY = 'akml.team.signed-out';
+
+export function isTabSignedOut() {
+    try {
+        return sessionStorage.getItem(SIGNED_OUT_KEY) === '1';
+    } catch {
+        // Without this tab's state, require sign-in before selecting a remembered account.
+        return true;
+    }
+}
+
+export function setTabSignedOut(signedOut) {
+    if (signedOut) sessionStorage.setItem(SIGNED_OUT_KEY, '1');
+    else sessionStorage.removeItem(SIGNED_OUT_KEY);
+}
 
 export const STORES = [
     'profiles',
@@ -133,6 +148,7 @@ function userDatabaseRemoved(name) {
     _userDb = null;
     _userStoresClosed = true;
     try {
+        setTabSignedOut(true);
         globalThis.location?.reload?.();
     } catch {
         // No page to reload: the stores stay shut.

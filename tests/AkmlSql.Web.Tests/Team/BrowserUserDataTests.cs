@@ -317,15 +317,23 @@ public sealed class BrowserUserDataTests
     public async Task Signing_out_leaves_the_token_of_an_account_that_signed_in_since()
     {
         var page = await ThisPageIsAliceAndAnotherTabSignedInSinceAsync();
+        var otherPage = new BrowserUserData(_db.OpenTab(), _connections, _crypto);
+        await otherPage.InitializeAsync();
 
         await page.ClearSignInAsync(EngineId);
 
         var record = await page.GetRecordAsync(EngineId);
         Assert.Equal(OtherUserId, record!.UserId);
         Assert.NotNull(record.WrappedToken);
-        var otherPage = NewData();
-        await otherPage.InitializeAsync();
+        var reloaded = NewData();
+        await reloaded.InitializeAsync();
+        Assert.Null(reloaded.UserDatabase);
+        Assert.Null(await reloaded.GetSessionTokenAsync());
         Assert.Equal(OtherToken, await otherPage.GetSessionTokenAsync(EngineId));
+
+        await reloaded.SaveSignInAsync(EngineId, UserId, "alice", Token);
+        await reloaded.InitializeAsync();
+        Assert.Equal(Token, await reloaded.GetSessionTokenAsync());
     }
 
     [Fact]

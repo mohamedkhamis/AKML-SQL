@@ -151,6 +151,7 @@ public sealed class BrowserUserData : IBrowserUserData
         }
 
         var userDb = Current is { TeamMode: true, UserId: { Length: > 0 } userId } && ActiveEngineId != null
+            && !await _db.IsTabSignedOutAsync().ConfigureAwait(false)
             ? UserDatabaseFor(ActiveEngineId, userId)
             : null;
         await _db.SelectUserDatabaseAsync(userDb).ConfigureAwait(false);
@@ -222,10 +223,12 @@ public sealed class BrowserUserData : IBrowserUserData
         record.UserDb = UserDatabaseFor(engineId, userId);
         record.LastSeenUtc = _clock();
         await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+        await _db.SetTabSignedOutAsync(false).ConfigureAwait(false);
     }
 
     public async Task ClearSignInAsync(string? engineId = null)
     {
+        await _db.SetTabSignedOutAsync(true).ConfigureAwait(false);
         engineId ??= ActiveEngineId;
         if (string.IsNullOrEmpty(engineId)) return;
         _memoryTokens.TryRemove(engineId!, out _);

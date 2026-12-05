@@ -17,12 +17,17 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     DB_VERSION, STORES, GLOBAL_STORES,
-    get, set, add, del, list, listGlobal, clear,
+    get, set, add, del, list, listGlobal, clear, isTabSignedOut,
     openDb, selectUserDatabase, selectedUserDatabase, deleteUserDatabase, _resetForTests,
 } from '../../../src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js';
 
 const USER_DB = 'AkmlSqlWeb.u.0123456789abcdef';
 const OTHER_DB = 'AkmlSqlWeb.u.fedcba9876543210';
+
+test('unreadable tab storage requires sign-in', () => {
+    setGlobal('sessionStorage', { getItem() { throw new Error('storage unavailable'); } });
+    assert.equal(isTabSignedOut(), true);
+});
 
 let databases;   // name -> { version, stores: Map<storeName, Map<key, value>>, connections: [] }
 let opens;
@@ -140,6 +145,12 @@ beforeEach(() => {
     blockedDeletes = [];
     posted = [];
     reloads = 0;
+    const tabStorage = new Map();
+    setGlobal('sessionStorage', {
+        getItem: key => tabStorage.get(key) ?? null,
+        setItem: (key, value) => tabStorage.set(key, value),
+        removeItem: key => tabStorage.delete(key),
+    });
     setGlobal('BroadcastChannel', fakeBroadcast());
     setGlobal('location', { reload() { reloads++; } });
     globalThis.indexedDB = {
@@ -401,6 +412,7 @@ test('another tab on the removed database lets go of it, writes nothing more and
     assert.equal(records('AkmlSqlWeb', 'editorTabs').size, 0);
     assert.equal(other.selectedUserDatabase(), null);
     assert.deepEqual(posted[0], { type: 'removed', name: USER_DB });
+    assert.equal(other.isTabSignedOut(), true);
     assert.equal(reloads, 1, 'that tab starts again, without the removed database');
 });
 

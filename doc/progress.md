@@ -3113,3 +3113,10 @@ backup issues involving unreadable content, a folder change during retention, an
 The Release solution build and both theme checks passed. The focused Release suites passed all 74 Engine tests
 and all 332 Web tests. New tests cover a Windows directory ACL, a folder change between snapshot and pruning,
 an oversized manifest, overlapping settings writes, and reconnects from account and shared workspaces.
+
+### 2026-12-05 — PR 262 follow-up review
+
+Fixed cross-tab Team sign-out, offline saves of linked library queries, and preference sync after restoring an
+older backup or one without a settings document. Two Chromium tests passed on a disposable Team engine,
+covering account isolation across reloads and removal of a user's browser data. All 2,905 Web tests,
+382 JavaScript tests, and both theme drift checks passed.
