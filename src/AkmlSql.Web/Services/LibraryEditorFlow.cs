@@ -59,7 +59,7 @@ public sealed class LibraryEditorFlow
             return false;
         }
         var text = await tab.Document.CurrentTextAsync().ConfigureAwait(false);
-        return await SaveBackAsync(tab, link, text).ConfigureAwait(false);
+        return await SaveBackAsync(tab, link, text).ConfigureAwait(false) && !tab.IsModified;
     }
 
     /// <summary>Save as: on a linked tab, "To Saved queries…" or "Download .sql…"; otherwise the download, as before.</summary>

@@ -61,7 +61,7 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
                 // A form without an id has no stored password to use (and the store reads any row for a null id).
                 var wouldUseStored = !string.IsNullOrEmpty(dto.Id) && string.IsNullOrEmpty(request.NewPassword)
                                      && dto.AuthMode != SharedConnectionAuthModes.EngineWindows;
-                if (wouldUseStored && Store.Get(dto.Id) is { HasPassword: true } stored && !SameEndpoint(stored, dto))
+                if (wouldUseStored && Store.Get(dto.Id) is { HasPassword: true } stored && !SharedConnectionStore.SameEndpoint(stored, dto))
                     return Refused(RetypePasswordText);
                 var test = await Team.Connections.Resolver.TestAsync(dto, request.NewPassword, ct).ConfigureAwait(false);
                 return new SharedConnectionAdminResponse { Ok = test.Ok, Test = test, Message = test.Ok ? null : test.Message };
@@ -135,16 +135,6 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
                 return Refused("Unknown action.");
         }
     }
-
-    /// <summary>
-    /// Whether the form still names what the stored password was given for: the same kind, server, port and login. The name,
-    /// the databases and the options may differ — they do not decide who receives the password.
-    /// </summary>
-    private static bool SameEndpoint(SharedConnectionRecord stored, SharedConnectionDto form) =>
-        string.Equals(stored.Kind, form.Kind, StringComparison.Ordinal)
-        && string.Equals(stored.Server.Trim(), (form.Server ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
-        && stored.Port == form.Port
-        && string.Equals((stored.Login ?? string.Empty).Trim(), (form.Login ?? string.Empty).Trim(), StringComparison.Ordinal);
 
     /// <summary>The users who hold a grant on the connection, directly or through a role.</summary>
     private string[] HoldersOf(string connectionId) =>

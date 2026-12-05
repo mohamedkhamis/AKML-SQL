@@ -128,7 +128,8 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
             ? (_noticeReason ?? (_bridge.LastHandshake?.ErrorMessage is { } m && m != "Sign in to continue." ? m : null))
             : _noticeReason;
 
-    public bool ShowFirstSignInNotice => IsTeamOn && Account != null && _userData.Current?.FirstSignInNotice == true;
+    public bool ShowFirstSignInNotice => IsTeamOn && Account != null && _userData.Current is { FirstSignInNotice: true } record
+        && record.UserId == Account.UserId;
 
     public bool HasPermission(string permission) => Account?.Permissions.Contains(permission, StringComparer.Ordinal) == true;
 
@@ -171,8 +172,7 @@ internal sealed class TeamAccount : ITeamAccount, IDisposable
         var engineId = await AdoptConnectedEngineAsync().ConfigureAwait(false);
         if (engineId != null)
         {
-            await _userData.SaveSignInAsync(engineId, reply.Account.UserId, reply.Account.Username, reply.SessionToken).ConfigureAwait(false);
-            if (reply.Account.IsFirstSignIn) await _userData.SetFirstSignInNoticeAsync(engineId, true).ConfigureAwait(false);
+            await _userData.SaveSignInAsync(engineId, reply.Account.UserId, reply.Account.Username, reply.SessionToken, reply.Account.IsFirstSignIn).ConfigureAwait(false);
         }
         Reload();
         return new SignInAttempt(true, null);

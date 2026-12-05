@@ -271,6 +271,22 @@ export async function get(storeName, key) {
     });
 }
 
+export async function compareExchange(storeName, key, expected, replacement) {
+    const store = await tx(storeName, 'readwrite');
+    if (!store) throw new Error('The database is closed.');
+    return new Promise((resolve, reject) => {
+        let matched = false;
+        const transaction = store.transaction;
+        transaction.oncomplete = () => resolve(matched);
+        transaction.onabort = () => reject(transaction.error || new Error('The update was aborted.'));
+        const read = store.get(key);
+        read.onsuccess = () => {
+            matched = (read.result ?? null) === expected;
+            if (matched) store.put(replacement, key);
+        };
+    });
+}
+
 export async function set(storeName, key, value) {
     const store = await tx(storeName, 'readwrite');
     if (!store) return;

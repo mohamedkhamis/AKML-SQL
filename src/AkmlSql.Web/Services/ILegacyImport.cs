@@ -34,7 +34,7 @@ public sealed class LegacyImport(IIndexedDbAdapter db, IBrowserUserData userData
         if (!team.IsTeamOn || team.Account == null || team.Account.MustChangePassword || await userData.GetLegacyImportAsync().ConfigureAwait(false) != null) return null;
         if (_offer != null) return _offer;
         _styles = (await db.ListGlobalAsync(StoreNames.Profiles).ConfigureAwait(false)).Where(p => p.Key != "_active").Where(p => IsStyle(p.Value)).ToArray();
-        _snippets = (await db.ListGlobalAsync(StoreNames.Snippets).ConfigureAwait(false)).Where(p => Read<WebSnippet>(p.Value) is { IsBuiltIn: false }).ToArray();
+        _snippets = (await db.ListGlobalAsync(StoreNames.Snippets).ConfigureAwait(false)).Where(p => Read<WebSnippet>(p.Value) is { Metadata: not null, IsBuiltIn: false }).ToArray();
         _connections = (await db.ListGlobalAsync(StoreNames.SavedSqlConnections).ConfigureAwait(false)).Where(p => Read<SavedSqlConnection>(p.Value) != null).ToArray();
         _settings.Clear();
         if ((await db.ListGlobalAsync(StoreNames.ThemePreference).ConfigureAwait(false)).Any(p => p.Key == "current")) _settings.Add("general");
@@ -60,16 +60,29 @@ public sealed class LegacyImport(IIndexedDbAdapter db, IBrowserUserData userData
             {
                 using var doc = JsonDocument.Parse(item.Value);
                 var profile = doc.RootElement.GetProperty("Profile").Deserialize<FormattingProfile>(Json);
-                if (profile == null) { skipped++; continue; }
+                if (string.IsNullOrWhiteSpace(profile?.Metadata?.Name)) { skipped++; continue; }
                 var document = SqlPromptStyles.ToDocument(profile);
+                var identity = await ImportIdAsync("style", item.Key).ConfigureAwait(false);
+                document.Id = identity.Id;
                 var existing = await profiles.ListAsync().ConfigureAwait(false);
                 var originalName = document.Name; var suffix = 2;
-                while (existing.Any(p => string.Equals(p.Name, document.Name, StringComparison.OrdinalIgnoreCase))) document.Name = originalName + " (imported " + suffix++ + ")";
-                var saved = await profiles.SaveDocumentAsync(null, document).ConfigureAwait(false);
+                ProfileRecord? saved = null;
+                if (!identity.Created || existing.Any(p => string.Equals(p.Name, originalName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    foreach (var candidate in existing.Where(p => p.Origin != ProfileOrigin.BuiltIn))
+                    {
+                        var prior = await profiles.GetDocumentAsync(candidate.Id).ConfigureAwait(false)
+                            ?? throw new InvalidOperationException("An existing style could not be checked.");
+                        if (prior.Id == document.Id) { saved = candidate; break; }
+                    }
+                }
+                while (saved == null && existing.Any(p => string.Equals(p.Name, document.Name, StringComparison.OrdinalIgnoreCase)))
+                    document.Name = originalName + " (imported " + suffix++ + ")";
+                saved ??= await profiles.SaveDocumentAsync(null, document).ConfigureAwait(false);
                 if (activeId == item.Key || item.Key == "override:" + activeId) mappedActiveId = saved.Id;
                 imported++;
             }
-            catch (Exception) { skipped++; }
+            catch (JsonException) { skipped++; }
         }
         // Import styles first so the typed Format section can resolve the migrated active identifier.
         if (_settings.Count > 0)
@@ -85,25 +98,48 @@ public sealed class LegacyImport(IIndexedDbAdapter db, IBrowserUserData userData
         }
         foreach (var item in _snippets)
         {
-            try { var value = Read<WebSnippet>(item.Value)!; value.Metadata.Id = Guid.NewGuid().ToString("N"); await snippets.SaveAsync(value).ConfigureAwait(false); imported++; }
-            catch (Exception) { skipped++; }
+            try
+            {
+                var value = Read<WebSnippet>(item.Value)!;
+                if (value.Metadata == null || value.IsReadOnly) { skipped++; continue; }
+                value.Metadata.Id = (await ImportIdAsync("snippet", item.Key).ConfigureAwait(false)).Id;
+                if (await snippets.GetByIdAsync(value.Metadata.Id).ConfigureAwait(false) == null)
+                    await snippets.SaveAsync(value).ConfigureAwait(false);
+                imported++;
+            }
+            catch (JsonException) { skipped++; }
         }
-        if (_connections.Count > 0) await connections.RefreshAsync().ConfigureAwait(false);
+        if (_connections.Count > 0 && team.HasPermission(TeamPermissions.ConnectionsPersonal) &&
+            await connections.RefreshAsync().ConfigureAwait(false) == null)
+            throw new InvalidOperationException("The AKML server could not be reached.");
         foreach (var item in _connections)
         {
             if (!team.HasPermission(TeamPermissions.ConnectionsPersonal) || !connections.CanAddPersonal) { skipped++; continue; }
             try
             {
                 var value = Read<SavedSqlConnection>(item.Value)!;
-                var result = await connections.SavePersonalAsync(PersonalConnectionActions.Add, TeamSavedSqlConnectionStore.ToPersonal(value)).ConfigureAwait(false);
+                var dto = TeamSavedSqlConnectionStore.ToPersonal(value);
+                dto.Id = (await ImportIdAsync("connection", item.Key).ConfigureAwait(false)).Id;
+                var result = await connections.SavePersonalAsync(PersonalConnectionActions.Import, dto).ConfigureAwait(false);
                 if (result.Ok) imported++; else skipped++;
             }
-            catch (Exception) { skipped++; }
+            catch (JsonException) { skipped++; }
         }
         await sync.PushAsync().ConfigureAwait(false);
         await userData.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Imported, UserId = team.Account?.UserId, AtUtc = DateTimeOffset.UtcNow }).ConfigureAwait(false);
         _offer = null; return new(imported, skipped);
     }
+    // Reserve the destination identity before the first server write, including when a reload loses its reply.
+    private async Task<(string Id, bool Created)> ImportIdAsync(string kind, string sourceKey)
+    {
+        var key = $"legacy-import:{kind}:{sourceKey}";
+        var id = Guid.NewGuid().ToString("N");
+        if (await db.CompareExchangeAsync(StoreNames.AnalysisSettings, key, null, id).ConfigureAwait(false)) return (id, true);
+        var reserved = await db.GetAsync(StoreNames.AnalysisSettings, key).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The import identifier could not be read.");
+        return (reserved, false);
+    }
+
     public async Task DeclineAsync()
     {
         await userData.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Declined, UserId = team.Account?.UserId, AtUtc = DateTimeOffset.UtcNow }).ConfigureAwait(false);

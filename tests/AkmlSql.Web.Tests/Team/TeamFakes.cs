@@ -340,6 +340,9 @@ internal sealed class FakeTeamConnections : ITeamConnections
         Saves.Add((action, connection, password, remember));
         switch (action)
         {
+            case PersonalConnectionActions.Import:
+                if (!PersonalList.Any(p => p.Id == connection.Id)) PersonalList.Add(connection);
+                break;
             case PersonalConnectionActions.Add:
                 connection.Id = "p" + (PersonalList.Count + 1);
                 connection.RowVersion = 1;

@@ -37,6 +37,18 @@ public sealed class TeamSavedConnectionStoreTests
     private static SavedSqlConnection Typed() => new() { Name = "Laptop", Server = "localhost", Database = "master", WindowsAuth = false, Login = "sa" };
 
     [Fact]
+    public async Task Saving_and_reopening_a_PostgreSql_connection_preserves_its_TLS_settings()
+    {
+        _account.As("ana", TeamPermissions.ConnectionsPersonal);
+        var row = new SavedSqlConnection { Kind = DatabaseKind.PostgreSql, Name = "Analytics", Server = "pg01",
+            Login = "ana", SslMode = "verify-full", RootCertificatePath = @"C:\certs\team-ca.crt" };
+        await _store.AddAsync(row);
+        var saved = await _store.GetAsync(row.Id);
+        Assert.Equal(row.SslMode, saved!.SslMode);
+        Assert.Equal(row.RootCertificatePath, saved.RootCertificatePath);
+    }
+
+    [Fact]
     public async Task Without_team_mode_the_rows_are_the_browsers()
     {
         await _store.AddAsync(Typed());

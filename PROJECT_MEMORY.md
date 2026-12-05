@@ -1210,3 +1210,11 @@ Signing out in a tab keeps that tab on the sign-in screen across reloads until s
 If the library is unreachable, Save keeps a linked query dirty and offers Save as for downloading a copy.
 After a Team backup restore, settings sync accepts an older server revision or the defaults when the backup
 contains no settings document. It drops pending edits based on the replaced revision.
+
+### 2026-12-05 Team connections and browser storage
+
+PostgreSQL Team connections preserve the selected TLS verification mode and a personal connection's root CA
+path on the engine. Editing a shared connection's destination or login requires a new password. A personal
+connection clears the old password when its destination or login changes, including when an earlier connect
+finishes after the edit. Team sign-in record updates use one IndexedDB transaction to compare and replace
+the record. Legacy import reserves per-user destination IDs before copying styles, snippets and connections.

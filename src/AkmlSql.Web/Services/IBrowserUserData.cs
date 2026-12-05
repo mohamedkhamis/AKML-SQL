@@ -40,7 +40,7 @@ public interface IBrowserUserData
     Task<bool> CanKeepSignInAsync() => Task.FromResult(true);
 
     /// <summary>Remembers a successful sign-in; the page reloads afterwards, which selects the user's database.</summary>
-    Task SaveSignInAsync(string engineId, string userId, string username, string token);
+    Task SaveSignInAsync(string engineId, string userId, string username, string token, bool firstSignIn = false);
 
     /// <summary>
     /// Forgets the token (sign-out, or a session the engine ended); the user name is kept to prefill the next sign-in. A
@@ -161,6 +161,11 @@ public sealed class BrowserUserData : IBrowserUserData
     {
         if (string.IsNullOrEmpty(engineId)) return null;
         var raw = await _db.GetAsync(StoreNames.TeamAuth, KeyOf(engineId)).ConfigureAwait(false);
+        return ReadRecord(raw);
+    }
+
+    private static TeamAuthRecord? ReadRecord(string? raw)
+    {
         if (string.IsNullOrEmpty(raw)) return null;
         try
         {
@@ -198,7 +203,7 @@ public sealed class BrowserUserData : IBrowserUserData
 
     public Task<bool> CanKeepSignInAsync() => _crypto.IsSecureStorageAvailableAsync();
 
-    public async Task SaveSignInAsync(string engineId, string userId, string username, string token)
+    public async Task SaveSignInAsync(string engineId, string userId, string username, string token, bool firstSignIn = false)
     {
         if (string.IsNullOrEmpty(engineId)) throw new ArgumentException("An engine id is required.", nameof(engineId));
         if (string.IsNullOrEmpty(userId)) throw new ArgumentException("A user id is required.", nameof(userId));
@@ -215,14 +220,18 @@ public sealed class BrowserUserData : IBrowserUserData
             _memoryTokens[engineId] = (userId, token);
         }
 
-        var record = await GetRecordAsync(engineId).ConfigureAwait(false) ?? new TeamAuthRecord();
-        record.TeamMode = true;
-        record.WrappedToken = wrapped;
-        record.UserId = userId;
-        record.Username = username;
-        record.UserDb = UserDatabaseFor(engineId, userId);
-        record.LastSeenUtc = _clock();
-        await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+        await UpdateRecordAsync(engineId, record =>
+        {
+            record ??= new TeamAuthRecord();
+            record.FirstSignInNotice = firstSignIn || (record.UserId == userId && record.FirstSignInNotice);
+            record.TeamMode = true;
+            record.WrappedToken = wrapped;
+            record.UserId = userId;
+            record.Username = username;
+            record.UserDb = UserDatabaseFor(engineId, userId);
+            record.LastSeenUtc = _clock();
+            return record;
+        }).ConfigureAwait(false);
         await _db.SetTabSignedOutAsync(false).ConfigureAwait(false);
     }
 
@@ -232,10 +241,12 @@ public sealed class BrowserUserData : IBrowserUserData
         engineId ??= ActiveEngineId;
         if (string.IsNullOrEmpty(engineId)) return;
         _memoryTokens.TryRemove(engineId!, out _);
-        var record = await GetRecordAsync(engineId!).ConfigureAwait(false);
-        if (record == null || NamesAnotherAccount(engineId!, record)) return;
-        record.WrappedToken = null;
-        await SaveRecordAsync(engineId!, record).ConfigureAwait(false);
+        await UpdateRecordAsync(engineId!, record =>
+        {
+            if (record == null || NamesAnotherAccount(engineId!, record)) return null;
+            record.WrappedToken = null;
+            return record;
+        }).ConfigureAwait(false);
     }
 
     public async Task RemoveThisBrowsersDataAsync()
@@ -251,16 +262,15 @@ public sealed class BrowserUserData : IBrowserUserData
         if (!string.IsNullOrEmpty(engineId))
         {
             _memoryTokens.TryRemove(engineId!, out _);
-            var record = await GetRecordAsync(engineId!).ConfigureAwait(false);
-            // The record is cleared only while it is still this page's account: another account's sign-in is left as it is.
-            if (record != null && string.Equals(record.UserDb ?? string.Empty, userDb ?? string.Empty, StringComparison.Ordinal))
+            await UpdateRecordAsync(engineId!, record =>
             {
+                if (record == null || !string.Equals(record.UserDb, userDb, StringComparison.Ordinal)) return null;
                 record.WrappedToken = null;
                 record.UserId = null;
                 record.Username = null;
                 record.UserDb = null;
-                await SaveRecordAsync(engineId!, record).ConfigureAwait(false);
-            }
+                return record;
+            }).ConfigureAwait(false);
         }
 
         if (StoreNames.IsUserDatabaseName(userDb)) await _db.DeleteUserDatabaseAsync(userDb!).ConfigureAwait(false);
@@ -280,19 +290,26 @@ public sealed class BrowserUserData : IBrowserUserData
     public async Task RememberTeamModeAsync(string engineId, bool teamMode)
     {
         if (string.IsNullOrEmpty(engineId)) return;
-        var record = await GetRecordAsync(engineId).ConfigureAwait(false) ?? new TeamAuthRecord();
-        record.TeamMode = teamMode;
-        record.LastSeenUtc = _clock();
-        await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+        await UpdateRecordAsync(engineId, record =>
+        {
+            record ??= new TeamAuthRecord();
+            record.TeamMode = teamMode;
+            record.LastSeenUtc = _clock();
+            return record;
+        }).ConfigureAwait(false);
     }
 
     public async Task SetFirstSignInNoticeAsync(string engineId, bool show)
     {
         if (string.IsNullOrEmpty(engineId)) return;
-        var record = await GetRecordAsync(engineId).ConfigureAwait(false);
-        if (record == null || record.FirstSignInNotice == show) return;
-        record.FirstSignInNotice = show;
-        await SaveRecordAsync(engineId, record).ConfigureAwait(false);
+        var expectedUser = Current?.UserId;
+        await UpdateRecordAsync(engineId, record =>
+        {
+            if (record == null || record.FirstSignInNotice == show || NamesAnotherAccount(engineId, record) ||
+                (engineId == ActiveEngineId && expectedUser != null && record.UserId != expectedUser)) return null;
+            record.FirstSignInNotice = show;
+            return record;
+        }).ConfigureAwait(false);
     }
 
     public async Task<LegacyImportRecord?> GetLegacyImportAsync()
@@ -316,9 +333,17 @@ public sealed class BrowserUserData : IBrowserUserData
         return _db.SetAsync(StoreNames.TeamAuth, LegacyImportKey, JsonSerializer.Serialize(record));
     }
 
-    private async Task SaveRecordAsync(string engineId, TeamAuthRecord record)
+    private async Task UpdateRecordAsync(string engineId, Func<TeamAuthRecord?, TeamAuthRecord?> update)
     {
-        await _db.SetAsync(StoreNames.TeamAuth, KeyOf(engineId), JsonSerializer.Serialize(record)).ConfigureAwait(false);
-        if (string.Equals(engineId, ActiveEngineId, StringComparison.Ordinal)) Current = record;
+        var key = KeyOf(engineId);
+        while (true)
+        {
+            var original = await _db.GetAsync(StoreNames.TeamAuth, key).ConfigureAwait(false);
+            var record = update(ReadRecord(original));
+            if (record == null) return;
+            if (!await _db.CompareExchangeAsync(StoreNames.TeamAuth, key, original, JsonSerializer.Serialize(record)).ConfigureAwait(false)) continue;
+            if (string.Equals(engineId, ActiveEngineId, StringComparison.Ordinal)) Current = record;
+            return;
+        }
     }
 }

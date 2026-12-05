@@ -99,6 +99,31 @@ public sealed class SharedConnectionStoreTests : IDisposable
     }
 
     [Fact]
+    public void Moving_a_shared_connection_requires_a_new_password()
+    {
+        var original = Store.Create(Sales(), Secret).Connection!;
+        var edit = original.ToDto();
+        edit.Server = "sql02";
+        Assert.False(Store.Update(edit, null).Ok);
+        Assert.Equal(original.Server, Store.Get(original.Id)!.Server);
+        Assert.True(Store.Update(edit, "updated password").Ok);
+        Assert.Null(Store.Password(original.Id, original.RowVersion));
+    }
+
+    [Theory]
+    [InlineData("verify-ca", Npgsql.SslMode.VerifyCA)]
+    [InlineData("verify-full", Npgsql.SslMode.VerifyFull)]
+    public void PostgreSql_preserves_the_verification_mode_and_root_certificate(string mode, Npgsql.SslMode expected)
+    {
+        var path = Path.GetFullPath("team-ca.crt");
+        var text = TeamConnectionStrings.PostgreSql("pg01", 5432, "sales", "ana", null,
+            new ConnectionOptions(SslMode: mode, RootCertificatePath: path));
+        var parsed = new Npgsql.NpgsqlConnectionStringBuilder(text);
+        Assert.Equal(expected, parsed.SslMode);
+        Assert.Equal(path, parsed.RootCertificate);
+    }
+
+    [Fact]
     public void Dtos_carry_only_that_a_password_is_stored()
     {
         var created = Store.Create(Sales(), Secret).Connection!;
@@ -178,7 +203,7 @@ public sealed class SharedConnectionStoreTests : IDisposable
         var first = created.ToDto();
         var second = created.ToDto();
         first.Server = "sql02";
-        Assert.True(Store.Update(first, null).Ok);
+        Assert.True(Store.Update(first, "password for sql02").Ok);
 
         second.Server = "sql03";
         var result = Store.Update(second, null);
@@ -259,6 +284,26 @@ public sealed class PersonalConnectionStoreTests : IDisposable
     private PersonalConnectionStore Store => _kit.Services.Connections.Personal;
 
     public void Dispose() => _kit.Dispose();
+
+    [Fact]
+    public void Moving_a_personal_connection_clears_the_password_and_rejects_a_late_remember()
+    {
+        var original = Store.Add(_ana, Mine(), "old password", true).Connection!;
+        var edit = original.ToDto();
+        edit.Server = "sql02";
+        Assert.True(Store.Update(_ana, edit, null, false).Ok);
+        Assert.False(Store.Remember(_ana, edit.Id, "old password", original.RowVersion));
+        Assert.Null(Store.Password(_ana, edit.Id));
+    }
+
+    [Fact]
+    public void Repeating_an_import_returns_the_owners_original_row()
+    {
+        var id = Guid.NewGuid();
+        var first = Store.Add(_ana, Mine("first"), null, false, id).Connection!;
+        Assert.Equal(first, Store.Add(_ana, Mine("second"), null, false, id).Connection);
+        Assert.False(Store.Add(_dev, Mine(), null, false, id).Ok);
+    }
 
     internal static PersonalConnectionDto Mine(string name = "My dev box") => new()
     {

@@ -281,6 +281,12 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         await ben.GotoAsync(ana.Origin);
         await Assertions.Expect(ben.GetByTestId("signin-page")).ToBeVisibleAsync(Slow);
 
+        const string reserve = """
+            async name => (await import('./js/akml-indexeddb.js')).compareExchange('teamAuth', 'test:contention', null, name)
+            """;
+        var writes = await Task.WhenAll(ana.Page.EvaluateAsync<bool>(reserve, "ana"), ben.EvaluateAsync<bool>(reserve, "ben"));
+        Assert.Single(writes, won => won);
+
         var accountTimeout = new LocatorAssertionsToHaveAttributeOptions { Timeout = 60_000 };
         await ana.SignInAsync("ana", AnaPassword);
         await Assertions.Expect(ana.Page.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as ana", accountTimeout);

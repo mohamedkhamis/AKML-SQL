@@ -2096,6 +2096,7 @@
         bool runningAtCheck = tab.IsExecuting;
         var transaction = await ConfirmCloseTransactionAsync(tab);
         if (transaction == CloseTransactionAnswer.Kept) return;
+        var discardText = false;
         if (tab.IsModified)
         {
             var choice = await Dialogs.ChooseAsync(new DialogRequest
@@ -2111,7 +2112,8 @@
                 CancelTestId = "doc-close-cancel",
             });
             if (choice == DialogChoice.Cancel) return;
-            if (choice == DialogChoice.Confirm && !await SaveTabAsync(tab)) return;
+            discardText = choice == DialogChoice.Alternate;
+            if (!discardText && !await SaveTabAsync(tab)) return;
         }
         if (tab.IsClosing || !QueryTabs.Tabs.Contains(tab)) return;   // closed while a question was open
         // A run that ended while a question was open may have left a transaction open (FR-007: the warning comes before the close)
@@ -2128,6 +2130,7 @@
             if (tab.IsClosing || !QueryTabs.Tabs.Contains(tab)) return;
         }
 
+        if (tab.IsModified && !discardText) return;
         bool wasActive = ReferenceEquals(tab, Tab);
         tab.IsClosing = true;
         tab.CancelRequested = true;   // a run still connecting is not sent

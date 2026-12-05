@@ -83,7 +83,7 @@ public sealed class TeamConnections
             // The engine builds the string from the stored definition, so a remembered password only ever goes to its server.
             typed = SqlPassword(request.ConnectionString);
             var database = string.IsNullOrWhiteSpace(request.Database) ? personal.Database : request.Database!;
-            var password = typed ?? (personal.WindowsAuth ? null : Personal.Password(userId, personal.Id));
+            var password = typed ?? (personal.WindowsAuth ? null : Personal.Password(userId, personal.Id, personal.RowVersion));
             connectionString = TeamConnectionStrings.SqlServer(personal.Server, personal.Port, database, personal.Login, password,
                 personal.Options, windowsAuth: personal.WindowsAuth);
         }
@@ -104,7 +104,7 @@ public sealed class TeamConnections
 
         var db = DatabaseOf(supplied.ConnectionString, DatabaseKind.SqlServer);
         return TeamConnectDecision.Allow(new TeamConnectTarget(supplied.ConnectionString, DatabaseKind.SqlServer, db, null, null, false,
-            personal?.Id, personal?.Name, Array.Empty<string>(), typed != null));
+            personal?.Id, personal?.Name, Array.Empty<string>(), typed != null, personal?.RowVersion));
     }
 
     private TeamConnectDecision DecidePostgres(string userId, TeamConnectRequest request, PersonalConnectionRecord? personal, RpcContext? ctx)
@@ -116,7 +116,7 @@ public sealed class TeamConnections
             typed = PgPassword(request.ConnectionString);
             var database = string.IsNullOrWhiteSpace(request.Database) ? personal.Database : request.Database!;
             connectionString = TeamConnectionStrings.PostgreSql(personal.Server, personal.Port, database, personal.Login,
-                typed ?? Personal.Password(userId, personal.Id), personal.Options);
+                typed ?? Personal.Password(userId, personal.Id, personal.RowVersion), personal.Options);
         }
         else
         {
@@ -130,7 +130,7 @@ public sealed class TeamConnections
         // Research R12: a role with nothing but reading opens its sessions read only, its own connections included.
         connectionString = PgConnectionFactory.WithReadOnly(connectionString, Resolver.ReadOnlyFor(userId, null));
         return TeamConnectDecision.Allow(new TeamConnectTarget(connectionString, DatabaseKind.PostgreSql, DatabaseOf(connectionString, DatabaseKind.PostgreSql),
-            null, null, false, personal?.Id, personal?.Name, Array.Empty<string>(), typed != null));
+            null, null, false, personal?.Id, personal?.Name, Array.Empty<string>(), typed != null, personal?.RowVersion));
     }
 
     /// <summary>
@@ -168,8 +168,7 @@ public sealed class TeamConnections
         if (string.IsNullOrEmpty(password)) return false;
         try
         {
-            Personal.Remember(userId, id, password!);
-            return true;
+            return Personal.Remember(userId, id, password!, target.PersonalRowVersion);
         }
         catch (Exception ex)
         {

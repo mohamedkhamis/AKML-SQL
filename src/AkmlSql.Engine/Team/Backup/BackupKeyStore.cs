@@ -18,6 +18,7 @@ public sealed class BackupKeyStore
     public const int Iterations = 600_000;
     public const string TooShortText = "Use a passphrase of at least 12 characters.";
 
+    private static readonly object ReplaceLock = new();
     private readonly string _path;
     private readonly IKeyProtector _protector;
     private readonly int _iterations;
@@ -47,18 +48,19 @@ public sealed class BackupKeyStore
             Iterations = _iterations,
             Key = Convert.ToBase64String(key),
         });
+        var temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             var dir = Path.GetDirectoryName(_path)!;
             Directory.CreateDirectory(dir);
-            var temp = _path + ".tmp";
             File.WriteAllBytes(temp, _protector.Protect(record));
-            File.Move(temp, _path, overwrite: true);
+            lock (ReplaceLock) File.Move(temp, _path, overwrite: true);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(key);
             CryptographicOperations.ZeroMemory(record);
+            if (File.Exists(temp)) File.Delete(temp);
         }
         return Array.Empty<string>();
     }
@@ -72,7 +74,9 @@ public sealed class BackupKeyStore
         if (!File.Exists(_path)) return false;
         try
         {
-            var plain = _protector.Unprotect(File.ReadAllBytes(_path));
+            byte[] protectedRecord;
+            lock (ReplaceLock) protectedRecord = File.ReadAllBytes(_path);
+            var plain = _protector.Unprotect(protectedRecord);
             try
             {
                 var record = JsonSerializer.Deserialize<Record>(plain);

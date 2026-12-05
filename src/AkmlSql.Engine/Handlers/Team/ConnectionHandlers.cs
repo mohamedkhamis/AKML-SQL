@@ -72,9 +72,15 @@ public sealed class PersonalConnectionHandler(TeamServices team)
             case PersonalConnectionActions.ForgetPassword:
                 result = store.ForgetPassword(me.UserId, id);
                 break;
-            case PersonalConnectionActions.Add or PersonalConnectionActions.Update:
+            case PersonalConnectionActions.Add or PersonalConnectionActions.Update or PersonalConnectionActions.Import:
                 if (!Holds(me.UserId, TeamPermissions.ConnectionsPersonal)) return Task.FromResult(Refused(ConnectionTexts.NeedsPersonal));
                 if (request.Connection == null) return Task.FromResult(Refused(ConnectionTexts.NotFound));
+                if (request.Action == PersonalConnectionActions.Import)
+                {
+                    if (!Guid.TryParseExact(id, "N", out var importId)) return Task.FromResult(Refused("Invalid import identifier."));
+                    result = store.Add(me.UserId, request.Connection, null, false, importId);
+                    break;
+                }
                 result = request.Action == PersonalConnectionActions.Add
                     ? store.Add(me.UserId, request.Connection, request.Password, request.Remember)
                     : store.Update(me.UserId, request.Connection, request.Password, request.Remember);

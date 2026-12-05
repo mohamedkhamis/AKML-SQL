@@ -93,15 +93,17 @@ internal sealed class TeamConnections : ITeamConnections, IDisposable
                 {
                     Action = action, Connection = connection, Password = string.IsNullOrEmpty(password) ? null : password, Remember = remember,
                 }, CancellationToken.None).ConfigureAwait(false)
-                ?? new PersonalConnectionResponse { Ok = false, Problems = new[] { "The AKML server did not answer." } };
+                ?? (action == PersonalConnectionActions.Import
+                    ? throw new InvalidOperationException("The AKML server did not answer.")
+                    : new PersonalConnectionResponse { Ok = false, Problems = new[] { "The AKML server did not answer." } });
             if (reply.Ok) await RefreshAsync().ConfigureAwait(false);
             return reply;
         }
-        catch (EngineRefusedException ex)
+        catch (EngineRefusedException ex) when (action != PersonalConnectionActions.Import)
         {
             return new PersonalConnectionResponse { Ok = false, Problems = new[] { ex.Message } };
         }
-        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
+        catch (Exception ex) when (action != PersonalConnectionActions.Import && ex is (InvalidOperationException or OperationCanceledException))
         {
             return new PersonalConnectionResponse { Ok = false, Problems = new[] { "Can't reach the AKML server." } };
         }

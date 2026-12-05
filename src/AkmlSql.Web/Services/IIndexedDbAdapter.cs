@@ -27,6 +27,10 @@ public interface IIndexedDbAdapter
     /// <summary>Insert or replace a record. The store is created on first write.</summary>
     Task SetAsync(string store, string key, string valueJson);
 
+    /// <summary>Replace a record only if its stored JSON still equals the value read. Null expects an absent key.</summary>
+    Task<bool> CompareExchangeAsync(string store, string key, string? expected, string replacement) =>
+        throw new NotSupportedException("This adapter cannot update a record atomically.");
+
     /// <summary>Remove a record. No-op when the record does not exist.</summary>
     Task DeleteAsync(string store, string key);
 

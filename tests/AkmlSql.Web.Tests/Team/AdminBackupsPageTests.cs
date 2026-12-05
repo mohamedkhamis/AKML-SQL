@@ -47,6 +47,19 @@ public sealed class AdminBackupsPageTests : AdminPageTestBase
         Assert.Contains("team restore --file", cut.Markup);
     }
     [Fact]
+    public void Changing_folder_replaces_the_previous_download_list()
+    {
+        Admin.BackupAnswer = request => new() { Ok = true, Status = _status, Backups = new[] {
+            new BackupFileDto { Name = request.Action == BackupActions.SetFolder ? "new.akmlbackup" : "old.akmlbackup" } } };
+        var page = Render();
+        Assert.Contains("old.akmlbackup", page.Markup);
+        page.Find("[data-testid=admin-backup-folder]").Change(@"D:\Team backups");
+        page.Find("[data-testid=admin-backup-folder-save]").Click();
+        page.WaitForAssertion(() => Assert.Contains("new.akmlbackup", page.Markup));
+        Assert.DoesNotContain("old.akmlbackup", page.Markup);
+    }
+
+    [Fact]
     public void Download_collects_every_chunk_in_order_before_invoking_the_blob_helper()
     {
         var module = Ctx.JSInterop.SetupModule("./js/akml-download.js"); module.SetupVoid("downloadBytes", _ => true).SetVoidResult();

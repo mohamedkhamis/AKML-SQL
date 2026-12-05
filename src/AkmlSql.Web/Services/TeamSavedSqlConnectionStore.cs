@@ -137,6 +137,7 @@ internal sealed class TeamSavedSqlConnectionStore : ISavedSqlConnectionStore
             Login = p.Login,
             TrustServerCertificate = options.TrustServerCertificate,
             SslMode = kind == DatabaseKind.PostgreSql ? options.SslMode : null,
+            RootCertificatePath = kind == DatabaseKind.PostgreSql ? options.RootCertificatePath : null,
             RememberPassword = p.HasRememberedPassword,
             PersonalConnectionId = p.Id,
             RowVersion = p.RowVersion,
@@ -153,12 +154,13 @@ internal sealed class TeamSavedSqlConnectionStore : ISavedSqlConnectionStore
         Database = c.Database,
         WindowsAuth = c.Kind == DatabaseKind.SqlServer && c.WindowsAuth,
         Login = c.WindowsAuth && c.Kind == DatabaseKind.SqlServer ? null : c.Login,
-        Options = new Options(true, c.TrustServerCertificate, c.Kind == DatabaseKind.PostgreSql ? c.SslMode : null).ToJson(),
+        Options = new Options(true, c.TrustServerCertificate, c.Kind == DatabaseKind.PostgreSql ? c.SslMode : null,
+            c.Kind == DatabaseKind.PostgreSql ? c.RootCertificatePath : null).ToJson(),
         RowVersion = c.RowVersion,
     };
 
     /// <summary>The definition's options as the engine stores them (camelCase JSON).</summary>
-    internal sealed record Options(bool Encrypt = true, bool TrustServerCertificate = false, string? SslMode = null)
+    internal sealed record Options(bool Encrypt = true, bool TrustServerCertificate = false, string? SslMode = null, string? RootCertificatePath = null)
     {
         private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 

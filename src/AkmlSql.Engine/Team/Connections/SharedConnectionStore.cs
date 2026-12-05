@@ -7,7 +7,7 @@ using Microsoft.Data.Sqlite;
 namespace AkmlSql.Engine.Team.Connections;
 
 /// <summary>The connection options a definition carries (data-model §1.6, the <c>options</c> JSON).</summary>
-public sealed record ConnectionOptions(bool Encrypt = true, bool TrustServerCertificate = false, string? SslMode = null)
+public sealed record ConnectionOptions(bool Encrypt = true, bool TrustServerCertificate = false, string? SslMode = null, string? RootCertificatePath = null)
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
@@ -16,6 +16,21 @@ public sealed record ConnectionOptions(bool Encrypt = true, bool TrustServerCert
         if (string.IsNullOrWhiteSpace(json)) return new ConnectionOptions();
         try { return JsonSerializer.Deserialize<ConnectionOptions>(json, Json) ?? new ConnectionOptions(); }
         catch (JsonException) { return new ConnectionOptions(); }
+    }
+
+    internal static string? ValidatePostgreSql(string? json)
+    {
+        try
+        {
+            var options = string.IsNullOrWhiteSpace(json) ? new ConnectionOptions() : JsonSerializer.Deserialize<ConnectionOptions>(json, Json);
+            if (options == null) return "Invalid PostgreSQL connection options.";
+            AkmlSql.Core.Connections.PgConnectionString.DriverSslMode(options.SslMode);
+            if (!string.IsNullOrWhiteSpace(options.RootCertificatePath) && !AkmlSql.Engine.PostgreSql.PgTargetGuard.IsLocalCanonicalPath(options.RootCertificatePath))
+                return AkmlSql.Engine.PostgreSql.PgTargetGuard.CertificatePathRefused;
+            return null;
+        }
+        catch (JsonException) { return "Invalid PostgreSQL connection options."; }
+        catch (ArgumentException ex) { return ex.Message; }
     }
 
     public string ToJson() => JsonSerializer.Serialize(this, Json);
@@ -111,11 +126,12 @@ public sealed class SharedConnectionStore
     }
 
     /// <summary>The stored password, for the engine to open the connection; never for a reply.</summary>
-    internal string? Password(string id)
+    internal string? Password(string id, long? version = null)
     {
         using var conn = _store.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT secret FROM shared_connections WHERE id = $id";
+        cmd.CommandText = "SELECT secret FROM shared_connections WHERE id = $id AND ($version IS NULL OR row_version = $version)";
+        cmd.Parameters.AddWithValue("$version", (object?)version ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$id", id);
         return cmd.ExecuteScalar() is byte[] blob && blob.Length > 0 ? _vault.UnprotectString(blob, Aad(id)) : null;
     }
@@ -134,15 +150,19 @@ public sealed class SharedConnectionStore
         return ConnectionResult.Success(Get(id));
     }
 
-    /// <summary>Changes a definition from its row version; a null or empty <paramref name="newPassword"/> keeps the stored one.</summary>
+    /// <summary>Changes a definition from its row version. A blank password keeps the stored one only for the same endpoint.</summary>
     public ConnectionResult Update(SharedConnectionDto dto, string? newPassword)
     {
-        var current = Get(dto.Id);
-        if (current == null) return ConnectionResult.Refused(ConnectionTexts.NotFound);
-        var keepsPassword = string.IsNullOrEmpty(newPassword);
-        if (Validate(dto, keepsPassword && current.HasPassword ? "(kept)" : newPassword, isNew: false) is { } problem) return ConnectionResult.Refused(problem);
+        if (string.IsNullOrEmpty(dto.Id)) return ConnectionResult.Refused(ConnectionTexts.NotFound);
         using var conn = _store.Open();
         using var tx = conn.BeginTransaction();
+        var current = Read(conn, tx, dto.Id).FirstOrDefault();
+        if (current == null) return ConnectionResult.Refused(ConnectionTexts.NotFound);
+        if (current.RowVersion != dto.RowVersion) return ConnectionResult.ConflictResult();
+        var keepsPassword = string.IsNullOrEmpty(newPassword);
+        if (keepsPassword && current.HasPassword && dto.AuthMode == SharedConnectionAuthModes.Sql && !SameEndpoint(current, dto))
+            return ConnectionResult.Refused("Enter a password for the changed server, port or login.");
+        if (Validate(dto, keepsPassword && current.HasPassword ? "(kept)" : newPassword, isNew: false) is { } problem) return ConnectionResult.Refused(problem);
         if (NameTaken(conn, tx, dto.Name, dto.Id)) return ConnectionResult.Refused(ConnectionTexts.NameTaken);
         var values = Values(dto.Id, dto, keepsPassword ? null : Seal(dto.Id, dto, newPassword)).ToList();
         values.Add(("$rv", (long)dto.RowVersion));
@@ -161,6 +181,16 @@ public sealed class SharedConnectionStore
         tx.Commit();
         return ConnectionResult.Success(Get(dto.Id));
     }
+
+    /// <summary>
+    /// Whether the form still names what the stored password was given for: the same kind, server, port and login. The name,
+    /// the databases and the options may differ — they do not decide who receives the password.
+    /// </summary>
+    internal static bool SameEndpoint(SharedConnectionRecord stored, SharedConnectionDto form) =>
+        string.Equals(stored.Kind, form.Kind, StringComparison.Ordinal)
+        && string.Equals(stored.Server.Trim(), (form.Server ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
+        && stored.Port == form.Port
+        && string.Equals((stored.Login ?? string.Empty).Trim(), (form.Login ?? string.Empty).Trim(), StringComparison.Ordinal);
 
     public ConnectionResult Delete(string id)
     {
@@ -240,6 +270,7 @@ public sealed class SharedConnectionStore
         var name = dto.Name?.Trim() ?? string.Empty;
         if (name.Length is 0 or > MaxNameLength) return ConnectionTexts.NameRule;
         if (dto.Kind is not (ConnectionKinds.SqlServer or ConnectionKinds.PostgreSql)) return ConnectionTexts.UnknownKind;
+        if (dto.Kind == ConnectionKinds.PostgreSql && ConnectionOptions.ValidatePostgreSql(dto.Options) is { } tlsProblem) return tlsProblem;
         if (string.IsNullOrWhiteSpace(dto.Server)) return ConnectionTexts.ServerRequired;
         if (dto.Port is { } port && (port < 1 || port > 65535)) return ConnectionTexts.PortRule;
         if (string.IsNullOrWhiteSpace(dto.DefaultDatabase)) return ConnectionTexts.DatabaseRequired;

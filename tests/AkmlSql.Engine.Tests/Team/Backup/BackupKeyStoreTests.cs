@@ -73,6 +73,17 @@ public sealed class BackupKeyStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Concurrent_replacements_leave_one_complete_key_and_no_temporary_files()
+    {
+        var phrases = Enumerable.Range(1, 12).Select(i => Passphrase + i).ToArray();
+        var results = await Task.WhenAll(phrases.Select(p => Task.Run(() => NewStore().SetPassphrase(p))));
+        Assert.All(results, result => Assert.Empty(result));
+        Assert.True(NewStore().TryGetKey(out var key, out var salt, out var iterations));
+        Assert.Single(phrases, p => BackupKeyStore.DeriveKey(p, salt, iterations).SequenceEqual(key));
+        Assert.Empty(Directory.GetFiles(_keys, "*.tmp"));
+    }
+
+    [Fact]
     public void A_damaged_file_reads_as_no_key()
     {
         var store = NewStore();

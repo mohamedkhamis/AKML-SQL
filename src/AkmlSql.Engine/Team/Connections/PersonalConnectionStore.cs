@@ -58,30 +58,31 @@ public sealed class PersonalConnectionStore
     }
 
     /// <summary>The owner's remembered password, for the engine to open the connection; never for a reply.</summary>
-    internal string? Password(string userId, string id)
+    internal string? Password(string userId, string id, long? version = null)
     {
         using var conn = _store.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT secret FROM personal_connections WHERE id = $id AND user_id = $u";
+        cmd.CommandText = "SELECT secret FROM personal_connections WHERE id = $id AND user_id = $u AND ($v IS NULL OR row_version=$v)";
+        cmd.Parameters.AddWithValue("$v", (object?)version ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$u", userId);
         return cmd.ExecuteScalar() is byte[] blob && blob.Length > 0 ? _vault.UnprotectString(blob, Aad(id)) : null;
     }
 
-    public PersonalResult Add(string userId, PersonalConnectionDto dto, string? password, bool remember)
+    public PersonalResult Add(string userId, PersonalConnectionDto dto, string? password, bool remember, Guid? importId = null)
     {
         if (Validate(dto) is { } problem) return PersonalResult.Refused(problem);
-        var id = Guid.NewGuid().ToString("N");
+        var id = (importId ?? Guid.NewGuid()).ToString("N");
         using var conn = _store.Open();
         TeamStore.Exec(conn,
             "INSERT INTO personal_connections (id, user_id, name, kind, server, port, database_name, windows_auth, login, secret, options) " +
-            "VALUES ($id, $u, $n, $kind, $s, $p, $db, $w, $login, $secret, $options)", null,
+            "VALUES ($id, $u, $n, $kind, $s, $p, $db, $w, $login, $secret, $options)" + (importId.HasValue ? " ON CONFLICT(id) DO NOTHING" : ""), null,
             Values(id, userId, dto, remember && !dto.WindowsAuth && !string.IsNullOrEmpty(password) ? _vault.ProtectString(password!, Aad(id)) : null));
-        return PersonalResult.Success(Get(userId, id));
+        return Get(userId, id) is { } saved ? PersonalResult.Success(saved) : PersonalResult.Refused(ConnectionTexts.NotFound);
     }
 
     /// <summary>Changes a connection of the owner. A new password with <paramref name="remember"/> replaces the remembered one;
-    /// none keeps it; Windows authentication drops it.</summary>
+    /// a blank keeps it only for the same endpoint and login.</summary>
     public PersonalResult Update(string userId, PersonalConnectionDto dto, string? password, bool remember)
     {
         if (Validate(dto) is { } problem) return PersonalResult.Refused(problem);
@@ -91,7 +92,8 @@ public sealed class PersonalConnectionStore
         using var cmd = conn.CreateCommand();
         cmd.CommandText =
             "UPDATE personal_connections SET name = $n, kind = $kind, server = $s, port = $p, database_name = $db, windows_auth = $w, login = $login, " +
-            "options = $options, " + (dto.WindowsAuth ? "secret = NULL, " : replace ? "secret = $secret, " : string.Empty) +
+            "options = $options, secret = CASE WHEN $w = 1 THEN NULL WHEN $secret IS NOT NULL THEN $secret " +
+            "WHEN kind = $kind AND server = $s COLLATE NOCASE AND port IS $p AND login IS $login THEN secret END, " +
             "row_version = row_version + 1 WHERE id = $id AND user_id = $u";
         foreach (var (name, value) in Values(dto.Id, userId, dto, replace ? _vault.ProtectString(password!, Aad(dto.Id)) : null))
             cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
@@ -100,11 +102,16 @@ public sealed class PersonalConnectionStore
     }
 
     /// <summary>Keeps a password the server accepted (a connect with Remember on).</summary>
-    public void Remember(string userId, string id, string password)
+    public bool Remember(string userId, string id, string password, long? version = null)
     {
         using var conn = _store.Open();
-        TeamStore.Exec(conn, "UPDATE personal_connections SET secret = $secret WHERE id = $id AND user_id = $u AND windows_auth = 0", null,
-            ("$secret", _vault.ProtectString(password, Aad(id))), ("$id", id), ("$u", userId));
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE personal_connections SET secret=$secret WHERE id=$id AND user_id=$u AND windows_auth=0 AND ($v IS NULL OR row_version=$v)";
+        cmd.Parameters.AddWithValue("$secret", _vault.ProtectString(password, Aad(id)));
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$u", userId);
+        cmd.Parameters.AddWithValue("$v", (object?)version ?? DBNull.Value);
+        return cmd.ExecuteNonQuery() == 1;
     }
 
     public PersonalResult Remove(string userId, string id)
@@ -139,6 +146,7 @@ public sealed class PersonalConnectionStore
         var name = dto.Name?.Trim() ?? string.Empty;
         if (name.Length is 0 or > SharedConnectionStore.MaxNameLength) return ConnectionTexts.NameRule;
         if (dto.Kind is not (ConnectionKinds.SqlServer or ConnectionKinds.PostgreSql)) return ConnectionTexts.UnknownKind;
+        if (dto.Kind == ConnectionKinds.PostgreSql && ConnectionOptions.ValidatePostgreSql(dto.Options) is { } tlsProblem) return tlsProblem;
         if (string.IsNullOrWhiteSpace(dto.Server)) return ConnectionTexts.ServerRequired;
         if (dto.Port is { } port && (port < 1 || port > 65535)) return ConnectionTexts.PortRule;
         if (dto.WindowsAuth && dto.Kind != ConnectionKinds.SqlServer) return "Windows authentication is for SQL Server.";

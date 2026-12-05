@@ -226,6 +226,28 @@ public sealed class LibraryEditorFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task Edits_made_while_saving_leave_the_tab_dirty_for_the_close_dialog()
+    {
+        var (tabs, flow) = await OpenAsync();
+        var tab = tabs.Active!;
+        var editor = Show(tab, "SELECT 1;");
+        Assert.True(await flow.SaveToLibraryAsync(tab));
+        editor.Value = "SELECT 2;";
+        tab.Document.OnTextChanged(editor.Value);
+        _library.ActAnswer = _ =>
+        {
+            editor.Value = "SELECT 3;";
+            tab.Document.OnTextChanged(editor.Value);
+            return null;
+        };
+
+        Assert.False(await flow.SaveAsync(tab));
+        Assert.True(tab.IsModified);
+        Assert.Equal("SELECT 2;", _library.Queries.Single().SqlText);
+        Assert.Equal("SELECT 3;", await tab.Document.CurrentTextAsync());
+    }
+
+    [Fact]
     public async Task An_offline_save_keeps_the_link_and_edits_until_the_library_accepts_them()
     {
         var (tabs, flow) = await OpenAsync();

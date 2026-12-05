@@ -19,7 +19,7 @@ public sealed record TeamConnectRequest(
 /// <param name="PasswordTyped">The browser typed the password (a personal connection may remember it once the server accepts it).</param>
 public sealed record TeamConnectTarget(
     string ConnectionString, DatabaseKind Kind, string Database, string? SharedConnectionId, string? GrantLevel, bool EngineAccount,
-    string? PersonalConnectionId, string? ConnectionName, IReadOnlyList<string> AllowedDatabases, bool PasswordTyped);
+    string? PersonalConnectionId, string? ConnectionName, IReadOnlyList<string> AllowedDatabases, bool PasswordTyped, long? PersonalRowVersion = null);
 
 /// <summary>
 /// The gate's answer. <see cref="Applies"/> false: not a Team request (the named pipe, or Team mode not on) — the classic path
@@ -101,7 +101,7 @@ public sealed class SharedConnectionResolver
         }
 
         var kind = KindOf(record.Kind);
-        var connectionString = Build(record, db, record.UsesEngineWindowsAccount ? null : _store.Password(record.Id));
+        var connectionString = Build(record, db, record.UsesEngineWindowsAccount ? null : _store.Password(record.Id, record.RowVersion));
         if (kind == DatabaseKind.PostgreSql) connectionString = PgConnectionFactory.WithReadOnly(connectionString, ReadOnlyFor(userId, level));
         return TeamConnectDecision.Allow(new TeamConnectTarget(connectionString, kind, db, record.Id, level, record.UsesEngineWindowsAccount,
             null, record.Name, record.AllowedDatabases, PasswordTyped: false));
@@ -126,15 +126,18 @@ public sealed class SharedConnectionResolver
             return new ConnectionTestDto { Ok = false, Message = ConnectionTexts.EngineWindowsSqlServerOnly };
         var password = engineAccount ? null
             : !string.IsNullOrEmpty(newPassword) ? newPassword
-            : string.IsNullOrEmpty(dto.Id) ? null : _store.Password(dto.Id);
+            : !string.IsNullOrEmpty(dto.Id) && _store.Get(dto.Id) is { } stored && SharedConnectionStore.SameEndpoint(stored, dto)
+                ? _store.Password(dto.Id, stored.RowVersion) : null;
         if (!engineAccount && string.IsNullOrEmpty(password)) return new ConnectionTestDto { Ok = false, Message = ConnectionTexts.PasswordRequired };
 
         var database = string.IsNullOrWhiteSpace(dto.DefaultDatabase)
             ? (dto.Kind == ConnectionKinds.PostgreSql ? "postgres" : "master") : dto.DefaultDatabase.Trim();
-        var connectionString = TeamConnectionStrings.For(dto.Kind, dto.Server, dto.Port, database, dto.Login, password,
-            ConnectionOptions.Parse(dto.Options), engineAccount);
+        if (dto.Kind == ConnectionKinds.PostgreSql && ConnectionOptions.ValidatePostgreSql(dto.Options) is { } problem)
+            return new ConnectionTestDto { Ok = false, Message = problem };
         try
         {
+            var connectionString = TeamConnectionStrings.For(dto.Kind, dto.Server, dto.Port, database, dto.Login, password,
+                ConnectionOptions.Parse(dto.Options), engineAccount);
             var probe = await Probe(connectionString, KindOf(dto.Kind), ct).ConfigureAwait(false);
             return new ConnectionTestDto
             {

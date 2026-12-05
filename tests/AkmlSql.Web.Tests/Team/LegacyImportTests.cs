@@ -88,6 +88,30 @@ public sealed class LegacyImportTests
         Assert.Equal(1, s.Db.Count(StoreNames.SharedDatabase, StoreNames.Snippets));
     }
     [Fact]
+    public async Task Retrying_after_the_last_write_keeps_each_item_and_the_active_style_once()
+    {
+        using var s = new Setup();
+        await s.Prepare();
+        var existing = new FormattingProfile();
+        existing.Metadata.Name = "Legacy style";
+        await s.Profiles.SaveAsync("existing", existing);
+        var import = (ILegacyImport)s.Import;
+        await import.ImportAsync();
+        var active = await s.Profiles.GetActiveIdAsync();
+        Assert.Single(await s.Profiles.ListAsync(), p => p.Name == "Legacy style (imported 2)");
+        await s.Profiles.RenameAsync(active!, "My renamed style");
+        await s.Db.DeleteAsync(StoreNames.TeamAuth, "legacyImport");
+
+        await import.ImportAsync();
+
+        Assert.DoesNotContain(await s.Profiles.ListAsync(), p => p.Name == "Legacy style (imported 2)");
+        Assert.Single(await s.Profiles.ListAsync(), p => p.Name == "My renamed style");
+        Assert.Equal(active, await s.Profiles.GetActiveIdAsync());
+        Assert.Single(await s.Snippets.ListAsync(), p => p.Metadata.Title == "Legacy snippet");
+        Assert.Single(s.Connections.PersonalList);
+    }
+
+    [Fact]
     public async Task Connections_are_skipped_when_the_account_cannot_add_personal_connections()
     {
         using var s = new Setup(); s.Team.As("ana", TeamPermissions.RunRead); s.Connections.CanAddPersonal = false;

@@ -93,6 +93,7 @@ namespace AkmlSql.Core.Ipc.Messages
     public static class PersonalConnectionActions
     {
         public const string Add = "add";
+        public const string Import = "import";
         public const string Update = "update";
         public const string Remove = "remove";
         public const string ForgetPassword = "forgetPassword";

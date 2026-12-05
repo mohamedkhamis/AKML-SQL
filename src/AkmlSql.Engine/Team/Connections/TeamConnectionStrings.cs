@@ -56,8 +56,13 @@ public static class TeamConnectionStrings
             ApplicationName = PgConnectionString.ApplicationName,
         };
         if (!string.IsNullOrEmpty(password)) builder.Password = password;
-        if (!string.IsNullOrWhiteSpace(options.SslMode) && Enum.TryParse<SslMode>(options.SslMode, ignoreCase: true, out var mode))
-            builder.SslMode = mode;
+        builder.SslMode = Enum.Parse<SslMode>(PgConnectionString.DriverSslMode(options.SslMode));
+        if (!string.IsNullOrWhiteSpace(options.RootCertificatePath))
+        {
+            if (!AkmlSql.Engine.PostgreSql.PgTargetGuard.IsLocalCanonicalPath(options.RootCertificatePath))
+                throw new ArgumentException(AkmlSql.Engine.PostgreSql.PgTargetGuard.CertificatePathRefused);
+            builder.RootCertificate = options.RootCertificatePath;
+        }
         return builder.ConnectionString;
     }
 

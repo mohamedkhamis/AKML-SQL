@@ -3120,3 +3120,14 @@ Fixed cross-tab Team sign-out, offline saves of linked library queries, and pref
 older backup or one without a settings document. Two Chromium tests passed on a disposable Team engine,
 covering account isolation across reloads and removal of a user's browser data. All 2,905 Web tests,
 382 JavaScript tests, and both theme drift checks passed.
+
+### 2026-12-05 PR 262 review fixes
+
+Preserved PostgreSQL certificate verification on Team connections and bound stored passwords to the edited
+connection endpoint. Fixed concurrent browser sign-in record writes, closing a library tab with edits made
+during Save, and duplicate items after an interrupted legacy import. Concurrent backup passphrase changes
+use separate temporary files. Changing the backup folder refreshes its download list.
+
+The full Release solution built successfully. All 2,911 Web tests and 382 JavaScript tests passed.
+The Team engine suite passed 875 tests with eight skipped. Core passed 1,750 with three skipped.
+A two-tab Chromium test on a disposable Team engine verified competing IndexedDB writes and sign-out across reloads.

@@ -79,7 +79,11 @@ public sealed class BackupService(TeamServices team) : IDisposable
                 try
                 {
                     var folder = ValidateFolder(request.Folder);
-                    Update("folder=$folder", ("$folder", folder)); return new() { Ok = true, Status = Status() };
+                    var archives = ListArchives(folder);
+                    Update("folder=$folder", ("$folder", folder));
+                    var status = Status();
+                    status.Folder = folder;
+                    return new() { Ok = true, Status = status, Backups = archives };
                 }
                 catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
                 { return new() { Ok = false, Message = "Choose an absolute, writable backup folder outside the web root and Team store.", Status = Status() }; }

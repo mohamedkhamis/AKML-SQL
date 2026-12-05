@@ -156,7 +156,7 @@
     }
 
     private Task RefreshAsync() => ActAsync(new() { Action = BackupActions.List }, Area.Actions, list: true);
-    private Task SaveFolderAsync() => ActAsync(new() { Action = BackupActions.SetFolder, Folder = _folder }, Area.Folder);
+    private Task SaveFolderAsync() => ActAsync(new() { Action = BackupActions.SetFolder, Folder = _folder }, Area.Folder, list: true);
     private Task BackUpNowAsync() => ActAsync(new() { Action = BackupActions.BackupNow }, Area.Actions, list: true);
     private async Task SavePassphraseAsync()
     {

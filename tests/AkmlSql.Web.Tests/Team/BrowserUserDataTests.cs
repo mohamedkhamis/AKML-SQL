@@ -233,6 +233,15 @@ public sealed class BrowserUserDataTests
         public DeleteWatchingAdapter(InMemoryIndexedDbAdapter inner) => _inner = inner;
 
         public Func<Task>? OnDelete { get; set; }
+        public Func<Task>? BeforeWrite { get; set; }
+
+        public async Task<bool> CompareExchangeAsync(string store, string key, string? expected, string replacement)
+        {
+            var before = BeforeWrite;
+            BeforeWrite = null;
+            if (before != null) await before();
+            return await _inner.CompareExchangeAsync(store, key, expected, replacement);
+        }
 
         public Task<string?> GetAsync(string store, string key) => _inner.GetAsync(store, key);
         public Task SetAsync(string store, string key, string valueJson) => _inner.SetAsync(store, key, valueJson);
@@ -247,6 +256,27 @@ public sealed class BrowserUserDataTests
             if (OnDelete != null) await OnDelete();
             await _inner.DeleteUserDatabaseAsync(name);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_sign_in_between_read_and_write_survives_another_tabs_update(bool signOut)
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var adapter = new DeleteWatchingAdapter(_db);
+        var alice = new BrowserUserData(adapter, _connections, _crypto);
+        await alice.InitializeAsync();
+        adapter.BeforeWrite = () => NewData().SaveSignInAsync(EngineId, OtherUserId, "bob", OtherToken, firstSignIn: true);
+
+        if (signOut) await alice.ClearSignInAsync(EngineId);
+        else await alice.RememberTeamModeAsync(EngineId, true);
+
+        var record = await alice.GetRecordAsync(EngineId);
+        Assert.Equal(OtherUserId, record!.UserId);
+        Assert.NotNull(record.WrappedToken);
+        Assert.True(record.FirstSignInNotice);
     }
 
     private const string OtherUserId = "9a8b7c6d5e4f40312a1b0c9d8e7f6a5b";

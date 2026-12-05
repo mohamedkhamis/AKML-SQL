@@ -91,6 +91,13 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
         return Task.CompletedTask;
     }
 
+    public Task<bool> CompareExchangeAsync(string store, string key, string? expected, string replacement)
+    {
+        var bucket = Bucket(store);
+        return Task.FromResult(!IsShut(store) && (expected == null
+            ? bucket.TryAdd(key, replacement) : bucket.TryUpdate(key, replacement, expected)));
+    }
+
     public Task DeleteAsync(string store, string key)
     {
         Bucket(store).TryRemove(key, out _);

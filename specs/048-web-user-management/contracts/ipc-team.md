@@ -205,7 +205,7 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 0 | `Action` | |
 | 1 | `ConnectionId` | |
 | 2 | `SharedConnectionDto Connection` | below |
-| 3 | `string? NewPassword` | write-only; null keeps the stored one. `test`: the stored one is used only while the form names the kind, server, port and login it was stored for; otherwise the reply is "Type the password again to test a changed server, port or login." and nothing is opened (as built, review R31). A form without an id is a new connection: it needs a typed password |
+| 3 | `string? NewPassword` | write-only; an update with a blank password keeps the stored one only for the same kind, server, port and login. `test`: the stored one is used only while the form names the kind, server, port and login it was stored for; otherwise the reply is "Type the password again to test a changed server, port or login." and nothing is opened (as built, review R31). A form without an id is a new connection: it needs a typed password |
 | 4 | `ConnectionGrantDto[] Grants` | below |
 
 **SharedConnectionDto**:
@@ -263,7 +263,7 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | --- | --- | --- |
 | 0 | `Ok` | |
 | 1 | `BackupStatusDto Status` | 0 `Folder`, 1 `HasPassphrase`, 2 `LastSuccessUtc`, 3 `LastFailureUtc`, 4 `LastError`, 5 `NextDueUtc` |
-| 2 | `BackupFileDto[] Backups` | 0 `Name`, 1 `CreatedUtc`, 2 `long SizeBytes`, 3 `Kind`, 4 `AkmlVersion` |
+| 2 | `BackupFileDto[] Backups` | Includes the new folder's archives on a successful `setFolder`. 0 `Name`, 1 `CreatedUtc`, 2 `long SizeBytes`, 3 `Kind`, 4 `AkmlVersion` |
 | 3 | `byte[] Chunk` | |
 | 4 | `long TotalLength` | |
 | 5 | `Message` | |
@@ -489,7 +489,7 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 
 **`PersonalConnection` (269/270).**
 
-- Actions: `add` · `update` · `remove` · `forgetPassword`.
+- Actions: `add` · `update` · `remove` · `forgetPassword` · `import`. Legacy import supplies a stable 32-digit hexadecimal GUID in `Connection.Id`. Repeating it returns the caller's existing row. Passwords are ignored on import.
 - Request keys: 0 `Action`, 1 `PersonalConnectionDto Connection`, 2 `string? Password` (write-only),
   3 `bool Remember`.
 - Response keys: 0 `Ok`, 1 `Connection`, 2 `Problems`.

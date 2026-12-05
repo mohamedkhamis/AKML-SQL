@@ -44,6 +44,12 @@ internal sealed class JsIndexedDbAdapter : IIndexedDbAdapter
         await mod.InvokeVoidAsync("set", store, key, valueJson).ConfigureAwait(false);
     }
 
+    public async Task<bool> CompareExchangeAsync(string store, string key, string? expected, string replacement)
+    {
+        var module = await _moduleLoader.Value.ConfigureAwait(false);
+        return await module.InvokeAsync<bool>("compareExchange", store, key, expected, replacement).ConfigureAwait(false);
+    }
+
     public async Task DeleteAsync(string store, string key)
     {
         var mod = await _moduleLoader.Value.ConfigureAwait(false);
