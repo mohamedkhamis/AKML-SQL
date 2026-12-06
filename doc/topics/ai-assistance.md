@@ -23,12 +23,23 @@ All of these are available from the AKML SQL menu and the editor right-click men
 - Kimi (Moonshot)
 - Ollama (local models)
 - LM Studio (local models)
+- Any service with an OpenAI-compatible API (the **Custom** provider), with ready-made templates for Groq, OpenRouter, DeepSeek, Mistral AI, xAI (Grok), Together AI, Fireworks AI, Cerebras, Perplexity and Qwen (Alibaba Cloud), and for a local vLLM or llama.cpp server
 
 Configure your provider and API key in **AKML SQL** -> **Options…** -> **AI assistance** — the **Test connection** button there verifies the provider, model, endpoint and key before you save. Ollama and LM Studio run on your own machine, so no data leaves it. Kimi defaults to the international endpoint (`api.moonshot.ai`); for the mainland-China service, set the endpoint to `https://api.moonshot.cn/v1`.
+
+### Start from a template
+
+When you add an agent, pick a service under **Start from a template**. The template fills in the provider, a model to start from and the endpoint, and names the agent after the service. You can change any of them before you save. A template for a cloud service also links to the page where you create its API key.
+
+The OpenAI-compatible services are saved as the **Custom** provider with the service's base URL as the endpoint, for example `https://api.groq.com/openai/v1`. Requests go to that URL followed by `/chat/completions`. A Custom agent that points at another service works the same way. Enter that service's base URL and a model it offers.
+
+The web edition has the same templates under **Settings** › **AI assistance** › **+ Add agent**. There, requests go straight from your browser to the service. Every template's service accepts such calls. Another server must allow calls from the AKML SQL page (CORS). It must use `https://`, unless it runs on your own computer.
 
 ## Where your API keys live
 
 Keys are wrapped (encrypted) at rest with Windows DPAPI, scoped to your Windows user account. Inside `config.json` they appear only as encrypted `dpapi:` blobs — never plaintext — and they are never written to log files.
+
+To see a stored key, edit the agent and click **Show** next to the empty key box. The key appears in the box. Leave it as it is to keep it, or type over it to replace it. In the web edition, the agent's details also have **Show**, with **Copy** and **Hide**. A key stays with its provider. For a Custom agent, it also stays with its server: if you change either one, enter a key for the new one.
 
 ## Schema-aware prompting
 

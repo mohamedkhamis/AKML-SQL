@@ -244,6 +244,45 @@
 
 .akml-ai-form { display: flex; flex-direction: column; gap: var(--akml-scalar-spacing-s); }
 .akml-ai-form .akml-field { margin-bottom: 0; }
+
+/* 2026-12: Add starts from a template — chips grouped by kind; the picked one is outlined in the accent colour. */
+.akml-agents__templates {
+    display: flex;
+    flex-direction: column;
+    gap: var(--akml-scalar-spacing-xs);
+    margin: 0;
+    padding: var(--akml-scalar-spacing-s);
+    border: 1px solid var(--akml-border-subtle);
+    border-radius: var(--akml-scalar-radius-s);
+}
+.akml-agents__templates legend { padding: 0 var(--akml-scalar-spacing-xs); font-weight: 600; }
+.akml-agents__template-group { display: grid; grid-template-columns: 11em minmax(0, 1fr); align-items: baseline; gap: var(--akml-scalar-spacing-s); }
+.akml-agents__template-group-name { color: var(--akml-text-secondary); font-size: var(--akml-type-chrome-size); }
+.akml-agents__template-chips { display: flex; flex-wrap: wrap; gap: var(--akml-scalar-spacing-xs); }
+.akml-agents__template {
+    padding: 2px var(--akml-scalar-spacing-s);
+    border: 1px solid var(--akml-border-default);
+    border-radius: var(--akml-scalar-radius-pill);
+    background-color: var(--akml-surface-panel);
+    color: var(--akml-text-primary);
+    font: inherit;
+    font-size: var(--akml-type-chrome-size);
+    cursor: pointer;
+}
+.akml-agents__template:hover { background-color: var(--akml-surface-hover); }
+.akml-agents__template:focus-visible { outline: 2px solid var(--akml-border-focus); outline-offset: 1px; }
+.akml-agents__template.is-on {
+    border-color: var(--akml-accent-primary);
+    box-shadow: inset 0 0 0 1px var(--akml-accent-primary);
+    background-color: var(--akml-surface-selection);
+    font-weight: 600;
+}
+
+/* The key box with its Show / Hide button; the stored key shown in the details. */
+.akml-agents__key-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--akml-scalar-spacing-s); }
+.akml-agents__key-help { margin: 0; }
+.akml-agents__key { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-xs); }
+.akml-agents__key-value { overflow-wrap: anywhere; user-select: all; }
 .akml-agents__row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--akml-scalar-spacing-m); }
 .akml-agents__test {
     display: flex;
@@ -263,4 +302,5 @@
 }
 @media (max-width: 600px) {
     .akml-agents__row { grid-template-columns: minmax(0, 1fr); }
+    .akml-agents__template-group { grid-template-columns: minmax(0, 1fr); }
 }

@@ -95,10 +95,11 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             agentsTab.Children.Add(agentListView.GridBlock);
             ctx.RegisterSearch("AI agents", "Add, edit, duplicate, delete and activate AI agents", "List", agentListView.List);
             ctx.RegisterSearch("Add AI agent",
-                "Connect an AI provider and model: Anthropic, OpenAI, Azure OpenAI, Gemini, Kimi, Ollama, LM Studio or a custom endpoint",
+                "Connect an AI provider and model from a template: Anthropic, OpenAI, Azure OpenAI, Gemini, Kimi, Groq, OpenRouter, " +
+                "DeepSeek, Mistral, xAI Grok, Together AI, Fireworks, Cerebras, Perplexity, Qwen, Ollama, LM Studio or a custom endpoint",
                 "Button", agentListView.ButtonRow);
             ctx.RegisterSearch("Edit AI agent",
-                "Change an agent's name, provider, model, API key or endpoint URL, or turn it off",
+                "Change an agent's name, provider, model, API key or endpoint URL, show the stored API key, or turn it off",
                 "Button", agentListView.ButtonRow);
             ctx.RegisterSearch("Test connection", "Verify the selected agent's provider, model, endpoint and key", "Button", agentListView.ButtonRow);
 

@@ -18,10 +18,12 @@ namespace AkmlSql.Web.Services;
 /// <para>
 /// Each provider is described by a wire "profile" — a request-body shape, an auth scheme, and
 /// an SSE delta parser. The OpenAI-compatible shape covers OpenAI / Azure / Gemini / Ollama /
-/// LM Studio; Anthropic uses its native Messages contract. Only providers whose APIs permit
-/// cross-origin browser calls are reachable (verified by a live fetch test): Anthropic,
-/// Gemini, Ollama, LM Studio. OpenAI and Azure are CORS-blocked and are surfaced as
-/// not-available-browser-direct (FR-013 / Reconciliation 3).
+/// LM Studio / custom endpoints; Anthropic uses its native Messages contract. Only providers whose
+/// APIs permit cross-origin browser calls are reachable (verified by a live fetch test): Anthropic,
+/// Gemini, Ollama, LM Studio, and a custom OpenAI-compatible endpoint whose server allows it (every
+/// service in <see cref="AkmlSql.Core.Config.AiProviderTemplates"/> does, checked 2026-12-06).
+/// OpenAI and Azure are CORS-blocked and are surfaced as not-available-browser-direct
+/// (FR-013 / Reconciliation 3).
 /// </para>
 /// </summary>
 public interface IAiClientFactory
@@ -116,7 +118,9 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
 {
     /// <summary>
     /// Hard-coded origin allow-list. Patterns suffixed with <c>*</c> match by prefix (Azure,
-    /// where the subdomain is user-supplied).
+    /// where the subdomain is user-supplied). A custom endpoint is the user's own choice of server,
+    /// so it has no list: any https origin, and http on this computer only
+    /// (<see cref="AiProviders.IsCustomOriginAllowed"/>).
     /// </summary>
     private static readonly Dictionary<string, string[]> AllowList = new(StringComparer.Ordinal)
     {
@@ -135,7 +139,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     /// </summary>
     private static readonly HashSet<string> BrowserDirect = new(StringComparer.Ordinal)
     {
-        "anthropic", "gemini", "ollama", "lmstudio",
+        "anthropic", "gemini", "ollama", "lmstudio", AiProviders.Custom,
     };
 
     private readonly IAiKeyVault _vault;
@@ -157,6 +161,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
 
     public bool IsOriginAllowed(string providerId, string origin)
     {
+        if (providerId == AiProviders.Custom) return AiProviders.IsCustomOriginAllowed(origin);
         if (!AllowList.TryGetValue(providerId, out var allowed)) return false;
         foreach (var pattern in allowed)
         {
@@ -335,10 +340,10 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
             if (!IsBrowserDirectCapable(providerId)) throw new ProviderNotBrowserDirectException(providerId);
             var endpointUrl = GateEndpoint(config);
 
-            // A stored key is used only while it still belongs to this provider.
+            // A stored key is used only while it still belongs to this provider (and, for a custom endpoint, its server).
             var stored = string.IsNullOrEmpty(config.Id) ? null : await _vault.GetConfigAsync(config.Id).ConfigureAwait(false);
             var useStored = string.IsNullOrEmpty(apiKeyPlain) && stored is { HasKey: true }
-                            && string.Equals(stored.ProviderId, providerId, StringComparison.Ordinal);
+                            && AiProviders.KeyFollows(stored.ProviderId, stored.Endpoint, providerId, config.Endpoint);
             var probe = new AiProviderConfig
             {
                 Id = useStored ? config.Id : string.Empty,
@@ -367,7 +372,12 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
                 $"Connected — {config.Model.Trim()} answered in {latency.ToString(System.Globalization.CultureInfo.InvariantCulture)} ms.", latency);
         }
         catch (ProviderNotBrowserDirectException ex) { return new AiConnectionTestResult(false, ex.Message, 0); }
-        catch (UnauthorizedOriginException) { return new AiConnectionTestResult(false, "The endpoint is not one this provider may use from the browser. Check the Endpoint.", 0); }
+        catch (UnauthorizedOriginException)
+        {
+            return new AiConnectionTestResult(false, providerId == AiProviders.Custom
+                ? "Use an https:// endpoint. A plain http:// endpoint works only for a server on this computer."
+                : "The endpoint is not one this provider may use from the browser. Check the Endpoint.", 0);
+        }
         catch (InvalidOperationException ex) { return new AiConnectionTestResult(false, ex.Message, 0); }
         catch (UriFormatException) { return new AiConnectionTestResult(false, "The endpoint is not a valid URL.", 0); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -386,20 +396,8 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
 
     private static bool IsAnthropic(string providerId) => string.Equals(providerId, "anthropic", StringComparison.Ordinal);
 
-    private static string ResolveEndpoint(AiProviderConfig config)
-    {
-        if (!string.IsNullOrEmpty(config.Endpoint)) return config.Endpoint;
-        return config.ProviderId switch
-        {
-            "openai" => "https://api.openai.com/v1/chat/completions",
-            "anthropic" => "https://api.anthropic.com/v1/messages",
-            "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            "ollama" => "http://localhost:11434/v1/chat/completions",
-            "lmstudio" => "http://localhost:1234/v1/chat/completions",
-            _ => throw new InvalidOperationException(
-                $"Provider '{config.ProviderId}' requires an explicit endpoint."),
-        };
-    }
+    private static string ResolveEndpoint(AiProviderConfig config) =>
+        AiProviders.ChatCompletionsUrl(config.ProviderId, config.Endpoint);
 
     internal static string ExtractOrigin(string url)
     {
@@ -408,7 +406,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     }
 }
 
-/// <summary>OpenAI-compatible wire (OpenAI / Azure / Gemini / Ollama / LM Studio).</summary>
+/// <summary>OpenAI-compatible wire (OpenAI / Azure / Gemini / Ollama / LM Studio / custom endpoints).</summary>
 internal static class OpenAiWire
 {
     public static object BuildBody(AiProviderConfig config, AiChatRequest request, bool stream)
