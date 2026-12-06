@@ -57,7 +57,8 @@ public static class AiErrorText
     public const string GoogleRejectedKey = "API_KEY_INVALID";
 
     /// <summary>The message for an HTTP failure from <paramref name="providerId"/>.</summary>
-    public static string ForStatus(string providerId, HttpStatusCode status, string? code)
+    /// <param name="serviceName">The name to use instead of the provider's ("Groq" for a custom endpoint on api.groq.com).</param>
+    public static string ForStatus(string providerId, HttpStatusCode status, string? code, string? serviceName = null)
     {
         int n = (int)status;
         string suffix = code != null ? $", {code}" : string.Empty;
@@ -71,7 +72,7 @@ public static class AiErrorText
             >= 500 => "is unavailable at the moment. Try again later",
             _ => "refused the request",
         };
-        return $"{AkmlSql.Core.Config.AiProviderIds.DisplayName(providerId)} {what} (HTTP {n}{suffix}).";
+        return $"{serviceName ?? AkmlSql.Core.Config.AiProviderIds.DisplayName(providerId)} {what} (HTTP {n}{suffix}).";
     }
 
     /// <summary>

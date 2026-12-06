@@ -119,6 +119,50 @@ public sealed class CustomProviderTests
         Assert.True(client.IsBrowserDirectCapable(AiProviders.Custom));
     }
 
+    private sealed class UnreachableHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            throw new HttpRequestException("TypeError: Failed to fetch");   // what the browser reports for CORS, CSP or no server
+    }
+
+    [Fact]
+    public async Task An_unreachable_endpoint_is_named_in_the_test_result()
+    {
+        var vault = new AiKeyVault(new InMemoryIndexedDbAdapter(), new InMemoryWebCryptoWrapper());
+        var client = new AiClientFactory(vault, new HttpClient(new UnreachableHandler()), new DiagnosticsRingBuffer(new InMemoryIndexedDbAdapter()));
+
+        var result = await client.TestAsync(Custom("https://api.groq.com/openai/v1"), "gsk", CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.StartsWith("Could not reach https://api.groq.com.", result.Message);
+        Assert.Contains("Content-Security-Policy", result.Message);
+        Assert.DoesNotContain("gsk", result.Message);
+    }
+
+    private sealed class RejectingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent("{\"error\":{\"message\":\"Invalid API Key\",\"code\":\"invalid_api_key\"}}"),
+            });
+    }
+
+    [Theory]
+    [InlineData("https://api.groq.com/openai/v1", "Groq rejected the API key")]
+    [InlineData("https://llm.example.com/v1", "Custom rejected the API key")]
+    public async Task A_refusal_names_the_service_behind_a_custom_endpoint(string endpoint, string expected)
+    {
+        var vault = new AiKeyVault(new InMemoryIndexedDbAdapter(), new InMemoryWebCryptoWrapper());
+        var client = new AiClientFactory(vault, new HttpClient(new RejectingHandler()), new DiagnosticsRingBuffer(new InMemoryIndexedDbAdapter()));
+
+        var result = await client.TestAsync(Custom(endpoint), "bad-key", CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.StartsWith(expected, result.Message);
+        Assert.Contains("invalid_api_key", result.Message);
+    }
+
     [Fact]
     public async Task Test_connection_refuses_plain_http_to_another_computer_before_sending()
     {

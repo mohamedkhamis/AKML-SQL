@@ -196,7 +196,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
 
         if (!response.IsSuccessStatusCode)
         {
-            throw ProviderFailure(provider, response, respBody);
+            throw ProviderFailure(provider, config.Endpoint, response, respBody);
         }
 
         return IsAnthropic(provider) ? AnthropicWire.ExtractText(respBody) : OpenAiWire.ExtractText(respBody);
@@ -221,7 +221,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
         if (!response.IsSuccessStatusCode)
         {
             var errBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            throw ProviderFailure(provider, response, errBody);
+            throw ProviderFailure(provider, config.Endpoint, response, errBody);
         }
 
         using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -242,10 +242,12 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     /// the body, which can echo the prompt, the schema or a key (it used to be appended to the exception message, shown in
     /// the chat and persisted with the diagnostics).
     /// </summary>
-    private HttpRequestException ProviderFailure(string providerId, HttpResponseMessage response, string? body)
+    /// <param name="endpoint">The agent's endpoint: a custom one of a known service names that service ("Groq rejected the API key").</param>
+    private HttpRequestException ProviderFailure(string providerId, string? endpoint, HttpResponseMessage response, string? body)
     {
         var code = AiErrorText.ExtractCode(body);
-        var message = AiErrorText.ForStatus(providerId, response.StatusCode, code);
+        var service = AkmlSql.Core.Config.AiProviderTemplates.Label(providerId, endpoint, AkmlSql.Core.Config.AiProviderIds.DisplayName(providerId));
+        var message = AiErrorText.ForStatus(providerId, response.StatusCode, code, service);
         _diagnostics.Log(DiagnosticLevel.Warn, "ai", message);
         return new HttpRequestException(message, inner: null, statusCode: response.StatusCode);
     }
@@ -335,10 +337,11 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
         if (string.IsNullOrWhiteSpace(config.Model)) return new AiConnectionTestResult(false, "Enter a model first.", 0);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        string? endpointUrl = null;
         try
         {
             if (!IsBrowserDirectCapable(providerId)) throw new ProviderNotBrowserDirectException(providerId);
-            var endpointUrl = GateEndpoint(config);
+            endpointUrl = GateEndpoint(config);
 
             // A stored key is used only while it still belongs to this provider (and, for a custom endpoint, its server).
             var stored = string.IsNullOrEmpty(config.Id) ? null : await _vault.GetConfigAsync(config.Id).ConfigureAwait(false);
@@ -365,7 +368,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
             var body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
             sw.Stop();
             if (!response.IsSuccessStatusCode)
-                return new AiConnectionTestResult(false, ProviderFailure(providerId, response, body).Message, 0);
+                return new AiConnectionTestResult(false, ProviderFailure(providerId, config.Endpoint, response, body).Message, 0);
 
             var latency = (int)Math.Max(1, sw.ElapsedMilliseconds);
             return new AiConnectionTestResult(true,
@@ -387,10 +390,14 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
         catch (HttpRequestException)
         {
             // A browser fetch that never reached the server: wrong endpoint, the local server is
-            // not running, or the provider refused the cross-origin call.
-            _diagnostics.Log(DiagnosticLevel.Warn, "ai", $"Test connection to '{providerId}' could not reach the endpoint.");
+            // not running, the provider refused the cross-origin call, or this page's own
+            // Content-Security-Policy refused it (an AKML SQL Web install older than the provider).
+            // The message names the server tried, so a wrong endpoint shows at a glance.
+            var where = endpointUrl != null ? AiClientFactory.ExtractOrigin(endpointUrl) : "the provider";
+            _diagnostics.Log(DiagnosticLevel.Warn, "ai", $"Test connection to '{providerId}' could not reach {where}.");
             return new AiConnectionTestResult(false,
-                "Could not reach the provider. Check the endpoint and that the service is running (and, for a local server, that it allows this page's origin).", 0);
+                $"Could not reach {where}. Check the endpoint and that the service is running (and, for a local server, that it allows this page's origin). " +
+                "If the browser's console reports a Content-Security-Policy refusal, update AKML SQL Web: this install does not allow that server yet.", 0);
         }
     }
 
