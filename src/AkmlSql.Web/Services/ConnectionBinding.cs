@@ -34,6 +34,7 @@ public sealed class ConnectionBinding
 
     /// <summary>Spec 048 (US5): the account's personal connection this tab is on.</summary>
     public string? PersonalConnectionId { get; set; }
+    public long? PersonalRowVersion { get; set; }
 
     /// <summary>
     /// Connecting needs nothing the browser does not hold: Windows authentication, or a password the engine remembers
@@ -60,6 +61,7 @@ public sealed class ConnectionBinding
         RememberPassword = target.RememberPassword,
         SharedConnectionId = target.SharedConnectionId,
         PersonalConnectionId = target.PersonalConnectionId,
+        PersonalRowVersion = target.PersonalRowVersion,
     };
 
     /// <summary>
@@ -82,6 +84,7 @@ public sealed class ConnectionBinding
         RememberPassword = saved.RememberPassword,
         SharedConnectionId = saved.SharedConnectionId,
         PersonalConnectionId = saved.PersonalConnectionId,
+        PersonalRowVersion = saved.PersonalConnectionId == null ? null : saved.RowVersion,
     };
 
     /// <summary>The target to connect this binding with; <paramref name="password"/> is the one the user just typed, if any.</summary>
@@ -97,7 +100,8 @@ public sealed class ConnectionBinding
         TrustServerCertificate: TrustServerCertificate,
         SavedConnectionId: SavedConnectionId,
         SharedConnectionId: SharedConnectionId,
-        PersonalConnectionId: PersonalConnectionId);
+        PersonalConnectionId: PersonalConnectionId,
+        PersonalRowVersion: PersonalRowVersion);
 
     /// <summary>A copy, so a tab never shares its binding object with another (New query inherits a copy).</summary>
     public ConnectionBinding Clone() => (ConnectionBinding)MemberwiseClone();
@@ -171,7 +175,7 @@ public sealed class ConnectionBinding
             return mine.Host != null && string.Equals(mine.Host, theirs.Host, StringComparison.OrdinalIgnoreCase) && mine.Port == theirs.Port
                 && string.Equals(saved.Login ?? string.Empty, Login ?? string.Empty, StringComparison.Ordinal)
                 && string.Equals(saved.SslMode ?? "prefer", SslMode ?? "prefer", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(saved.RootCertificatePath ?? string.Empty, RootCertificatePath ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                && string.Equals(saved.RootCertificatePath ?? string.Empty, RootCertificatePath ?? string.Empty, StringComparison.Ordinal);
         }
         if (!string.Equals(saved.Server?.Trim(), Server?.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
         if (saved.WindowsAuth != WindowsAuth || saved.TrustServerCertificate != TrustServerCertificate) return false;

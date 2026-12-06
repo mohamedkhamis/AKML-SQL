@@ -142,11 +142,12 @@ public sealed partial class LibraryStore
     public LibraryResponse Get(LibraryCaller caller, string? forUserId, string queryId)
     {
         using var conn = _store.Open();
-        var row = FindQuery(conn, queryId, includeDeleted: false);
-        if (row == null || !CanRead(conn, caller, forUserId, row, out var access)) return NotFoundRead();
+        using var tx = conn.BeginTransaction(deferred: true);
+        var row = FindQuery(conn, queryId, includeDeleted: false, tx);
+        if (row == null || !CanRead(conn, caller, forUserId, row, out var access, tx)) return NotFoundRead();
         if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewQuery, caller, "query:" + queryId);
 
-        var header = ReadHeaders(conn, caller.UserId, "q.id = $id", null, ("$id", queryId)).Single();
+        var header = ReadHeaders(conn, caller.UserId, "q.id = $id", tx, ("$id", queryId)).Single();
         return new LibraryResponse { Ok = true, Query = ToQuery(header, row.SqlText) };
     }
 

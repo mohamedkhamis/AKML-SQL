@@ -19,6 +19,7 @@
 *@
 @using System.Threading
 @using AkmlSql.Core
+@using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
 @using Microsoft.JSInterop
 @implements IAsyncDisposable
@@ -850,10 +851,10 @@
     /// the connection from the stored definition and may use its remembered password; a form changed to another server or login
     /// is sent as typed.
     /// </summary>
-    private string? PersonalIdForForm =>
-        TeamOn && _selectedId != null && _saved.FirstOrDefault(c => c.Id == _selectedId) is { PersonalConnectionId: { } id } row
-        && ConnectionBinding.FromSaved(row).SameSignInAs(_kind == DatabaseKind.PostgreSql ? PgIdentity() : SqlIdentity())
-            ? id : null;
+    private SavedSqlConnection? _displayedPersonal;
+    private SavedSqlConnection? PersonalForForm => TeamOn && _displayedPersonal is { } row && row.Id == _selectedId
+        && ConnectionBinding.FromTarget(_kind == DatabaseKind.PostgreSql ? PgIdentity() : SqlIdentity(), null).SameConnectionAs(row)
+            ? row : null;
 
     // Spec 043 (T056): the query tab session this opening connects (the tab whose run asked, else the active tab's), and
     // whether it did — the run that opened the dialog goes on only after a successful connect.
@@ -1142,6 +1143,7 @@
     {
         _sharedSelected = null;
         _selectedId = null;
+        _displayedPersonal = null;
         _prefilledUnsaved = false;
         _kind = kind == DatabaseKind.PostgreSql && !SqlConn.EngineSupportsPostgres ? DatabaseKind.SqlServer : kind;
         _name = string.Empty;
@@ -1185,6 +1187,7 @@
         _message = null;
         if (_selectedId != null) _name = string.Empty;
         _selectedId = null;
+        _displayedPersonal = null;
         ClearDatabaseList();
         if (kind == DatabaseKind.PostgreSql) ResetPostgresFields();
         else
@@ -1301,6 +1304,7 @@
     {
         _sharedSelected = null;
         _selectedId = c.Id;
+        _displayedPersonal = c.PersonalConnectionId == null ? null : c;
         _name = c.Name;
         _kind = c.Kind;
         if (c.Kind == DatabaseKind.PostgreSql)
@@ -1408,7 +1412,7 @@
         User: _windowsAuth ? null : _login, Password: _windowsAuth ? null : _password, TrustServerCertificate: _trustServerCertificate,
         RememberPassword: !_windowsAuth && _sqlRemember && SqlConn.EngineRemembersSqlServerPasswords, SavedConnectionId: _selectedId,
         CopyPasswordFrom: string.IsNullOrEmpty(_password) && CanCopySqlPassword ? TargetSession?.CopyPasswordFrom : null,
-        PersonalConnectionId: PersonalIdForForm);
+        PersonalConnectionId: PersonalForForm?.PersonalConnectionId, PersonalRowVersion: PersonalForForm?.RowVersion);
 
     // ── PostgreSQL (spec 042) ────────────────────────────────────────────────────────────────────────────
 
@@ -1417,7 +1421,7 @@
         RootCertificatePath: string.IsNullOrWhiteSpace(_pgRootCert) ? null : _pgRootCert, RememberPassword: _pgRemember,
         SavedConnectionId: _selectedId,
         CopyPasswordFrom: string.IsNullOrEmpty(_pgPassword) && CanCopyPgPassword ? TargetSession?.CopyPasswordFrom : null,
-        PersonalConnectionId: PersonalIdForForm);
+        PersonalConnectionId: PersonalForForm?.PersonalConnectionId, PersonalRowVersion: PersonalForForm?.RowVersion);
 
     // Spec 043 (T056): the connect goes to the tab that opened the dialog.
     private Task<ConnectResult> ConnectTargetAsync(ConnectionTarget target) =>
@@ -1479,6 +1483,19 @@
     private const string ForgetUnanswered =
         "The engine did not confirm that it forgot the password; it may still be remembered on the engine machine.";
 
+    private Task<bool?> ForgetSqlLoginAsync(ConnectionTarget target) =>
+        PersonalForForm is { } row ? ForgetPersonalAsync(row)
+            : SqlConn.ForgetRememberedSqlServerPasswordAsync(target.Server, target.User ?? string.Empty, CancellationToken.None);
+
+    private async Task<bool?> ForgetPersonalAsync(SavedSqlConnection row)
+    {
+        var reply = await TeamConnectionList!.SavePersonalAsync(PersonalConnectionActions.ForgetPassword, TeamSavedSqlConnectionStore.ToPersonal(row));
+        if (!reply.Ok || reply.Connection == null) return null;
+        _displayedPersonal = TeamSavedSqlConnectionStore.FromPersonal(reply.Connection);
+        await ReloadAsync();
+        return true;
+    }
+
     private async Task ForgetSqlPasswordAsync()
     {
         _busy = true;
@@ -1487,7 +1504,7 @@
         {
             // Review: only the engine's answer counts. No answer (not paired, no reply in time) is not "forgotten".
             var forgotten = SqlIdentity();   // review, round 4: the login asked about, as it was when asked
-            var answer = await SqlConn.ForgetRememberedSqlServerPasswordAsync(forgotten.Server, forgotten.User ?? string.Empty, CancellationToken.None);
+            var answer = await ForgetSqlLoginAsync(forgotten);
             if (answer == null)
             {
                 SetMessage(ForgetUnanswered, isError: true);
@@ -1511,7 +1528,7 @@
     // login whose password was forgotten (RowNamesLogin) — the form may have been edited to another login since the row was shown.
     private async Task ClearSavedRememberAsync(ConnectionTarget forgotten)
     {
-        if (_selectedId != null && await Store.GetAsync(_selectedId) is { RememberPassword: true } row && RowNamesLogin(row, forgotten))
+        if (!TeamOn && _selectedId != null && await Store.GetAsync(_selectedId) is { RememberPassword: true } row && RowNamesLogin(row, forgotten))
         {
             row.RememberPassword = false;
             await Store.UpdateAsync(row);
@@ -1563,7 +1580,8 @@
         try
         {
             // Review: as for SQL Server, no answer from the engine leaves everything as it was.
-            var answer = await SqlConn.ForgetRememberedPasswordAsync(host, port, _pgUser, CancellationToken.None);
+            var answer = PersonalForForm is { } row ? await ForgetPersonalAsync(row)
+                : await SqlConn.ForgetRememberedPasswordAsync(host, port, _pgUser, CancellationToken.None);
             if (answer == null)
             {
                 SetMessage(ForgetUnanswered, isError: true);
@@ -1650,10 +1668,12 @@
                 SslMode = _pgSslMode,
                 RootCertificatePath = string.IsNullOrWhiteSpace(_pgRootCert) ? null : _pgRootCert.Trim(),
                 RememberPassword = _pgRemember,
+                RowVersion = _displayedPersonal?.RowVersion ?? 0,
             };
             if (_selectedId == null) await Store.AddAsync(record);
             else await Store.UpdateAsync(record);
             _selectedId = record.Id;
+            _displayedPersonal = record.PersonalConnectionId == null ? null : record;
             await Store.SetActiveIdAsync(_selectedId);
             await ReloadAsync();
             _name = name;
@@ -1721,7 +1741,7 @@
                         if (existing != null)
                         {
                             existing.LastConnectedAt = DateTimeOffset.UtcNow;
-                            await Store.UpdateAsync(existing);
+                            if (!TeamOn) await Store.UpdateAsync(existing);
                             await Store.SetActiveIdAsync(existing.Id);
                         }
                     }
@@ -1781,22 +1801,8 @@
         {
             // Default the display name to the server/db if the user left it blank.
             var name = string.IsNullOrWhiteSpace(_name) ? $"{_server} / {_database}" : _name.Trim();
-            if (TeamOn && _selectedId == null)
-            {
-                // Spec 048: a new connection of the account is added on the AKML server first, so a password to keep is kept
-                // for that connection (the engine remembers it only for one of the account's own connections).
-                var added = new SavedSqlConnection
-                {
-                    Name = name, Server = _server.Trim(), Database = _database.Trim(), WindowsAuth = _windowsAuth,
-                    Login = _windowsAuth ? null : (string.IsNullOrWhiteSpace(_login) ? null : _login.Trim()),
-                    TrustServerCertificate = _trustServerCertificate,
-                };
-                await Store.AddAsync(added);
-                _selectedId = added.Id;
-                await ReloadAsync();
-            }
-            var previous = _selectedId == null ? null : await Store.GetAsync(_selectedId);
-            var (remember, message, isError) = await DecideSqlRememberOnSaveAsync(previous);
+            var previous = TeamOn ? _displayedPersonal : _selectedId == null ? null : await Store.GetAsync(_selectedId);
+            var result = TeamOn ? (Remember: false, Message: "Saved.", IsError: false) : await DecideSqlRememberOnSaveAsync(previous);
             var record = new SavedSqlConnection
             {
                 Name = name,
@@ -1805,7 +1811,8 @@
                 WindowsAuth = _windowsAuth,
                 Login = _windowsAuth ? null : (string.IsNullOrWhiteSpace(_login) ? null : _login.Trim()),
                 TrustServerCertificate = _trustServerCertificate,
-                RememberPassword = remember,
+                RememberPassword = result.Remember,
+                RowVersion = _displayedPersonal?.RowVersion ?? 0,
             };
             if (_selectedId == null)
             {
@@ -1817,12 +1824,17 @@
                 await Store.UpdateAsync(record);
             }
             _selectedId = record.Id;
+            _displayedPersonal = record.PersonalConnectionId == null ? null : record;
+            if (TeamOn) result = await DecideSqlRememberOnSaveAsync(previous);
             _prefilledUnsaved = false;
             await Store.SetActiveIdAsync(_selectedId);
             await ReloadAsync();
+            if (TeamOn && _displayedPersonal is { } shown &&
+                _saved.FirstOrDefault(c => c.Id == shown.Id && c.RowVersion == shown.RowVersion) is { } refreshed)
+                _displayedPersonal = refreshed;
             _name = name;
             _password = string.Empty;   // never kept in the browser: the engine has it now, or the next connect asks for it
-            SetMessage(message, isError);
+            SetMessage(result.Message, result.IsError);
         }
         catch (Exception ex)
         {
@@ -1849,7 +1861,7 @@
             if (previous is { RememberPassword: true } && canRemember && !string.IsNullOrWhiteSpace(_login))
             {
                 var forgotten = SqlIdentity();
-                var answer = await SqlConn.ForgetRememberedSqlServerPasswordAsync(forgotten.Server, forgotten.User ?? string.Empty, CancellationToken.None);
+                var answer = await ForgetSqlLoginAsync(forgotten);
                 if (answer == null) return (false, "Saved. " + ForgetUnanswered, true);
                 _sqlHasRemembered = false;
                 return (false, answer == true ? $"Saved. The engine machine no longer keeps the password for {login}." : "Saved.", false);
@@ -1956,7 +1968,7 @@
                 bool forgotten = false;
                 if (forgetRemembered)
                 {
-                    var answer = await SqlConn.ForgetRememberedSqlServerPasswordAsync(target.Server, target.User ?? string.Empty, CancellationToken.None);
+                    var answer = await ForgetSqlLoginAsync(target);
                     forgotten = answer != null;
                     if (answer == null)
                     {
@@ -1986,7 +1998,7 @@
                             if (namesLogin && ((notRemembered && !hadRemembered) || forgotten)) existing.RememberPassword = false;
                             bool pointTo = olderStillKept && namesLogin;
                             if (pointTo || (namesLogin && kept && RowIsGivenPasswordOf(existing, target))) existing.RememberPassword = true;
-                            await Store.UpdateAsync(existing);
+                            if (!TeamOn) await Store.UpdateAsync(existing);
                             rowOffersForget = pointTo;
                             await Store.SetActiveIdAsync(existing.Id);
                         }

@@ -385,4 +385,4 @@ no arbitrary edit/delete RPC. Export snapshot boundaries use the existing intege
 | Key | Fields |
 | --- | --- |
 | `engine:{engineId}` | `teamMode` (bool), `wrappedToken`, `userId`, `username`, `userDb`, `lastSeenUtc` |
-| `legacyImport` | `decision` (`imported` / `declined`), `userId`, `atUtc` |
+| `legacyImport` | `decision` (`importing` / `imported` / `declined`), `userId`, `userDb`, `atUtc`. Before copying, a tab claims this browser-wide record atomically. Only the same account and engine workspace can resume an interrupted copy. Earlier terminal records remain valid. |

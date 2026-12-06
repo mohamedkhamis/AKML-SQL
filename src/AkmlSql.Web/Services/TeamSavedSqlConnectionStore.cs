@@ -78,9 +78,10 @@ internal sealed class TeamSavedSqlConnectionStore : ISavedSqlConnectionStore
             throw new InvalidOperationException(ManagedByAdministrator);
         var dto = ToPersonal(connection);
         dto.Id = connection.Id;
-        dto.RowVersion = _team.Personal.FirstOrDefault(p => p.Id == connection.Id)?.RowVersion ?? connection.RowVersion;
         var reply = await _team.SavePersonalAsync(PersonalConnectionActions.Update, dto).ConfigureAwait(false);
-        if (!reply.Ok) throw new InvalidOperationException(reply.Problems.FirstOrDefault() ?? "The connection was not saved.");
+        if (!reply.Ok || reply.Connection == null) throw new InvalidOperationException(reply.Problems.FirstOrDefault() ?? "The connection was not saved.");
+        connection.PersonalConnectionId = reply.Connection.Id;
+        connection.RowVersion = reply.Connection.RowVersion;
     }
 
     public async Task RemoveAsync(string id)

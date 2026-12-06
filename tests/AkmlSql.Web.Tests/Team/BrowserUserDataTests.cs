@@ -367,6 +367,22 @@ public sealed class BrowserUserDataTests
     }
 
     [Fact]
+    public async Task Signing_out_after_a_heartbeat_preserves_a_newer_sign_in_of_the_same_user()
+    {
+        await WithActiveEngineAsync();
+        var first = NewData();
+        await first.SaveSignInAsync(EngineId, UserId, "alice", Token);
+        await first.InitializeAsync();
+        Assert.Equal(Token, await first.GetSessionTokenAsync());
+        var newer = new BrowserUserData(_db.OpenTab(), _connections, _crypto);
+        await newer.SaveSignInAsync(EngineId, UserId, "alice", OtherToken);
+        await newer.InitializeAsync();
+        await first.RememberTeamModeAsync(EngineId, true);
+        await first.ClearSignInAsync();
+        Assert.Equal(OtherToken, await newer.GetSessionTokenAsync());
+    }
+
+    [Fact]
     public async Task Team_mode_is_remembered_per_engine()
     {
         var data = NewData();
@@ -377,6 +393,25 @@ public sealed class BrowserUserDataTests
         Assert.True((await data.GetRecordAsync(EngineId))!.TeamMode);
         Assert.False((await data.GetRecordAsync("engine-record-2"))!.TeamMode);
         Assert.NotNull((await data.GetRecordAsync(EngineId))!.LastSeenUtc);
+    }
+
+    [Fact]
+    public async Task A_competing_import_claim_between_read_and_write_keeps_the_winning_workspace()
+    {
+        var adapter = new DeleteWatchingAdapter(_db);
+        var first = new BrowserUserData(adapter, _connections, _crypto);
+        var second = NewData();
+        var loser = new LegacyImportRecord { Decision = LegacyImportRecord.InProgress, UserId = UserId, UserDb = "workspace-a" };
+        var winner = new LegacyImportRecord { Decision = LegacyImportRecord.InProgress, UserId = UserId, UserDb = "workspace-b" };
+        adapter.BeforeWrite = async () => Assert.True(await second.SaveLegacyImportAsync(winner));
+        Assert.False(await first.SaveLegacyImportAsync(loser));
+        loser.Decision = LegacyImportRecord.Declined;
+        Assert.False(await first.SaveLegacyImportAsync(loser));
+        Assert.True(await second.SaveLegacyImportAsync(winner));
+        winner.Decision = LegacyImportRecord.Imported;
+        Assert.True(await second.SaveLegacyImportAsync(winner));
+        Assert.False(await first.SaveLegacyImportAsync(loser));
+        Assert.Equal("workspace-b", (await first.GetLegacyImportAsync())!.UserDb);
     }
 
     [Fact]

@@ -144,6 +144,17 @@ public sealed class TeamConnectionFlowTests : IDisposable
     }
 
     [Fact]
+    public void A_session_still_on_a_removed_database_cannot_run_a_statement()
+    {
+        var (_, ana, _) = _h.SignedInUser("ana", BuiltInRoles.Analyst);
+        Connect(ana, SharedConnect("tab-1"));
+        Session("tab-1")!.DatabaseName = "Removed";
+        var result = Run(ana, "tab-1", "SELECT 1;");
+        Assert.True(StatementRefusalTexts.IsRefusal(result));
+        Assert.Contains("Removed", Assert.Single(result.MessageDetails, m => m.Kind == ExecuteMessageKind.Error).Text);
+    }
+
+    [Fact]
     public void Use_of_an_unlisted_database_and_a_three_part_name_into_one_are_refused_before_anything_runs()
     {
         var (_, ana, _) = _h.SignedInUser("ana", BuiltInRoles.Analyst);
@@ -166,6 +177,31 @@ public sealed class TeamConnectionFlowTests : IDisposable
             new ExecuteQueryRequest { SessionId = sessionId, QueryId = Guid.NewGuid().ToString("N"), Sql = sql })!;
 
     // ── personal connections ─────────────────────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(ConnectionKinds.SqlServer)]
+    [InlineData(ConnectionKinds.PostgreSql)]
+    public void A_typed_password_requires_the_personal_definition_displayed_by_the_form(string kind)
+    {
+        var (owner, _, _) = _h.SignedInUser("dev", BuiltInRoles.Developer);
+        var dto = PersonalConnectionStoreTests.Mine();
+        dto.Kind = kind;
+        var first = Connections.Personal.Add(owner, dto, null, false).Connection!;
+        var request = new TeamConnectRequest("Password=typed", kind == ConnectionKinds.PostgreSql ? DatabaseKind.PostgreSql : DatabaseKind.SqlServer,
+            null, null, first.Id, null);
+        TeamConnectDecision Decide(TeamConnectRequest input) => Connections.Decide(owner, input, _h.Engine.Context, false, false);
+
+        Assert.Equal(ConnectionTexts.Conflict, Decide(request).Refusal);
+        request = request with { PersonalRowVersion = first.RowVersion };
+        Assert.NotNull(Decide(request).Target);
+        var edit = first.ToDto();
+        edit.Server = "new-host";
+        var saved = Connections.Personal.Update(owner, edit, null, false);
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Equal(ConnectionTexts.Conflict, Decide(request).Refusal);
+        Assert.Equal(ConnectionTexts.Conflict, Connections.Personal.Update(owner, first.ToDto(), null, false).Message);
+        Assert.Equal("new-host", Connections.Personal.Get(owner, first.Id)!.Server);
+    }
 
     [Fact]
     public void Without_connections_personal_a_typed_or_personal_connection_is_refused()

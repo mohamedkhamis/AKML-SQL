@@ -41,6 +41,9 @@ public sealed record SharedConnectionRecord(
     string Id, string Name, string Kind, string Server, int? Port, string DefaultDatabase, IReadOnlyList<string> AllowedDatabases,
     string AuthMode, string? Login, bool HasPassword, ConnectionOptions Options, long RowVersion)
 {
+    internal StringComparer DatabaseComparer => ComparerFor(Kind);
+    internal static StringComparer ComparerFor(string kind) => kind == ConnectionKinds.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
     public bool UsesEngineWindowsAccount => AuthMode == SharedConnectionAuthModes.EngineWindows;
 
     public SharedConnectionDto ToDto() => new()
@@ -275,7 +278,7 @@ public sealed class SharedConnectionStore
         if (dto.Port is { } port && (port < 1 || port > 65535)) return ConnectionTexts.PortRule;
         if (string.IsNullOrWhiteSpace(dto.DefaultDatabase)) return ConnectionTexts.DatabaseRequired;
         if (dto.AllowedDatabases is { Length: > 0 } allowed
-            && !allowed.Any(d => string.Equals(d?.Trim(), dto.DefaultDatabase.Trim(), StringComparison.OrdinalIgnoreCase)))
+            && !allowed.Any(d => SharedConnectionRecord.ComparerFor(dto.Kind).Equals(d?.Trim(), dto.DefaultDatabase.Trim())))
             return ConnectionTexts.DefaultNotAllowed;
         if (dto.AuthMode == SharedConnectionAuthModes.EngineWindows)
         {
@@ -297,7 +300,7 @@ public sealed class SharedConnectionStore
         ("$id", id), ("$n", dto.Name.Trim()), ("$k", Key(dto.Name)), ("$kind", dto.Kind), ("$s", dto.Server.Trim()), ("$p", dto.Port),
         ("$db", dto.DefaultDatabase.Trim()),
         ("$allowed", JsonSerializer.Serialize((dto.AllowedDatabases ?? Array.Empty<string>()).Select(d => d.Trim()).Where(d => d.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray())),
+            .Distinct(SharedConnectionRecord.ComparerFor(dto.Kind)).ToArray())),
         ("$auth", dto.AuthMode), ("$login", dto.AuthMode == SharedConnectionAuthModes.EngineWindows ? null : dto.Login?.Trim()),
         ("$secret", secret), ("$options", ConnectionOptions.Parse(dto.Options).ToJson()),
     };

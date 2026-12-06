@@ -60,7 +60,7 @@ public interface IBrowserUserData
 
     Task<LegacyImportRecord?> GetLegacyImportAsync();
 
-    Task SaveLegacyImportAsync(LegacyImportRecord record);
+    Task<bool> SaveLegacyImportAsync(LegacyImportRecord record);
 
     /// <summary>Spec 048 (web-ui.md §1): whether the first-sign-in notice is still to be shown for the active engine.</summary>
     Task SetFirstSignInNoticeAsync(string engineId, bool show) => Task.CompletedTask;
@@ -89,12 +89,17 @@ public sealed class TeamAuthRecord
 /// <summary>Spec 048 (data-model §6): <c>teamAuth/legacyImport</c> — whether this browser's single-user data was imported.</summary>
 public sealed class LegacyImportRecord
 {
+    public const string InProgress = "importing";
     public const string Imported = "imported";
     public const string Declined = "declined";
 
     [JsonPropertyName("decision")] public string Decision { get; set; } = Declined;
 
     [JsonPropertyName("userId")] public string? UserId { get; set; }
+
+    [JsonPropertyName("userDb")] public string? UserDb { get; set; }
+
+    public bool IsPendingFor(string? userId, string? userDb) => Decision == InProgress && UserId == userId && UserDb == userDb;
 
     [JsonPropertyName("atUtc")] public DateTimeOffset? AtUtc { get; set; }
 }
@@ -110,6 +115,8 @@ public sealed class BrowserUserData : IBrowserUserData
 
     // A token that could not be stored wrapped (no secure context) lives for this page only.
     private readonly ConcurrentDictionary<string, (string UserId, string Token)> _memoryTokens = new(StringComparer.Ordinal);
+
+    private readonly ConcurrentDictionary<string, WrappedSecret> _pageSessions = new(StringComparer.Ordinal);
 
     public BrowserUserData(IIndexedDbAdapter db, IConnectionStore connections, IWebCryptoWrapper crypto, Func<DateTimeOffset>? clock = null)
     {
@@ -154,6 +161,7 @@ public sealed class BrowserUserData : IBrowserUserData
             && !await _db.IsTabSignedOutAsync().ConfigureAwait(false)
             ? UserDatabaseFor(ActiveEngineId, userId)
             : null;
+        if (userDb != null && Current?.WrappedToken is { } wrapped) _pageSessions[ActiveEngineId!] = wrapped;
         await _db.SelectUserDatabaseAsync(userDb).ConfigureAwait(false);
     }
 
@@ -192,7 +200,9 @@ public sealed class BrowserUserData : IBrowserUserData
             selected != UserDatabaseFor(engineId, record.UserId)) return null;
         try
         {
-            return await _crypto.UnwrapAsync(wrapped).ConfigureAwait(false);
+            var token = await _crypto.UnwrapAsync(wrapped).ConfigureAwait(false);
+            _pageSessions[engineId!] = wrapped;
+            return token;
         }
         catch (Exception)
         {
@@ -232,18 +242,26 @@ public sealed class BrowserUserData : IBrowserUserData
             record.LastSeenUtc = _clock();
             return record;
         }).ConfigureAwait(false);
+        if (wrapped != null) _pageSessions[engineId] = wrapped;
+        else _pageSessions.TryRemove(engineId, out _);
         await _db.SetTabSignedOutAsync(false).ConfigureAwait(false);
     }
 
     public async Task ClearSignInAsync(string? engineId = null)
     {
-        await _db.SetTabSignedOutAsync(true).ConfigureAwait(false);
         engineId ??= ActiveEngineId;
-        if (string.IsNullOrEmpty(engineId)) return;
-        _memoryTokens.TryRemove(engineId!, out _);
+        WrappedSecret? expected = null;
+        if (!string.IsNullOrEmpty(engineId))
+        {
+            _pageSessions.TryRemove(engineId, out expected);
+            _memoryTokens.TryRemove(engineId, out _);
+        }
+        await _db.SetTabSignedOutAsync(true).ConfigureAwait(false);
+        if (expected == null || string.IsNullOrEmpty(engineId)) return;
         await UpdateRecordAsync(engineId!, record =>
         {
-            if (record == null || NamesAnotherAccount(engineId!, record)) return null;
+            if (record?.WrappedToken is not { } stored || NamesAnotherAccount(engineId!, record) ||
+                !stored.Iv.AsSpan().SequenceEqual(expected.Iv) || !stored.Ciphertext.AsSpan().SequenceEqual(expected.Ciphertext)) return null;
             record.WrappedToken = null;
             return record;
         }).ConfigureAwait(false);
@@ -315,6 +333,11 @@ public sealed class BrowserUserData : IBrowserUserData
     public async Task<LegacyImportRecord?> GetLegacyImportAsync()
     {
         var raw = await _db.GetAsync(StoreNames.TeamAuth, LegacyImportKey).ConfigureAwait(false);
+        return ReadLegacyImport(raw);
+    }
+
+    private static LegacyImportRecord? ReadLegacyImport(string? raw)
+    {
         if (string.IsNullOrEmpty(raw)) return null;
         try
         {
@@ -326,11 +349,23 @@ public sealed class BrowserUserData : IBrowserUserData
         }
     }
 
-    public Task SaveLegacyImportAsync(LegacyImportRecord record)
+    public async Task<bool> SaveLegacyImportAsync(LegacyImportRecord record)
     {
         if (record == null) throw new ArgumentNullException(nameof(record));
         record.AtUtc ??= _clock();
-        return _db.SetAsync(StoreNames.TeamAuth, LegacyImportKey, JsonSerializer.Serialize(record));
+        var value = JsonSerializer.Serialize(record);
+        while (true)
+        {
+            var raw = await _db.GetAsync(StoreNames.TeamAuth, LegacyImportKey).ConfigureAwait(false);
+            var previous = ReadLegacyImport(raw);
+            if (previous != null)
+            {
+                if (!previous.IsPendingFor(record.UserId, record.UserDb) || record.Decision == LegacyImportRecord.Declined) return false;
+                if (record.Decision == LegacyImportRecord.InProgress) return true;
+            }
+            else if (record.Decision == LegacyImportRecord.Imported) return false;
+            if (await _db.CompareExchangeAsync(StoreNames.TeamAuth, LegacyImportKey, raw, value).ConfigureAwait(false)) return true;
+        }
     }
 
     private async Task UpdateRecordAsync(string engineId, Func<TeamAuthRecord?, TeamAuthRecord?> update)

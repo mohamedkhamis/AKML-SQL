@@ -114,6 +114,39 @@ public sealed class ConnectDialogTeamTests : BunitContext
         Assert.DoesNotContain(_sql.Listed, t => t.WindowsAuth && t.SharedConnectionId == null);   // no Windows list off the server
     }
 
+    [Theory]
+    [InlineData("trust")]
+    [InlineData("tls")]
+    [InlineData("login")]
+    public async Task Personal_targets_follow_the_displayed_version_login_and_security_options(string change)
+    {
+        var postgres = change != "trust";
+        _sql.EngineSupportsPostgres = true;
+        _team.CanAddPersonal = true;
+        _account.As("dev", TeamPermissions.ConnectionsPersonal);
+        var row = _team.PersonalList.Single();
+        row.Kind = postgres ? ConnectionKinds.PostgreSql : ConnectionKinds.SqlServer;
+        row.Options = new TeamSavedSqlConnectionStore.Options(TrustServerCertificate: true).ToJson();
+        row.RowVersion = 7;
+        var cut = await OpenAsync();
+        cut.WaitForElement("[data-testid=conn-personal-p1]").Click();
+        cut.Find(postgres ? "[data-testid=conn-pg-password]" : "[data-testid=conn-password-input]").Input("typed");
+        row.RowVersion++;
+        cut.Find("[data-testid=conn-test-btn]").Click();
+        var original = Assert.Single(_sql.Tested);
+        Assert.Equal("p1", original.PersonalConnectionId);
+        Assert.Equal(7L, original.PersonalRowVersion);
+        if (change == "tls") cut.Find("[data-testid=conn-pg-sslmode]").Change("verify-full");
+        else if (change == "login") cut.Find("[data-testid=conn-pg-user]").Input("ME");
+        else cut.Find("[data-testid=conn-trust-cert]").Change(false);
+        cut.Find("[data-testid=conn-test-btn]").Click();
+        var edited = _sql.Tested[1];
+        Assert.Null(edited.PersonalConnectionId);
+        if (change == "tls") Assert.Equal("verify-full", edited.SslMode);
+        else if (change == "login") Assert.Equal("ME", edited.User);
+        else Assert.False(edited.TrustServerCertificate);
+    }
+
     [Fact]
     public async Task Test_and_connect_send_the_shared_id_and_no_credentials()
     {

@@ -70,7 +70,7 @@ public sealed class PersonalConnectionHandler(TeamServices team)
                 result = store.Remove(me.UserId, id);
                 break;
             case PersonalConnectionActions.ForgetPassword:
-                result = store.ForgetPassword(me.UserId, id);
+                result = store.ForgetPassword(me.UserId, id, request.Connection?.RowVersion is > 0 ? request.Connection.RowVersion : null);
                 break;
             case PersonalConnectionActions.Add or PersonalConnectionActions.Update or PersonalConnectionActions.Import:
                 if (!Holds(me.UserId, TeamPermissions.ConnectionsPersonal)) return Task.FromResult(Refused(ConnectionTexts.NeedsPersonal));

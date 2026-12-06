@@ -134,7 +134,7 @@ namespace AkmlSql.Engine.Handlers.Control
             else
             {
                 var decision = connections.Decide(new TeamConnectRequest(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind), null,
-                    request.SharedConnectionId, request.PersonalConnectionId, request.CopyPasswordFromSessionId), ctx);
+                    request.SharedConnectionId, request.PersonalConnectionId, request.CopyPasswordFromSessionId, request.PersonalRowVersion), ctx);
                 if (decision.Target is not { } target)
                     return new ListDatabasesResponse { Ok = false, ErrorMessage = decision.Refusal, ErrorCode = decision.ErrorCode };
                 connectionString = target.ConnectionString;
@@ -148,7 +148,7 @@ namespace AkmlSql.Engine.Handlers.Control
             try
             {
                 var names = await connections.Resolver.ListDatabases(connectionString, kind, ct).ConfigureAwait(false);
-                if (allowed.Count > 0) names = names.Where(n => allowed.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
+                if (allowed.Count > 0) names = names.Where(n => allowed.Contains(n, kind == DatabaseKind.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)).ToList();
                 return new ListDatabasesResponse { Ok = true, Databases = names };
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)

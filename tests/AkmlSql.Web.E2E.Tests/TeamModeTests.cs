@@ -267,47 +267,49 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         Assert.DoesNotContain(anaDatabase, await session.DatabasesAsync());
     }
 
-    [Fact]
-    public async Task Signing_out_one_tab_keeps_it_signed_out_across_reload_and_preserves_the_other_account()
+    [Theory]
+    [InlineData("ana")]
+    [InlineData("ben")]
+    public async Task Signing_out_one_tab_keeps_it_signed_out_across_reload_and_preserves_the_newer_session(string secondUser)
     {
         using var bundle = new EngineServedBundle();
         await using var engine = await SandboxEngine.StartTeamAsync(Owner, OwnerPassword, Passphrase, webRoot: bundle.Root);
         await using var admin = await TeamTestClient.SignInAsync(engine.Port, Owner, OwnerPassword);
         await ReadyUserAsync(admin, engine, "ana");
-        await ReadyUserAsync(admin, engine, "ben");
+        if (secondUser != "ana") await ReadyUserAsync(admin, engine, secondUser);
         await using var ana = await BrowserSession.OpenAsync(engine);
         await Assertions.Expect(ana.Page.GetByTestId("signin-page")).ToBeVisibleAsync(Slow);
-        var ben = await ana.Page.Context.NewPageAsync();
-        await ben.GotoAsync(ana.Origin);
-        await Assertions.Expect(ben.GetByTestId("signin-page")).ToBeVisibleAsync(Slow);
+        var second = await ana.Page.Context.NewPageAsync();
+        await second.GotoAsync(ana.Origin);
+        await Assertions.Expect(second.GetByTestId("signin-page")).ToBeVisibleAsync(Slow);
 
         const string reserve = """
             async name => (await import('./js/akml-indexeddb.js')).compareExchange('teamAuth', 'test:contention', null, name)
             """;
-        var writes = await Task.WhenAll(ana.Page.EvaluateAsync<bool>(reserve, "ana"), ben.EvaluateAsync<bool>(reserve, "ben"));
+        var writes = await Task.WhenAll(ana.Page.EvaluateAsync<bool>(reserve, "ana"), second.EvaluateAsync<bool>(reserve, "ben"));
         Assert.Single(writes, won => won);
 
         var accountTimeout = new LocatorAssertionsToHaveAttributeOptions { Timeout = 60_000 };
         await ana.SignInAsync("ana", AnaPassword);
         await Assertions.Expect(ana.Page.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as ana", accountTimeout);
-        await ben.GetByTestId("signin-username").FillAsync("ben");
-        await ben.GetByTestId("signin-password").FillAsync(AnaPassword);
-        await ben.GetByTestId("signin-submit").ClickAsync();
-        await Assertions.Expect(ben.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as ben", accountTimeout);
+        await second.GetByTestId("signin-username").FillAsync(secondUser);
+        await second.GetByTestId("signin-password").FillAsync(AnaPassword);
+        await second.GetByTestId("signin-submit").ClickAsync();
+        await Assertions.Expect(second.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as " + secondUser, accountTimeout);
         await ana.SignOutAsync();
         await ana.Page.ReloadAsync();
         await Assertions.Expect(ana.Page.GetByTestId("signin-page")).ToBeVisibleAsync(Slow);
         Assert.Null(await ana.UserDatabaseAsync());
-        Assert.True(await ben.EvaluateAsync<bool>("""
-            async () => {
+        Assert.True(await second.EvaluateAsync<bool>("""
+            async username => {
                 const db = await import('./js/akml-indexeddb.js');
                 const engine = await db.get('connections', '_active');
                 const record = JSON.parse(await db.get('teamAuth', 'engine:' + engine));
-                return !db.isTabSignedOut() && record.username === 'ben' && !!record.wrappedToken;
+                return !db.isTabSignedOut() && record.username === username && !!record.wrappedToken;
             }
-            """), "Ben's tab must still have its own remembered sign-in after Ana signs out.");
-        await ben.ReloadAsync();
-        await Assertions.Expect(ben.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as ben", accountTimeout);
+            """, secondUser), "The second tab must retain its own remembered sign-in.");
+        await second.ReloadAsync();
+        await Assertions.Expect(second.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as " + secondUser, accountTimeout);
         await ana.SignInAsync("ana", AnaPassword);
         await Assertions.Expect(ana.Page.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as ana", accountTimeout);
     }

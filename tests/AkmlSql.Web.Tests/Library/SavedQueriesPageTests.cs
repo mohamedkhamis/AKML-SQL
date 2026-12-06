@@ -288,6 +288,44 @@ public sealed class SavedQueriesPageTests : IDisposable
         page.WaitForAssertion(() => Assert.Equal("true", page.Find($"[data-testid=library-folder-{created.Id}]").GetAttribute("aria-current")));
     }
 
+    private sealed class PendingFile : IBrowserFile
+    {
+        public string Name => "pending.sql";
+        public DateTimeOffset LastModified => DateTimeOffset.UnixEpoch;
+        public long Size => 9;
+        public string ContentType => "text/plain";
+        public TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Stream OpenReadStream(long maxAllowedSize, CancellationToken cancellationToken) => new PendingStream(this);
+
+        private sealed class PendingStream(PendingFile file) : MemoryStream("SELECT 1;"u8.ToArray())
+        {
+            public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+            {
+                file.Reading.SetResult();
+                await file.Resume.Task.WaitAsync(cancellationToken);
+                await base.CopyToAsync(destination, bufferSize, cancellationToken);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Selecting_another_folder_during_upload_keeps_the_original_destination()
+    {
+        var first = _library.AddFolder("First");
+        var other = _library.AddFolder("Other");
+        var page = Page();
+        page.Find($"[data-testid=library-folder-{first.Id}]").Click();
+        var file = new PendingFile();
+        var input = page.FindComponent<InputFile>().Instance;
+        var uploading = page.InvokeAsync(() => input.OnChange.InvokeAsync(new InputFileChangeEventArgs(new[] { file })));
+        await file.Reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try { page.Find($"[data-testid=library-folder-{other.Id}]").Click(); }
+        finally { file.Resume.SetResult(); }
+        await uploading;
+        Assert.Equal(first.Id, Assert.Single(_library.Queries, q => q.Name == "pending").FolderId);
+    }
+
     [Fact]
     public void Import_sends_the_files_to_the_folder_shown_and_says_what_happened()
     {

@@ -242,7 +242,7 @@ namespace AkmlSql.Engine.Handlers.Control
             {
                 var record = connections.Shared.Get(sharedId);
                 if (record == null || !connections.Shared.LevelsFor(userId).ContainsKey(sharedId)) return (true, ConnectionTexts.NotGranted);
-                if (record.AllowedDatabases.Count > 0 && !record.AllowedDatabases.Contains(database, StringComparer.OrdinalIgnoreCase))
+                if (record.AllowedDatabases.Count > 0 && !record.AllowedDatabases.Contains(database, record.DatabaseComparer))
                     return (true, ConnectionTexts.DatabaseNotAllowed(record.Name, database, record.AllowedDatabases));
                 return (true, null);
             }

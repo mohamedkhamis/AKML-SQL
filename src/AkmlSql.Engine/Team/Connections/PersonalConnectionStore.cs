@@ -86,19 +86,25 @@ public sealed class PersonalConnectionStore
     public PersonalResult Update(string userId, PersonalConnectionDto dto, string? password, bool remember)
     {
         if (Validate(dto) is { } problem) return PersonalResult.Refused(problem);
-        if (Get(userId, dto.Id) == null) return PersonalResult.Refused(ConnectionTexts.NotFound);
+        if (string.IsNullOrEmpty(dto.Id)) return PersonalResult.Refused(ConnectionTexts.NotFound);
         var replace = remember && !dto.WindowsAuth && !string.IsNullOrEmpty(password);
         using var conn = _store.Open();
+        using var tx = conn.BeginTransaction();
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText =
             "UPDATE personal_connections SET name = $n, kind = $kind, server = $s, port = $p, database_name = $db, windows_auth = $w, login = $login, " +
             "options = $options, secret = CASE WHEN $w = 1 THEN NULL WHEN $secret IS NOT NULL THEN $secret " +
             "WHEN kind = $kind AND server = $s COLLATE NOCASE AND port IS $p AND login IS $login THEN secret END, " +
-            "row_version = row_version + 1 WHERE id = $id AND user_id = $u";
+            "row_version = row_version + 1 WHERE id = $id AND user_id = $u AND row_version = $version";
+        cmd.Parameters.AddWithValue("$version", dto.RowVersion);
         foreach (var (name, value) in Values(dto.Id, userId, dto, replace ? _vault.ProtectString(password!, Aad(dto.Id)) : null))
             cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        cmd.ExecuteNonQuery();
-        return PersonalResult.Success(Get(userId, dto.Id));
+        var changed = cmd.ExecuteNonQuery();
+        var saved = Read(conn, tx, userId, dto.Id).FirstOrDefault();
+        tx.Commit();
+        return changed == 1 ? PersonalResult.Success(saved)
+            : PersonalResult.Refused(saved == null ? ConnectionTexts.NotFound : ConnectionTexts.Conflict);
     }
 
     /// <summary>Keeps a password the server accepted (a connect with Remember on).</summary>
@@ -122,13 +128,18 @@ public sealed class PersonalConnectionStore
         return PersonalResult.Success(null);
     }
 
-    public PersonalResult ForgetPassword(string userId, string id)
+    public PersonalResult ForgetPassword(string userId, string id, long? version = null)
     {
-        if (Get(userId, id) == null) return PersonalResult.Refused(ConnectionTexts.NotFound);
+        if (string.IsNullOrEmpty(id)) return PersonalResult.Refused(ConnectionTexts.NotFound);
         using var conn = _store.Open();
-        TeamStore.Exec(conn, "UPDATE personal_connections SET secret = NULL, row_version = row_version + 1 WHERE id = $id AND user_id = $u", null,
+        using var tx = conn.BeginTransaction();
+        var row = Read(conn, tx, userId, id).FirstOrDefault();
+        if (row == null) return PersonalResult.Refused(ConnectionTexts.NotFound);
+        if (version.HasValue && row.RowVersion != version) return PersonalResult.Refused(ConnectionTexts.Conflict);
+        TeamStore.Exec(conn, "UPDATE personal_connections SET secret = NULL, row_version = row_version + 1 WHERE id = $id AND user_id = $u", tx,
             ("$id", id), ("$u", userId));
-        return PersonalResult.Success(Get(userId, id));
+        tx.Commit();
+        return PersonalResult.Success(row with { HasRememberedPassword = false, RowVersion = row.RowVersion + 1 });
     }
 
     /// <summary>Spec 048 (T127): a deleted account's connections and remembered passwords go with it.</summary>

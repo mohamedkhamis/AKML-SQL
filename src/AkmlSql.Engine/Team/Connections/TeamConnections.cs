@@ -65,6 +65,10 @@ public sealed class TeamConnections
         {
             personal = Personal.Get(userId, request.PersonalConnectionId!);
             if (personal == null) return TeamConnectDecision.Refuse(ConnectionTexts.NotFound);
+            // Older tabs can reconnect with the stored credential. A typed password needs the version of the form it came from.
+            if (request.PersonalRowVersion is { } expected ? expected != personal.RowVersion
+                : !string.IsNullOrEmpty(personal.Kind == ConnectionKinds.PostgreSql ? PgPassword(request.ConnectionString) : SqlPassword(request.ConnectionString)))
+                return TeamConnectDecision.Refuse(ConnectionTexts.Conflict);
         }
 
         var kind = personal != null ? SharedConnectionResolver.KindOf(personal.Kind) : request.Kind;
@@ -190,7 +194,7 @@ public sealed class TeamConnections
     {
         if (_team.Context is not { } ctx) return Array.Empty<string>();
         var revoked = new List<string>();
-        var notices = new Dictionary<(string User, string Name), List<string>>();
+        var notices = new Dictionary<(string User, string Message), List<string>>();
         var levels = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
 
         foreach (var session in ctx.Sessions.AllSessionsForEngine())
@@ -202,12 +206,15 @@ public sealed class TeamConnections
             if (!levels.TryGetValue(owner, out var held)) levels[owner] = held = Shared.LevelsFor(owner);
             var record = Shared.Get(sharedId);
             var level = record != null && held.TryGetValue(sharedId, out var l) ? l : null;
-            if (level == null || _team.Permissions.Get(owner) == null)
+            var excludedDatabase = record is { AllowedDatabases.Count: > 0 } && !record.AllowedDatabases.Contains(session.DatabaseName, record.DatabaseComparer);
+            if (level == null || _team.Permissions.Get(owner) == null || excludedDatabase)
             {
                 var name = record?.Name ?? session.SharedConnectionName ?? "a shared connection";
+                var database = session.DatabaseName;
                 CloseEngineSession(ctx, session.SessionId);
                 revoked.Add(session.SessionId);
-                if (!notices.TryGetValue((owner, name), out var list)) notices[(owner, name)] = list = new List<string>();
+                var reason = excludedDatabase && level != null ? ConnectionTexts.DatabaseNotAllowed(name, database, record!.AllowedDatabases) : ConnectionTexts.Revoked(name);
+                if (!notices.TryGetValue((owner, reason), out var list)) notices[(owner, reason)] = list = new List<string>();
                 list.Add(session.SessionId);
                 continue;
             }
@@ -224,11 +231,11 @@ public sealed class TeamConnections
             }
         }
 
-        foreach (var ((user, name), sessions) in notices)
+        foreach (var ((user, reason), sessions) in notices)
         {
-            Log.Information("TeamConnections: {Count} engine session(s) of user {User} on {Connection} disconnected: the grant is gone",
-                sessions.Count, user, name);
-            _team.Notifier.ConnectionRevoked(user, ConnectionTexts.Revoked(name), sessions);
+            Log.Information("TeamConnections: {Count} engine session(s) of user {User} disconnected: {Reason}",
+                sessions.Count, user, reason);
+            _team.Notifier.ConnectionRevoked(user, reason, sessions);
         }
         return revoked;
     }

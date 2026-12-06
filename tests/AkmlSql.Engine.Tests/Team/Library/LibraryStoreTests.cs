@@ -269,6 +269,26 @@ public sealed class LibraryStoreTests : IDisposable
         Assert.Empty(_library.Versions(_ana, null, query.Id).Versions.Where(v => v.Version != 1));
     }
 
+    private sealed class AuditDuringRead(Action onRead) : IAuditLog
+    {
+        public long Write(AuditEvent auditEvent) { onRead(); return 1; }
+        public void Complete(long id, string outcome, long? rowsAffected, long? durationMs, string? details) { }
+    }
+
+    [Fact]
+    public void Reading_while_the_owner_saves_returns_matching_text_and_version()
+    {
+        var query = SaveAs(_ana, "Orders", "SELECT 1;");
+        var audit = new AuditDuringRead(() => Assert.True(Act(_ana, new LibraryActionRequest
+        {
+            Action = LibraryActions.Save, QueryId = query.Id, SqlText = "SELECT 2;", BaseVersion = 1,
+        }).Ok));
+        var reader = new LibraryStore(_kit.Store, audit);
+        var read = reader.Get(_reviewer, _ana.UserId, query.Id).Query!;
+        Assert.Equal((1, "SELECT 1;"), (read.Version, read.SqlText));
+        Assert.Equal(2, _library.Get(_ana, null, query.Id).Query!.Version);
+    }
+
     [Fact]
     public void A_save_from_the_current_version_adds_one_and_keeps_the_prior_text()
     {

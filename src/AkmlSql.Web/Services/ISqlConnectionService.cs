@@ -473,6 +473,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                     Kind = (int)target.Kind,
                     SharedConnectionId = target.SharedConnectionId,
                     PersonalConnectionId = target.PersonalConnectionId,
+                    PersonalRowVersion = target.PersonalRowVersion,
                     RememberPassword = remember,
                     CopyPasswordFromSessionId = string.IsNullOrEmpty(target.Password) ? target.CopyPasswordFrom : null,
                 }, ct).ConfigureAwait(false);
@@ -502,6 +503,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                     Kind = (int)target.Kind,
                     SharedConnectionId = target.SharedConnectionId,
                     PersonalConnectionId = target.PersonalConnectionId,
+                    PersonalRowVersion = target.PersonalRowVersion,
                     CopyPasswordFromSessionId = string.IsNullOrEmpty(target.Password) ? target.CopyPasswordFrom : null,
                 }, ct).ConfigureAwait(false);
             if (response == null) return (false, Array.Empty<string>(), "The engine did not return a database list.");
@@ -543,6 +545,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                 Kind = (int)target.Kind,
                 SharedConnectionId = target.SharedConnectionId,
                 PersonalConnectionId = target.PersonalConnectionId,
+                PersonalRowVersion = target.PersonalRowVersion,
                 CopyPasswordFromSessionId = typed ? null : target.CopyPasswordFrom ?? session.CopyPasswordFrom,
             }, ct).ConfigureAwait(false);
         }

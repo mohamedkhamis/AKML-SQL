@@ -3131,3 +3131,17 @@ use separate temporary files. Changing the backup folder refreshes its download 
 The full Release solution built successfully. All 2,911 Web tests and 382 JavaScript tests passed.
 The Team engine suite passed 875 tests with eight skipped. Core passed 1,750 with three skipped.
 A two-tab Chromium test on a disposable Team engine verified competing IndexedDB writes and sign-out across reloads.
+
+### 2026-12-06 PR 262 review cycle 3
+
+Personal connection requests bind typed credentials to the displayed definition and preserve the form's login
+and TLS choices. Concurrent edits report a version conflict. Narrowing a shared connection's database list
+disconnects affected sessions, and PostgreSQL database names are matched with exact case.
+
+Saved queries read text and version from the same SQLite snapshot. File imports keep the folder selected
+when the upload began. Browser sign-out preserves a newer session for the same account. A browser-wide
+claim limits legacy import to one engine and account, which can resume an interrupted copy.
+
+The full Release solution built successfully. The Web suite passed 2,917 tests, Core passed 1,750 with
+three skipped, and the Team engine suite passed 880 with eight skipped. After the final refusal-message
+change, all 137 connection and statement tests passed. Both two-tab Chromium scenarios passed across reloads.

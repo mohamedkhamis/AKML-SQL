@@ -49,7 +49,7 @@ namespace AkmlSql.Engine.Handlers.Control
             {
                 var decision = connections.Decide(new TeamConnectRequest(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind),
                     DatabaseIn(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind)), request.SharedConnectionId,
-                    request.PersonalConnectionId, request.CopyPasswordFromSessionId), ctx);
+                    request.PersonalConnectionId, request.CopyPasswordFromSessionId, request.PersonalRowVersion), ctx);
                 if (decision.Target is not { } target)
                     return new TestSqlConnectionResponse { Ok = false, ErrorMessage = decision.Refusal, ErrorCode = decision.ErrorCode };
                 if (target.Kind == DatabaseKind.PostgreSql && ctx.PostgresSchemaMetadata == null)

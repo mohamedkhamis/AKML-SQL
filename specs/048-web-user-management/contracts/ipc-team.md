@@ -501,11 +501,14 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 | --- | --- | --- | --- |
 | `ConnectionInfo` | 8 | `string? SharedConnectionId` | The engine checks the grant and the allowed databases, then builds the connection string itself. The browser's `ConnectionString` is ignored. A refused connect is logged and leaves the session disconnected (the notification has no reply). The browser always tests first. |
 | | 9 | `string? PersonalConnectionId` | The engine supplies the user's remembered password from the Team vault. |
+| | 10 | `long? PersonalRowVersion` | The version displayed when the personal connection was selected. A stale version is refused. Older clients may omit the version when using a stored credential. A typed password requires a matching version. |
 | `TestSqlConnectionRequest` | 4 | `string? SharedConnectionId` | Answers with the refusal reason when not granted. |
 | | 5 | `string? PersonalConnectionId` | |
+| | 6 | `long? PersonalRowVersion` | Same version check as connect. |
 | `TestSqlConnectionResponse` | 5 | `bool? LoginCanWrite` | R12; set for shared-connection tests by administrators. |
 | `ListDatabasesRequest` | 4 | `string? SharedConnectionId` | The list is filtered to the allowed databases. |
 | | 5 | `string? PersonalConnectionId` | As built (US5): the list of a personal connection, with its remembered password. |
+| | 6 | `long? PersonalRowVersion` | Same version check as connect. |
 | `HistorySearchRequest` | 16 | `string? ForUserId` | `activity.review` only; read-only review (R16). In the Team history database a `HistoryAction` naming an entry that is not the caller's is refused whole ("Entry not found"), except a read (full SQL, entries, diff, versions, filter values) by a reviewer of one other user's entries, audited as `review.history`; a change to them answers "Another user's history is read-only."; `Export` and `ReconcileOpen` answer "This history action isn't available from a browser." |
 
 ### 4.6 Preferences and team content (`team.v1`)

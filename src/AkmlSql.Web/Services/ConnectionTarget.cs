@@ -32,7 +32,8 @@ public sealed record ConnectionTarget(
     string? SavedConnectionId = null,
     string? CopyPasswordFrom = null,
     string? SharedConnectionId = null,
-    string? PersonalConnectionId = null)
+    string? PersonalConnectionId = null,
+    long? PersonalRowVersion = null)
 {
     /// <summary>
     /// Spec 048 (US5): a connection of Team mode — a shared one (the engine signs in with what the administrator stored; the

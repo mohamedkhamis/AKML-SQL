@@ -1218,3 +1218,7 @@ path on the engine. Editing a shared connection's destination or login requires 
 connection clears the old password when its destination or login changes, including when an earlier connect
 finishes after the edit. Team sign-in record updates use one IndexedDB transaction to compare and replace
 the record. Legacy import reserves per-user destination IDs before copying styles, snippets and connections.
+Personal connection tests, database lists, connects and edits carry the displayed definition version. Shared database
+restrictions use exact PostgreSQL names and disconnect sessions using a removed database. A library query read returns
+its text and version from one SQLite snapshot. Browser sign-out clears only the saved token used by the tab, and a
+legacy import claims the browser-wide record for one workspace before copying any data.

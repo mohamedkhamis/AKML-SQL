@@ -86,7 +86,7 @@ namespace AkmlSql.Engine.Handlers.Control
         internal static TeamConnectDecision TeamDecision(ConnectionInfo request, RpcContext ctx) =>
             ctx.Team?.Connections is { } connections
                 ? connections.Decide(new TeamConnectRequest(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind), request.DatabaseName,
-                    request.SharedConnectionId, request.PersonalConnectionId, request.CopyPasswordFromSessionId), ctx)
+                    request.SharedConnectionId, request.PersonalConnectionId, request.CopyPasswordFromSessionId, request.PersonalRowVersion), ctx)
                 : TeamConnectDecision.Classic;
 
         /// <summary>Spec 048: a refused Team connect leaves the session with no connection (the next run answers "no connection").</summary>

@@ -822,6 +822,7 @@
 
     private async Task ImportAsync(InputFileChangeEventArgs e)
     {
+        var folderId = SelectedFolder?.Id;
         var files = new List<ImportFileDto>();
         var tooLarge = new List<string>();
         foreach (var file in e.GetMultipleFiles(500))
@@ -834,7 +835,6 @@
             if (decoded.Error != null) { tooLarge.Add($"{file.Name} ({decoded.Error.TrimEnd('.')})"); continue; }
             files.Add(new ImportFileDto { Name = file.Name, Content = decoded.Text! });
         }
-        var folderId = SelectedFolder?.Id;
         var reply = await Library.ImportAsync(folderId, files);
         reply.Skipped = tooLarge.Concat(reply.Skipped ?? Array.Empty<string>()).ToArray();
         Notifications.Notify(LibraryService.ImportSummary(reply), reply.Ok && reply.Skipped.Length == 0 ? NotificationKind.Success : NotificationKind.Warning,

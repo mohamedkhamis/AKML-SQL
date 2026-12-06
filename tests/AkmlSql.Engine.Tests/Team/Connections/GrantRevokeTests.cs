@@ -109,6 +109,24 @@ public sealed class GrantRevokeTests : IDisposable
     }
 
     [Fact]
+    public void Editing_the_allowed_databases_disconnects_only_sessions_using_a_removed_database()
+    {
+        Session("ana-tab").DatabaseName = "SalesArchive";
+        var edit = Connections.Shared.Get(_sales)!.ToDto();
+        edit.AllowedDatabases = new[] { "Sales" };
+        WhileOpen(() =>
+        {
+            var reply = _h.Send<SharedConnectionAdminRequest, SharedConnectionAdminResponse>(_h.OwnerSession, MessageTypes.SharedConnectionAdminRequest,
+                new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.Update, Connection = edit })!;
+            Assert.True(reply.Ok, reply.Message);
+        });
+        Assert.False(Session("ana-tab").IsConnected);
+        Assert.True(Session("rita-tab").IsConnected);
+        Assert.Contains("SalesArchive", Assert.Single(Notices(_anaNotices, AccountNoticeKinds.ConnectionRevoked)).Text);
+        Assert.Empty(Notices(_ritaNotices, AccountNoticeKinds.ConnectionRevoked));
+    }
+
+    [Fact]
     public void Deleting_the_connection_disconnects_everyone_on_it()
     {
         WhileOpen(() =>

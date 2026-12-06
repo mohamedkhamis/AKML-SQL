@@ -83,8 +83,7 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
                 var result = Store.Update(request.Connection, request.NewPassword);
                 Audit(me.UserId, AuditEvents.ConnectionUpdated, result, before, passwordReplaced: result.Ok && !string.IsNullOrEmpty(request.NewPassword),
                     targetId: request.Connection.Id);
-                // The definition changed: sessions open on it keep their connection until they reconnect, but the allowed
-                // databases and the name the refusals use are read from the store at once.
+                if (result.Ok) Team.Connections.Recheck(connectionId: request.Connection.Id);
                 return Reply(result);
             }
 

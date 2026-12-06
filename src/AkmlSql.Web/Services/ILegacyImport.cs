@@ -31,7 +31,9 @@ public sealed class LegacyImport(IIndexedDbAdapter db, IBrowserUserData userData
     private readonly List<string> _settings = new();
     public async Task<LegacyImportOffer?> PrepareAsync()
     {
-        if (!team.IsTeamOn || team.Account == null || team.Account.MustChangePassword || await userData.GetLegacyImportAsync().ConfigureAwait(false) != null) return null;
+        if (!team.IsTeamOn || team.Account == null || team.Account.MustChangePassword) return null;
+        var decision = await userData.GetLegacyImportAsync().ConfigureAwait(false);
+        if (decision != null && !decision.IsPendingFor(team.Account.UserId, userData.UserDatabase)) return null;
         if (_offer != null) return _offer;
         _styles = (await db.ListGlobalAsync(StoreNames.Profiles).ConfigureAwait(false)).Where(p => p.Key != "_active").Where(p => IsStyle(p.Value)).ToArray();
         _snippets = (await db.ListGlobalAsync(StoreNames.Snippets).ConfigureAwait(false)).Where(p => Read<WebSnippet>(p.Value) is { Metadata: not null, IsBuiltIn: false }).ToArray();
@@ -49,6 +51,8 @@ public sealed class LegacyImport(IIndexedDbAdapter db, IBrowserUserData userData
     public async Task<LegacyImportResult> ImportAsync()
     {
         if (await PrepareAsync().ConfigureAwait(false) == null) return new(0, 0);
+        var claim = new LegacyImportRecord { Decision = LegacyImportRecord.InProgress, UserId = team.Account?.UserId, UserDb = userData.UserDatabase };
+        if (claim.UserId == null || claim.UserDb == null || !await userData.SaveLegacyImportAsync(claim).ConfigureAwait(false)) return new(0, 0);
         var imported = 0; var skipped = 0;
         var oldActive = (await db.ListGlobalAsync(StoreNames.Profiles).ConfigureAwait(false)).FirstOrDefault(p => p.Key == "_active").Value;
         string? activeId = null;
@@ -126,7 +130,9 @@ public sealed class LegacyImport(IIndexedDbAdapter db, IBrowserUserData userData
             catch (JsonException) { skipped++; }
         }
         await sync.PushAsync().ConfigureAwait(false);
-        await userData.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Imported, UserId = team.Account?.UserId, AtUtc = DateTimeOffset.UtcNow }).ConfigureAwait(false);
+        claim.Decision = LegacyImportRecord.Imported;
+        claim.AtUtc = DateTimeOffset.UtcNow;
+        await userData.SaveLegacyImportAsync(claim).ConfigureAwait(false);
         _offer = null; return new(imported, skipped);
     }
     // Reserve the destination identity before the first server write, including when a reload loses its reply.
@@ -142,7 +148,7 @@ public sealed class LegacyImport(IIndexedDbAdapter db, IBrowserUserData userData
 
     public async Task DeclineAsync()
     {
-        await userData.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Declined, UserId = team.Account?.UserId, AtUtc = DateTimeOffset.UtcNow }).ConfigureAwait(false);
+        await userData.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Declined, UserId = team.Account?.UserId, UserDb = userData.UserDatabase, AtUtc = DateTimeOffset.UtcNow }).ConfigureAwait(false);
         _offer = null;
     }
     private static T? Read<T>(string text) where T : class { try { return JsonSerializer.Deserialize<T>(text, Json); } catch (JsonException) { return null; } }

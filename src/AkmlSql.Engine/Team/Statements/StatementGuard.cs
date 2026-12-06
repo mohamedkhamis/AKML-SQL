@@ -3,6 +3,7 @@ using AkmlSql.Core;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Server;
 using AkmlSql.Engine.Team.Audit;
+using AkmlSql.Engine.Team.Connections;
 using AkmlSql.Engine.Team.Sessions;
 using AkmlSql.PostgreSql.Language;
 
@@ -71,6 +72,13 @@ public sealed class StatementGuard : IStatementGate
         if (CheckedUser() is not { } userId) return null;
         var session = _session(sessionId);
         var (role, effective, level) = ClassesFor(userId, session);
+        var allowedDatabases = session == null ? null : AllowedDatabases(session);
+        if (CurrentDatabaseRefusal(session, allowedDatabases) is { } reason)
+        {
+            var denied = new[] { new StatementRefusal(0, 1, 1, $"{reason} {StatementRefusalTexts.NothingRunSuffix}", null, string.Empty) };
+            Audit(userId, session, sql, kind, denied);
+            return denied;
+        }
         var classification = kind == DatabaseKind.PostgreSql ? PgStatementClassifier.Classify(sql) : _tsql.Classify(sql);
 
         var refusals = new List<StatementRefusal>();
@@ -86,7 +94,6 @@ public sealed class StatementGuard : IStatementGate
         }
         else
         {
-            var allowedDatabases = session == null ? null : AllowedDatabases(session);
             foreach (var statement in classification.Statements)
             {
                 var classes = new List<string>(statement.Classes);
@@ -141,11 +148,20 @@ public sealed class StatementGuard : IStatementGate
     {
         if (CheckedUser() is not { } userId) return null;
         var session = _session(sessionId);
+        if (session != null && CurrentDatabaseRefusal(session, AllowedDatabases(session)) is { } reason) return reason;
         var permissions = _team.Permissions.Get(userId)?.Permissions;
         var (_, effective, _) = ClassesFor(userId, session);
         var allowed = permissions != null && permissions.Contains(TeamPermissions.GridEdit)
             && effective.Contains(StatementClasses.Data, StringComparer.Ordinal);
         return allowed ? null : StatementRefusalTexts.ApplyNotPermitted;
+    }
+
+    private string? CurrentDatabaseRefusal(SessionState? session, IReadOnlyCollection<string>? allowed)
+    {
+        if (session == null || string.IsNullOrEmpty(session.DatabaseName) || allowed is not { Count: > 0 }) return null;
+        var comparer = session.Kind == DatabaseKind.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        return allowed.Contains(session.DatabaseName, comparer) ? null
+            : ConnectionTexts.DatabaseNotAllowed(ConnectionName(session), session.DatabaseName, allowed);
     }
 
     private const int MaxAuditedText = 64 * 1024;

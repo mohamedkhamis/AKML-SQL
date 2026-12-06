@@ -41,6 +41,9 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Spec 048: list the databases of this personal connection of the signed-in account (its remembered password).</summary>
         [Key(5)]
         public string? PersonalConnectionId { get; set; }
+
+        [Key(6)]
+        public long? PersonalRowVersion { get; set; }
     }
 
     /// <summary>Engine → Web/Shell (spec 030): result of <see cref="ListDatabasesRequest"/>.</summary>

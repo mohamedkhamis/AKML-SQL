@@ -35,6 +35,9 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Spec 048: test this personal connection of the signed-in account.</summary>
         [Key(5)]
         public string? PersonalConnectionId { get; set; }
+
+        [Key(6)]
+        public long? PersonalRowVersion { get; set; }
     }
 
     /// <summary>Engine → Shell (spec 029): result of <see cref="TestSqlConnectionRequest"/>.</summary>

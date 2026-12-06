@@ -49,5 +49,8 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Spec 048: connect to this personal connection of the signed-in account; the engine supplies its remembered password.</summary>
         [Key(9)]
         public string? PersonalConnectionId { get; set; }
+
+        [Key(10)]
+        public long? PersonalRowVersion { get; set; }
     }
 }

@@ -12,7 +12,7 @@ namespace AkmlSql.Engine.Team.Connections;
 /// <param name="ConnectionString">The browser's string: ignored for a shared connection, and for a personal one but for its typed password.</param>
 /// <param name="Database">The database asked for; null or empty for the definition's default.</param>
 public sealed record TeamConnectRequest(
-    string? ConnectionString, DatabaseKind Kind, string? Database, string? SharedConnectionId, string? PersonalConnectionId, string? CopyFromSessionId);
+    string? ConnectionString, DatabaseKind Kind, string? Database, string? SharedConnectionId, string? PersonalConnectionId, string? CopyFromSessionId, long? PersonalRowVersion = null);
 
 /// <summary>The connection the engine opens for a Team request: always a string the engine built or checked.</summary>
 /// <param name="EngineAccount">A shared connection that signs in as the engine's own Windows account.</param>
@@ -95,7 +95,7 @@ public sealed class SharedConnectionResolver
         var db = string.IsNullOrWhiteSpace(database) ? record.DefaultDatabase : database!;
         if (record.AllowedDatabases.Count > 0)
         {
-            var listed = record.AllowedDatabases.FirstOrDefault(d => string.Equals(d, db, StringComparison.OrdinalIgnoreCase));
+            var listed = record.AllowedDatabases.FirstOrDefault(d => record.DatabaseComparer.Equals(d, db));
             if (listed == null) return TeamConnectDecision.Refuse(ConnectionTexts.DatabaseNotAllowed(record.Name, db, record.AllowedDatabases));
             db = listed;   // as the administrator wrote it
         }

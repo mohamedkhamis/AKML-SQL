@@ -83,6 +83,18 @@ public sealed class SharedConnectionResolverTests : IDisposable
     }
 
     [Fact]
+    public void Postgres_allowed_databases_preserve_and_match_exact_case()
+    {
+        var dto = Postgres();
+        dto.AllowedDatabases = new[] { "dw", "DW" };
+        var id = Create(dto);
+        Grant(id, (PrincipalTypes.User, _ana, GrantLevels.Read));
+        Assert.Equal(new[] { "dw", "DW" }, Connections.Shared.Get(id)!.AllowedDatabases);
+        Assert.Equal("DW", Connections.Resolver.Resolve(_ana, id, "DW").Target!.Database);
+        Assert.NotNull(Connections.Resolver.Resolve(_ana, id, "Dw").Refusal);
+    }
+
+    [Fact]
     public void Only_an_allowed_database_is_opened()
     {
         var id = Create(SharedConnectionStoreTests.Sales());

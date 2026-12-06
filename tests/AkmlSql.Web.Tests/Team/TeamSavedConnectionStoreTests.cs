@@ -112,6 +112,7 @@ public sealed class TeamSavedConnectionStoreTests
     {
         _account.As("dev", TeamPermissions.ConnectionsPersonal);
         var personal = (await _store.ListAsync()).Single(r => !r.IsShared);
+        _team.PersonalList.Single().RowVersion++; // Another tab updated the cached definition after the form opened.
         personal.Database = "Other";
 
         await _store.UpdateAsync(personal);
