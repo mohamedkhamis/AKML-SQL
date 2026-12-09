@@ -189,6 +189,31 @@ public sealed class TeamModeServiceTests : IDisposable
         Assert.Equal(1, step.Runs);
     }
 
+    /// <summary>Code review of PR #262: the in-app turn-on ran every step with one await, so a failing step (a corrupt or locked
+    /// classic history.db) escaped the turn-on after the owner's account was written, and every retry failed the same way. Now the
+    /// turn-on goes ahead, the other steps run, and the failed one stays owed for the poll.</summary>
+    [Fact]
+    public async Task A_failing_activation_step_does_not_stop_the_first_turn_on()
+    {
+        var after = new CountingStep();
+        _kit.Services.ActivationSteps.Insert(0, new FailingStep());
+        _kit.Services.ActivationSteps.Add(after);
+
+        var result = await Mode.EnableAsync(FirstTime());
+
+        Assert.True(result.Ok, string.Join(" ", result.Problems));
+        Assert.True(Mode.IsOn);
+        Assert.Equal(1, after.Runs);
+        Assert.False(Mode.RunPendingActivation());   // still owed: the poll tries it again
+    }
+
+    private sealed class FailingStep : ITeamActivationStep
+    {
+        public string Name => "test.failing";
+
+        public void Run(TeamServices team) => throw new IOException("history.db is locked");
+    }
+
     [Theory]
     [InlineData("short", Passphrase)]
     [InlineData("khamis khamis khamis", Passphrase)]

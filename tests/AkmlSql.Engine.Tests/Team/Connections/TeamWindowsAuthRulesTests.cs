@@ -126,7 +126,8 @@ public sealed class TeamWindowsAuthRulesTests : IDisposable
     [Fact]
     public async Task An_engine_account_connection_opens_as_the_engine_whoever_asks()
     {
-        var engineAccount = TeamConnectionStrings.SqlServer("nowhere.invalid", null, "master", null, null, new ConnectionOptions(), engineAccount: true);
+        var engineAccount = TeamConnectionStrings.SqlServer("nowhere.invalid", null, "master", null, null, new ConnectionOptions(), engineAccount: true,
+            engineAccountOwner: "shared-" + Guid.NewGuid().ToString("N"));
         using (BridgeConnection.Set("sock-" + Guid.NewGuid().ToString("N")))
         {
             BridgeConnection.SetPrincipal(new TeamPrincipal("ana", "sign-in-ana"));

@@ -19,6 +19,16 @@ namespace AkmlSql.Core.Team
         public const string Unclassifiable =
             "AKML could not read this script, so it cannot check it, and your role cannot run administration statements. Nothing was run.";
 
+        /// <summary>Code review of PR #262: the session connected elsewhere between reading its connection and checking the
+        /// script, so the check would have been made for another connection than the one the script would run on. Not a
+        /// permission refusal (it does not end with <see cref="NothingRunSuffix"/>), so the browser shows it as an error.</summary>
+        public const string ConnectionChanged =
+            "This query window connected to another server or connection while the script was being checked, so nothing was run. Run it again.";
+
+        /// <summary>The same for a grid Apply.</summary>
+        public const string ApplyConnectionChanged =
+            "This query window connected to another server or connection while the edits were being checked. Nothing was saved; apply them again.";
+
         /// <summary>A grid Apply without both permissions (ipc-team.md §5).</summary>
         public const string ApplyNotPermitted =
             "Editing data needs the Edit data in the results grid and Run data-change statements permissions on this connection.";

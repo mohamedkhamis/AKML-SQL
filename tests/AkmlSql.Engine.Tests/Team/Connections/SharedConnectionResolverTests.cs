@@ -143,6 +143,47 @@ public sealed class SharedConnectionResolverTests : IDisposable
         Assert.False(EngineAccountConnections.IsEngineAccount("Data Source=sql01;Initial Catalog=Sales;Integrated Security=True"));
     }
 
+    /// <summary>Code review of PR #262: the registry was keyed by the server alone and never cleared, so any marked string to
+    /// that server stayed "the engine's account" after the connection moved to a SQL login, was deleted, or Team mode went off.</summary>
+    [Fact]
+    public void Only_the_exact_string_counts_and_only_while_its_connection_uses_the_engine_account()
+    {
+        var dto = SharedConnectionStoreTests.Sales();
+        dto.AuthMode = SharedConnectionAuthModes.EngineWindows;
+        dto.Server = "sql-move-" + Guid.NewGuid().ToString("N")[..6];   // the registry is process-wide: a server of its own
+        var id = Create(dto, password: null);
+        Grant(id, (PrincipalTypes.User, _ana, GrantLevels.Read));
+        var built = Connections.Resolver.Resolve(_ana, id, "Sales").Target!.ConnectionString;
+        Assert.True(EngineAccountConnections.IsEngineAccount(built));
+
+        // The same server and marker with another option is not a string the engine built.
+        var other = new SqlConnectionStringBuilder(built) { Encrypt = SqlConnectionEncryptOption.Optional }.ConnectionString;
+        Assert.False(EngineAccountConnections.IsEngineAccount(other));
+
+        // Moved to a SQL login: its strings are forgotten.
+        var stored = Connections.Shared.Get(id)!.ToDto();
+        stored.AuthMode = SharedConnectionAuthModes.Sql;
+        stored.Login = "report_reader";
+        Assert.True(Connections.Shared.Update(stored, "Shared-Password-7d1f").Ok);
+        Assert.False(EngineAccountConnections.IsEngineAccount(built));
+    }
+
+    [Fact]
+    public void A_deleted_connection_forgets_its_strings()
+    {
+        var dto = SharedConnectionStoreTests.Sales();
+        dto.AuthMode = SharedConnectionAuthModes.EngineWindows;
+        dto.Server = "sql-delete-" + Guid.NewGuid().ToString("N")[..6];
+        var id = Create(dto, password: null);
+        Grant(id, (PrincipalTypes.User, _ana, GrantLevels.Read));
+        var built = Connections.Resolver.Resolve(_ana, id, "Sales").Target!.ConnectionString;
+        Assert.True(EngineAccountConnections.IsEngineAccount(built));
+
+        Assert.True(Connections.Shared.Delete(id).Ok);
+
+        Assert.False(EngineAccountConnections.IsEngineAccount(built));
+    }
+
     [Theory]
     [InlineData(GrantLevels.Read, "dev", true)]
     [InlineData(GrantLevels.ReadWrite, "dev", false)]

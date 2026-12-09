@@ -236,6 +236,10 @@ namespace AkmlSql.Engine.Execution
         /// Live QA cycle 2 (H3): the row must still hold the values the grid fetched for the columns being set, so a change
         /// another user applied in between is not silently overwritten (0 rows → <see cref="CrudTexts.RowChanged"/>). Types SQL
         /// Server cannot compare with <c>=</c> (text, ntext, image, xml, CLR types, sql_variant) are not compared.
+        /// <para>Code review of PR #262: a cell the result set carried only as its size (<c>[text N chars]</c>,
+        /// <c>[binary N bytes]</c>) was compared as if that were the value, so the edit never matched. The grid never had the
+        /// value: only its size is compared, where <c>DATALENGTH</c> gives it exactly (binary, and Unicode text at two bytes a
+        /// character); otherwise the cell is not compared.</para>
         /// </summary>
         private static void AppendWhereOriginals(StringBuilder sb, SqlCommand cmd, IReadOnlyList<CrudCellDto>? originals)
         {
@@ -243,6 +247,13 @@ namespace AkmlSql.Engine.Execution
             for (int i = 0; i < originals.Count; i++)
             {
                 var cell = originals[i];
+                if (AkmlSql.Core.Text.EngineCutIndicator.TryParse(cell.Value, out var cut, out var size))
+                {
+                    if (CutLength(cut, size, cell.ProviderType) is { } bytes)
+                        sb.Append(" AND DATALENGTH(").Append(QuoteName(cell.BaseColumnName)).Append(") = ")
+                          .Append(bytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    continue;
+                }
                 if (!IsComparable(cell.ProviderType)) continue;
                 var column = QuoteName(cell.BaseColumnName);
                 if (cell.Value is null)
@@ -254,6 +265,40 @@ namespace AkmlSql.Engine.Execution
                 sb.Append(" AND ").Append(column).Append(" = ").Append(oName);
                 cmd.Parameters.Add(MakeParameter(oName, cell));
             }
+        }
+
+        /// <summary>The stored size in bytes of a value the result set carried only as its size, when the type makes it exact.</summary>
+        internal static long? CutLength(AkmlSql.Core.Text.EngineCutKind cut, long size, int providerType)
+        {
+            if (!Enum.IsDefined(typeof(SqlDbType), providerType)) return null;
+            var type = (SqlDbType)providerType;
+            if (cut == AkmlSql.Core.Text.EngineCutKind.Binary && type is SqlDbType.VarBinary or SqlDbType.Binary or SqlDbType.Image)
+                return size;
+            if (cut == AkmlSql.Core.Text.EngineCutKind.Text && type is SqlDbType.NVarChar or SqlDbType.NChar or SqlDbType.NText)
+                return size * 2;
+            return null;
+        }
+
+        /// <summary>
+        /// Code review of PR #262: the row an UPDATE wrote, read back by its key (the new value of a key column it set) in the same
+        /// transaction, so the grid holds what a trigger made of it and the next edit's check compares with that. Null when the
+        /// grid asked for no columns.
+        /// </summary>
+        public static SqlCommand? BuildUpdateReadBack(ApplyChangesRequest req, CrudEditDto edit, SqlConnection connection, SqlTransaction? transaction)
+        {
+            if (edit.Op != CrudOp.Update || req.ReturnColumns is not { Length: > 0 } columns || edit.KeyCells.Length == 0) return null;
+            var table = BuildQualifiedTable(req.BaseCatalog, req.BaseSchema, req.BaseTable);
+            var cmd = connection.CreateCommand();
+            cmd.CommandTimeout = ApplyCommandTimeoutSeconds;
+            if (transaction != null) cmd.Transaction = transaction;
+            var keys = edit.KeyCells.Select(key =>
+                edit.SetCells.FirstOrDefault(set => string.Equals(set.BaseColumnName, key.BaseColumnName, StringComparison.OrdinalIgnoreCase)) ?? key)
+                .ToArray();
+            var sb = new StringBuilder("SELECT ").Append(string.Join(", ", columns.Select(QuoteName))).Append(" FROM ").Append(table);
+            AppendWhereKeys(sb, cmd, keys);
+            sb.Append(';');
+            cmd.CommandText = sb.ToString();
+            return cmd;
         }
 
         /// <summary>Whether a column of this type can be compared with <c>=</c> in a WHERE.</summary>

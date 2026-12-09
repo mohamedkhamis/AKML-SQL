@@ -32,6 +32,25 @@ public sealed class TeamPermissionCacheTests : IDisposable
         Assert.False(access.MustChangePassword);
     }
 
+    /// <summary>Code review of PR #262: an administrator removed Bob's role while a request was loading his permissions; the
+    /// invalidation ran between the load's check and its add, removed nothing, and the old permissions stayed cached.</summary>
+    [Fact]
+    public void An_invalidation_between_a_loads_check_and_its_add_is_not_lost()
+    {
+        var bob = _kit.AddUser("bob", BuiltInRoles.Developer);
+        var cache = _kit.Services.Permissions;
+        cache.BeforeAddForTests = user =>
+        {
+            cache.BeforeAddForTests = null;
+            _kit.Exec("DELETE FROM user_roles WHERE user_id = $u", ("$u", user));
+            cache.Invalidate(user);
+        };
+
+        Assert.Contains(TeamPermissions.RunData, cache.Get(bob)!.Permissions);   // this request read the old roles
+
+        Assert.Empty(cache.Get(bob)!.Permissions);                                  // the next one sees the change
+    }
+
     [Fact]
     public void The_seeded_owner_is_an_administrator()
     {

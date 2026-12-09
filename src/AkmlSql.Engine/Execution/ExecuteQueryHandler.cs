@@ -161,8 +161,9 @@ namespace AkmlSql.Engine.Execution
                     return Respond(request.RequestId, replyType, answered);
                 }
 
-                // Spec 048 (T106): every statement of every batch is checked before the first one runs.
-                if (!parseOnly && _gate?.Check(req.SessionId, req.Sql, DatabaseKind.SqlServer) is { Count: > 0 } notAllowed)
+                // Spec 048 (T106): every statement of every batch is checked before the first one runs — for the connection it
+                // will run on (code review of PR #262: a connect in between is refused, not checked against the other one).
+                if (!parseOnly && _gate?.Check(req.SessionId, req.Sql, DatabaseKind.SqlServer, runsOn: connStr) is { Count: > 0 } notAllowed)
                     return Respond(request.RequestId, replyType, Refused(queryId, split.Batches, notAllowed, postgres: false));
 
                 // Engine is the authority — clamp caps regardless of the request.
@@ -270,7 +271,7 @@ namespace AkmlSql.Engine.Execution
             }
 
             // Spec 048 (T106): checked before the runner sends the first statement.
-            if (_gate?.Check(req.SessionId, req.Sql, DatabaseKind.PostgreSql) is { Count: > 0 } notAllowed)
+            if (_gate?.Check(req.SessionId, req.Sql, DatabaseKind.PostgreSql, runsOn: connStr) is { Count: > 0 } notAllowed)
                 return Respond(requestId, replyType, Refused(queryId, null, notAllowed, postgres: true));
 
             int maxRows = Clamp(req.MaxRows, 1, MaxRowsCeiling, MaxRowsDefault);

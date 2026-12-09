@@ -89,13 +89,16 @@ namespace AkmlSql.Engine.Handlers.Control
                     request.SharedConnectionId, request.PersonalConnectionId, request.CopyPasswordFromSessionId, request.PersonalRowVersion), ctx)
                 : TeamConnectDecision.Classic;
 
-        /// <summary>Spec 048: a refused Team connect leaves the session with no connection (the next run answers "no connection").</summary>
+        /// <summary>Spec 048: a refused Team connect leaves the session with no connection (the next run answers "no connection").
+        /// Code review of PR #262: and with no schema either — completion, quick info and the Schema panel served the previous
+        /// connection's objects from the cache the classic no-password path already drops.</summary>
         private static void DisconnectRefused(string sessionId, RpcContext ctx)
         {
             if (ctx.Sessions.GetSession(sessionId) == null) return;
             ctx.Sessions.Disconnect(sessionId);
             ctx.SessionConnections?.Dispose(sessionId);
             DatabaseProvider.InvalidateSession(sessionId);
+            ctx.SchemaCache.RemoveSession(sessionId);
         }
 
         /// <param name="resolved">Spec 048: the Team gate's target (already checked and with its password), or null for the classic path.</param>
@@ -157,10 +160,10 @@ namespace AkmlSql.Engine.Handlers.Control
             var identity = ServerIdentity(request.ConnectionString);
             var serverChanged = previous != null && !string.Equals(previous.SchemaIdentity, identity, StringComparison.Ordinal);
 
-            ctx.Sessions.UpdateSession(request);
+            // Spec 048: the shared connection and its grant level are noted in the same step as the string (code review of PR #262).
+            ctx.Sessions.UpdateSession(request, resolved == null ? null : TeamConnections.StampFor(resolved));
             if (ctx.Sessions.GetSession(request.SessionId) is { } updated) updated.SchemaIdentity = identity;
             SessionPasswordCopy.NoteConnected(ctx.Sessions.GetSession(request.SessionId));
-            if (resolved != null) TeamConnections.Stamp(ctx.Sessions.GetSession(request.SessionId), resolved);
             ctx.ParserService!.SetServerVersion(request.ServerVersion);
 
             // Spec 030 — Phase 5: dispose the persistent execute connection when the credential changes.
@@ -370,10 +373,9 @@ namespace AkmlSql.Engine.Handlers.Control
             var schemaIdentity = PostgresIdentity(request.ConnectionString);
             var serverChanged = previous != null && !string.Equals(previous.SchemaIdentity, schemaIdentity, StringComparison.Ordinal);
 
-            ctx.Sessions.UpdateSession(request);
+            ctx.Sessions.UpdateSession(request, resolved == null ? null : TeamConnections.StampFor(resolved));
             if (ctx.Sessions.GetSession(request.SessionId) is { } updated) updated.SchemaIdentity = schemaIdentity;
             SessionPasswordCopy.NoteConnected(ctx.Sessions.GetSession(request.SessionId));
-            if (resolved != null) TeamConnections.Stamp(ctx.Sessions.GetSession(request.SessionId), resolved);
             var identityChanged = !string.Equals(previousConnStr, request.ConnectionString, StringComparison.Ordinal);
 
             // The persistent connection carries the old identity, session settings and any transaction: the next execute

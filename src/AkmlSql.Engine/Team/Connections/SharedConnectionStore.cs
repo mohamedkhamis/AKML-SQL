@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
@@ -120,12 +121,33 @@ public sealed class SharedConnectionStore
         return Read(conn, null, null).OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
+    // Code review of PR #262: one Execute on a shared session read the same row three or four times (the statement guard's
+    // database list and name, the audit, the database check), each with its own SQLite open. Records are kept in memory until
+    // this store changes one (Create, Update, Delete, SetGrants) or the store changes outside the engine (Invalidate). An id
+    // that names no connection is not kept: a browser can send any id.
+    private readonly ConcurrentDictionary<string, SharedConnectionRecord> _records = new(StringComparer.Ordinal);
+    private long _generation;
+
     public SharedConnectionRecord? Get(string id)
     {
         // Review of R31 (2026-12-03): Read lists every row for a null id, so without this "no id" was the first connection.
         if (string.IsNullOrEmpty(id)) return null;
-        using var conn = _store.Open();
-        return Read(conn, null, id).FirstOrDefault();
+        if (_records.TryGetValue(id, out var cached)) return cached;
+        var generation = Interlocked.Read(ref _generation);
+        SharedConnectionRecord? record;
+        using (var conn = _store.Open()) record = Read(conn, null, id).FirstOrDefault();
+        // A change that ran while this read the store wins (see TeamPermissionCache.Get for the order that makes it safe).
+        if (record != null && Interlocked.Read(ref _generation) == generation && _records.TryAdd(id, record)
+            && Interlocked.Read(ref _generation) != generation)
+            _records.TryRemove(new KeyValuePair<string, SharedConnectionRecord>(id, record));
+        return record;
+    }
+
+    /// <summary>The next <see cref="Get"/> of every connection reads the store.</summary>
+    public void Invalidate()
+    {
+        Interlocked.Increment(ref _generation);
+        _records.Clear();
     }
 
     /// <summary>The stored password, for the engine to open the connection; never for a reply.</summary>
@@ -150,6 +172,7 @@ public sealed class SharedConnectionStore
             "INSERT INTO shared_connections (id, name, name_key, kind, server, port, default_database, allowed_databases, auth_mode, login, secret, options) " +
             "VALUES ($id, $n, $k, $kind, $s, $p, $db, $allowed, $auth, $login, $secret, $options)", tx, Values(id, dto, Seal(id, dto, password)));
         tx.Commit();
+        Invalidate();
         return ConnectionResult.Success(Get(id));
     }
 
@@ -182,6 +205,9 @@ public sealed class SharedConnectionStore
             if (cmd.ExecuteNonQuery() == 0) return ConnectionResult.ConflictResult();
         }
         tx.Commit();
+        Invalidate();
+        // Code review of PR #262: a connection that stops signing in as the engine's account takes its strings with it.
+        if (current.UsesEngineWindowsAccount && !engineAccount) EngineAccountConnections.Forget(dto.Id);
         return ConnectionResult.Success(Get(dto.Id));
     }
 
@@ -204,6 +230,8 @@ public sealed class SharedConnectionStore
         TeamStore.Exec(conn, "DELETE FROM connection_grants WHERE connection_id = $id", tx, ("$id", id));
         TeamStore.Exec(conn, "DELETE FROM shared_connections WHERE id = $id", tx, ("$id", id));
         tx.Commit();
+        Invalidate();
+        EngineAccountConnections.Forget(id);
         return ConnectionResult.Success(null);
     }
 
@@ -238,6 +266,7 @@ public sealed class SharedConnectionStore
             TeamStore.Exec(conn, "INSERT INTO connection_grants (connection_id, principal_type, principal_id, level) VALUES ($c, $t, $p, $l)", tx,
                 ("$c", connectionId), ("$t", g.PrincipalType), ("$p", g.PrincipalId), ("$l", g.Level));
         tx.Commit();
+        Invalidate();
         return ConnectionResult.Success(Get(connectionId));
     }
 

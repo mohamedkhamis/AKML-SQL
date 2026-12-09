@@ -202,16 +202,38 @@ public sealed class DelegationGuardTests : IDisposable
         Assert.True(rename.Ok, rename.Message);
     }
 
+    /// <summary>Code review of PR #262: Enable and Unlock were not checked, so a helpdesk delegate could re-enable an administrator
+    /// the owner had disabled (say, because it was compromised) or unlock the owner after a brute-force lockout.</summary>
     [Fact]
-    public void A_delegate_can_unlock_and_enable_an_account_above_them()
+    public void A_delegate_cannot_enable_or_unlock_an_account_above_them_or_the_owner()
     {
         var helpdesk = Role("Helpdesk", TeamPermissions.UsersManage);
         var (_, principal, _) = _h.SignedInUser("hal", helpdesk);
         var (admin, _, _) = _h.SignedInUser("ada", BuiltInRoles.Administrator);
+        _h.Kit.Exec("UPDATE users SET status = $s WHERE id = $u", ("$s", UserStatuses.Disabled), ("$u", admin));
         _h.Kit.Exec("UPDATE users SET failed_count = 5, locked_until_utc = $t WHERE id = $u",
-            ("$t", TeamStore.Iso(_h.Kit.Now.AddMinutes(10))), ("$u", admin));
+            ("$t", TeamStore.Iso(_h.Kit.Now.AddMinutes(10))), ("$u", TeamStore.OwnerUserId));
 
-        Assert.True(Users(principal, new UserAdminRequest { Action = UserAdminActions.Unlock, UserId = admin }).Ok);
+        var enable = Users(principal, new UserAdminRequest { Action = UserAdminActions.Enable, UserId = admin });
+        var unlock = Users(principal, new UserAdminRequest { Action = UserAdminActions.Unlock, UserId = TeamStore.OwnerUserId });
+
+        Assert.Equal(DelegationTexts.AccountAbove("ada"), enable.Message);
+        Assert.Equal(DelegationTexts.OwnerOnly, unlock.Message);
+        Assert.Equal(UserStatuses.Disabled, _h.Team.Accounts.Get(admin)!.Status);
+        Assert.NotNull(_h.Team.Accounts.Get(TeamStore.OwnerUserId)!.LockedUntilUtc);
+    }
+
+    [Fact]
+    public void A_delegate_enables_and_unlocks_an_account_within_their_permissions()
+    {
+        var helpdesk = Role("Helpdesk", TeamPermissions.UsersManage, TeamPermissions.RunRead, TeamPermissions.AiUse);
+        var (_, principal, _) = _h.SignedInUser("hal", helpdesk);
+        var (ana, _, _) = _h.SignedInUser("ana", BuiltInRoles.Analyst);
+        _h.Kit.Exec("UPDATE users SET status = $s, failed_count = 5, locked_until_utc = $t WHERE id = $u",
+            ("$s", UserStatuses.Disabled), ("$t", TeamStore.Iso(_h.Kit.Now.AddMinutes(10))), ("$u", ana));
+
+        Assert.True(Users(principal, new UserAdminRequest { Action = UserAdminActions.Enable, UserId = ana }).Ok);
+        Assert.True(Users(principal, new UserAdminRequest { Action = UserAdminActions.Unlock, UserId = ana }).Ok);
     }
 
     // --- C3: a roles.manage delegate can't widen a role past their own permissions -----------------------------------------
@@ -234,6 +256,36 @@ public sealed class DelegationGuardTests : IDisposable
         Assert.Equal(new[] { TeamPermissions.RolesManage }, _h.Team.Roles.Get(roleAdmin)!.Permissions);
         Assert.False(_h.Team.Permissions.Get(me)!.Permissions.Contains(TeamPermissions.TeamManage));
         Assert.Contains(_h.Audit.Entries, e => e.Event == AuditEvents.RoleUpdated && e.Outcome == AuditOutcomes.Refused);
+    }
+
+    /// <summary>Code review of PR #262: the check read the role from RoleId only while the update wrote to RoleId ?? Role.Id, so
+    /// an update naming its role only in Role.Id skipped the check and gave a role delegate every permission.</summary>
+    [Fact]
+    public void An_update_that_names_its_role_only_in_the_role_body_is_checked_too()
+    {
+        var roleAdmin = Role("Role admin", TeamPermissions.RolesManage);
+        var (me, principal, _) = _h.SignedInUser("rob", roleAdmin);
+        var powerful = Role("Powerful", TeamPermissions.RunRead, TeamPermissions.RunAdmin);
+        var own = _h.Team.Roles.Get(roleAdmin)!;
+        var above = _h.Team.Roles.Get(powerful)!;
+
+        var widen = Roles(principal, new RoleAdminRequest
+        {
+            Action = RoleAdminActions.Update, RoleId = null,
+            Role = new RoleDto { Id = roleAdmin, Name = own.Name, Permissions = TeamPermissions.All.ToArray(), RowVersion = (int)own.RowVersion },
+        });
+        var change = Roles(principal, new RoleAdminRequest
+        {
+            Action = RoleAdminActions.Update, RoleId = "",
+            Role = new RoleDto { Id = powerful, Name = "Powerful", Permissions = new[] { TeamPermissions.RolesManage }, RowVersion = (int)above.RowVersion },
+        });
+
+        Assert.False(widen.Ok);
+        Assert.StartsWith("You can only give a role permissions you have yourself.", widen.Message);
+        Assert.Equal(DelegationTexts.RoleAbove, change.Message);
+        Assert.Equal(new[] { TeamPermissions.RolesManage }, _h.Team.Roles.Get(roleAdmin)!.Permissions);
+        Assert.Equal(above.Permissions, _h.Team.Roles.Get(powerful)!.Permissions);
+        Assert.False(_h.Team.Permissions.Get(me)!.Permissions.Contains(TeamPermissions.TeamManage));
     }
 
     [Fact]

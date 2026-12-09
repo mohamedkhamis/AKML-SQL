@@ -86,7 +86,7 @@ namespace AkmlSql.Engine.Execution
                 if (!ConnectionStamp.Allows(req.ConnectionStamp, kind, connStr))
                     return Respond(request.RequestId, Err(ExecuteStatus.Error, ConnectionStamp.StaleMessage));
 
-                if (_gate?.CheckApply(req.SessionId) is { } notPermitted)
+                if (_gate?.CheckApply(req.SessionId, runsOn: connStr) is { } notPermitted)
                     return Respond(request.RequestId, Err(ExecuteStatus.Error, notPermitted));
 
                 if (CheckSharedDatabase(req) is { } notAllowed)
@@ -233,7 +233,15 @@ namespace AkmlSql.Engine.Execution
                                     $"This {opName} affected {affected} row(s); expected exactly 1 " +
                                     "(the key did not identify a single row).");
                             }
-                            results[i] = new CrudEditResult { Index = i, Ok = true, RowsAffected = affected };
+                            // Code review of PR #262: the stored row, as PostgreSQL's RETURNING gives it, so a value a trigger
+                            // changed reaches the grid and the next edit of the cell is not refused as "changed".
+                            string?[]? stored = null;
+                            if (edit.Op == CrudOp.Update)
+                            {
+                                await using var rowRead = CrudWriteGenerator.BuildUpdateReadBack(req, edit, conn, tx);
+                                if (rowRead != null) stored = await ReadSingleRowAsync(rowRead, ct).ConfigureAwait(false);
+                            }
+                            results[i] = new CrudEditResult { Index = i, Ok = true, RowsAffected = affected, Row = stored };
                         }
                     }
                     catch (Exception ex)
@@ -297,6 +305,17 @@ namespace AkmlSql.Engine.Execution
             var identity = cmd.Parameters[InsertReadBack.IdentityParameter].Value;
             string? newId = identity is null or DBNull ? null : SqlScalarEncoder.Encode(identity);
             return new CrudEditResult { Index = index, Ok = true, RowsAffected = 1, NewIdentity = newId, Row = row };
+        }
+
+        /// <summary>The one row a read-back selects, cells encoded as a result set carries them; null for none or several (a
+        /// trigger moved the key; the grid then keeps what it sent).</summary>
+        private static async Task<string?[]?> ReadSingleRowAsync(SqlCommand cmd, CancellationToken ct)
+        {
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return null;
+            var row = new string?[reader.FieldCount];
+            for (int c = 0; c < reader.FieldCount; c++) row[c] = ResultSetReader.EncodeCellAsFetched(reader, c);
+            return await reader.ReadAsync(ct).ConfigureAwait(false) ? null : row;
         }
 
         private static async Task SafeRollbackAsync(SqlTransaction? tx)

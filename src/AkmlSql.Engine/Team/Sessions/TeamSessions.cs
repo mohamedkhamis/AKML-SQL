@@ -31,7 +31,6 @@ public interface ITeamSessionEnvironment
 /// <summary>The engine's <see cref="ITeamSessionEnvironment"/>: <see cref="BridgeConnection"/> and the shared <see cref="RpcContext"/>.</summary>
 public sealed class EngineSessionEnvironment : ITeamSessionEnvironment
 {
-    private static readonly TimeSpan CloseWait = TimeSpan.FromSeconds(2);
     private readonly Func<RpcContext?> _context;
 
     public EngineSessionEnvironment(Func<RpcContext?> context) => _context = context ?? throw new ArgumentNullException(nameof(context));
@@ -47,14 +46,7 @@ public sealed class EngineSessionEnvironment : ITeamSessionEnvironment
 
     public void CloseEngineSession(string engineSessionId)
     {
-        if (_context() is not { } ctx) return;
-        ctx.Sessions.DisconnectForEngine(engineSessionId);
-        if (ctx.SessionConnections is { } connections)
-        {
-            _ = connections.CloseAsync(engineSessionId, CloseWait, CancellationToken.None).ContinueWith(
-                t => Log.Warning(t.Exception, "TeamSessions: closing engine session {Session} failed", engineSessionId),
-                TaskContinuationOptions.OnlyOnFaulted);
-        }
+        if (_context() is { } ctx) AkmlSql.Engine.Team.Connections.TeamConnections.CloseEngineSession(ctx, engineSessionId);
     }
 }
 
@@ -82,10 +74,14 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     private readonly IAuditLog _audit;
     private readonly ITeamSessionEnvironment _env;
     private readonly Func<DateTimeOffset> _clock;
-    private readonly ConcurrentDictionary<string, Entry> _byId = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, string> _idByHash = new(StringComparer.Ordinal);
+    // Code review of PR #262: requests read these maps without a lock, so a reload never empties them in place. It builds new
+    // ones and swaps them in with one assignment; Create, End and Reload change them under _loadLock, so neither a sign-in made
+    // during a reload is dropped by the swap nor a session ended during it brought back.
+    private volatile SessionMaps _maps = new();
     private readonly object _loadLock = new();
     private volatile bool _loaded;
+
+    private ConcurrentDictionary<string, Entry> ById => _maps.ById;
     private Timer? _sweeper;
     private Timer? _flusher;
 
@@ -113,19 +109,19 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
         var policy = _policy.Get();
         var label = browserLabel is { Length: > 100 } ? browserLabel[..100] : browserLabel;
 
-        using (var conn = _store.Open())
+        lock (_loadLock)
         {
-            TeamStore.Exec(conn,
-                "INSERT INTO sessions (id, token_hash, user_id, created_utc, last_activity_utc, idle_expires_utc, absolute_expires_utc, " +
-                "source_address, browser_label) VALUES ($id, $h, $u, $t, $t, $i, $a, $s, $b)", null,
-                ("$id", id), ("$h", hash), ("$u", userId), ("$t", TeamStore.Iso(now)),
-                ("$i", TeamStore.Iso(now.AddMinutes(policy.IdleMinutes))), ("$a", TeamStore.Iso(now.AddHours(policy.MaxSessionHours))),
-                ("$s", sourceAddress), ("$b", label));
+            using (var conn = _store.Open())
+            {
+                TeamStore.Exec(conn,
+                    "INSERT INTO sessions (id, token_hash, user_id, created_utc, last_activity_utc, idle_expires_utc, absolute_expires_utc, " +
+                    "source_address, browser_label) VALUES ($id, $h, $u, $t, $t, $i, $a, $s, $b)", null,
+                    ("$id", id), ("$h", hash), ("$u", userId), ("$t", TeamStore.Iso(now)),
+                    ("$i", TeamStore.Iso(now.AddMinutes(policy.IdleMinutes))), ("$a", TeamStore.Iso(now.AddHours(policy.MaxSessionHours))),
+                    ("$s", sourceAddress), ("$b", label));
+            }
+            _maps.Add(new Entry(id, hash, userId, now, sourceAddress, label) { LastActivity = now });
         }
-
-        var entry = new Entry(id, hash, userId, now, sourceAddress, label) { LastActivity = now };
-        _byId[id] = entry;
-        _idByHash[hash] = id;
         return (id, token);
     }
 
@@ -134,8 +130,9 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     {
         if (string.IsNullOrEmpty(token)) return null;
         EnsureLoaded();
-        if (!_idByHash.TryGetValue(HashOf(token), out var id) || !_byId.TryGetValue(id, out var entry)) return null;
-        if (ExpiryReason(entry, _clock(), _policy.Get()) != null) return null;
+        var maps = _maps;
+        if (!maps.IdByHash.TryGetValue(HashOf(token), out var id) || !maps.ById.TryGetValue(id, out var entry)) return null;
+        if (ExpiryReason(entry, _clock(), _policy.Current()) != null) return null;
         Touch(entry);
         return entry.Info;
     }
@@ -145,8 +142,9 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     {
         if (string.IsNullOrEmpty(token)) return "signed_out";
         EnsureLoaded();
-        if (_idByHash.TryGetValue(HashOf(token), out var id) && _byId.TryGetValue(id, out var entry))
-            return ExpiryReason(entry, _clock(), _policy.Get()) ?? "valid";
+        var maps = _maps;
+        if (maps.IdByHash.TryGetValue(HashOf(token), out var id) && maps.ById.TryGetValue(id, out var entry))
+            return ExpiryReason(entry, _clock(), _policy.Current()) ?? "valid";
 
         using var conn = _store.OpenIfExists();
         if (conn == null) return "signed_out";
@@ -159,32 +157,32 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     public SignInSessionCheck Check(string sessionId, string userId)
     {
         EnsureLoaded();
-        if (!_byId.TryGetValue(sessionId, out var entry) || !string.Equals(entry.UserId, userId, StringComparison.Ordinal))
+        if (!ById.TryGetValue(sessionId, out var entry) || !string.Equals(entry.UserId, userId, StringComparison.Ordinal))
             return SignInSessionCheck.Ended(EndReasonInStore(sessionId) ?? "signed_out");
-        if (ExpiryReason(entry, _clock(), _policy.Get()) is { } reason) return SignInSessionCheck.Ended(reason);
+        if (ExpiryReason(entry, _clock(), _policy.Current()) is { } reason) return SignInSessionCheck.Ended(reason);
         Touch(entry);
         return SignInSessionCheck.ValidSession;
     }
 
     public void Touch(string sessionId)
     {
-        if (_byId.TryGetValue(sessionId, out var entry)) Touch(entry);
+        if (ById.TryGetValue(sessionId, out var entry)) Touch(entry);
     }
 
-    public TeamSessionInfo? Get(string sessionId) => _byId.TryGetValue(sessionId, out var entry) ? entry.Info : null;
+    public TeamSessionInfo? Get(string sessionId) => ById.TryGetValue(sessionId, out var entry) ? entry.Info : null;
 
     /// <summary>The user's open sessions, newest first.</summary>
     public IReadOnlyList<TeamSessionInfo> ListOf(string userId)
     {
         EnsureLoaded();
-        return _byId.Values.Where(e => e.UserId == userId).OrderByDescending(e => e.Created).Select(e => e.Info).ToList();
+        return ById.Values.Where(e => e.UserId == userId).OrderByDescending(e => e.Created).Select(e => e.Info).ToList();
     }
 
     /// <summary>How many open sessions the user has.</summary>
     public int CountOf(string userId)
     {
         EnsureLoaded();
-        return _byId.Values.Count(e => e.UserId == userId);
+        return ById.Values.Count(e => e.UserId == userId);
     }
 
     // ---------------------------------------------------------------- ending
@@ -200,19 +198,21 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
         EnsureLoaded();
         var now = _clock();
         var ended = new List<Entry>();
-        foreach (var id in sessionIds.Distinct(StringComparer.Ordinal))
+        lock (_loadLock)
         {
-            if (_byId.TryRemove(id, out var entry))
+            var maps = _maps;
+            foreach (var id in sessionIds.Distinct(StringComparer.Ordinal))
             {
-                _idByHash.TryRemove(entry.TokenHash, out _);
-                ended.Add(entry);
+                if (maps.ById.TryRemove(id, out var entry))
+                {
+                    maps.IdByHash.TryRemove(entry.TokenHash, out _);
+                    ended.Add(entry);
+                }
             }
-        }
-        if (ended.Count == 0) return 0;
+            if (ended.Count == 0) return 0;
 
-        using (var conn = _store.Open())
-        using (var tx = conn.BeginTransaction())
-        {
+            using var conn = _store.Open();
+            using var tx = conn.BeginTransaction();
             foreach (var entry in ended)
             {
                 TeamStore.Exec(conn,
@@ -242,7 +242,7 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     public int EndAllOf(string userId, string reason, string? exceptSessionId = null)
     {
         EnsureLoaded();
-        var ids = _byId.Values.Where(e => e.UserId == userId && e.Id != exceptSessionId).Select(e => e.Id).ToList();
+        var ids = ById.Values.Where(e => e.UserId == userId && e.Id != exceptSessionId).Select(e => e.Id).ToList();
         return End(ids, reason);
     }
 
@@ -250,7 +250,7 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     public int EndAll(string reason, bool closeOutside = true)
     {
         EnsureLoaded();
-        return End(_byId.Keys.ToList(), reason, closeOutside);
+        return End(ById.Keys.ToList(), reason, closeOutside);
     }
 
     /// <summary>Ends sessions past their idle or maximum age. A session with a running query is not idle.</summary>
@@ -260,7 +260,7 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
         var now = _clock();
         var policy = _policy.Get();
         var expired = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        foreach (var entry in _byId.Values)
+        foreach (var entry in ById.Values)
         {
             var reason = ExpiryReason(entry, now, policy);
             if (reason == "idle" && HasRunningQuery(entry.Id))
@@ -278,7 +278,7 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     /// <summary>Writes the activity kept in memory to the store.</summary>
     public void Flush()
     {
-        var dirty = _byId.Values.Where(e => e.Dirty).ToList();
+        var dirty = ById.Values.Where(e => e.Dirty).ToList();
         if (dirty.Count == 0 || !_store.Exists) return;
         var policy = _policy.Get();
         using var conn = _store.Open();
@@ -300,18 +300,18 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     /// <param name="closeEnded">False when the caller closes the connections itself (a Team transition the tool made).</param>
     public void Reload(bool closeEnded = true)
     {
+        List<string> gone;
         lock (_loadLock)
         {
-            var before = _byId.Keys.ToHashSet(StringComparer.Ordinal);
-            _byId.Clear();
-            _idByHash.Clear();
-            _loaded = false;
-            LoadLocked();
-            var gone = before.Where(id => !_byId.ContainsKey(id)).ToList();
-            if (gone.Count == 0 || !closeEnded) return;
-            foreach (var group in gone.GroupBy(id => EndReasonInStore(id) ?? "signed_out"))
-                CloseOutside(group.ToList(), group.Key);
+            var before = _maps;
+            var fresh = Load(before);
+            _maps = fresh;   // one assignment: a request sees the old sessions or the new, never none
+            _loaded = true;
+            gone = before.ById.Keys.Where(id => !fresh.ById.ContainsKey(id)).ToList();
         }
+        if (gone.Count == 0 || !closeEnded) return;
+        foreach (var group in gone.GroupBy(id => EndReasonInStore(id) ?? "signed_out"))
+            CloseOutside(group.ToList(), group.Key);
     }
 
     public void StartBackground(TimeSpan sweepEvery, TimeSpan flushEvery)
@@ -397,34 +397,53 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
         if (_loaded) return;
         lock (_loadLock)
         {
-            if (!_loaded) LoadLocked();
+            if (_loaded) return;
+            _maps = Load(null);
+            _loaded = true;
         }
     }
 
-    private void LoadLocked()
+    /// <summary>The open sessions in the store. A session already held keeps its entry, and with it the activity not yet
+    /// flushed (a reload would otherwise move its idle clock back to the last flush).</summary>
+    private SessionMaps Load(SessionMaps? previous)
     {
-        using (var conn = _store.OpenIfExists())
+        var maps = new SessionMaps();
+        using var conn = _store.OpenIfExists();
+        if (conn == null) return maps;
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText =
+            "SELECT id, token_hash, user_id, created_utc, last_activity_utc, source_address, browser_label FROM sessions WHERE ended_utc IS NULL";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
         {
-            if (conn != null)
+            var id = reader.GetString(0);
+            var stored = TeamStore.ParseIso(reader.GetValue(4)) ?? DateTimeOffset.MinValue;
+            if (previous != null && previous.ById.TryGetValue(id, out var held) && held.TokenHash == reader.GetString(1))
             {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText =
-                    "SELECT id, token_hash, user_id, created_utc, last_activity_utc, source_address, browser_label FROM sessions WHERE ended_utc IS NULL";
-                using var reader = cmd.ExecuteReader();
-                while (reader.Read())
-                {
-                    var entry = new Entry(reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                        TeamStore.ParseIso(reader.GetValue(3)) ?? DateTimeOffset.MinValue,
-                        reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6))
-                    {
-                        LastActivity = TeamStore.ParseIso(reader.GetValue(4)) ?? DateTimeOffset.MinValue,
-                    };
-                    _byId[entry.Id] = entry;
-                    _idByHash[entry.TokenHash] = entry.Id;
-                }
+                if (stored > held.LastActivity) held.LastActivity = stored;
+                maps.Add(held);
+                continue;
             }
+            maps.Add(new Entry(id, reader.GetString(1), reader.GetString(2),
+                TeamStore.ParseIso(reader.GetValue(3)) ?? DateTimeOffset.MinValue,
+                reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6))
+            {
+                LastActivity = stored,
+            });
         }
-        _loaded = true;
+        return maps;
+    }
+
+    private sealed class SessionMaps
+    {
+        public ConcurrentDictionary<string, Entry> ById { get; } = new(StringComparer.Ordinal);
+        public ConcurrentDictionary<string, string> IdByHash { get; } = new(StringComparer.Ordinal);
+
+        public void Add(Entry entry)
+        {
+            ById[entry.Id] = entry;
+            IdByHash[entry.TokenHash] = entry.Id;
+        }
     }
 
     private static void Safely(Action action, string what)

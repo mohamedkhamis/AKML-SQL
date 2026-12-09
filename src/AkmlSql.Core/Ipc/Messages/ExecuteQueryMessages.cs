@@ -500,8 +500,9 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>
         /// Spec 042 (FR-133): the written row as the server holds it, in the order of <see cref="ApplyChangesRequest.ReturnColumns"/>
-        /// (PostgreSQL <c>RETURNING</c>; a SQL Server INSERT's key-based read-back). Null for a delete, a SQL Server UPDATE, when no
-        /// columns were asked for, and for a SQL Server insert whose stored row could not be named (the grid then asks for a refresh).
+        /// (PostgreSQL <c>RETURNING</c>; a SQL Server INSERT's key-based read-back, and since the code review of PR #262 a SQL Server
+        /// UPDATE's read-back by its key). Null for a delete, when no columns were asked for, for an older engine's SQL Server UPDATE,
+        /// and for a SQL Server write whose stored row could not be named (the grid then asks for a refresh).
         /// </summary>
         [Key(5)]
         public string?[]? Row { get; set; }

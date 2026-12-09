@@ -228,20 +228,7 @@ public sealed class TeamModeService : IDisposable
             // Waiting after a failure. A clock that was set back does not make the wait longer.
             if (_activationFailures > 0 && now >= _activationTried && now < _activationDue) return false;
 
-            var owed = 0;
-            foreach (var step in team.ActivationSteps.ToArray())
-            {
-                try
-                {
-                    TeamActivation.RunPendingAsync(team, new[] { step }).GetAwaiter().GetResult();
-                }
-                catch (Exception ex)
-                {
-                    owed++;
-                    Log.Warning(ex, "TeamModeService: the activation step {Step} failed", step.Name);
-                }
-            }
-
+            var owed = RunEachActivationStepAsync(team).GetAwaiter().GetResult();
             if (owed == 0)
             {
                 _activationFailures = 0;
@@ -260,6 +247,30 @@ public sealed class TeamModeService : IDisposable
         {
             _transition.Release();
         }
+    }
+
+    /// <summary>
+    /// Runs every activation step not yet recorded, each on its own: a failure is logged and leaves that step owed, without
+    /// holding back the others. Returns how many are still owed. Code review of PR #262: the in-app turn-on ran them all with
+    /// one await, so the first failure (a corrupt or locked classic history.db) escaped the turn-on after the owner's account
+    /// and passphrase were written, Team mode stayed "never" and every retry failed the same way.
+    /// </summary>
+    private static async Task<int> RunEachActivationStepAsync(TeamServices team)
+    {
+        var owed = 0;
+        foreach (var step in team.ActivationSteps.ToArray())
+        {
+            try
+            {
+                await TeamActivation.RunPendingAsync(team, new[] { step }).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                owed++;
+                Log.Warning(ex, "TeamModeService: the activation step {Step} failed", step.Name);
+            }
+        }
+        return owed;
     }
 
     /// <summary>
@@ -293,10 +304,12 @@ public sealed class TeamModeService : IDisposable
             if (refusal != null) return refusal;
             // The steps copy the classic data of the engine account (storage-and-backup.md §1). The support tool runs as
             // whoever started it, so it leaves them owed: the engine runs them at its next poll, or when it starts (review R02).
+            // A step that fails stays owed and the poll tries it again (RunPendingActivation); the turn-on itself goes ahead.
             if (firstTime && !args.BySupport)
             {
-                await TeamActivation.RunPendingAsync(team, team.ActivationSteps).ConfigureAwait(false);
-                Volatile.Write(ref _activationSettled, 1);
+                var owed = await RunEachActivationStepAsync(team).ConfigureAwait(false);
+                if (owed == 0) Volatile.Write(ref _activationSettled, 1);
+                else Log.Warning("TeamModeService: Team mode turned on with {Owed} activation step(s) still owed; the poll tries them again", owed);
             }
 
             WriteState(TeamStates.On);
@@ -452,6 +465,8 @@ public sealed class TeamModeService : IDisposable
     {
         var on = state == TeamStates.On;
         team.Permissions.InvalidateAll();
+        // Code review of PR #262: the engine-account strings go with the sessions a transition clears.
+        AkmlSql.Engine.Team.Connections.EngineAccountConnections.Clear();
         // Research R5: no pairing outlives a turn-on, however it was made (in the browser or by the support tool).
         if (on) team.PairingTokens?.RevokeAll();
         BridgeConnection.CloseAll(on ? "team mode turned on" : "team mode turned off", exceptCurrent);
@@ -477,6 +492,8 @@ public sealed class TeamModeService : IDisposable
     private void ApplyOutsideChange(string previous, string current)
     {
         if (_team is not { } team) return;
+        team.Policy.Invalidate();   // the tool may have changed the policy too…
+        team.Connections.Shared.Invalidate();   // …or the store's shared connections
         var stateChanged = previous != current;
         if (stateChanged && (current == TeamStates.On || previous == TeamStates.On))
         {

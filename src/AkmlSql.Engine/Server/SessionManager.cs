@@ -63,8 +63,11 @@ public class SessionManager
     public void DisconnectForEngine(string sessionId)
     {
         if (!_sessions.TryGetValue(sessionId, out var session)) return;
-        session.IsConnected = false;
-        session.ConnectionString = string.Empty;
+        session.ChangeConnection(s =>
+        {
+            s.IsConnected = false;
+            s.ConnectionString = string.Empty;
+        });
     }
 
     /// <summary>Spec 048: forgets every session (a Team mode transition or a restore).</summary>
@@ -83,7 +86,9 @@ public class SessionManager
         return null;
     }
 
-    public void UpdateSession(ConnectionInfo info)
+    /// <param name="stamp">Spec 048: notes the shared connection and grant level on the session in the same step as the new
+    /// connection string (<see cref="SessionState.ChangeConnection"/>); null clears them.</param>
+    public void UpdateSession(ConnectionInfo info, System.Action<SessionState>? stamp = null)
     {
         var principal = Principal();
         if (principal != null && _sessions.TryGetValue(info.SessionId, out var current) && !Owns(principal, current))
@@ -104,7 +109,7 @@ public class SessionManager
                 Log.Information(
                     "SessionManager.UpdateSession (CREATE): session={Session} server={Server} db={Db}",
                     info.SessionId, scrubbedDataSource, info.DatabaseName);
-                return new SessionState
+                var created = new SessionState
                 {
                     SessionId = info.SessionId,
                     ConnectionString = info.ConnectionString,
@@ -117,6 +122,8 @@ public class SessionManager
                     OwnerUserId = principal?.UserId,
                     SignInSessionId = principal?.SessionId,
                 };
+                stamp?.Invoke(created);   // before anyone can see the session
+                return created;
             },
             (_, existing) =>
             {
@@ -131,26 +138,30 @@ public class SessionManager
                 Log.Information(
                     "SessionManager.UpdateSession (MODIFY): session={Session} oldServer={OldServer} newServer={NewServer} newDb={Db}",
                     info.SessionId, oldServer, scrubbedDataSource, info.DatabaseName);
-                existing.ConnectionString = info.ConnectionString;
-                existing.ServerVersion = info.ServerVersion;
-                existing.EngineEdition = info.EngineEdition;
-                existing.DatabaseName = info.DatabaseName;
-                existing.IsConnected = true;
-                // Spec 042: a new connection starts clean. Whatever search path the previous connection held
-                // (possibly of the other kind) does not carry over; its transaction went with the persistent
-                // connection, which the connection-changed handler disposes.
-                existing.Kind = kind;
-                existing.SearchPath = System.Array.Empty<string>();
-                existing.ServerVersionText = string.Empty;
-                // Spec 043 follow-up (review): who connected it is noted again by the caller (SessionPasswordCopy.NoteConnected);
-                // until then no page may copy the new connection's password.
-                existing.BridgeOrigin = null;
-                // Spec 048: the owner may come back from a new sign-in session (after signing in again); its end ends this one.
-                if (principal != null) existing.SignInSessionId = principal.SessionId;
-                // A new connection: the shared connection and grant it used are noted again by the caller.
-                existing.SharedConnectionId = null;
-                existing.SharedConnectionName = null;
-                existing.GrantLevel = null;
+                existing.ChangeConnection(s =>
+                {
+                    s.ConnectionString = info.ConnectionString;
+                    s.ServerVersion = info.ServerVersion;
+                    s.EngineEdition = info.EngineEdition;
+                    s.DatabaseName = info.DatabaseName;
+                    s.IsConnected = true;
+                    // Spec 042: a new connection starts clean. Whatever search path the previous connection held
+                    // (possibly of the other kind) does not carry over; its transaction went with the persistent
+                    // connection, which the connection-changed handler disposes.
+                    s.Kind = kind;
+                    s.SearchPath = System.Array.Empty<string>();
+                    s.ServerVersionText = string.Empty;
+                    // Spec 043 follow-up (review): who connected it is noted again by the caller (SessionPasswordCopy.NoteConnected);
+                    // until then no page may copy the new connection's password.
+                    s.BridgeOrigin = null;
+                    // Spec 048: the owner may come back from a new sign-in session (after signing in again); its end ends this one.
+                    if (principal != null) s.SignInSessionId = principal.SessionId;
+                    // A new connection: the shared connection and grant it uses come with it, in the same step (or none).
+                    s.SharedConnectionId = null;
+                    s.SharedConnectionName = null;
+                    s.GrantLevel = null;
+                    stamp?.Invoke(s);
+                });
                 return existing;
             });
     }
@@ -181,8 +192,11 @@ public class SessionManager
     {
         if (Accessible(sessionId, nameof(SetDatabase)) is not { } session) return;
         Log.Information("SessionManager.SetDatabase: session={Session} {OldDb} -> {NewDb}", sessionId, session.DatabaseName, databaseName);
-        session.DatabaseName = databaseName;
-        session.ConnectionString = connectionString;
+        session.ChangeConnection(s =>
+        {
+            s.DatabaseName = databaseName;
+            s.ConnectionString = connectionString;
+        });
     }
 
     /// <summary>The session, or null when it does not exist or (spec 048) belongs to another user.</summary>
@@ -233,8 +247,11 @@ public class SessionManager
     public void Disconnect(string sessionId)
     {
         if (Accessible(sessionId, nameof(Disconnect)) is not { } session) return;
-        session.IsConnected = false;
-        session.ConnectionString = string.Empty;
+        session.ChangeConnection(s =>
+        {
+            s.IsConnected = false;
+            s.ConnectionString = string.Empty;
+        });
     }
 
     public void RemoveSession(string sessionId)
@@ -301,6 +318,40 @@ public class SessionState
 
     /// <summary>Spec 048: the grant level (<c>read</c> · <c>readWrite</c> · <c>full</c>) that shared connection gives this user.</summary>
     public string? GrantLevel { get; set; }
+
+    private readonly object _connectionLock = new();
+
+    /// <summary>
+    /// Code review of PR #262: the connection's identity — its string, database, kind, and the shared connection and grant level
+    /// it is on — changes as one step under this lock, and <see cref="ConnectionSnapshot"/> reads it the same way. Changed field
+    /// by field, a run answered between two writes paired the shared login with no grant level (and so with the role's full
+    /// classes), or one shared connection's string with another's level.
+    /// </summary>
+    public void ChangeConnection(System.Action<SessionState> change)
+    {
+        lock (_connectionLock) change(this);
+    }
+
+    /// <summary>A detached copy of the connection's identity (see <see cref="ChangeConnection"/>): what a check reads.</summary>
+    public SessionState ConnectionSnapshot()
+    {
+        lock (_connectionLock)
+        {
+            return new SessionState
+            {
+                SessionId = SessionId,
+                ConnectionString = ConnectionString,
+                DatabaseName = DatabaseName,
+                Kind = Kind,
+                IsConnected = IsConnected,
+                OwnerUserId = OwnerUserId,
+                SignInSessionId = SignInSessionId,
+                SharedConnectionId = SharedConnectionId,
+                SharedConnectionName = SharedConnectionName,
+                GrantLevel = GrantLevel,
+            };
+        }
+    }
 
     // The PostgreSQL transaction state (FR-016) lives on the session's persistent connection
     // (SessionConnection.TransactionState): it belongs to the connection that holds the transaction.

@@ -78,15 +78,19 @@
                                 {
                                     <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-edit-{id}")" @onclick="() => OpenEditor(user)">Edit…</button>
                                 }
+                                @* Enable and Unlock are refused on an account above this administrator too (code review of PR #262). *@
                                 @if (user.Status == UserStatuses.Disabled)
                                 {
-                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-enable-{id}")" @onclick="() => RunAsync(UserAdminActions.Enable, user)">Enable</button>
+                                    @if (note == null)
+                                    {
+                                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-enable-{id}")" @onclick="() => RunAsync(UserAdminActions.Enable, user)">Enable</button>
+                                    }
                                 }
                                 else if (note == null && !self)
                                 {
                                     <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-disable-{id}")" @onclick="() => DisableAsync(user)">Disable</button>
                                 }
-                                @if (user.LockedUntilUtc != null)
+                                @if (user.LockedUntilUtc != null && note == null)
                                 {
                                     <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-unlock-{id}")" @onclick="() => RunAsync(UserAdminActions.Unlock, user)">Unlock</button>
                                 }

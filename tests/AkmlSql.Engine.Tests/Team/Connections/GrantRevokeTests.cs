@@ -126,6 +126,37 @@ public sealed class GrantRevokeTests : IDisposable
         Assert.Empty(Notices(_ritaNotices, AccountNoticeKinds.ConnectionRevoked));
     }
 
+    /// <summary>Code review of PR #262: a revoked session kept its schema cache, so SchemaPhaseA/B and completion still served
+    /// the connection's table and column names.</summary>
+    [Fact]
+    public void A_revoked_session_keeps_no_schema()
+    {
+        var schema = _h.Engine.Context.SchemaCache;
+        schema.GetOrCreateCache("ana-tab", "Sales");
+        schema.GetOrCreateCache("rita-tab", "Sales");
+
+        WhileOpen(() => SetGrants(Grant(PrincipalTypes.User, _rita.Id, GrantLevels.Read)));
+
+        Assert.Null(schema.GetCache("ana-tab", "Sales"));
+        Assert.NotNull(schema.GetCache("rita-tab", "Sales"));
+    }
+
+    /// <summary>Code review of PR #262: a session with no database yet is in none the list excludes (as the statement check
+    /// reads it); a change to the list disconnected it as "not allowed".</summary>
+    [Fact]
+    public void A_session_with_no_database_yet_is_kept_when_the_list_changes()
+    {
+        Session("ana-tab").DatabaseName = string.Empty;
+        var edit = Connections.Shared.Get(_sales)!.ToDto();
+        edit.AllowedDatabases = new[] { "Sales" };
+
+        WhileOpen(() => Assert.True(_h.Send<SharedConnectionAdminRequest, SharedConnectionAdminResponse>(_h.OwnerSession,
+            MessageTypes.SharedConnectionAdminRequest, new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.Update, Connection = edit })!.Ok));
+
+        Assert.True(Session("ana-tab").IsConnected);
+        Assert.Empty(Notices(_anaNotices, AccountNoticeKinds.ConnectionRevoked));
+    }
+
     [Fact]
     public void Deleting_the_connection_disconnects_everyone_on_it()
     {

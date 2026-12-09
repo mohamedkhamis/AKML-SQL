@@ -12,6 +12,30 @@ public sealed class TeamPolicyStore
 
     public TeamPolicyStore(TeamStore store) => _store = store ?? throw new ArgumentNullException(nameof(store));
 
+    /// <summary>How long <see cref="Current"/> serves the policy it read before reading it again.</summary>
+    public static readonly TimeSpan CurrentFor = TimeSpan.FromSeconds(5);
+
+    private sealed record Cached(TeamPolicyDto Policy, long ReadAtMs);
+    private volatile Cached? _cached;
+
+    /// <summary>
+    /// Code review of PR #262: the policy for the checks every bridge request makes (<c>TeamSessions.Check</c> and
+    /// <c>Validate</c>), which opened SQLite and ran a SELECT each time. Read at most every <see cref="CurrentFor"/>, and at
+    /// once after <see cref="Set"/> or <see cref="Invalidate"/>; a change the support tool made reaches these checks within that
+    /// time and the session sweep, sign-in and the admin pages at once, as they read <see cref="Get"/>.
+    /// </summary>
+    public TeamPolicyDto Current()
+    {
+        var now = Environment.TickCount64;
+        if (_cached is { } cached && now - cached.ReadAtMs < (long)CurrentFor.TotalMilliseconds) return cached.Policy;
+        var policy = Get();
+        _cached = new Cached(policy, now);
+        return policy;
+    }
+
+    /// <summary>The next <see cref="Current"/> reads the store (it was changed outside <see cref="Set"/>, or replaced).</summary>
+    public void Invalidate() => _cached = null;
+
     /// <summary>The allowed range of each field (data-model §1.2) and the label its problem text uses.</summary>
     public static readonly IReadOnlyList<(string Label, int Min, int Max, Func<TeamPolicyDto, int> Value)> Ranges = new (string, int, int, Func<TeamPolicyDto, int>)[]
     {
@@ -49,6 +73,7 @@ public sealed class TeamPolicyStore
         cmd.Parameters.AddWithValue("$f", policy.AuditRetentionDays);
         cmd.Parameters.AddWithValue("$rv", policy.RowVersion);
         var changed = cmd.ExecuteNonQuery();
+        Invalidate();
         return changed == 0
             ? (false, new[] { "Someone else changed the policy. Reload it and try again." }, true, Get())
             : (true, Array.Empty<string>(), false, Get());

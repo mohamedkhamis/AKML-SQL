@@ -109,7 +109,8 @@ public sealed class SharedConnectionResolver
 
     /// <summary>The string of a stored definition, pointed at <paramref name="database"/>.</summary>
     internal static string Build(SharedConnectionRecord r, string database, string? password) =>
-        TeamConnectionStrings.For(r.Kind, r.Server, r.Port, database, r.Login, password, r.Options, engineAccount: r.UsesEngineWindowsAccount);
+        TeamConnectionStrings.For(r.Kind, r.Server, r.Port, database, r.Login, password, r.Options, engineAccount: r.UsesEngineWindowsAccount,
+            engineAccountOwner: r.Id);
 
     /// <summary>
     /// The administrator's Test: the definition as edited (not yet saved, perhaps), with the new password or else the stored
@@ -134,10 +135,12 @@ public sealed class SharedConnectionResolver
             ? (dto.Kind == ConnectionKinds.PostgreSql ? "postgres" : "master") : dto.DefaultDatabase.Trim();
         if (dto.Kind == ConnectionKinds.PostgreSql && ConnectionOptions.ValidatePostgreSql(dto.Options) is { } problem)
             return new ConnectionTestDto { Ok = false, Message = problem };
+        // An engine-account string built for this test counts as the engine's only while the test runs.
+        var testOwner = "test:" + Guid.NewGuid().ToString("N");
         try
         {
             var connectionString = TeamConnectionStrings.For(dto.Kind, dto.Server, dto.Port, database, dto.Login, password,
-                ConnectionOptions.Parse(dto.Options), engineAccount);
+                ConnectionOptions.Parse(dto.Options), engineAccount, engineAccountOwner: testOwner);
             var probe = await Probe(connectionString, KindOf(dto.Kind), ct).ConfigureAwait(false);
             return new ConnectionTestDto
             {
@@ -154,6 +157,10 @@ public sealed class SharedConnectionResolver
             // The driver's words name the server and login, never the password. Live QA cycle 2 (L2): a network failure leads with
             // what it means for this server; the driver's words follow, for whoever needs the detail.
             return new ConnectionTestDto { Ok = false, Message = TestFailureText(ex, dto.Server) };
+        }
+        finally
+        {
+            if (engineAccount) EngineAccountConnections.Forget(testOwner);
         }
     }
 

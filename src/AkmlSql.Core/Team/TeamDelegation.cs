@@ -67,8 +67,9 @@ namespace AkmlSql.Core.Team
     /// give a role only when they hold every permission in it, may change, reset, disable, sign out or delete an account only when
     /// they hold every permission that account holds, and may create, change or delete a role only when they hold every permission
     /// it has before and after. Nobody changes their own roles, disables or deletes themselves, or resets their own password here,
-    /// and only the owner acts on the owner's account (the support tool on the server stays the way back). Enable and Unlock only
-    /// give back access an account already had, so they pass. The engine enforces this (UserAdmin, RoleAdmin, SessionEnd); the web
+    /// and only the owner acts on the owner's account (the support tool on the server stays the way back). Enable and Unlock are
+    /// checked like every other action (code review of PR #262): an account the owner disabled because it was compromised, or the
+    /// owner's own lockout, is not a delegate's to undo. The engine enforces this (UserAdmin, RoleAdmin, SessionEnd); the web
     /// edition asks the same questions to hide what would be refused.
     /// </summary>
     public static class TeamDelegation
@@ -96,9 +97,7 @@ namespace AkmlSql.Core.Team
         {
             if (actorPermissions == null) throw new ArgumentNullException(nameof(actorPermissions));
             if (role == null) throw new ArgumentNullException(nameof(role));
-            if (action == UserAdminActions.List || action == UserAdminActions.Get
-                || action == UserAdminActions.Enable || action == UserAdminActions.Unlock)
-                return null;
+            if (action == UserAdminActions.List || action == UserAdminActions.Get) return null;
 
             if (action == UserAdminActions.Create) return RolesBeyond(newRoleIds, actorPermissions, role);
             if (target == null) return null; // the store answers "does not exist"

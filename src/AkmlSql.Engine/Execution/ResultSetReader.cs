@@ -223,6 +223,11 @@ namespace AkmlSql.Engine.Execution
         /// <summary>Spec 041 (N2): SqlClient's 255 "not applicable" precision/scale sentinel becomes null.</summary>
         internal static int? ApplicableNumeric(int? value) => value is int v && v != 255 ? v : null;
 
+        /// <summary>A cell as a result set carries it — a very large value as its size indicator — for a row read back after a
+        /// write (code review of PR #262), so the grid holds the same text a run would have given it.</summary>
+        internal static string? EncodeCellAsFetched(SqlDataReader reader, int ordinal) =>
+            EncodeCell(reader, ordinal, ResolveSqlDbType(reader, ordinal));
+
         private static string? EncodeCell(SqlDataReader reader, int ordinal, SqlDbType sqlDbType)
         {
             if (reader.IsDBNull(ordinal)) return null;

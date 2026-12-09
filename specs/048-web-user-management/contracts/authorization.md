@@ -67,9 +67,11 @@ the union over a user's roles, read from an in-memory snapshot rebuilt on any ch
 - **Giving a role** (create, update): the actor must hold every permission of each role added. The text names the role and
   the missing permissions: "You can't give the role Analyst: it has permissions you don't have (Run read statements, Use AI
   assistance)." So a user-management delegate who creates Analyst accounts holds Manage users plus the Analyst's permissions.
-- **Acting on an account** (update, reset password, require a change, sign out everywhere, disable, delete): the actor must
-  hold every permission the account holds ("… has permissions you don't have, so you can't change this account."). Enable and
-  Unlock only give back access the account already had and are not checked.
+- **Acting on an account** (update, reset password, require a change, sign out everywhere, disable, enable, unlock, delete):
+  the actor must hold every permission the account holds ("… has permissions you don't have, so you can't change this
+  account."). Enable and Unlock were once exempt as "giving back access the account already had"; the PR #262 code review
+  showed a helpdesk delegate could then re-enable an administrator the owner had disabled, or unlock the owner after a
+  brute-force lockout, so they are checked like the rest and the Users page offers them only on accounts within reach.
 - **The owner's account**: only the owner acts on it ("Only the owner can change the owner's account."). The support tool on
   the server stays the way back.
 - **One's own account**: no change of one's own roles, no disable, delete or reset of oneself here (Settings › Account changes

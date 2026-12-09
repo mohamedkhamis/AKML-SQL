@@ -19,10 +19,13 @@ public sealed record StatementRefusal(int BatchIndex, int BatchLine, int Line, s
 public interface IStatementGate
 {
     /// <summary>Null or empty: the script may run. Otherwise nothing runs and each refusal becomes an Error line.</summary>
-    IReadOnlyList<StatementRefusal>? Check(string sessionId, string sql, DatabaseKind kind);
+    /// <param name="runsOn">The connection string the script will run on, as the caller read it: the check is refused when the
+    /// session's connection is no longer that one (it was made for another connection's grant level).</param>
+    IReadOnlyList<StatementRefusal>? Check(string sessionId, string sql, DatabaseKind kind, string? runsOn = null);
 
     /// <summary>Null: the grid's edits may be applied; otherwise why not (ipc-team.md §5).</summary>
-    string? CheckApply(string sessionId);
+    /// <param name="runsOn">As for <see cref="Check"/>.</param>
+    string? CheckApply(string sessionId, string? runsOn = null);
 }
 
 /// <summary>
@@ -67,10 +70,23 @@ public sealed class StatementGuard : IStatementGate
         return (role, effective, level);
     }
 
-    public IReadOnlyList<StatementRefusal>? Check(string sessionId, string sql, DatabaseKind kind)
+    /// <summary>
+    /// Code review of PR #262: the session's connection as one consistent view (<see cref="SessionState.ConnectionSnapshot"/>),
+    /// and whether it is still the connection the caller will run on. A run that read the new shared login a moment before its
+    /// grant level was noted was checked with the role's full classes.
+    /// </summary>
+    private SessionState? Snapshot(string sessionId, string? runsOn, out bool moved)
+    {
+        var session = _session(sessionId)?.ConnectionSnapshot();
+        moved = session != null && runsOn != null && !string.Equals(session.ConnectionString, runsOn, StringComparison.Ordinal);
+        return session;
+    }
+
+    public IReadOnlyList<StatementRefusal>? Check(string sessionId, string sql, DatabaseKind kind, string? runsOn = null)
     {
         if (CheckedUser() is not { } userId) return null;
-        var session = _session(sessionId);
+        var session = Snapshot(sessionId, runsOn, out var moved);
+        if (moved) return new[] { new StatementRefusal(0, 1, 1, StatementRefusalTexts.ConnectionChanged, null, string.Empty) };
         var (role, effective, level) = ClassesFor(userId, session);
         var allowedDatabases = session == null ? null : AllowedDatabases(session);
         if (CurrentDatabaseRefusal(session, allowedDatabases) is { } reason)
@@ -144,10 +160,11 @@ public sealed class StatementGuard : IStatementGate
         return refusals;
     }
 
-    public string? CheckApply(string sessionId)
+    public string? CheckApply(string sessionId, string? runsOn = null)
     {
         if (CheckedUser() is not { } userId) return null;
-        var session = _session(sessionId);
+        var session = Snapshot(sessionId, runsOn, out var moved);
+        if (moved) return StatementRefusalTexts.ApplyConnectionChanged;
         if (session != null && CurrentDatabaseRefusal(session, AllowedDatabases(session)) is { } reason) return reason;
         var permissions = _team.Permissions.Get(userId)?.Permissions;
         var (_, effective, _) = ClassesFor(userId, session);

@@ -2,6 +2,7 @@ using AkmlSql.Core;
 using AkmlSql.Engine.Schema;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
+using AkmlSql.Engine.Completion.Providers;
 using AkmlSql.Engine.Handlers.Control;
 using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.PostgreSql;
@@ -153,13 +154,16 @@ public sealed class TeamConnections
     }
 
     /// <summary>Notes on the session which shared connection and level it is on (null for anything else).</summary>
-    public static void Stamp(SessionState? session, TeamConnectTarget target)
+    public static void Stamp(SessionState? session, TeamConnectTarget target) => session?.ChangeConnection(StampFor(target));
+
+    /// <summary>The same note as a step of <see cref="SessionManager.UpdateSession"/>, so the shared login and its grant level
+    /// arrive together (code review of PR #262: stamped afterwards, a run in between had the login and no level).</summary>
+    public static Action<SessionState> StampFor(TeamConnectTarget target) => session =>
     {
-        if (session == null) return;
         session.SharedConnectionId = target.SharedConnectionId;
         session.SharedConnectionName = target.SharedConnectionId == null ? null : target.ConnectionName;
         session.GrantLevel = target.GrantLevel;
-    }
+    };
 
     /// <summary>
     /// A password typed for a personal connection, kept once the server accepted it when the user asked to remember it. Only
@@ -206,7 +210,10 @@ public sealed class TeamConnections
             if (!levels.TryGetValue(owner, out var held)) levels[owner] = held = Shared.LevelsFor(owner);
             var record = Shared.Get(sharedId);
             var level = record != null && held.TryGetValue(sharedId, out var l) ? l : null;
-            var excludedDatabase = record is { AllowedDatabases.Count: > 0 } && !record.AllowedDatabases.Contains(session.DatabaseName, record.DatabaseComparer);
+            // Code review of PR #262: a session with no database yet (a connect in progress, a re-key that cleared it) is in no
+            // database the list excludes — as StatementGuard.CurrentDatabaseRefusal reads it; it was disconnected as "not allowed".
+            var excludedDatabase = record is { AllowedDatabases.Count: > 0 } && !string.IsNullOrEmpty(session.DatabaseName)
+                && !record.AllowedDatabases.Contains(session.DatabaseName, record.DatabaseComparer);
             if (level == null || _team.Permissions.Get(owner) == null || excludedDatabase)
             {
                 var name = record?.Name ?? session.SharedConnectionName ?? "a shared connection";
@@ -219,16 +226,21 @@ public sealed class TeamConnections
                 continue;
             }
 
-            session.GrantLevel = level;
-            if (session.Kind == DatabaseKind.PostgreSql && session.IsConnected && !string.IsNullOrEmpty(session.ConnectionString))
+            var readOnly = session.Kind == DatabaseKind.PostgreSql ? Resolver.ReadOnlyFor(owner, level) : (bool?)null;
+            var reopen = false;
+            session.ChangeConnection(s =>
             {
-                var readOnly = Resolver.ReadOnlyFor(owner, level);
-                if (readOnly != PgConnectionFactory.IsReadOnly(session.ConnectionString))
+                // Only the session still on this shared connection takes the level (a connect may have moved it meanwhile).
+                if (s.SharedConnectionId != sharedId) return;
+                s.GrantLevel = level;
+                if (readOnly is { } ro && s.IsConnected && !string.IsNullOrEmpty(s.ConnectionString)
+                    && ro != PgConnectionFactory.IsReadOnly(s.ConnectionString))
                 {
-                    session.ConnectionString = PgConnectionFactory.WithReadOnly(session.ConnectionString, readOnly);
-                    ctx.SessionConnections?.Dispose(session.SessionId);   // the next run opens with the new option
+                    s.ConnectionString = PgConnectionFactory.WithReadOnly(s.ConnectionString, ro);
+                    reopen = true;
                 }
-            }
+            });
+            if (reopen) ctx.SessionConnections?.Dispose(session.SessionId);   // the next run opens with the new option
         }
 
         foreach (var ((user, reason), sessions) in notices)
@@ -240,13 +252,20 @@ public sealed class TeamConnections
         return revoked;
     }
 
-    private static void CloseEngineSession(RpcContext ctx, string sessionId)
+    /// <summary>
+    /// The engine closes a session for Team reasons — its grant was revoked, its sign-in session ended: no connection (what runs is
+    /// cancelled), and, code review of PR #262, no schema or database list either. Left behind, SchemaPhaseA/B, completion and
+    /// quick info kept serving the revoked connection's table and column names.
+    /// </summary>
+    internal static void CloseEngineSession(RpcContext ctx, string sessionId)
     {
         ctx.Sessions.DisconnectForEngine(sessionId);
+        DatabaseProvider.InvalidateSession(sessionId);
+        ctx.SchemaCache.RemoveSession(sessionId);
         if (ctx.SessionConnections is { } connections)
         {
             _ = connections.CloseAsync(sessionId, CloseWait, CancellationToken.None).ContinueWith(
-                t => Log.Warning(t.Exception, "TeamConnections: closing engine session {Session} failed", sessionId),
+                t => Log.Warning(t.Exception, "Team: closing engine session {Session} failed", sessionId),
                 TaskContinuationOptions.OnlyOnFaulted);
         }
     }

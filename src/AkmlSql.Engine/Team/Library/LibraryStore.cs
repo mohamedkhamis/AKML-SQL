@@ -86,10 +86,11 @@ public sealed partial class LibraryStore
         var folders = ReadFolders(conn, scope + " AND f.deleted_utc IS NULL", ("$u", owner));
         var queries = ReadHeaders(conn, caller.UserId,
             scope + " AND f.deleted_utc IS NULL AND q.deleted_utc IS NULL", null, ("$u", owner));
+        var accessOf = AccessResolver(conn, caller, folders);
         return new LibraryResponse
         {
             Ok = true,
-            Folders = folders.Select(f => Dto(f, f.Kind == FolderKinds.Private ? access : AccessFor(conn, caller, f))).ToArray(),
+            Folders = folders.Select(f => Dto(f, f.Kind == FolderKinds.Private ? access : accessOf(f))).ToArray(),
             Queries = queries.ToArray(),
             Total = queries.Count,
         };
@@ -236,7 +237,8 @@ public sealed partial class LibraryStore
             "AND (f.parent_id IS NULL OR (SELECT p.deleted_utc FROM folders p WHERE p.id = f.parent_id) IS NULL)", ("$u", owner), ("$cut", cutoff));
         var queries = ReadHeaders(conn, caller.UserId,
             scope + " AND f.deleted_utc IS NULL AND q.deleted_utc > $cut", null, ("$u", owner), ("$cut", cutoff));
-        return new LibraryResponse { Ok = true, Folders = folders.Select(f => Dto(f, f.Kind == FolderKinds.Private ? access : AccessFor(conn, caller, f))).ToArray(), Queries = queries.ToArray() };
+        var accessOf = AccessResolver(conn, caller, folders);
+        return new LibraryResponse { Ok = true, Folders = folders.Select(f => Dto(f, f.Kind == FolderKinds.Private ? access : accessOf(f))).ToArray(), Queries = queries.ToArray() };
     }
 
     // ======================================================================================================== writes

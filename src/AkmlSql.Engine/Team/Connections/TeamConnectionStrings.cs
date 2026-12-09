@@ -18,8 +18,9 @@ public static class TeamConnectionStrings
 
     /// <param name="engineAccount">Windows authentication as the engine's own account (a shared <c>engineWindows</c> connection).</param>
     /// <param name="windowsAuth">Windows authentication as whoever opens it (a personal connection; the browser's user).</param>
+    /// <param name="engineAccountOwner">With <paramref name="engineAccount"/>: the shared connection (or test) the string is for.</param>
     public static string SqlServer(string server, int? port, string database, string? login, string? password, ConnectionOptions options,
-        bool engineAccount = false, bool windowsAuth = false)
+        bool engineAccount = false, bool windowsAuth = false, string? engineAccountOwner = null)
     {
         var builder = new SqlConnectionStringBuilder
         {
@@ -42,7 +43,9 @@ public static class TeamConnectionStrings
             if (!string.IsNullOrEmpty(password)) builder.Password = password;
         }
         var text = builder.ConnectionString;
-        return engineAccount ? EngineAccountConnections.Register(text) : text;
+        if (!engineAccount) return text;
+        return EngineAccountConnections.Register(text, engineAccountOwner
+            ?? throw new ArgumentException("An engine-account string needs the shared connection it is for.", nameof(engineAccountOwner)));
     }
 
     public static string PostgreSql(string server, int? port, string database, string? login, string? password, ConnectionOptions options)
@@ -68,10 +71,10 @@ public static class TeamConnectionStrings
 
     /// <summary>The string of a definition, of its kind.</summary>
     public static string For(string kind, string server, int? port, string database, string? login, string? password, ConnectionOptions options,
-        bool engineAccount = false, bool windowsAuth = false) =>
+        bool engineAccount = false, bool windowsAuth = false, string? engineAccountOwner = null) =>
         kind == ConnectionKinds.PostgreSql
             ? PostgreSql(server, port, database, login, password, options)
-            : SqlServer(server, port, database, login, password, options, engineAccount, windowsAuth);
+            : SqlServer(server, port, database, login, password, options, engineAccount, windowsAuth, engineAccountOwner);
 }
 
 /// <summary>
@@ -85,17 +88,35 @@ public static class EngineAccountConnections
 {
     public const string ApplicationName = "AKML SQL (shared connection, engine account)";
 
-    private static readonly ConcurrentDictionary<string, byte> Keys = new(StringComparer.Ordinal);
+    // Code review of PR #262: keyed by the server alone, any marked string to a server that once had an engine-account
+    // connection counted, the table was never cleared and it only grew. Now the key is the whole string the engine built (all
+    // but its database, so a database switch keeps it), each key names the shared connection — or test — it was built for, a
+    // change of that connection away from the engine account or its deletion forgets its keys, and a Team mode transition
+    // clears the table.
+    private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> Keys = new(StringComparer.Ordinal);
 
-    internal static string Register(string connectionString)
+    /// <param name="owner">The shared connection's id, or the id of the test that built it (forgotten after the test).</param>
+    internal static string Register(string connectionString, string owner)
     {
-        if (Key(connectionString) is { } key) Keys[key] = 0;
+        if (Key(connectionString) is { } key)
+            Keys.GetOrAdd(key, _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal))[owner] = 0;
         return connectionString;
     }
 
     /// <summary>The string was built by the engine for a shared connection that signs in as the engine's account.</summary>
     public static bool IsEngineAccount(string? connectionString) =>
-        Bears(connectionString) && Key(connectionString) is { } key && Keys.ContainsKey(key);
+        Bears(connectionString) && Key(connectionString) is { } key && Keys.TryGetValue(key, out var owners) && !owners.IsEmpty;
+
+    /// <summary>Forgets the strings built for <paramref name="owner"/> (a shared connection that no longer uses the engine's
+    /// account, or was deleted; a finished test). A session still holding one opens as a Windows connection of its caller.</summary>
+    public static void Forget(string owner)
+    {
+        foreach (var (key, owners) in Keys)
+        {
+            owners.TryRemove(owner, out _);
+            if (owners.IsEmpty) Keys.TryRemove(new KeyValuePair<string, ConcurrentDictionary<string, byte>>(key, owners));
+        }
+    }
 
     /// <summary>The string names the engine-account application name (from a browser: refused).</summary>
     public static bool Bears(string? connectionString)
@@ -117,9 +138,16 @@ public static class EngineAccountConnections
     private static string? Key(string? connectionString)
     {
         if (string.IsNullOrWhiteSpace(connectionString)) return null;
-        // The server alone: the marker name (which only the engine writes) says the rest, and a database switch or another
-        // timeout keeps the connection the engine's.
-        try { return (new SqlConnectionStringBuilder(connectionString).DataSource ?? string.Empty).Trim().ToLowerInvariant(); }
+        // The whole string but its database and timeouts: a database switch (the selector, a script's USE) or a probe with a
+        // shorter timeout keeps it the engine's.
+        try
+        {
+            var builder = new SqlConnectionStringBuilder(connectionString);
+            builder.Remove("Initial Catalog");
+            builder.Remove("Connect Timeout");
+            builder.Remove("Command Timeout");
+            return builder.ConnectionString;
+        }
         catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or KeyNotFoundException)
         {
             return null;

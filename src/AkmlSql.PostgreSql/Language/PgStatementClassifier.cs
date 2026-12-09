@@ -246,6 +246,7 @@ public static class PgStatementClassifier
             }
         }
         if (CallsAdministration(node)) c.Add(A);
+        if (CallsDataChange(node)) c.Add(D);
         return c;
     }
 
@@ -311,10 +312,43 @@ public static class PgStatementClassifier
     };
 
     /// <summary>
+    /// Code review of PR #262: functions that act on the server rather than on data — other sessions (<c>pg_terminate_backend</c>,
+    /// the KILL of T-SQL), its configuration, WAL, backups and statistics, its files (<c>pg_read_file</c>, <c>lo_export</c>), and
+    /// replication. A SELECT that calls one is administration; a read-only transaction stops none of them.
+    /// </summary>
+    private static readonly HashSet<string> ServerFunctions = new(StringComparer.Ordinal)
+    {
+        "pg_cancel_backend", "pg_terminate_backend", "pg_reload_conf", "pg_rotate_logfile", "pg_log_backend_memory_contexts",
+        "pg_promote", "pg_wal_replay_pause", "pg_wal_replay_resume", "pg_switch_wal", "pg_switch_xlog", "pg_create_restore_point",
+        "pg_backup_start", "pg_backup_stop", "pg_start_backup", "pg_stop_backup", "pg_import_system_collations",
+        "pg_stat_statements_reset", "pg_set_relation_stats", "pg_clear_relation_stats", "pg_restore_relation_stats",
+        "pg_set_attribute_stats", "pg_clear_attribute_stats", "pg_restore_attribute_stats",
+        "pg_read_file", "pg_read_binary_file", "pg_stat_file", "pg_logdir_ls", "pg_current_logfile", "lo_import", "lo_export",
+        "pg_create_physical_replication_slot", "pg_create_logical_replication_slot", "pg_drop_replication_slot",
+        "pg_replication_slot_advance", "pg_copy_physical_replication_slot", "pg_copy_logical_replication_slot",
+        "pg_logical_slot_get_changes", "pg_logical_slot_get_binary_changes", "pg_logical_emit_message", "pg_sync_replication_slots",
+    };
+
+    /// <summary>Families of the same: <c>pg_ls_dir</c>, <c>pg_ls_waldir</c>…, the adminpack <c>pg_file_*</c> writers, the
+    /// <c>pg_stat_reset*</c> functions and the replication-origin ones.</summary>
+    private static readonly string[] ServerFunctionPrefixes = { "pg_ls_", "pg_file_", "pg_stat_reset", "pg_replication_origin_" };
+
+    /// <summary>Code review of PR #262: functions that change data although a SELECT calls them — a sequence, a large object.</summary>
+    private static readonly HashSet<string> DataFunctions = new(StringComparer.Ordinal)
+    {
+        "nextval", "setval", "lo_create", "lo_creat", "lo_unlink", "lo_put", "lo_from_bytea", "lowrite", "lo_truncate", "lo_truncate64",
+    };
+
+    /// <summary>Whether the statement calls a function of <see cref="DataFunctions"/>.</summary>
+    private static bool CallsDataChange(Node node) =>
+        PgTreeFacts.SelfAndDescendants<FuncCall>(node).Any(call => DataFunctions.Contains(PgTreeFacts.FunctionName(call)));
+
+    /// <summary>
     /// A call anywhere in the statement that is administration by what it does: <c>set_config</c> of a setting whose
     /// <c>SET</c> is administration (the function form must not be a way round the statement form), of a setting the check
-    /// cannot read, a function that runs text as SQL, and <c>dblink</c>. A call is judged by its name: a function of the same
-    /// name in another schema is refused with it.
+    /// cannot read, a function that runs text as SQL, <c>dblink</c>, and a function that acts on the server
+    /// (<see cref="ServerFunctions"/>). A call is judged by its name: a function of the same name in another schema is refused
+    /// with it.
     /// </summary>
     private static bool CallsAdministration(Node node)
     {
@@ -322,6 +356,7 @@ public static class PgStatementClassifier
         {
             var name = PgTreeFacts.FunctionName(call);
             if (TextRunners.Contains(name) || name.StartsWith("dblink", StringComparison.Ordinal)) return true;
+            if (ServerFunctions.Contains(name) || ServerFunctionPrefixes.Any(p => name.StartsWith(p, StringComparison.Ordinal))) return true;
             if (name != "set_config") continue;
             if (call.Args.Count < 2 || PgTreeFacts.StringConstant(call.Args[0]) is not { } setting) return true;
             if (LiftingSettings.Contains(setting.Trim())) return true;

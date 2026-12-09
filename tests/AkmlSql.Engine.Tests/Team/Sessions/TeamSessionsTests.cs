@@ -274,6 +274,68 @@ public sealed class TeamSessionsTests : IDisposable
         Assert.Contains(id, _env.ClosedBridgeSessions);
     }
 
+    /// <summary>Code review of PR #262: a reload emptied the maps in place while requests read them without a lock, so every
+    /// request during the reload query found no session and its browser was signed out.</summary>
+    [Fact]
+    public void Requests_during_a_reload_still_find_their_session()
+    {
+        var sessions = NewSessions();
+        var (id, token) = sessions.Create(_alice, null, null);
+        var others = Enumerable.Range(0, 50).Select(_ => sessions.Create(_bob, null, null)).ToList();
+        var stop = DateTime.UtcNow.AddMilliseconds(600);
+        var misses = 0;
+
+        var reloads = Task.Run(() => { while (DateTime.UtcNow < stop) sessions.Reload(); });
+        while (!reloads.IsCompleted)
+        {
+            if (!sessions.Check(id, _alice).IsValid) misses++;
+            if (sessions.Validate(token) == null) misses++;
+        }
+        reloads.GetAwaiter().GetResult();
+
+        Assert.Equal(0, misses);
+        Assert.Empty(_env.ClosedBridgeSessions);
+        Assert.Equal(others.Count, sessions.CountOf(_bob));
+    }
+
+    [Fact]
+    public void A_reload_keeps_activity_not_yet_written_and_a_sign_in_made_meanwhile()
+    {
+        var sessions = NewSessions();
+        var (id, _) = sessions.Create(_alice, null, null);
+        _kit.Advance(TimeSpan.FromMinutes(100));
+        Assert.True(sessions.Check(id, _alice).IsValid);   // activity at +100 min, in memory only (idle is 120 min)
+
+        sessions.Reload();
+        var (later, _) = sessions.Create(_bob, null, null);
+        _kit.Advance(TimeSpan.FromMinutes(100));           // +200 min: idle only if the reload forgot the activity at +100
+        sessions.Sweep();
+
+        Assert.True(sessions.Check(id, _alice).IsValid);
+        Assert.True(sessions.Check(later, _bob).IsValid);
+    }
+
+    /// <summary>Code review of PR #262: the checks every request makes read the policy from memory, refreshed every few
+    /// seconds and at once after a change; the sweep still reads the store.</summary>
+    [Fact]
+    public void Request_checks_read_the_policy_from_memory_and_a_change_reaches_them()
+    {
+        var policy = new TeamPolicyStore(_kit.Store);
+        var before = policy.Current();
+
+        _kit.Exec("UPDATE policy SET idle_minutes = 15 WHERE id = 1");
+        Assert.Equal(before.IdleMinutes, policy.Current().IdleMinutes);   // served from memory
+        Assert.Equal(15, policy.Get().IdleMinutes);                         // the store, for the sweep and the admin pages
+
+        policy.Invalidate();
+        var now = policy.Current();
+        Assert.Equal(15, now.IdleMinutes);
+
+        now.IdleMinutes = 30;
+        Assert.True(policy.Set(now).Ok);
+        Assert.Equal(30, policy.Current().IdleMinutes);                     // Set drops what was in memory
+    }
+
     private sealed record Row(string Id, string TokenHash, DateTimeOffset? LastActivity, DateTimeOffset? IdleExpires, DateTimeOffset? EndedUtc, string? EndReason);
 
     private List<Row> ReadSessions()

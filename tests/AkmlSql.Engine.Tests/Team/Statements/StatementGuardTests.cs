@@ -44,7 +44,7 @@ public sealed class StatementGuardTests : IDisposable
         var reporting = _kit.AddRole("Reporting", TeamPermissions.RunRead, TeamPermissions.RunProcedures);
         _reporting = _kit.AddUser("rep", reporting);
         _kit.SetState(TeamStates.On);
-        _sessions["s1"] = new SessionState { SessionId = "s1" };
+        _sessions["s1"] = new SessionState { SessionId = "s1", ConnectionString = LookupConnection };   // what Lookup reads, as in the engine
     }
 
     public void Dispose() => _kit.Dispose();
@@ -247,6 +247,27 @@ public sealed class StatementGuardTests : IDisposable
         Assert.Single(_audit.Of(AuditEvents.StatementRefused));   // an allowed script is not
     }
 
+    /// <summary>Code review of PR #262: a script is checked for the connection it will run on. When the session connected
+    /// elsewhere after the caller read its string, nothing runs, rather than checking one connection's level for another.</summary>
+    [Fact]
+    public void A_check_for_a_connection_the_session_has_left_is_refused()
+    {
+        const string Shared = "Server=prod;User ID=team_admin;Password=x;";
+        var s1 = _sessions["s1"];
+        s1.ConnectionString = Shared;
+        s1.SharedConnectionId = "c1";
+        s1.GrantLevel = GrantLevels.Read;
+
+        var moved = Assert.Single(As(_developer, () => _guard.Check("s1", "DELETE FROM dbo.T;", DatabaseKind.SqlServer, runsOn: "Server=dev;"))!);
+        Assert.Equal(StatementRefusalTexts.ConnectionChanged, moved.Text);
+        Assert.False(StatementRefusalTexts.IsRefusalText(moved.Text));   // an error to run again, not a permission refusal
+        Assert.Equal(StatementRefusalTexts.ApplyConnectionChanged, As(_developer, () => _guard.CheckApply("s1", runsOn: "Server=dev;")));
+
+        var onShared = Assert.Single(As(_developer, () => _guard.Check("s1", "DELETE FROM dbo.T;", DatabaseKind.SqlServer, runsOn: Shared))!);
+        Assert.Equal(StatementRefusalTexts.NotOnConnection(1, "DELETE", "Sales (prod)", GrantLevels.Read), onShared.Text);
+        Assert.Equal(StatementRefusalTexts.ApplyNotPermitted, As(_developer, () => _guard.CheckApply("s1", runsOn: Shared)));
+    }
+
     // ── Apply and AI ───────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -286,7 +307,9 @@ public sealed class StatementGuardTests : IDisposable
         Payload = MessagePackSerializer.Serialize(new ExecuteQueryRequest { SessionId = "s1", QueryId = "q1", Sql = sql }),
     };
 
-    private static (string?, string?) Lookup(string _) => ("Server=nowhere.invalid;Database=x;Integrated Security=true;Connect Timeout=1", "x");
+    private const string LookupConnection = "Server=nowhere.invalid;Database=x;Integrated Security=true;Connect Timeout=1";
+
+    private static (string?, string?) Lookup(string _) => (LookupConnection, "x");
 
     [Theory]
     [InlineData(DatabaseKind.SqlServer)]

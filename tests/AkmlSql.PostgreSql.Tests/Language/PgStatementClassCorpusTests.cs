@@ -47,6 +47,7 @@ public sealed class PgStatementClassCorpusTests
                  {
                      "001-read", "002-data-modifying-cte", "003-dml-copy", "004-ddl", "005-temp-tables", "006-call-execute",
                      "007-do-block", "008-admin", "009-read-only-lifting", "010-dollar-quoted", "011-unparseable", "012-set-config", "013-scratch-by-name",
+                     "014-server-functions",
                  })
             Assert.Contains(name, names);
     }

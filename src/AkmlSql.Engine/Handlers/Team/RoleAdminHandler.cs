@@ -28,15 +28,17 @@ public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team),
         if (!Holds(me.UserId, TeamPermissions.RolesManage))
             return Task.FromResult(new RoleAdminResponse { Ok = false, Message = NoPermissionText("manage roles") });
 
-        var before = request.RoleId is { Length: > 0 } id ? Team.Roles.Get(id) : null;
+        // The delegation check reads the very role the action writes: an update that names its role only in Role.Id was once
+        // checked against nothing and could give any role every permission (code review of PR #262).
+        var targetId = TargetRoleId(request);
+        var before = targetId.Length > 0 ? Team.Roles.Get(targetId) : null;
         var refusal = Delegation(request, me.UserId, before);
         var result = refusal != null ? RoleResult.Refused(refusal) : request.Action switch
         {
             RoleAdminActions.Create => Team.Roles.Create(request.Role?.Name, request.Role?.Permissions),
-            RoleAdminActions.Update => Team.Roles.Update(request.RoleId ?? request.Role?.Id ?? string.Empty, request.Role?.Name,
-                request.Role?.Permissions, request.Role?.RowVersion ?? 0),
-            RoleAdminActions.Copy => Team.Roles.Copy(request.CopyFromRoleId ?? request.RoleId ?? string.Empty, request.Role?.Name),
-            RoleAdminActions.Delete => Team.Roles.Delete(request.RoleId ?? string.Empty),
+            RoleAdminActions.Update => Team.Roles.Update(targetId, request.Role?.Name, request.Role?.Permissions, request.Role?.RowVersion ?? 0),
+            RoleAdminActions.Copy => Team.Roles.Copy(targetId, request.Role?.Name),
+            RoleAdminActions.Delete => Team.Roles.Delete(targetId),
             _ => RoleResult.Refused("Unknown action."),
         };
         var auditEvent = request.Action switch
@@ -50,10 +52,10 @@ public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team),
             Event = auditEvent,
             Outcome = result.Ok ? AuditOutcomes.Succeeded : AuditOutcomes.Refused,
             UserId = me.UserId,
-            Target = "role:" + (result.Role?.Id ?? request.RoleId ?? request.Role?.Name),
+            Target = "role:" + (result.Role?.Id ?? (targetId.Length > 0 ? targetId : request.Role?.Name)),
             Details = JsonSerializer.Serialize(new
             {
-                before = before == null ? null : new { before.Name, before.Permissions },
+                before = before == null || request.Action == RoleAdminActions.Copy ? null : new { before.Name, before.Permissions },
                 after = result.Role == null ? null : new { result.Role.Name, result.Role.Permissions },
                 copiedFrom = request.Action == RoleAdminActions.Copy ? request.CopyFromRoleId ?? request.RoleId : null,
                 reason = result.Ok ? null : result.Message,
@@ -78,6 +80,18 @@ public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team),
         });
     }
 
+    /// <summary>The role an update, copy or delete acts on — the one id both the check and the store use.</summary>
+    internal static string TargetRoleId(RoleAdminRequest request) => request.Action switch
+    {
+        RoleAdminActions.Update => FirstId(request.RoleId, request.Role?.Id),
+        RoleAdminActions.Copy => FirstId(request.CopyFromRoleId, request.RoleId),
+        RoleAdminActions.Delete => FirstId(request.RoleId, null),
+        _ => string.Empty,
+    };
+
+    private static string FirstId(string? first, string? second) =>
+        first is { Length: > 0 } ? first : second is { Length: > 0 } ? second : string.Empty;
+
     /// <summary>Live QA cycle 2 (C3): an actor creates, changes, copies or deletes only roles within their own permissions.</summary>
     private string? Delegation(RoleAdminRequest request, string actorId, RoleRecord? before)
     {
@@ -86,11 +100,11 @@ public sealed class RoleAdminHandler(TeamServices team) : TeamHandlerBase(team),
             case RoleAdminActions.Create:
                 return DelegationGuard.CheckRoleChange(Team, actorId, null, request.Role?.Permissions ?? Array.Empty<string>());
             case RoleAdminActions.Update:
-                return before == null || before.IsBuiltIn ? null
-                    : DelegationGuard.CheckRoleChange(Team, actorId, before.Permissions, request.Role?.Permissions ?? Array.Empty<string>());
+                // A built-in role is refused by the store; an unknown one still has its new permissions checked.
+                return before is { IsBuiltIn: true } ? null
+                    : DelegationGuard.CheckRoleChange(Team, actorId, before?.Permissions, request.Role?.Permissions ?? Array.Empty<string>());
             case RoleAdminActions.Copy:
-                var source = Team.Roles.Get(request.CopyFromRoleId ?? request.RoleId ?? string.Empty);
-                return source == null ? null : DelegationGuard.CheckRoleChange(Team, actorId, null, source.Permissions);
+                return before == null ? null : DelegationGuard.CheckRoleChange(Team, actorId, null, before.Permissions);
             case RoleAdminActions.Delete:
                 return before == null || before.IsBuiltIn ? null : DelegationGuard.CheckRoleChange(Team, actorId, before.Permissions, null);
             default:

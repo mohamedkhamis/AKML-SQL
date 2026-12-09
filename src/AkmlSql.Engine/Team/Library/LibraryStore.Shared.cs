@@ -26,26 +26,56 @@ public sealed partial class LibraryStore
                "AND g.principal_id IN (SELECT role_id FROM user_roles WHERE user_id=$u))))))))";
     }
 
-    private FolderAccess AccessFor(SqliteConnection conn, LibraryCaller caller, FolderRow folder, SqliteTransaction? tx = null)
+    private FolderAccess AccessFor(SqliteConnection conn, LibraryCaller caller, FolderRow folder, SqliteTransaction? tx = null) =>
+        AccessResolver(conn, caller, null, tx)(folder);
+
+    /// <summary>
+    /// The caller's access to folders, for one call. Code review of PR #262: Tree and Deleted resolved each shared folder on its
+    /// own — a walk to its root and two queries — so a library with 200 shared subfolders ran hundreds of queries. The resolver
+    /// finds parents among <paramref name="known"/> (the folders the call already read) before the store, asks once whether the
+    /// caller manages shared folders, and reads each root's grants once.
+    /// </summary>
+    private Func<FolderRow, FolderAccess> AccessResolver(SqliteConnection conn, LibraryCaller caller, IEnumerable<FolderRow>? known,
+        SqliteTransaction? tx = null)
     {
-        if (folder.Kind == FolderKinds.Private) return folder.Owner == caller.UserId ? FolderAccess.Owner : FolderAccess.None;
-        if (!_isTeamOn()) return FolderAccess.None;
-        var root = SharedRoot(conn, tx, folder);
-        if (root == null) return FolderAccess.None;
-        if (root.Owner == caller.UserId) return FolderAccess.Owner;
-        if (ManagesShared(conn, tx, caller.UserId)) return FolderAccess.Admin;
-        var grants = Ids(conn, tx,
-            "SELECT access FROM folder_grants WHERE folder_id=$f AND ((principal_type='user' AND principal_id=$u) " +
-            "OR (principal_type='role' AND principal_id IN (SELECT role_id FROM user_roles WHERE user_id=$u)))",
-            ("$f", root.Id), ("$u", caller.UserId));
-        return grants.Contains(FolderAccessLevels.Edit) ? FolderAccess.Edit : grants.Count > 0 ? FolderAccess.View : FolderAccess.None;
+        var rows = new Dictionary<string, FolderRow?>(StringComparer.Ordinal);
+        foreach (var row in known ?? Array.Empty<FolderRow>()) rows.TryAdd(row.Id, row);
+        var byRoot = new Dictionary<string, FolderAccess>(StringComparer.Ordinal);
+        bool? manages = null;
+
+        FolderRow? Find(string id)
+        {
+            if (!rows.TryGetValue(id, out var row)) rows[id] = row = FindFolder(conn, tx, id);
+            return row;
+        }
+
+        return folder =>
+        {
+            if (folder.Kind == FolderKinds.Private) return folder.Owner == caller.UserId ? FolderAccess.Owner : FolderAccess.None;
+            if (!_isTeamOn()) return FolderAccess.None;
+            var root = SharedRoot(folder, Find);
+            if (root == null) return FolderAccess.None;
+            if (byRoot.TryGetValue(root.Id, out var access)) return access;
+            if (root.Owner == caller.UserId) access = FolderAccess.Owner;
+            else if (manages ??= ManagesShared(conn, tx, caller.UserId)) access = FolderAccess.Admin;
+            else
+            {
+                var grants = Ids(conn, tx,
+                    "SELECT access FROM folder_grants WHERE folder_id=$f AND ((principal_type='user' AND principal_id=$u) " +
+                    "OR (principal_type='role' AND principal_id IN (SELECT role_id FROM user_roles WHERE user_id=$u)))",
+                    ("$f", root.Id), ("$u", caller.UserId));
+                access = grants.Contains(FolderAccessLevels.Edit) ? FolderAccess.Edit : grants.Count > 0 ? FolderAccess.View : FolderAccess.None;
+            }
+            byRoot[root.Id] = access;
+            return access;
+        };
     }
 
-    private static FolderRow? SharedRoot(SqliteConnection conn, SqliteTransaction? tx, FolderRow folder)
+    private static FolderRow? SharedRoot(FolderRow folder, Func<string, FolderRow?> find)
     {
         var seen = new HashSet<string>();
         FolderRow? root = folder;
-        while (root?.ParentId != null && seen.Add(root.Id)) root = FindFolder(conn, tx, root.ParentId);
+        while (root?.ParentId != null && seen.Add(root.Id)) root = find(root.ParentId);
         return root is { Kind: FolderKinds.Shared, ParentId: null } ? root : null;
     }
 

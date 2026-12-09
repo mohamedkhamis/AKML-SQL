@@ -64,14 +64,23 @@ public sealed class AdminDelegationUiTests : AdminPageTestBase
         Assert.Equal(new[] { "Edit…" }, self.QuerySelectorAll("button").Select(b => b.TextContent.Trim()));
     }
 
+    /// <summary>Code review of PR #262: the engine refuses Enable and Unlock on an account above the delegate, so the page doesn't
+    /// offer them; on an account within reach they stay.</summary>
     [Fact]
-    public void Unlock_stays_on_a_locked_account_above_the_delegate()
+    public void Unlock_and_enable_are_offered_only_on_accounts_within_reach()
     {
         Admin.Users.Single(u => u.Id == "dev").LockedUntilUtc = DateTimeOffset.UtcNow.AddMinutes(10);
+        Admin.Users.Single(u => u.Id == "owner").Status = UserStatuses.Disabled;
+        var ana = Admin.Users.Single(u => u.Id == "ana");
+        ana.LockedUntilUtc = DateTimeOffset.UtcNow.AddMinutes(10);
+        ana.Status = UserStatuses.Disabled;
         var cut = Ctx.Render<AdminUsers>();
 
-        Assert.NotNull(cut.Find("[data-testid=admin-user-unlock-dev]"));
+        Assert.Empty(cut.FindAll("[data-testid=admin-user-unlock-dev]"));
+        Assert.Empty(cut.FindAll("[data-testid=admin-user-enable-owner]"));
         Assert.Empty(cut.FindAll("[data-testid=admin-user-edit-dev]"));
+        Assert.NotNull(cut.Find("[data-testid=admin-user-unlock-ana]"));
+        Assert.NotNull(cut.Find("[data-testid=admin-user-enable-ana]"));
     }
 
     [Fact]

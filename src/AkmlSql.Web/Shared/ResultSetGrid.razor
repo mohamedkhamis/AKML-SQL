@@ -2225,7 +2225,8 @@
             _applyTargets.Add((CrudOp.Insert, insIdx));
         }
 
-        // The columns a write reads back from the stored row: PostgreSQL's UPDATE and INSERT, SQL Server's INSERT.
+        // The columns a write reads back from the stored row: an UPDATE or INSERT on either kind (SQL Server's UPDATE since the
+        // code review of PR #262, so a trigger's change reaches the grid).
         var returned = set.Provenance
             .Where(p => !p.IsExpression && !string.IsNullOrEmpty(p.BaseColumnName))
             .OrderBy(p => p.Ordinal)

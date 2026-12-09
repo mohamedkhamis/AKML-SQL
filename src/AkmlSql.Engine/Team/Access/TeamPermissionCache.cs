@@ -21,22 +21,37 @@ public interface ITeamPermissionSource
 public sealed class TeamPermissionCache : ITeamPermissionSource
 {
     private readonly TeamStore _store;
-    private readonly ConcurrentDictionary<string, UserAccess?> _users = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Entry> _users = new(StringComparer.Ordinal);
     private long _generation;
+
+    /// <summary>One load's result; compared by reference, so a load removes only what it added itself.</summary>
+    private sealed class Entry(UserAccess? access)
+    {
+        public UserAccess? Access { get; } = access;
+    }
 
     public TeamPermissionCache(TeamStore store) => _store = store ?? throw new ArgumentNullException(nameof(store));
 
     public UserAccess? Get(string userId)
     {
         if (string.IsNullOrEmpty(userId)) return null;
-        if (_users.TryGetValue(userId, out var cached)) return cached;
+        if (_users.TryGetValue(userId, out var cached)) return cached.Access;
 
         var generation = Interlocked.Read(ref _generation);
-        var access = Load(userId);
-        // An invalidation that ran while this load read the store wins: the value is returned but not kept.
-        if (Interlocked.Read(ref _generation) == generation) _users.TryAdd(userId, access);
-        return access;
+        var entry = new Entry(Load(userId));
+        // An invalidation that ran while this load read the store wins: the value is returned but not kept. Code review of PR
+        // #262: checked again after the add too — an Invalidate between the first check and the add removed nothing (the key was
+        // not there yet) and the stale permissions stayed with no expiry. Invalidate counts first and removes after, so an
+        // invalidation either removes this entry or is seen here.
+        if (Interlocked.Read(ref _generation) != generation) return entry.Access;
+        BeforeAddForTests?.Invoke(userId);
+        if (_users.TryAdd(userId, entry) && Interlocked.Read(ref _generation) != generation)
+            _users.TryRemove(new KeyValuePair<string, Entry>(userId, entry));
+        return entry.Access;
     }
+
+    /// <summary>Test seam: runs between a load's generation check and its add (the window of the code review finding).</summary>
+    internal Action<string>? BeforeAddForTests { get; set; }
 
     public void Invalidate(string userId)
     {
