@@ -1,7 +1,20 @@
 {
     "product":  "AKML SQL",
-    "generatedAt":  "2026-12-06T08:34:39Z",
+    "generatedAt":  "2026-12-10T10:00:03Z",
     "releases":  [
+                     {
+                         "version":  "1.26.1210.1155",
+                         "releasedAt":  "2026-12-10",
+                         "supportedHosts":  [
+                                                "SSMS 22"
+                                            ],
+                         "downloadUrl":  "downloads/AKMLSQLSetup-1.26.1210.1155.exe",
+                         "sha256Hash":  "59ecf239c63125a403f89ef82e78e3b902c7007946ff6ed82cdb2516ab9357ab",
+                         "releaseNotesUrl":  "https://github.com/mohamedkhamis/AKML-SQL/releases",
+                         "notesSummary":  "AKML SQL 1.26.1210.1155 installer for SQL Server Management Studio 22 (57.55 MB).",
+                         "minimumOsVersion":  "10.0.17763",
+                         "cdnUrl":  "https://github.com/mohamedkhamis/AKML-SQL/releases/download/v1.26.1210.1155/AKMLSQLSetup-1.26.1210.1155.exe"
+                     },
                      {
                          "version":  "1.26.1206.1029",
                          "releasedAt":  "2026-12-06",
