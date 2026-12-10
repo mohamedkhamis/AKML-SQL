@@ -207,7 +207,7 @@ public sealed class SharedConnectionResolverTests : IDisposable
     {
         var id = Create(SharedConnectionStoreTests.Sales());
         string? opened = null;
-        Connections.Resolver.Probe = (cs, kind, _) => { opened = cs; return Task.FromResult(new ConnectionProbe("SQL Server 16.0", true)); };
+        Connections.Resolver.Probe = (cs, kind, _, _) => { opened = cs; return Task.FromResult(new ConnectionProbe("SQL Server 16.0", true)); };
 
         var dto = Connections.Shared.Get(id)!.ToDto();
         var test = await Connections.Resolver.TestAsync(dto, newPassword: null, CancellationToken.None);
@@ -230,7 +230,7 @@ public sealed class SharedConnectionResolverTests : IDisposable
     {
         // Live QA 2026-12-02 (QA-05): a login granted UPDATE on one table read as "can't write" with a database-only check.
         var id = Create(SharedConnectionStoreTests.Sales());
-        Connections.Resolver.Probe = (_, _, _) => Task.FromResult(new ConnectionProbe("SQL Server 16.0", canWrite, probed));
+        Connections.Resolver.Probe = (_, _, _, _) => Task.FromResult(new ConnectionProbe("SQL Server 16.0", canWrite, probed));
 
         var test = await Connections.Resolver.TestAsync(Connections.Shared.Get(id)!.ToDto(), newPassword: null, CancellationToken.None);
 

@@ -41,9 +41,9 @@ public sealed class SignInServiceTests : IDisposable
         System.Text.Json.JsonDocument.Parse(_audit.Of(AuditEvents.SignIn).Last().Details!).RootElement.GetProperty("reason").GetString()!;
 
     [Fact]
-    public void The_right_password_signs_in()
+    public async Task The_right_password_signs_in()
     {
-        var outcome = _signIn.SignIn("SAM", Password, Address);
+        var outcome = await _signIn.SignInAsync("SAM", Password, Address);
 
         Assert.Equal(SignInStatus.Ok, outcome.Status);
         Assert.Equal(_userId, outcome.User!.Id);
@@ -51,20 +51,20 @@ public sealed class SignInServiceTests : IDisposable
     }
 
     [Fact]
-    public void Every_failure_has_the_same_text_and_the_audit_log_has_the_reason()
+    public async Task Every_failure_has_the_same_text_and_the_audit_log_has_the_reason()
     {
-        var unknown = _signIn.SignIn("nobody", Password, Address);
+        var unknown = await _signIn.SignInAsync("nobody", Password, Address);
         Assert.Equal("unknown_user", ReasonOfLast());
-        var wrong = _signIn.SignIn("sam", "wrong password", Address);
+        var wrong = await _signIn.SignInAsync("sam", "wrong password", Address);
         Assert.Equal("wrong_password", ReasonOfLast());
 
         _accounts.Disable(_userId, TeamStore.OwnerUserId);
-        var disabled = _signIn.SignIn("sam", Password, Address);
+        var disabled = await _signIn.SignInAsync("sam", Password, Address);
         Assert.Equal("disabled", ReasonOfLast());
         _accounts.Enable(_userId, TeamStore.OwnerUserId);
 
         _kit.Exec("UPDATE users SET locked_until_utc = $t WHERE id = $u", ("$t", TeamStore.Iso(_kit.Now.AddMinutes(5))), ("$u", _userId));
-        var locked = _signIn.SignIn("sam", Password, Address);
+        var locked = await _signIn.SignInAsync("sam", Password, Address);
         Assert.Equal("locked", ReasonOfLast());
 
         foreach (var outcome in new[] { unknown, wrong, disabled, locked })
@@ -78,9 +78,9 @@ public sealed class SignInServiceTests : IDisposable
     }
 
     [Fact]
-    public void An_unknown_username_is_not_recorded_because_it_may_be_a_password()
+    public async Task An_unknown_username_is_not_recorded_because_it_may_be_a_password()
     {
-        _signIn.SignIn("Hunter2-typed-in-the-wrong-box", "", Address);
+        await _signIn.SignInAsync("Hunter2-typed-in-the-wrong-box", "", Address);
 
         var entry = _audit.Of(AuditEvents.SignIn).Last();
         Assert.Null(entry.Username);
@@ -88,124 +88,124 @@ public sealed class SignInServiceTests : IDisposable
     }
 
     [Fact]
-    public void An_unknown_username_still_runs_one_derivation()
+    public async Task An_unknown_username_still_runs_one_derivation()
     {
         var before = _hasher.Derivations;
 
-        _signIn.SignIn("nobody", Password, Address);
+        await _signIn.SignInAsync("nobody", Password, Address);
 
         Assert.Equal(before + 1, _hasher.Derivations);
     }
 
     [Fact]
-    public void A_locked_or_disabled_account_still_runs_one_derivation()
+    public async Task A_locked_or_disabled_account_still_runs_one_derivation()
     {
         _accounts.Disable(_userId, TeamStore.OwnerUserId);
         var before = _hasher.Derivations;
 
-        _signIn.SignIn("sam", Password, Address);
+        await _signIn.SignInAsync("sam", Password, Address);
 
         Assert.Equal(before + 1, _hasher.Derivations);
     }
 
     [Fact]
-    public void The_threshold_of_failures_locks_the_account_for_the_policy_period()
+    public async Task The_threshold_of_failures_locks_the_account_for_the_policy_period()
     {
-        for (var i = 0; i < 4; i++) _signIn.SignIn("sam", "wrong", "10.0.0." + i);
+        for (var i = 0; i < 4; i++) await _signIn.SignInAsync("sam", "wrong", "10.0.0." + i);
         Assert.Null(_accounts.Get(_userId)!.LockedUntilUtc);
 
-        _signIn.SignIn("sam", "wrong", "10.0.0.9");
+        await _signIn.SignInAsync("sam", "wrong", "10.0.0.9");
 
         Assert.Equal(_kit.Now.AddMinutes(15), _accounts.Get(_userId)!.LockedUntilUtc);
         Assert.Single(_audit.Of(AuditEvents.AccountLocked));
-        Assert.Equal(SignInStatus.Failed, _signIn.SignIn("sam", Password, "10.0.0.10").Status);
+        Assert.Equal(SignInStatus.Failed, (await _signIn.SignInAsync("sam", Password, "10.0.0.10")).Status);
     }
 
     [Fact]
-    public void The_lock_expires_and_the_count_starts_again()
+    public async Task The_lock_expires_and_the_count_starts_again()
     {
-        for (var i = 0; i < 5; i++) _signIn.SignIn("sam", "wrong", "10.0.1." + i);
+        for (var i = 0; i < 5; i++) await _signIn.SignInAsync("sam", "wrong", "10.0.1." + i);
         _kit.Advance(TimeSpan.FromMinutes(16));
 
-        _signIn.SignIn("sam", "wrong", "10.0.2.1");
+        await _signIn.SignInAsync("sam", "wrong", "10.0.2.1");
         Assert.Null(_accounts.Get(_userId)!.LockedUntilUtc);
 
-        Assert.Equal(SignInStatus.Ok, _signIn.SignIn("sam", Password, "10.0.2.2").Status);
+        Assert.Equal(SignInStatus.Ok, (await _signIn.SignInAsync("sam", Password, "10.0.2.2")).Status);
     }
 
     [Fact]
-    public void A_success_resets_the_count()
+    public async Task A_success_resets_the_count()
     {
-        for (var i = 0; i < 4; i++) _signIn.SignIn("sam", "wrong", "10.0.3." + i);
+        for (var i = 0; i < 4; i++) await _signIn.SignInAsync("sam", "wrong", "10.0.3." + i);
 
-        _signIn.SignIn("sam", Password, "10.0.3.9");
+        await _signIn.SignInAsync("sam", Password, "10.0.3.9");
 
         Assert.Equal(0, _accounts.Get(_userId)!.FailedCount);
-        for (var i = 0; i < 4; i++) _signIn.SignIn("sam", "wrong", "10.0.4." + i);
+        for (var i = 0; i < 4; i++) await _signIn.SignInAsync("sam", "wrong", "10.0.4." + i);
         Assert.Null(_accounts.Get(_userId)!.LockedUntilUtc);
     }
 
     [Fact]
-    public void The_policy_threshold_and_period_are_used()
+    public async Task The_policy_threshold_and_period_are_used()
     {
         _kit.Exec("UPDATE policy SET lockout_threshold = 3, lockout_minutes = 60 WHERE id = 1");
 
-        for (var i = 0; i < 3; i++) _signIn.SignIn("sam", "wrong", "10.0.5." + i);
+        for (var i = 0; i < 3; i++) await _signIn.SignInAsync("sam", "wrong", "10.0.5." + i);
 
         Assert.Equal(_kit.Now.AddMinutes(60), _accounts.Get(_userId)!.LockedUntilUtc);
     }
 
     [Fact]
-    public void Ten_failures_from_one_address_throttle_it_for_five_minutes()
+    public async Task Ten_failures_from_one_address_throttle_it_for_five_minutes()
     {
-        for (var i = 0; i < 10; i++) _signIn.SignIn("nobody" + i, "wrong", Address);
+        for (var i = 0; i < 10; i++) await _signIn.SignInAsync("nobody" + i, "wrong", Address);
 
-        var throttled = _signIn.SignIn("sam", Password, Address);
+        var throttled = await _signIn.SignInAsync("sam", Password, Address);
         Assert.Equal(SignInStatus.Throttled, throttled.Status);
         Assert.Equal(SignInService.ThrottledText, throttled.Message);
-        Assert.Equal(SignInStatus.Ok, _signIn.SignIn("sam", Password, "10.9.9.9").Status);
+        Assert.Equal(SignInStatus.Ok, (await _signIn.SignInAsync("sam", Password, "10.9.9.9")).Status);
 
         _kit.Advance(TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(1)));
-        Assert.Equal(SignInStatus.Ok, _signIn.SignIn("sam", Password, Address).Status);
+        Assert.Equal(SignInStatus.Ok, (await _signIn.SignInAsync("sam", Password, Address)).Status);
     }
 
     [Fact]
-    public void Failures_spread_over_more_than_five_minutes_do_not_throttle()
+    public async Task Failures_spread_over_more_than_five_minutes_do_not_throttle()
     {
-        for (var i = 0; i < 9; i++) _signIn.SignIn("nobody", "wrong", Address);
+        for (var i = 0; i < 9; i++) await _signIn.SignInAsync("nobody", "wrong", Address);
         _kit.Advance(TimeSpan.FromMinutes(6));
-        _signIn.SignIn("nobody", "wrong", Address);
+        await _signIn.SignInAsync("nobody", "wrong", Address);
 
-        Assert.Equal(SignInStatus.Ok, _signIn.SignIn("sam", Password, Address).Status);
+        Assert.Equal(SignInStatus.Ok, (await _signIn.SignInAsync("sam", Password, Address)).Status);
     }
 
     [Fact]
-    public void A_throttled_attempt_runs_no_derivation_and_is_audited()
+    public async Task A_throttled_attempt_runs_no_derivation_and_is_audited()
     {
-        for (var i = 0; i < 10; i++) _signIn.SignIn("nobody", "wrong", Address);
+        for (var i = 0; i < 10; i++) await _signIn.SignInAsync("nobody", "wrong", Address);
         var before = _hasher.Derivations;
 
-        _signIn.SignIn("sam", Password, Address);
+        await _signIn.SignInAsync("sam", Password, Address);
 
         Assert.Equal(before, _hasher.Derivations);
         Assert.Equal("throttled", ReasonOfLast());
     }
 
     [Fact]
-    public void Only_the_first_success_is_the_first_sign_in()
+    public async Task Only_the_first_success_is_the_first_sign_in()
     {
-        Assert.True(_signIn.SignIn("sam", Password, Address).IsFirstSignIn);
-        Assert.False(_signIn.SignIn("sam", Password, Address).IsFirstSignIn);
+        Assert.True((await _signIn.SignInAsync("sam", Password, Address)).IsFirstSignIn);
+        Assert.False((await _signIn.SignInAsync("sam", Password, Address)).IsFirstSignIn);
         Assert.NotNull(_accounts.Get(_userId)!.LastSignInUtc);
     }
 
     [Fact]
-    public void A_hash_with_fewer_iterations_is_upgraded_at_sign_in()
+    public async Task A_hash_with_fewer_iterations_is_upgraded_at_sign_in()
     {
         var older = new PasswordHasher(iterations: 500).Hash(Password);
         _kit.Exec("UPDATE users SET password_hash = $h WHERE id = $u", ("$h", older), ("$u", _userId));
 
-        Assert.Equal(SignInStatus.Ok, _signIn.SignIn("sam", Password, Address).Status);
+        Assert.Equal(SignInStatus.Ok, (await _signIn.SignInAsync("sam", Password, Address)).Status);
 
         Assert.StartsWith("pbkdf2-sha256$1000$", _accounts.Get(_userId)!.PasswordHash, StringComparison.Ordinal);
     }
@@ -228,12 +228,12 @@ public sealed class SignInServiceTests : IDisposable
     /// lock was written does not sign in with the right password.
     /// </summary>
     [Fact]
-    public void An_attempt_that_started_before_the_lock_does_not_sign_in()
+    public async Task An_attempt_that_started_before_the_lock_does_not_sign_in()
     {
         _signIn.BeforeDerivation = _ =>
             _kit.Exec("UPDATE users SET locked_until_utc = $t WHERE id = $u", ("$t", TeamStore.Iso(_kit.Now.AddMinutes(15))), ("$u", _userId));
 
-        var outcome = _signIn.SignIn("sam", Password, Address);
+        var outcome = await _signIn.SignInAsync("sam", Password, Address);
 
         Assert.Equal(SignInStatus.Failed, outcome.Status);
         Assert.Equal("locked", ReasonOfLast());
@@ -256,9 +256,9 @@ public sealed class SignInServiceTests : IDisposable
             if (Interlocked.Exchange(ref first, 1) == 0) { inFlight.Set(); release.Wait(TimeSpan.FromSeconds(10)); }
         };
 
-        var held = Task.Run(() => _signIn.SignIn("sam", "wrong guess", "10.0.7.1"));
+        var held = Task.Run(() => _signIn.SignInAsync("sam", "wrong guess", "10.0.7.1"));
         Assert.True(inFlight.Wait(TimeSpan.FromSeconds(10)));
-        var second = await Task.Run(() => _signIn.SignIn("sam", Password, "10.0.7.2"));
+        var second = await Task.Run(() => _signIn.SignInAsync("sam", Password, "10.0.7.2"));
         release.Set();
         await held;
 
@@ -298,9 +298,9 @@ public sealed class SignInServiceTests : IDisposable
     }
 
     [Fact]
-    public void The_owner_without_a_password_cannot_sign_in()
+    public async Task The_owner_without_a_password_cannot_sign_in()
     {
         // While Team mode was never on the owner has no password (data-model §1.3).
-        Assert.Equal(SignInStatus.Failed, _signIn.SignIn("owner", "", Address).Status);
+        Assert.Equal(SignInStatus.Failed, (await _signIn.SignInAsync("owner", "", Address)).Status);
     }
 }

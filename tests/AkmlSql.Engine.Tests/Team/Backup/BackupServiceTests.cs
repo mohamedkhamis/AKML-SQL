@@ -1,6 +1,7 @@
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Engine.Team.Audit;
+using AkmlSql.Engine.Team.Backup;
 using AkmlSql.Engine.Tests.Pairing;
 using AkmlSql.Engine.Tests.Team.Handlers;
 using Microsoft.Data.Sqlite;
@@ -41,6 +42,23 @@ public sealed class BackupServiceTests : IDisposable
         Assert.True(Call(new() { Action = BackupActions.BackupNow }).Ok);
         var after = Call(new()).Status!; Assert.Null(after.LastError); Assert.NotNull(after.LastSuccessUtc);
     }
+    /// <summary>Code review of PR #262 (second round): a share was accepted, and the engine (LocalSystem) then authenticated to
+    /// that host as the computer account at the check and at every scheduled backup. It is refused before the path is touched.</summary>
+    [Theory]
+    [InlineData(@"\\attacker-host\share\x")]
+    [InlineData("//attacker-host/share/x")]
+    [InlineData(@"\\?\UNC\attacker-host\share\x")]
+    public void A_network_share_is_refused_before_anything_touches_it(string folder)
+    {
+        Assert.True(BackupService.IsNetworkPath(folder));
+        var reply = Call(new() { Action = BackupActions.SetFolder, Folder = folder });
+
+        Assert.False(reply.Ok);
+        Assert.Equal(BackupService.NetworkFolderText, reply.Message);
+        Assert.False(BackupService.IsNetworkPath(Path.Combine(_h.Kit.Folder, "archives")));
+        Assert.False(BackupService.IsNetworkPath(@"\\?\C:\backups"));   // the alias check refuses this one, with its own words
+    }
+
     [Fact]
     public void Folder_validation_and_downloads_are_bounded_and_never_accept_a_path_as_a_name()
     {
@@ -340,7 +358,7 @@ public sealed class BackupServiceTests : IDisposable
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var path = Path.Combine(_h.Kit.Folder, "concurrent.akmlbackup");
-            BackupArchiveTests.Call("CreateSnapshot", _h.Team, path, "manual");
+            await (Task)BackupArchiveTests.Call("CreateSnapshotAsync", _h.Team, path, "manual")!;
             var destination = Path.Combine(_h.Kit.Folder, "consistent");
             using var payload = (AkmlSql.Engine.Team.Backup.BackupPayload)BackupArchiveTests.Call("ExtractVerified", path, "backup passphrase long", destination)!;
             using var connection = new SqliteConnection("Data Source=" + Path.Combine(destination, "team.db")); connection.Open();

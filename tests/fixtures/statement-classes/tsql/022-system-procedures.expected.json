@@ -51,13 +51,44 @@
     {
       "line": 10,
       "classes": [
-        "procedures"
+        "admin"
       ]
     },
     {
       "line": 11,
       "classes": [
         "procedures"
+      ]
+    },
+    {
+      "line": 14,
+      "classes": [
+        "admin"
+      ]
+    },
+    {
+      "line": 15,
+      "classes": [
+        "admin"
+      ]
+    },
+    {
+      "line": 16,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 17,
+      "classes": [
+        "procedures"
+      ]
+    },
+    {
+      "line": 18,
+      "classes": [
+        "schema"
       ]
     }
   ],

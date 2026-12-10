@@ -79,7 +79,7 @@ public static class TeamModeTexts
 /// <para>The support tool changes the store from outside the engine and bumps <c>store_epoch</c>; <see cref="Poll"/> notices,
 /// reloads sessions and permissions, and when the state changed runs the same side effects — writing no audit entry, because
 /// the tool wrote its own (SC-009). The tool never runs the activation steps: they copy the engine account's classic data, so
-/// the engine runs the ones still owed itself (<see cref="RunPendingActivation"/>).</para>
+/// the engine runs the ones still owed itself (<see cref="RunPendingActivationAsync"/>).</para>
 /// </summary>
 public sealed class TeamModeService : IDisposable
 {
@@ -176,15 +176,18 @@ public sealed class TeamModeService : IDisposable
     /// Polls <c>store_epoch</c> (every 5 s in the engine). Only the engine that hosts the store polls it, so this is also where
     /// that engine first runs the activation steps it still owes — before it serves a request, unless a step fails.
     /// </summary>
-    public void StartPolling(TimeSpan interval)
+    /// <remarks>Code review of PR #262 (second round): async all the way — the steps copy history asynchronously, and the poll
+    /// no longer blocks a thread-pool thread on them (CLAUDE.md, Async patterns).</remarks>
+    public async Task StartPollingAsync(TimeSpan interval)
     {
         _poll?.Dispose();
-        RunPendingActivation();
-        _poll = new Timer(_ => Poll(), null, interval, interval);
+        await RunPendingActivationAsync().ConfigureAwait(false);
+        _poll = new Timer(_ => _ = PollAsync(), null, interval, interval);
     }
 
-    /// <summary>One poll: applies a change someone else made to the store, then runs the activation steps still owed.</summary>
-    public void Poll()
+    /// <summary>One poll: applies a change someone else made to the store, then runs the activation steps still owed. Never
+    /// throws: the timer does not observe it.</summary>
+    public async Task PollAsync()
     {
         try
         {
@@ -202,7 +205,14 @@ public sealed class TeamModeService : IDisposable
         }
 
         // After the transition's side effects, so a slow or failing copy never delays closing the connections.
-        RunPendingActivation();
+        try
+        {
+            await RunPendingActivationAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "TeamModeService: running the owed activation steps failed");
+        }
     }
 
     /// <summary>
@@ -216,19 +226,19 @@ public sealed class TeamModeService : IDisposable
     /// cannot be read costs one try and one warning every ten minutes, not every poll. Returns false while a step is still
     /// owed: a transition is running, a step failed, or the next try is not due yet.</para>
     /// </summary>
-    public bool RunPendingActivation()
+    public async Task<bool> RunPendingActivationAsync()
     {
         if (_team is not { WebMode: true } team || !IsActivated) return false;
         if (Volatile.Read(ref _activationSettled) == 1) return true;
         // One at a time: timer ticks may overlap a long copy, and an in-app turn-on runs the steps itself.
-        if (!_transition.Wait(0)) return false;
+        if (!await _transition.WaitAsync(0).ConfigureAwait(false)) return false;
         try
         {
             var now = _store.Now();
             // Waiting after a failure. A clock that was set back does not make the wait longer.
             if (_activationFailures > 0 && now >= _activationTried && now < _activationDue) return false;
 
-            var owed = RunEachActivationStepAsync(team).GetAwaiter().GetResult();
+            var owed = await RunEachActivationStepAsync(team).ConfigureAwait(false);
             if (owed == 0)
             {
                 _activationFailures = 0;
@@ -304,7 +314,7 @@ public sealed class TeamModeService : IDisposable
             if (refusal != null) return refusal;
             // The steps copy the classic data of the engine account (storage-and-backup.md §1). The support tool runs as
             // whoever started it, so it leaves them owed: the engine runs them at its next poll, or when it starts (review R02).
-            // A step that fails stays owed and the poll tries it again (RunPendingActivation); the turn-on itself goes ahead.
+            // A step that fails stays owed and the poll tries it again (RunPendingActivationAsync); the turn-on itself goes ahead.
             if (firstTime && !args.BySupport)
             {
                 var owed = await RunEachActivationStepAsync(team).ConfigureAwait(false);

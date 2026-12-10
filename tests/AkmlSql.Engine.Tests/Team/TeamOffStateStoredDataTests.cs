@@ -46,7 +46,7 @@ public sealed class TeamOffStateStoredDataTests : IDisposable
         {
             new ConnectionGrantDto { PrincipalType = PrincipalTypes.User, PrincipalId = TeamStore.OwnerUserId, Level = GrantLevels.Full },
         });
-        Connections.Resolver.Probe = (connectionString, _, _) =>
+        Connections.Resolver.Probe = (connectionString, _, _, _) =>
         {
             _opened.Add(connectionString);
             return Task.FromResult(new ConnectionProbe("SQL Server 16.0", false));

@@ -191,6 +191,10 @@ public sealed class TeamConnections
     /// whose connection was deleted) is disconnected within the call and its user told why (<c>connectionRevoked</c>). A
     /// session whose level changed takes the new level; a PostgreSQL one that became read only, or stopped being, reopens on its
     /// next run with the matching option. Returns the engine sessions disconnected.
+    /// <para>Code review of PR #262: a session whose connection no longer is what the definition says — another server, login,
+    /// authentication, TLS option or password — is disconnected too and told the connection changed; it kept running as the
+    /// old login on the old server. A session already disconnected is left alone: it was closed and announced again at every
+    /// later recheck.</para>
     /// </summary>
     /// <param name="connectionId">Only sessions on this connection; null for all.</param>
     /// <param name="userIds">Only sessions of these users; null for all.</param>
@@ -200,10 +204,12 @@ public sealed class TeamConnections
         var revoked = new List<string>();
         var notices = new Dictionary<(string User, string Message), List<string>>();
         var levels = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
+        var definitions = new Dictionary<string, string?>(StringComparer.Ordinal);
 
         foreach (var session in ctx.Sessions.AllSessionsForEngine())
         {
             if (session.SharedConnectionId is not { } sharedId || session.OwnerUserId is not { } owner) continue;
+            if (!session.IsConnected) continue;
             if (connectionId != null && sharedId != connectionId) continue;
             if (userIds != null && !userIds.Contains(owner)) continue;
 
@@ -214,13 +220,18 @@ public sealed class TeamConnections
             // database the list excludes — as StatementGuard.CurrentDatabaseRefusal reads it; it was disconnected as "not allowed".
             var excludedDatabase = record is { AllowedDatabases.Count: > 0 } && !string.IsNullOrEmpty(session.DatabaseName)
                 && !record.AllowedDatabases.Contains(session.DatabaseName, record.DatabaseComparer);
-            if (level == null || _team.Permissions.Get(owner) == null || excludedDatabase)
+            if (record != null && !definitions.ContainsKey(record.Id)) definitions[record.Id] = DefinitionIdentity(record);
+            var changed = record != null && level != null && !excludedDatabase
+                && (definitions[record.Id] is not { } now || ConnectionIdentity(record.Kind, session.ConnectionString) != now);
+            if (level == null || _team.Permissions.Get(owner) == null || excludedDatabase || changed)
             {
                 var name = record?.Name ?? session.SharedConnectionName ?? "a shared connection";
                 var database = session.DatabaseName;
                 CloseEngineSession(ctx, session.SessionId);
                 revoked.Add(session.SessionId);
-                var reason = excludedDatabase && level != null ? ConnectionTexts.DatabaseNotAllowed(name, database, record!.AllowedDatabases) : ConnectionTexts.Revoked(name);
+                var reason = changed ? ConnectionTexts.Changed(name)
+                    : excludedDatabase && level != null ? ConnectionTexts.DatabaseNotAllowed(name, database, record!.AllowedDatabases)
+                    : ConnectionTexts.Revoked(name);
                 if (!notices.TryGetValue((owner, reason), out var list)) notices[(owner, reason)] = list = new List<string>();
                 list.Add(session.SessionId);
                 continue;
@@ -286,17 +297,66 @@ public sealed class TeamConnections
         catch (ArgumentException) { return null; }
     }
 
-    private static string DatabaseOf(string connectionString, DatabaseKind kind)
+    /// <summary>Where and as whom the definition signs in now (<see cref="ConnectionIdentity"/>); null when its string cannot be
+    /// built (a password this machine cannot unwrap).</summary>
+    private string? DefinitionIdentity(SharedConnectionRecord record)
     {
         try
         {
-            return kind == DatabaseKind.PostgreSql
-                ? new NpgsqlConnectionStringBuilder(connectionString).Database ?? string.Empty
-                : new SqlConnectionStringBuilder(connectionString).InitialCatalog ?? string.Empty;
+            var password = record.UsesEngineWindowsAccount ? null : Shared.Password(record.Id, record.RowVersion);
+            return ConnectionIdentity(record.Kind, SharedConnectionResolver.Build(record, record.DefaultDatabase, password));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("TeamConnections: the string of shared connection {Id} could not be built ({Type})", record.Id, ex.GetType().Name);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The parts of a shared connection's string that say where and as whom it signs in: all but its database (a session moves
+    /// between the allowed ones) and PostgreSQL's read-only option (<see cref="Recheck"/> sets that itself). A SQL Server alias is
+    /// resolved first, as a database switch does.
+    /// </summary>
+    internal static string? ConnectionIdentity(string kind, string? connectionString)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString)) return null;
+        try
+        {
+            if (kind == ConnectionKinds.PostgreSql)
+            {
+                var pg = new NpgsqlConnectionStringBuilder(connectionString);
+                pg.Remove("Database");
+                pg.Remove("Options");
+                return pg.ConnectionString;
+            }
+            var sql = new SqlConnectionStringBuilder(SqlAliasResolution.Apply(connectionString));
+            sql.Remove("Initial Catalog");
+            return sql.ConnectionString;
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or KeyNotFoundException)
         {
-            return string.Empty;
+            return null;
         }
     }
+
+    /// <summary>The database a connection string names; null when it names none or does not parse. The one parser of it for the
+    /// Team gate and the Test handler (code review of PR #262: they had a copy each, one answering empty and one null).</summary>
+    internal static string? DatabaseNamed(string? connectionString, DatabaseKind kind)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString)) return null;
+        try
+        {
+            var name = kind == DatabaseKind.PostgreSql
+                ? new NpgsqlConnectionStringBuilder(connectionString).Database
+                : new SqlConnectionStringBuilder(connectionString).InitialCatalog;
+            return string.IsNullOrWhiteSpace(name) ? null : name;
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or KeyNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    internal static string DatabaseOf(string connectionString, DatabaseKind kind) => DatabaseNamed(connectionString, kind) ?? string.Empty;
 }

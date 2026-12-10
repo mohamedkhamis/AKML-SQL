@@ -98,6 +98,24 @@ public sealed class SharedConnectionStoreTests : IDisposable
         Assert.Equal("new password 9", Store.Password(created.Id));
     }
 
+    /// <summary>Code review of PR #262 (second round): an edit that weakened the TLS checks kept the stored password.</summary>
+    [Theory]
+    [InlineData(true, true)]     // the certificate is no longer checked
+    [InlineData(false, false)]   // the connection is no longer encrypted
+    public void Weakening_the_encryption_settings_requires_the_password_again(bool encrypt, bool trust)
+    {
+        var original = Store.Create(Sales(), Secret).Connection!;
+        var edit = original.ToDto();
+        edit.Options = new ConnectionOptions(Encrypt: encrypt, TrustServerCertificate: trust).ToJson();
+
+        var refused = Store.Update(edit, null);
+
+        Assert.False(refused.Ok);
+        Assert.Equal(ConnectionTexts.PasswordForChangedEndpoint, refused.Message);
+        Assert.Equal(original.Options, Store.Get(original.Id)!.Options);
+        Assert.True(Store.Update(edit, "typed again 4").Ok);
+    }
+
     [Fact]
     public void Moving_a_shared_connection_requires_a_new_password()
     {

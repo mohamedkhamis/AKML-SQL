@@ -39,7 +39,7 @@ public sealed class TeamConnectionFlowTests : IDisposable
             new ConnectionGrantDto { PrincipalType = PrincipalTypes.Role, PrincipalId = BuiltInRoles.Analyst, Level = GrantLevels.Read },
             new ConnectionGrantDto { PrincipalType = PrincipalTypes.User, PrincipalId = TeamStore.OwnerUserId, Level = GrantLevels.Full },
         });
-        Connections.Resolver.Probe = (_, _, _) => Task.FromResult(new ConnectionProbe("SQL Server 16.0", false));
+        Connections.Resolver.Probe = (_, _, _, _) => Task.FromResult(new ConnectionProbe("SQL Server 16.0", false));
         Connections.Resolver.ListDatabases = (_, _, _) => Task.FromResult(new List<string> { "Sales", "SalesArchive", "HR", "master" });
     }
 
@@ -103,6 +103,12 @@ public sealed class TeamConnectionFlowTests : IDisposable
     public void An_administrator_test_reports_whether_the_login_can_write_and_a_user_test_does_not()
     {
         var (_, ana, _) = _h.SignedInUser("ana", BuiltInRoles.Analyst);
+        var checkedWrites = new List<bool>();
+        Connections.Resolver.Probe = (_, _, checkWrites, _) =>
+        {
+            checkedWrites.Add(checkWrites);
+            return Task.FromResult(new ConnectionProbe("SQL Server 16.0", checkWrites ? false : null));
+        };
 
         var admin = _h.Send<TestSqlConnectionRequest, TestSqlConnectionResponse>(_h.OwnerSession, MessageTypes.TestSqlConnection,
             new TestSqlConnectionRequest { SharedConnectionId = _sales })!;
@@ -113,6 +119,8 @@ public sealed class TeamConnectionFlowTests : IDisposable
         Assert.False(admin.LoginCanWrite);
         Assert.True(user.Ok, user.ErrorMessage);
         Assert.Null(user.LoginCanWrite);
+        // Code review of PR #262 (second round): the user's Test does not run the write check whose answer it never shows.
+        Assert.Equal(new[] { true, false }, checkedWrites);
     }
 
     [Fact]

@@ -205,7 +205,7 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 0 | `Action` | |
 | 1 | `ConnectionId` | |
 | 2 | `SharedConnectionDto Connection` | below |
-| 3 | `string? NewPassword` | write-only; an update with a blank password keeps the stored one only for the same kind, server, port and login. `test`: the stored one is used only while the form names the kind, server, port and login it was stored for; otherwise the reply is "Type the password again to test a changed server, port or login." and nothing is opened (as built, review R31). A form without an id is a new connection: it needs a typed password |
+| 3 | `string? NewPassword` | write-only; an update with a blank password keeps the stored one only for the same kind, server, port, login and encryption settings (`Encrypt`, `TrustServerCertificate`, PostgreSQL SSL mode and root certificate — code review of PR #262: a weakened TLS check sent the stored password to an unverified server). `test`: the stored one is used only while the form names all of these as stored; otherwise the reply is "Type the password again to test a changed server, port, login or encryption setting." and nothing is opened (as built, review R31). A form without an id is a new connection: it needs a typed password |
 | 4 | `ConnectionGrantDto[] Grants` | below |
 
 **SharedConnectionDto**:

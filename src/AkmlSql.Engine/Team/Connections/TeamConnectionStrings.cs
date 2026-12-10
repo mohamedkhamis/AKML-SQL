@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Connections;
 using Microsoft.Data.SqlClient;
@@ -93,28 +92,39 @@ public static class EngineAccountConnections
     // but its database, so a database switch keeps it), each key names the shared connection — or test — it was built for, a
     // change of that connection away from the engine account or its deletion forgets its keys, and a Team mode transition
     // clears the table.
-    private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> Keys = new(StringComparer.Ordinal);
+    // Code review of PR #262 (second round): one lock. With a concurrent dictionary of owner sets, a Forget that removed a set
+    // it found empty raced a Register writing into that same set, and the shared connection's string stopped counting. The table
+    // is small and the work under the lock a lookup.
+    private static readonly object Gate = new();
+    private static readonly Dictionary<string, HashSet<string>> Keys = new(StringComparer.Ordinal);
 
     /// <param name="owner">The shared connection's id, or the id of the test that built it (forgotten after the test).</param>
     internal static string Register(string connectionString, string owner)
     {
-        if (Key(connectionString) is { } key)
-            Keys.GetOrAdd(key, _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal))[owner] = 0;
+        if (Key(connectionString) is not { } key) return connectionString;
+        lock (Gate)
+        {
+            if (!Keys.TryGetValue(key, out var owners)) Keys[key] = owners = new HashSet<string>(StringComparer.Ordinal);
+            owners.Add(owner);
+        }
         return connectionString;
     }
 
     /// <summary>The string was built by the engine for a shared connection that signs in as the engine's account.</summary>
-    public static bool IsEngineAccount(string? connectionString) =>
-        Bears(connectionString) && Key(connectionString) is { } key && Keys.TryGetValue(key, out var owners) && !owners.IsEmpty;
+    public static bool IsEngineAccount(string? connectionString)
+    {
+        if (!Bears(connectionString) || Key(connectionString) is not { } key) return false;
+        lock (Gate) return Keys.ContainsKey(key);   // a key is removed with its last owner
+    }
 
     /// <summary>Forgets the strings built for <paramref name="owner"/> (a shared connection that no longer uses the engine's
     /// account, or was deleted; a finished test). A session still holding one opens as a Windows connection of its caller.</summary>
     public static void Forget(string owner)
     {
-        foreach (var (key, owners) in Keys)
+        lock (Gate)
         {
-            owners.TryRemove(owner, out _);
-            if (owners.IsEmpty) Keys.TryRemove(new KeyValuePair<string, ConcurrentDictionary<string, byte>>(key, owners));
+            foreach (var key in Keys.Keys.ToList())
+                if (Keys[key].Remove(owner) && Keys[key].Count == 0) Keys.Remove(key);
         }
     }
 
@@ -133,7 +143,10 @@ public static class EngineAccountConnections
     }
 
     /// <summary>Forgets every registered string (a Team mode transition clears the sessions that used them).</summary>
-    public static void Clear() => Keys.Clear();
+    public static void Clear()
+    {
+        lock (Gate) Keys.Clear();
+    }
 
     private static string? Key(string? connectionString)
     {

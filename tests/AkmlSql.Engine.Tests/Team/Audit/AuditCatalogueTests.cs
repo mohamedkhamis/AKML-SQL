@@ -287,7 +287,7 @@ public sealed class AuditCatalogueTests : IDisposable
     public async Task Restore_writes_backup_restored_then_support_restore_once_with_the_windows_actor()
     {
         var file = Path.Combine(_h.Kit.Folder, "catalogue.akmlbackup");
-        AkmlSql.Engine.Team.Backup.BackupArchive.CreateSnapshot(_h.Team, file, "manual");
+        await AkmlSql.Engine.Team.Backup.BackupArchive.CreateSnapshotAsync(_h.Team, file, "manual");
         var destination = TeamStoreLocator.Resolve(Path.Combine(_h.Kit.Folder, "restored", "config.json"));
         var tool = new AkmlSql.Engine.Team.Support.TeamSupportCommand(new StringReader("backup passphrase long\n"), new StringWriter(), new StringWriter(),
             _ => throw new InvalidOperationException("Restore must not open the old store."), new NoServiceControl(), () => @"SERVER\administrator",

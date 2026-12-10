@@ -157,9 +157,6 @@ public sealed class SignInService
 
     private readonly Dictionary<string, int> _inFlight = new(StringComparer.Ordinal);
 
-    public SignInOutcome SignIn(string? username, string? password, string? sourceAddress) =>
-        SignInAsync(username, password, sourceAddress).GetAwaiter().GetResult();
-
     /// <summary>
     /// Signs in. Review R22: the address's turn and the derivation slot are awaited, not blocked on, and the throttle is asked
     /// again when the turn comes. Review R07: no more attempts on one account are tested at once than it has failures left

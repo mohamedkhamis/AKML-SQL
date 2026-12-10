@@ -63,11 +63,7 @@ public class SessionManager
     public void DisconnectForEngine(string sessionId)
     {
         if (!_sessions.TryGetValue(sessionId, out var session)) return;
-        session.ChangeConnection(s =>
-        {
-            s.IsConnected = false;
-            s.ConnectionString = string.Empty;
-        });
+        session.ChangeConnection(ClearConnection);
     }
 
     /// <summary>Spec 048: forgets every session (a Team mode transition or a restore).</summary>
@@ -247,11 +243,18 @@ public class SessionManager
     public void Disconnect(string sessionId)
     {
         if (Accessible(sessionId, nameof(Disconnect)) is not { } session) return;
-        session.ChangeConnection(s =>
-        {
-            s.IsConnected = false;
-            s.ConnectionString = string.Empty;
-        });
+        session.ChangeConnection(ClearConnection);
+    }
+
+    /// <summary>No connection, and so no shared connection or grant level either (code review of PR #262: left behind, a
+    /// later recheck found the session still "on" the connection, closed it again and told its user again).</summary>
+    private static void ClearConnection(SessionState s)
+    {
+        s.IsConnected = false;
+        s.ConnectionString = string.Empty;
+        s.SharedConnectionId = null;
+        s.SharedConnectionName = null;
+        s.GrantLevel = null;
     }
 
     public void RemoveSession(string sessionId)

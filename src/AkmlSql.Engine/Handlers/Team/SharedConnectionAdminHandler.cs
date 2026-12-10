@@ -23,8 +23,8 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
     public int RequestMessageType => MessageTypes.SharedConnectionAdminRequest;
     public int ResponseMessageType => MessageTypes.SharedConnectionAdminResponse;
 
-    /// <summary>What <c>test</c> answers when the form names another kind, server, port or login than the stored one and no password was typed.</summary>
-    public const string RetypePasswordText = "Type the password again to test a changed server, port or login.";
+    /// <summary>What <c>test</c> answers when the form names another kind, server, port, login or encryption setting than the stored one and no password was typed.</summary>
+    public const string RetypePasswordText = "Type the password again to test a changed server, port, login or encryption setting.";
 
     private SharedConnectionStore Store => Team.Connections.Shared;
 

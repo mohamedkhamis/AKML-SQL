@@ -9,3 +9,10 @@ EXEC sys.sp_rename N'dbo.T.a', N'b', N'COLUMN';
 EXEC sp_addextendedproperty N'MS_Description', N'x', N'SCHEMA', N'dbo';
 EXEC dbo.sp_Report;
 EXEC dbo.usp_Report;
+-- Code review of PR #262: SQL Server runs the system procedure whatever schema or database names it, so every sp_* is classed
+-- as one (dbo.sp_Report above needs administration too).
+EXEC dbo.sp_configure 'xp_cmdshell', 1;
+EXEC master.dbo.sp_addsrvrolemember N'me', N'sysadmin';
+INSERT #t EXEC master.dbo.sp_configure;
+EXEC dbo.sp_help 'dbo.Orders';
+EXEC dbo.sp_rename N'dbo.T.a', N'b', N'COLUMN';

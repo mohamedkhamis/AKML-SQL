@@ -15,3 +15,7 @@ GO
 CREATE TRIGGER audit_logins ON ALL SERVER FOR LOGON AS PRINT 'x';
 GO
 SHUTDOWN;
+GO
+-- Code review of PR #262: turning a server trigger on or off is administration, as creating or dropping one is.
+DISABLE TRIGGER ALL ON ALL SERVER;
+ENABLE TRIGGER audit_logins ON ALL SERVER;

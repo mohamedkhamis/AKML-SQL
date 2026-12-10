@@ -31,7 +31,7 @@ public sealed class SharedConnectionAdminHandlerTests : IDisposable
     public SharedConnectionAdminHandlerTests()
     {
         _sales = Store.Create(SharedConnectionStoreTests.Sales(), Secret).Connection!;
-        _h.Team.Connections.Resolver.Probe = (connectionString, kind, _) =>
+        _h.Team.Connections.Resolver.Probe = (connectionString, kind, _, _) =>
         {
             _probed.Add((connectionString, kind));
             return Task.FromResult(new ConnectionProbe("SQL Server 16.0", LoginCanWrite: false));
@@ -151,6 +151,9 @@ public sealed class SharedConnectionAdminHandlerTests : IDisposable
         new object[] { "port", (Action<SharedConnectionDto>)(d => d.Port = 14330) },
         new object[] { "login", (Action<SharedConnectionDto>)(d => d.Login = "someone-else") },
         new object[] { "kind", (Action<SharedConnectionDto>)(d => d.Kind = ConnectionKinds.PostgreSql) },
+        // Code review of PR #262 (second round): turning certificate checks off sends the password to a server nobody verified.
+        new object[] { "certificate check", (Action<SharedConnectionDto>)(d => d.Options = new ConnectionOptions(TrustServerCertificate: true).ToJson()) },
+        new object[] { "encryption", (Action<SharedConnectionDto>)(d => d.Options = new ConnectionOptions(Encrypt: false).ToJson()) },
     };
 
     [Theory]
@@ -208,7 +211,7 @@ public sealed class SharedConnectionAdminHandlerTests : IDisposable
         form.Name = "Sales (renamed)";
         form.DefaultDatabase = "SalesArchive";
         form.Server = "  SQL01 ";          // the same server as the administrator may retype it
-        form.Options = new ConnectionOptions(Encrypt: true, TrustServerCertificate: true).ToJson();
+        // Not the encryption settings: since the second code review of PR #262 a change there needs the password again.
         var edited = Test(form);
 
         Assert.True(asStored.Ok, asStored.Message);

@@ -36,7 +36,7 @@ public sealed class FindInvalidObjectsOnSharedConnectionTests : IDisposable
         var dto = SharedConnectionStoreTests.Sales();   // allows Sales and SalesArchive
         dto.Server = "nowhere.invalid";
         _sales = _h.Team.Connections.Shared.Create(dto, "Shared-Password-7d1f").Connection!.Id;
-        _h.Team.Connections.Resolver.Probe = (_, _, _) => Task.FromResult(new ConnectionProbe("SQL Server 16.0", false));
+        _h.Team.Connections.Resolver.Probe = (_, _, _, _) => Task.FromResult(new ConnectionProbe("SQL Server 16.0", false));
     }
 
     public void Dispose() => _h.Dispose();

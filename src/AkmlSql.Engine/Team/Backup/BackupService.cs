@@ -86,7 +86,11 @@ public sealed class BackupService(TeamServices team) : IDisposable
                     return new() { Ok = true, Status = status, Backups = archives };
                 }
                 catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
-                { return new() { Ok = false, Message = "Choose an absolute, writable backup folder outside the web root and Team store.", Status = Status() }; }
+                {
+                    var message = ex.Message == NetworkFolderText ? NetworkFolderText
+                        : "Choose an absolute, writable backup folder outside the web root and Team store.";
+                    return new() { Ok = false, Message = message, Status = Status() };
+                }
             case BackupActions.BackupNow: return await MakeAsync("manual", userId).ConfigureAwait(false);
             case BackupActions.Download: return Download(request, userId);
             default: return new() { Ok = false, Message = "Unknown backup action." };
@@ -106,6 +110,10 @@ public sealed class BackupService(TeamServices team) : IDisposable
     internal static string CanonicalFolder(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) throw new ArgumentException("An absolute folder is required.");
+        // Code review of PR #262 (second round): checked before anything touches the path. A share (\\host\share) or a network
+        // drive would have the engine — LocalSystem — authenticate to that host as the computer account at every check and every
+        // scheduled backup: the NTLM relay BridgeSqlTargetGuard refuses for SQL connections.
+        if (IsNetworkPath(path)) throw new ArgumentException(NetworkFolderText);
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         // Reject Win32 aliases that could make a safe-looking path refer to the store or web root.
         if (OperatingSystem.IsWindows() && (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal) ||
@@ -125,6 +133,28 @@ public sealed class BackupService(TeamServices team) : IDisposable
             if (folder.Exists && (folder.Attributes & FileAttributes.ReparsePoint) != 0) throw new ArgumentException("Use a direct folder path.");
         return full;
     }
+    internal const string NetworkFolderText = "Choose a folder on a disk of this computer, not a network share or drive.";
+
+    /// <summary>A UNC path (<c>\\host\share</c>, <c>//host/share</c>, <c>\\?\UNC\host\share</c>) or a path on a network drive.
+    /// The other <c>\\?\</c> and <c>\\.\</c> forms are left to the alias check.</summary>
+    internal static bool IsNetworkPath(string path)
+    {
+        var trimmed = path.Trim();
+        if (trimmed.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
+        if (trimmed.StartsWith(@"\\?\", StringComparison.Ordinal) || trimmed.StartsWith(@"\\.\", StringComparison.Ordinal)) return false;
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return true;
+        if (!OperatingSystem.IsWindows() || Path.GetPathRoot(trimmed) is not { Length: > 0 } root) return false;
+        try { return new DriveInfo(root).DriveType == DriveType.Network; }
+        catch (ArgumentException) { return false; }
+    }
+
+    /// <summary>The stored folder, or null when it is not one a backup may use (a share kept from before the check).</summary>
+    private static string? UsableFolder(string folder)
+    {
+        try { return CanonicalFolder(folder); }
+        catch (ArgumentException) { return null; }
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint capacity);
     private static bool Within(string path, string root) => IsOrUnder(path, CanonicalFolder(root));
@@ -156,7 +186,7 @@ public sealed class BackupService(TeamServices team) : IDisposable
                 var suffix = 0;
                 while (File.Exists(Path.Combine(folder, name))) name = $"AKML-Team-{TimeZoneInfo.ConvertTime(team.Store.Now(), TimeZone).AddSeconds(++suffix):yyyyMMdd-HHmmss}-{kind}.akmlbackup";
                 var path = Path.Combine(folder, name);
-                await Task.Run(() => BackupArchive.CreateSnapshot(team, path, kind)).ConfigureAwait(false);
+                await Task.Run(() => BackupArchive.CreateSnapshotAsync(team, path, kind)).ConfigureAwait(false);
                 size = new FileInfo(path).Length;
                 var at = TeamStore.Iso(team.Store.Now());
                 Update("last_success_utc=$at,last_failure_utc=NULL,last_error=NULL" + (kind == "scheduled" ? ",last_scheduled_utc=$at" : ""), ("$at", at));
@@ -182,7 +212,7 @@ public sealed class BackupService(TeamServices team) : IDisposable
 
     private static BackupFileDto[] ListArchives(string folder)
     {
-        if (!Directory.Exists(folder)) return [];
+        if (UsableFolder(folder) == null || !Directory.Exists(folder)) return [];
         var files = new List<BackupFileDto>();
         foreach (var path in Directory.EnumerateFiles(folder, "AKML-Team-*.akmlbackup"))
         {
@@ -201,6 +231,7 @@ public sealed class BackupService(TeamServices team) : IDisposable
         if (string.IsNullOrEmpty(request.BackupName) || Path.GetFileName(request.BackupName) != request.BackupName || request.Offset < 0 || request.Length < 0)
             return new() { Ok = false, Message = "Choose a backup from the list." };
         var folder = ReadState().Folder;
+        if (UsableFolder(folder) == null) return new() { Ok = false, Message = "That backup is not available." };
         var listed = ListArchives(folder); var file = listed.FirstOrDefault(f => f.Name == request.BackupName);
         if (file == null || request.Offset > file.SizeBytes) return new() { Ok = false, Message = "That backup is not available." };
         try

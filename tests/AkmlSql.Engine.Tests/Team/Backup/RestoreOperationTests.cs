@@ -29,11 +29,11 @@ public sealed class RestoreOperationTests : IDisposable
         _service, () => @"OTHER\administrator", () => (new OtherMachine(), new OtherMachine()));
     private Task<int> Run(string file, string phrase, bool yes = true) => Command(phrase + "\n").RunAsync(
         new[] { "restore", "--file", file, "--config", Location.ConfigPath! }.Concat(yes ? new[] { "--yes" } : Array.Empty<string>()).ToArray());
-    private string Snapshot()
+    private async Task<string> SnapshotAsync()
     {
         _source.Team.BackupKey.SetPassphrase(BackupArchiveTests.Phrase);
         var path = Path.Combine(_source.Kit.Folder, "restore.akmlbackup");
-        BackupArchive.CreateSnapshot(_source.Team, path, "manual"); return path;
+        await BackupArchive.CreateSnapshotAsync(_source.Team, path, "manual"); return path;
     }
     [Fact]
     public async Task Another_machine_recovers_data_passwords_and_secrets_ends_sessions_and_audits_once_in_order()
@@ -53,7 +53,7 @@ public sealed class RestoreOperationTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(privateFile)!); File.WriteAllText(privateFile, "private snippet");
         Directory.CreateDirectory(_source.Team.Location.SharedFolder); File.WriteAllText(Path.Combine(_source.Team.Location.SharedFolder, "style.akmlstyle"), "shared style");
         _source.Kit.Exec("INSERT INTO preferences (user_id,key,json,updated_utc) VALUES ($u,'editor','{\"fontSize\":17}',$t)", ("$u", member.UserId), ("$t", TeamStore.Iso(_source.Kit.Now)));
-        var file = Snapshot();
+        var file = await SnapshotAsync();
         var maxAudit = Scalar(_source.Team.Location.AuditDbPath, "SELECT MAX(id) FROM audit_events");
         var data = Dump(_source.Team.Location.TeamDbPath, "users", "roles", "role_permissions", "user_roles", "shared_connections", "connection_grants", "personal_connections", "folders", "folder_grants", "queries", "query_versions", "preferences");
         var history = Dump(_source.Team.Location.HistoryDbPath);
@@ -69,8 +69,8 @@ public sealed class RestoreOperationTests : IDisposable
         Assert.Equal(history, Dump(Location.HistoryDbPath));
         Assert.Equal(audit, Dump(Location.AuditDbPath, "audit_events").Where(row => !row.Contains("backup.restored", StringComparison.Ordinal) && !row.Contains("support.restore", StringComparison.Ordinal)).ToArray());
         Assert.Equal("restored SQL password", restored.Connections.Shared.Password(shared.Id));
-        Assert.Equal(SignInStatus.Ok, restored.SignIn.SignIn("ana", TeamEngineHarness.UserPassword, "127.0.0.1").Status);
-        Assert.Equal(SignInStatus.Ok, restored.SignIn.SignIn("khamis", TeamEngineHarness.OwnerPassword, "127.0.0.1").Status);
+        Assert.Equal(SignInStatus.Ok, (await restored.SignIn.SignInAsync("ana", TeamEngineHarness.UserPassword, "127.0.0.1")).Status);
+        Assert.Equal(SignInStatus.Ok, (await restored.SignIn.SignInAsync("khamis", TeamEngineHarness.OwnerPassword, "127.0.0.1")).Status);
         Assert.NotNull(restored.Roles.Get(role));
         Assert.Equal("private snippet", File.ReadAllText(Path.Combine(Location.UsersFolder, member.UserId, "snippets", "hello.json")));
         Assert.Equal("shared style", File.ReadAllText(Path.Combine(Location.SharedFolder, "style.akmlstyle")));
@@ -91,7 +91,7 @@ public sealed class RestoreOperationTests : IDisposable
     [InlineData("newer")]
     public async Task Invalid_or_newer_archives_do_not_open_or_change_the_destination(string kind)
     {
-        var file = Snapshot();
+        var file = await SnapshotAsync();
         if (kind == "damaged") { var bytes = File.ReadAllBytes(file); bytes[^1] ^= 1; File.WriteAllBytes(file, bytes); }
         if (kind == "header") File.WriteAllBytes(file, "damaged backup file"u8.ToArray());
         if (kind == "newer")
@@ -116,14 +116,14 @@ public sealed class RestoreOperationTests : IDisposable
     [Fact]
     public async Task Without_yes_the_typed_confirmation_is_required_before_opening_the_destination()
     {
-        Assert.Equal(1, await Run(Snapshot(), BackupArchiveTests.Phrase, yes: false));
+        Assert.Equal(1, await Run(await SnapshotAsync(), BackupArchiveTests.Phrase, yes: false));
         Assert.Equal(0, _opened); Assert.False(Directory.Exists(Location.Root)); Assert.Equal(0, _service.Calls);
     }
 
     [Fact]
-    public void Applying_a_verified_backup_rolls_back_if_the_local_key_protector_fails()
+    public async Task Applying_a_verified_backup_rolls_back_if_the_local_key_protector_fails()
     {
-        var file = Snapshot(); Directory.CreateDirectory(Location.Root); File.WriteAllText(Location.TeamDbPath, "damaged old store");
+        var file = await SnapshotAsync(); Directory.CreateDirectory(Location.Root); File.WriteAllText(Location.TeamDbPath, "damaged old store");
         var kept = SeedDefaultFolder(file, "AKML-Team-20261125-020000-scheduled.akmlbackup");
         using var prepared = RestoreOperation.Prepare(Location, file, BackupArchiveTests.Phrase);
         Assert.Throws<CryptographicException>(() => prepared.Apply(new FailingProtector(), new OtherMachine(), BackupArchiveTests.Phrase, "tester"));
@@ -136,7 +136,7 @@ public sealed class RestoreOperationTests : IDisposable
     [Fact]
     public async Task Archives_of_the_default_folder_stay_in_the_restored_stores_default_folder()
     {
-        var file = Snapshot();
+        var file = await SnapshotAsync();
         Directory.CreateDirectory(Location.Root); File.WriteAllText(Path.Combine(Location.Root, "old-marker.txt"), "old store");
         var earlier = SeedDefaultFolder(file, "AKML-Team-20261125-020000-scheduled.akmlbackup");
         var restoredFrom = SeedDefaultFolder(file, "AKML-Team-20261126-090000-manual.akmlbackup");

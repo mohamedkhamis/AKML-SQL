@@ -1534,7 +1534,7 @@ other accounts follow view/edit grants. Private library, connections and prefere
 While Team mode is not on (`never` or `off`) only 231 (a typed `failed`, "Team mode is not on."), 243, 245, 261 and 263 of
 this table are served. Every other request in it is refused by the access guard with the error envelope "Team mode is
 off.", whoever asks. SharedConnectionAdmin `test` uses the stored password only while the form names the kind, server,
-port and login it was stored for; otherwise it answers "Type the password again to test a changed server, port or login."
+port, login and encryption settings it was stored for; otherwise it answers "Type the password again to test a changed server, port, login or encryption setting."
 and opens nothing.
 
 | Type | Payload | Keys |

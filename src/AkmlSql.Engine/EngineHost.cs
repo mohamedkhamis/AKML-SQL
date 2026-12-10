@@ -253,7 +253,7 @@ namespace AkmlSql.Engine
                 team.PageManifest = Team.PageManifest.ForThisEngine();
                 team.PageManifest.Update(team.Mode.IsOn);
                 team.Sessions.StartBackground(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(60));
-                team.Mode.StartPolling(TimeSpan.FromSeconds(5));
+                await team.Mode.StartPollingAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
                 team.StartLibraryPurge(TimeSpan.FromDays(1));
                 Log.Information("Team mode: {State}", team.Mode.State);
 

@@ -81,14 +81,14 @@ public sealed class BackupArchiveTests
     }
 
     [Fact]
-    public void Snapshots_include_the_databases_files_and_master_key_and_verify_every_manifest_hash()
+    public async Task Snapshots_include_the_databases_files_and_master_key_and_verify_every_manifest_hash()
     {
         using var kit = new TeamTestKit(); kit.SetState("on");
         Assert.Empty(kit.Services.BackupKey.SetPassphrase(Phrase));
         var userFile = Path.Combine(kit.Location.UsersFolder, "owner", "snippets", "mine.akmlsnippet");
         Directory.CreateDirectory(Path.GetDirectoryName(userFile)!); File.WriteAllText(userFile, "private content 048");
         var archive = Path.Combine(kit.Folder, "test.akmlbackup");
-        Call("CreateSnapshot", kit.Services, archive, "manual");
+        await (Task)Call("CreateSnapshotAsync", kit.Services, archive, "manual")!;
         var good = Path.Combine(kit.Folder, "good-restore");
         using (var restored = (BackupPayload)Call("ExtractVerified", archive, Phrase, good)!)
         {

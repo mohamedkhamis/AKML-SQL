@@ -126,6 +126,45 @@ public sealed class GrantRevokeTests : IDisposable
         Assert.Empty(Notices(_ritaNotices, AccountNoticeKinds.ConnectionRevoked));
     }
 
+    /// <summary>Code review of PR #262 (second round): sessions kept the string of the definition they were opened with, so after
+    /// an administrator moved the connection to another login (a compromised credential) every open tab still ran as the old
+    /// one. A change of where or as whom it signs in disconnects them; a rename does not.</summary>
+    [Fact]
+    public void Changing_the_login_disconnects_the_sessions_opened_with_the_old_one()
+    {
+        var renamed = Connections.Shared.Get(_sales)!.ToDto();
+        renamed.Name = "Sales (production)";
+        WhileOpen(() => Assert.True(Update(renamed, null).Ok));
+        Assert.True(Session("ana-tab").IsConnected);
+        Assert.True(Session("rita-tab").IsConnected);
+
+        var moved = Connections.Shared.Get(_sales)!.ToDto();
+        moved.Login = "app_reader";
+        WhileOpen(() => Assert.True(Update(moved, "Reader-Password-2b9c").Ok));
+
+        Assert.False(Session("ana-tab").IsConnected);
+        Assert.False(Session("rita-tab").IsConnected);
+        Assert.Equal("An administrator changed Sales (production). Connect again to use it.",
+            Assert.Single(Notices(_anaNotices, AccountNoticeKinds.ConnectionRevoked)).Text);
+    }
+
+    /// <summary>Code review of PR #262 (second round): a disconnect kept the session's shared connection, so every later recheck
+    /// closed it again and told its user again.</summary>
+    [Fact]
+    public void A_revoked_session_is_not_revoked_again_by_a_later_change()
+    {
+        WhileOpen(() => SetGrants(Grant(PrincipalTypes.User, _rita.Id, GrantLevels.Read)));
+        WhileOpen(() => SetGrants(Grant(PrincipalTypes.User, _rita.Id, GrantLevels.Full)));
+
+        Assert.Single(Notices(_anaNotices, AccountNoticeKinds.ConnectionRevoked));
+        Assert.Null(Session("ana-tab").SharedConnectionId);
+        Assert.Null(Session("ana-tab").GrantLevel);
+    }
+
+    private SharedConnectionAdminResponse Update(SharedConnectionDto connection, string? password) =>
+        _h.Send<SharedConnectionAdminRequest, SharedConnectionAdminResponse>(_h.OwnerSession, MessageTypes.SharedConnectionAdminRequest,
+            new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.Update, Connection = connection, NewPassword = password })!;
+
     /// <summary>Code review of PR #262: a revoked session kept its schema cache, so SchemaPhaseA/B and completion still served
     /// the connection's table and column names.</summary>
     [Fact]

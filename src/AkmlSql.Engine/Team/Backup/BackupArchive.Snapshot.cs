@@ -18,7 +18,9 @@ public static partial class BackupArchive
     internal sealed record ManifestFile(string Path, string Sha256, long Size);
     private sealed record Manifest(List<ManifestFile> Files, int StoreSchemaVersion, string AkmlVersion);
 
-    public static BackupHeader CreateSnapshot(TeamServices team, string path, string kind)
+    /// <remarks>Code review of PR #262 (second round): async, so the history initialisation is awaited — it blocked a thread-pool
+    /// thread for its length on every manual backup (CLAUDE.md, Async patterns).</remarks>
+    public static async Task<BackupHeader> CreateSnapshotAsync(TeamServices team, string path, string kind)
     {
         if (!team.BackupKey.TryGetKey(out var key, out var salt, out var iterations))
             throw new InvalidOperationException("Set a backup passphrase before making a backup.");
@@ -26,7 +28,7 @@ public static partial class BackupArchive
         var temporary = Path.GetFullPath(path) + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            team.Store.EnsureCreated(); _ = team.Audit; team.History.EnsureInitializedAsync().GetAwaiter().GetResult();
+            team.Store.EnsureCreated(); _ = team.Audit; await team.History.EnsureInitializedAsync().ConfigureAwait(false);
             Directory.CreateDirectory(work);
             var databases = new[] { team.Location.TeamDbPath, team.Location.AuditDbPath, team.Location.HistoryDbPath };
             foreach (var database in databases)

@@ -204,7 +204,7 @@ public sealed class TeamModeServiceTests : IDisposable
         Assert.True(result.Ok, string.Join(" ", result.Problems));
         Assert.True(Mode.IsOn);
         Assert.Equal(1, after.Runs);
-        Assert.False(Mode.RunPendingActivation());   // still owed: the poll tries it again
+        Assert.False(await Mode.RunPendingActivationAsync());   // still owed: the poll tries it again
     }
 
     private sealed class FailingStep : ITeamActivationStep
@@ -412,7 +412,7 @@ public sealed class TeamModeServiceTests : IDisposable
         // The tool: state off, every session ended, epoch bumped.
         _kit.Exec("UPDATE sessions SET ended_utc = $t, end_reason = 'team_off' WHERE ended_utc IS NULL", ("$t", TeamStore.Iso(_kit.Now)));
         _kit.Exec("UPDATE team_state SET state = 'off', store_epoch = store_epoch + 1 WHERE id = 1");
-        Mode.Poll();
+        await Mode.PollAsync();
         await Mode.LastClearing;
 
         Assert.Equal(TeamStates.Off, Mode.State);
@@ -432,7 +432,7 @@ public sealed class TeamModeServiceTests : IDisposable
 
         _kit.Exec("UPDATE sessions SET ended_utc = $t, end_reason = 'password_changed' WHERE id = $id", ("$t", TeamStore.Iso(_kit.Now)), ("$id", session));
         _kit.Exec("UPDATE team_state SET store_epoch = store_epoch + 1 WHERE id = 1");
-        Mode.Poll();
+        await Mode.PollAsync();
 
         Assert.False(_kit.Services.Sessions.Check(session, user).IsValid);
         Assert.True(_kit.Services.Sessions.Check(on.SessionId!, TeamStore.OwnerUserId).IsValid);

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
@@ -78,6 +77,7 @@ public static class ConnectionTexts
     public const string PortRule = "The port is a number from 1 to 65535.";
     public const string LoginRequired = "Enter the SQL login.";
     public const string PasswordRequired = "Enter the password.";
+    public const string PasswordForChangedEndpoint = "Enter the password again: the server, port, login or encryption settings changed.";
     public const string EngineWindowsSqlServerOnly = "Only a SQL Server connection can sign in with the AKML server's Windows account.";
     public const string UnknownKind = "Choose SQL Server or PostgreSQL.";
     public const string NotFound = "The connection was not found.";
@@ -89,10 +89,19 @@ public static class ConnectionTexts
     public const string WindowsFromAnotherComputer =
         "Windows authentication from another computer is available only through a connection your administrator shares.";
 
+    /// <summary>Code review of PR #262: an Entra mode that signs in with an ambient identity, for a signed-in Team user.</summary>
+    public const string EntraAmbientRefused =
+        "This Microsoft Entra sign-in uses the AKML server's own identity, not yours, so it is not available here. " +
+        "Use Windows authentication, a SQL login, or a connection your administrator shares.";
+
     public static string DatabaseNotAllowed(string name, string database, IEnumerable<string> allowed) =>
         $"{name} is limited to {string.Join(", ", allowed)}; {database} is not one of them.";
 
     public static string Revoked(string name) => $"Your access to {name} was removed.";
+
+    /// <summary>Code review of PR #262: the definition the session was opened with changed (server, login, authentication,
+    /// TLS options or password); it is reconnected with the new one by connecting again.</summary>
+    public static string Changed(string name) => $"An administrator changed {name}. Connect again to use it.";
 }
 
 /// <summary>
@@ -124,31 +133,25 @@ public sealed class SharedConnectionStore
     // Code review of PR #262: one Execute on a shared session read the same row three or four times (the statement guard's
     // database list and name, the audit, the database check), each with its own SQLite open. Records are kept in memory until
     // this store changes one (Create, Update, Delete, SetGrants) or the store changes outside the engine (Invalidate). An id
-    // that names no connection is not kept: a browser can send any id.
-    private readonly ConcurrentDictionary<string, SharedConnectionRecord> _records = new(StringComparer.Ordinal);
-    private long _generation;
+    // that names no connection is not kept: a browser can send any id. A change that runs while a read is under way wins
+    // (GenerationCache).
+    private readonly GenerationCache<SharedConnectionRecord?> _records = new();
 
     public SharedConnectionRecord? Get(string id)
     {
         // Review of R31 (2026-12-03): Read lists every row for a null id, so without this "no id" was the first connection.
         if (string.IsNullOrEmpty(id)) return null;
-        if (_records.TryGetValue(id, out var cached)) return cached;
-        var generation = Interlocked.Read(ref _generation);
-        SharedConnectionRecord? record;
-        using (var conn = _store.Open()) record = Read(conn, null, id).FirstOrDefault();
-        // A change that ran while this read the store wins (see TeamPermissionCache.Get for the order that makes it safe).
-        if (record != null && Interlocked.Read(ref _generation) == generation && _records.TryAdd(id, record)
-            && Interlocked.Read(ref _generation) != generation)
-            _records.TryRemove(new KeyValuePair<string, SharedConnectionRecord>(id, record));
-        return record;
+        return _records.GetOrLoad(id, ReadRecord, keep: record => record != null);
+    }
+
+    private SharedConnectionRecord? ReadRecord(string id)
+    {
+        using var conn = _store.Open();
+        return Read(conn, null, id).FirstOrDefault();
     }
 
     /// <summary>The next <see cref="Get"/> of every connection reads the store.</summary>
-    public void Invalidate()
-    {
-        Interlocked.Increment(ref _generation);
-        _records.Clear();
-    }
+    public void Invalidate() => _records.InvalidateAll();
 
     /// <summary>The stored password, for the engine to open the connection; never for a reply.</summary>
     internal string? Password(string id, long? version = null)
@@ -187,7 +190,7 @@ public sealed class SharedConnectionStore
         if (current.RowVersion != dto.RowVersion) return ConnectionResult.ConflictResult();
         var keepsPassword = string.IsNullOrEmpty(newPassword);
         if (keepsPassword && current.HasPassword && dto.AuthMode == SharedConnectionAuthModes.Sql && !SameEndpoint(current, dto))
-            return ConnectionResult.Refused("Enter a password for the changed server, port or login.");
+            return ConnectionResult.Refused(ConnectionTexts.PasswordForChangedEndpoint);
         if (Validate(dto, keepsPassword && current.HasPassword ? "(kept)" : newPassword, isNew: false) is { } problem) return ConnectionResult.Refused(problem);
         if (NameTaken(conn, tx, dto.Name, dto.Id)) return ConnectionResult.Refused(ConnectionTexts.NameTaken);
         var values = Values(dto.Id, dto, keepsPassword ? null : Seal(dto.Id, dto, newPassword)).ToList();
@@ -212,14 +215,17 @@ public sealed class SharedConnectionStore
     }
 
     /// <summary>
-    /// Whether the form still names what the stored password was given for: the same kind, server, port and login. The name,
-    /// the databases and the options may differ — they do not decide who receives the password.
+    /// Whether the form still names what the stored password was given for: the same kind, server, port and login, and the same
+    /// encryption and certificate checks (code review of PR #262: an edit that turned TrustServerCertificate on, Encrypt off or
+    /// PostgreSQL's SSL mode down kept the password, and the next Test or connect sent it to a server nobody verified). The name
+    /// and the databases may differ — they do not decide who receives the password.
     /// </summary>
     internal static bool SameEndpoint(SharedConnectionRecord stored, SharedConnectionDto form) =>
         string.Equals(stored.Kind, form.Kind, StringComparison.Ordinal)
         && string.Equals(stored.Server.Trim(), (form.Server ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
         && stored.Port == form.Port
-        && string.Equals((stored.Login ?? string.Empty).Trim(), (form.Login ?? string.Empty).Trim(), StringComparison.Ordinal);
+        && string.Equals((stored.Login ?? string.Empty).Trim(), (form.Login ?? string.Empty).Trim(), StringComparison.Ordinal)
+        && stored.Options == ConnectionOptions.Parse(form.Options);
 
     public ConnectionResult Delete(string id)
     {

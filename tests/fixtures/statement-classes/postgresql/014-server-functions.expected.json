@@ -101,6 +101,33 @@
       "classes": [
         "read"
       ]
+    },
+    {
+      "line": 22,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 23,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 24,
+      "classes": [
+        "read",
+        "data"
+      ]
+    },
+    {
+      "line": 25,
+      "classes": [
+        "data"
+      ]
     }
   ],
   "parseable": true

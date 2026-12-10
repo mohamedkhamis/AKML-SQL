@@ -100,10 +100,11 @@ namespace AkmlSql.Engine.Pairing
 
         /// <summary>
         /// Spec 048 (T125, authorization.md §7, FR-032): the rule for a personal connection, or a typed connection string, of a
-        /// signed-in user in Team mode. Windows authentication (and every other ambient identity) is allowed only for a browser on
-        /// the AKML server whose Windows user was resolved — it then signs in as that user — even for a SQL Server on the engine's
-        /// own machine; anywhere else it is refused with the FR-032 text and never falls back to the engine's account. The
-        /// classic rules (<see cref="Check(string, bool)"/>) apply as well.
+        /// signed-in user in Team mode. Windows authentication is allowed only for a browser on the AKML server whose Windows user
+        /// was resolved — it then signs in as that user — even for a SQL Server on the engine's own machine; anywhere else it is
+        /// refused with the FR-032 text and never falls back to the engine's account. An Entra mode with an ambient identity is
+        /// refused everywhere: it cannot be opened as the browser's user. The classic rules (<see cref="Check(string, bool)"/>)
+        /// apply as well.
         /// </summary>
         /// <param name="onServer">The browser runs on the AKML server (<c>BridgeConnection.IsOnServer</c>).</param>
         /// <param name="callerResolved">Its Windows user was resolved (<c>BridgeCaller.Current</c> is set).</param>
@@ -119,7 +120,15 @@ namespace AkmlSql.Engine.Pairing
                 return InvalidString;
             }
 
-            if ((builder.IntegratedSecurity || UsesAmbientIdentity(builder.Authentication)) && !(onServer && callerResolved))
+            // Code review of PR #262 (second round): only Windows authentication can be opened as the browser's user (SqlOpen
+            // impersonates it). The Entra modes that take an ambient identity (Integrated, Default, Managed Identity…) would sign in
+            // as the engine's own identity whoever asked, so a signed-in user may not use them at all.
+            if (!builder.IntegratedSecurity && UsesAmbientIdentity(builder.Authentication))
+            {
+                return Team.Connections.ConnectionTexts.EntraAmbientRefused;
+            }
+
+            if (builder.IntegratedSecurity && !(onServer && callerResolved))
             {
                 return Team.Connections.ConnectionTexts.WindowsFromAnotherComputer;
             }
@@ -143,7 +152,7 @@ namespace AkmlSql.Engine.Pairing
         }
 
         /// <summary>Entra modes that sign in with whatever identity the engine process has.</summary>
-        private static bool UsesAmbientIdentity(SqlAuthenticationMethod method) =>
+        internal static bool UsesAmbientIdentity(SqlAuthenticationMethod method) =>
             method is not (SqlAuthenticationMethod.NotSpecified
                 or SqlAuthenticationMethod.SqlPassword
                 or SqlAuthenticationMethod.ActiveDirectoryPassword

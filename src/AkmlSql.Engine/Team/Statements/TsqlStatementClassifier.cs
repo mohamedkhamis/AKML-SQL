@@ -154,6 +154,11 @@ public sealed class TsqlStatementClassifier
             case DropTriggerStatement dropTrigger when dropTrigger.TriggerScope == TriggerScope.AllServer:
                 c.Add(StatementClasses.Admin);
                 break;
+            case EnableDisableTriggerStatement toggle when toggle.TriggerObject?.TriggerScope == TriggerScope.AllServer:
+                // Code review of PR #262: turning a server trigger (a logon or DDL audit) on or off is administration, as creating
+                // or dropping one is.
+                c.Add(StatementClasses.Admin);
+                break;
             case ProcedureStatementBodyBase or TriggerStatementBody or ViewStatementBody:
                 // A definition is a schema change; what its body does runs only when it is called.
                 c.Add(StatementClasses.Schema);
@@ -207,7 +212,9 @@ public sealed class TsqlStatementClassifier
     /// a known catalog reader or a known object change are administration: they change logins, users, roles or server settings,
     /// run SQL text, or do something not known here, and SQL Server resolves them in master first. The ones that rename or change
     /// objects (<see cref="Schema"/>) are a schema change; the catalog readers (<see cref="ReadOnly"/>) stay "run procedures".
-    /// A user procedure named <c>sp_*</c> with its own schema (<c>dbo.sp_Report</c>) runs as a procedure.
+    /// <para>Code review of PR #262: whatever schema or database names it. SQL Server runs the system procedure for
+    /// <c>dbo.sp_configure</c> and <c>master.dbo.sp_addsrvrolemember</c>, so a user procedure named <c>sp_*</c> cannot be told
+    /// from one by its name and is classed the same way (Microsoft reserves the prefix; such a procedure needs administration).</para>
     /// </summary>
     internal static class SystemProcedures
     {
@@ -233,11 +240,9 @@ public sealed class TsqlStatementClassifier
         internal static string? ClassOf(SchemaObjectName name)
         {
             var proc = name.BaseIdentifier?.Value ?? string.Empty;
-            var schema = name.SchemaIdentifier?.Value;
-            var system = schema == null || schema.Equals("sys", StringComparison.OrdinalIgnoreCase);
             if (proc.StartsWith("xp_", StringComparison.OrdinalIgnoreCase)) return StatementClasses.Admin;
             if (proc.Equals("sp_executesql", StringComparison.OrdinalIgnoreCase)) return StatementClasses.Admin;
-            if (!proc.StartsWith("sp_", StringComparison.OrdinalIgnoreCase) || !system) return null;
+            if (!proc.StartsWith("sp_", StringComparison.OrdinalIgnoreCase)) return null;
             if (ReadOnly.Contains(proc)) return null;
             return Schema.Contains(proc) ? StatementClasses.Schema : StatementClasses.Admin;
         }

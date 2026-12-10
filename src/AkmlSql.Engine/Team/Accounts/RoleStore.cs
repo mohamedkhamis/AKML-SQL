@@ -54,7 +54,7 @@ public sealed class RoleStore
         var id = Guid.NewGuid().ToString("N");
         TeamStore.Exec(conn, "INSERT INTO roles (id, name, name_key, is_built_in) VALUES ($id, $n, $k, 0)", tx,
             ("$id", id), ("$n", name!.Trim()), ("$k", Key(name)));
-        WritePermissions(conn, tx, id, permissions!);
+        WritePermissions(conn, tx, id, permissions ?? Array.Empty<string>());   // a request may send nil (code review of PR #262)
         tx.Commit();
         return RoleResult.Success(Get(id), Array.Empty<string>());
     }
@@ -80,7 +80,7 @@ public sealed class RoleStore
             if (update.ExecuteNonQuery() == 0) return RoleResult.ConflictResult();
         }
         TeamStore.Exec(conn, "DELETE FROM role_permissions WHERE role_id = $id", tx, ("$id", id));
-        WritePermissions(conn, tx, id, permissions!);
+        WritePermissions(conn, tx, id, permissions ?? Array.Empty<string>());   // a request may send nil (code review of PR #262)
         var holders = Holders(conn, tx, id);
         tx.Commit();
         return RoleResult.Success(Get(id), holders);

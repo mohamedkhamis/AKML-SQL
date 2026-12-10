@@ -48,7 +48,7 @@ namespace AkmlSql.Engine.Handlers.Control
             if (ctx?.Team?.Connections is { } connections && connections.SignedInUser() is { } teamUser)
             {
                 var decision = connections.Decide(new TeamConnectRequest(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind),
-                    DatabaseIn(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind)), request.SharedConnectionId,
+                    TeamConnections.DatabaseNamed(request.ConnectionString, DatabaseKindNames.FromInt(request.Kind)), request.SharedConnectionId,
                     request.PersonalConnectionId, request.CopyPasswordFromSessionId, request.PersonalRowVersion), ctx);
                 if (decision.Target is not { } target)
                     return new TestSqlConnectionResponse { Ok = false, ErrorMessage = decision.Refusal, ErrorCode = decision.ErrorCode };
@@ -178,7 +178,7 @@ namespace AkmlSql.Engine.Handlers.Control
             {
                 ConnectionProbe probe;
                 if (target.SharedConnectionId != null)
-                    probe = await connections.Resolver.Probe(target.ConnectionString, target.Kind, ct).ConfigureAwait(false);
+                    probe = await connections.Resolver.Probe(target.ConnectionString, target.Kind, administrator, ct).ConfigureAwait(false);
                 else if (target.Kind == DatabaseKind.PostgreSql)
                     probe = new ConnectionProbe("PostgreSQL " + (await PgConnectionFactory.ReadFactsAsync(target.ConnectionString, ct).ConfigureAwait(false)).ServerVersionText, null);
                 else
@@ -211,23 +211,6 @@ namespace AkmlSql.Engine.Handlers.Control
                 var builder = new NpgsqlConnectionStringBuilder(target.ConnectionString);
                 var failure = await PgConnectionFailure.DescribeAsync(ex, target.ConnectionString, builder.Host ?? string.Empty, builder.Port, ct).ConfigureAwait(false);
                 return new TestSqlConnectionResponse { Ok = false, ErrorMessage = failure.Message, ErrorCode = failure.ErrorCode };
-            }
-        }
-
-        /// <summary>The database a browser's string names (null when none or it does not parse).</summary>
-        internal static string? DatabaseIn(string? connectionString, DatabaseKind kind)
-        {
-            if (string.IsNullOrWhiteSpace(connectionString)) return null;
-            try
-            {
-                var name = kind == DatabaseKind.PostgreSql
-                    ? new NpgsqlConnectionStringBuilder(connectionString).Database
-                    : new SqlConnectionStringBuilder(connectionString).InitialCatalog;
-                return string.IsNullOrWhiteSpace(name) ? null : name;
-            }
-            catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or System.Collections.Generic.KeyNotFoundException)
-            {
-                return null;
             }
         }
 

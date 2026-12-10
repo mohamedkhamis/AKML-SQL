@@ -58,7 +58,9 @@ public sealed class SharedConnectionResolver
     }
 
     /// <summary>How a test opens a connection (tests replace it).</summary>
-    public Func<string, DatabaseKind, CancellationToken, Task<ConnectionProbe>> Probe { get; set; } = ProbeAsync;
+    /// <remarks>The third argument says whether to run the write check (<see cref="LoginCanWriteAsync"/>): only an administrator
+    /// is shown its answer, so a user's Test skips it (code review of PR #262: it scanned sys.objects for up to 20 s per Test).</remarks>
+    public Func<string, DatabaseKind, bool, CancellationToken, Task<ConnectionProbe>> Probe { get; set; } = ProbeAsync;
 
     /// <summary>How a Team database list reads the server's databases (tests replace it).</summary>
     public Func<string, DatabaseKind, CancellationToken, Task<List<string>>> ListDatabases { get; set; } = ListDatabasesAsync;
@@ -141,7 +143,7 @@ public sealed class SharedConnectionResolver
         {
             var connectionString = TeamConnectionStrings.For(dto.Kind, dto.Server, dto.Port, database, dto.Login, password,
                 ConnectionOptions.Parse(dto.Options), engineAccount, engineAccountOwner: testOwner);
-            var probe = await Probe(connectionString, KindOf(dto.Kind), ct).ConfigureAwait(false);
+            var probe = await Probe(connectionString, KindOf(dto.Kind), true, ct).ConfigureAwait(false);
             return new ConnectionTestDto
             {
                 Ok = true, Message = probe.ServerVersion, LoginCanWrite = probe.LoginCanWrite,
@@ -205,7 +207,7 @@ public sealed class SharedConnectionResolver
         "OR HAS_PERMS_BY_NAME(q.name, N'OBJECT', N'DELETE') = 1 OR HAS_PERMS_BY_NAME(q.name, N'OBJECT', N'ALTER') = 1)) " +
         "THEN 1 ELSE 0 END AS bit)";
 
-    private static async Task<ConnectionProbe> ProbeAsync(string connectionString, DatabaseKind kind, CancellationToken ct)
+    private static async Task<ConnectionProbe> ProbeAsync(string connectionString, DatabaseKind kind, bool checkWrites, CancellationToken ct)
     {
         if (kind == DatabaseKind.PostgreSql)
         {
@@ -216,6 +218,7 @@ public sealed class SharedConnectionResolver
         await using var conn = new SqlConnection(connectionString);
         await SqlOpen.OpenAsync(conn, ct).ConfigureAwait(false);
         var version = "SQL Server " + conn.ServerVersion;
+        if (!checkWrites) return new ConnectionProbe(version, null);
         var (canWrite, scope) = await LoginCanWriteAsync(conn, ct).ConfigureAwait(false);
         return new ConnectionProbe(version, canWrite, scope);
     }

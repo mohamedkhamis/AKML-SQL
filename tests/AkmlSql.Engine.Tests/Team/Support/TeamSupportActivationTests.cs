@@ -92,7 +92,7 @@ public sealed class TeamSupportActivationTests : IDisposable
         Assert.Equal(TeamStates.Never, engine.State);
 
         await TurnOnWithTheToolAsync();
-        engine.Poll();
+        await engine.PollAsync();
         await engine.LastClearing;
 
         Assert.Equal(TeamStates.On, engine.State);
@@ -103,8 +103,8 @@ public sealed class TeamSupportActivationTests : IDisposable
 
         // Later polls, and a later start of the engine, add nothing.
         await _engineAccount.AddHistoryAsync("SELECT 'after the copy'");
-        engine.Poll();
-        Open(_engineAccount).Mode.StartPolling(TimeSpan.FromHours(1));
+        await engine.PollAsync();
+        await Open(_engineAccount).Mode.StartPollingAsync(TimeSpan.FromHours(1));
         Assert.Equal(new[] { _engineAccount.Sql }, await HistoryTextsAsync());
     }
 
@@ -117,7 +117,7 @@ public sealed class TeamSupportActivationTests : IDisposable
 
         var engine = Open(_engineAccount);
         Assert.Empty(ActivationRows());   // building the services copies nothing: the tool builds them too
-        engine.Mode.StartPolling(TimeSpan.FromHours(1));
+        await engine.Mode.StartPollingAsync(TimeSpan.FromHours(1));
 
         Assert.Equal(new[] { "activation:copy-classic-content", "activation:copy-classic-history" }, ActivationRows());
         Assert.Equal(new[] { _engineAccount.Sql }, await HistoryTextsAsync());
@@ -133,7 +133,7 @@ public sealed class TeamSupportActivationTests : IDisposable
 
         await TurnOnWithTheToolAsync();
         await RunToolAsync("", "off", "--yes");
-        engine.Poll();
+        await engine.PollAsync();
         await engine.LastClearing;
 
         Assert.Equal(TeamStates.Off, engine.State);
@@ -162,12 +162,12 @@ public sealed class TeamSupportActivationTests : IDisposable
         var engine = _kit.Services.Mode;
 
         await TurnOnWithTheToolAsync();
-        engine.Poll();
+        await engine.PollAsync();
         await engine.LastClearing;
         Assert.Equal(TeamStates.On, engine.State);   // the transition is applied whatever the copy does
         Assert.DoesNotContain("activation:" + flaky.Name, ActivationRows());
 
-        engine.Poll();
+        await engine.PollAsync();
 
         Assert.Contains("activation:" + flaky.Name, ActivationRows());
         Assert.Equal(2, flaky.Runs);
@@ -183,7 +183,7 @@ public sealed class TeamSupportActivationTests : IDisposable
         var engine = _kit.Services.Mode;
 
         await TurnOnWithTheToolAsync();
-        engine.Poll();
+        await engine.PollAsync();
         await engine.LastClearing;
 
         Assert.Equal(1, broken.Runs);
@@ -201,28 +201,28 @@ public sealed class TeamSupportActivationTests : IDisposable
         var engine = _kit.Services.Mode;
         await TurnOnWithTheToolAsync();
 
-        engine.Poll();                               // applies the change: the first try
+        await engine.PollAsync();                               // applies the change: the first try
         await engine.LastClearing;
-        engine.Poll();                               // the next poll: the second
+        await engine.PollAsync();                               // the next poll: the second
         Assert.Equal(2, broken.Runs);
 
-        engine.Poll();                               // the polls go on every 5 s; the step now waits 10 s
+        await engine.PollAsync();                               // the polls go on every 5 s; the step now waits 10 s
         Assert.Equal(2, broken.Runs);
         _kit.Advance(TimeSpan.FromSeconds(10));
-        engine.Poll();
+        await engine.PollAsync();
         Assert.Equal(3, broken.Runs);
         _kit.Advance(TimeSpan.FromSeconds(19));      // then 20 s
-        engine.Poll();
+        await engine.PollAsync();
         Assert.Equal(3, broken.Runs);
         _kit.Advance(TimeSpan.FromSeconds(1));
-        engine.Poll();
+        await engine.PollAsync();
         Assert.Equal(4, broken.Runs);
 
         // The wait stops growing at 10 minutes: a store that cannot be completed costs one try and one warning per step then.
         for (var i = 0; i < 12; i++)
         {
             _kit.Advance(TeamModeService.ActivationRetryLimit);
-            engine.Poll();
+            await engine.PollAsync();
         }
         Assert.Equal(16, broken.Runs);
         Assert.DoesNotContain("activation:" + broken.Name, ActivationRows());
@@ -230,21 +230,21 @@ public sealed class TeamSupportActivationTests : IDisposable
         // Once it succeeds it is recorded, and nothing is owed any more.
         broken.Repaired = true;
         _kit.Advance(TeamModeService.ActivationRetryLimit);
-        engine.Poll();
+        await engine.PollAsync();
         Assert.Contains("activation:" + broken.Name, ActivationRows());
-        Assert.True(engine.RunPendingActivation());
+        Assert.True(await engine.RunPendingActivationAsync());
         Assert.Equal(17, broken.Runs);
     }
 
     [Fact]
-    public void An_engine_whose_store_was_never_used_owes_nothing_and_creates_nothing()
+    public async Task An_engine_whose_store_was_never_used_owes_nothing_and_creates_nothing()
     {
         var engine = _kit.Services.Mode;   // this kit's store does not exist yet
 
-        engine.StartPolling(TimeSpan.FromHours(1));
-        engine.Poll();
+        await engine.StartPollingAsync(TimeSpan.FromHours(1));
+        await engine.PollAsync();
 
-        Assert.False(engine.RunPendingActivation());
+        Assert.False(await engine.RunPendingActivationAsync());
         Assert.False(Directory.Exists(_kit.Location.Root));
     }
 
@@ -259,10 +259,10 @@ public sealed class TeamSupportActivationTests : IDisposable
         UseProfile(desktop, _engineAccount);
         _opened.Add(desktop);
 
-        desktop.Mode.StartPolling(TimeSpan.FromHours(1));
-        desktop.Mode.Poll();
+        await desktop.Mode.StartPollingAsync(TimeSpan.FromHours(1));
+        await desktop.Mode.PollAsync();
 
-        Assert.False(desktop.Mode.RunPendingActivation());
+        Assert.False(await desktop.Mode.RunPendingActivationAsync());
         Assert.Empty(ActivationRows());
         Assert.Empty(await HistoryTextsAsync());
     }

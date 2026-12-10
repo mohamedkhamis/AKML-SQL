@@ -17,3 +17,9 @@ SELECT lo_unlink(16409);
 SELECT pid, state FROM pg_stat_activity;
 SELECT currval('orders_id_seq');
 SELECT pg_backend_pid(), pg_postmaster_start_time();
+-- Code review of PR #262 (second round): a logical slot's peek reads every table's decoded changes, as get does; pg_notify
+-- is NOTIFY in function form.
+SELECT * FROM pg_logical_slot_peek_changes('slot', NULL, NULL);
+SELECT * FROM pg_logical_slot_peek_binary_changes('slot', NULL, NULL);
+SELECT pg_notify('chan', 'x');
+NOTIFY chan, 'x';

@@ -56,6 +56,25 @@ public sealed class RoleAdminHandlerTests : IDisposable
         Assert.Single(_h.Audit.Of(AuditEvents.RoleDeleted));
     }
 
+    /// <summary>Code review of PR #262 (second round): a role sent with a nil permission list passed validation and then threw
+    /// inside the transaction, and the caller got a generic engine error.</summary>
+    [Fact]
+    public void A_role_sent_without_a_permission_list_has_none()
+    {
+        var created = Send(new RoleAdminRequest { Action = RoleAdminActions.Create, Role = new RoleDto { Name = "Empty", Permissions = null! } });
+        Assert.True(created.Ok, created.Message);
+        var role = Assert.Single(created.Roles);
+        Assert.Empty(role.Permissions);
+
+        var updated = Send(new RoleAdminRequest
+        {
+            Action = RoleAdminActions.Update, RoleId = role.Id,
+            Role = new RoleDto { Id = role.Id, Name = "Empty still", Permissions = null!, RowVersion = role.RowVersion },
+        });
+        Assert.True(updated.Ok, updated.Message);
+        Assert.Empty(updated.Roles.Single().Permissions);
+    }
+
     [Theory]
     [InlineData(RoleAdminActions.Update)]
     [InlineData(RoleAdminActions.Delete)]

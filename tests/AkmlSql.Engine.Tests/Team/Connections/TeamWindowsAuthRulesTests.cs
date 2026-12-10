@@ -45,6 +45,25 @@ public sealed class TeamWindowsAuthRulesTests : IDisposable
         else Assert.Null(result);
     }
 
+    /// <summary>Code review of PR #262 (second round): these modes were allowed on the server on the promise that they sign in as
+    /// the browser's user, but only Windows authentication is opened that way; they signed in as the engine's own identity.</summary>
+    [Theory]
+    [InlineData("Data Source=localhost;Authentication=Active Directory Default")]
+    [InlineData("Data Source=localhost;Authentication=Active Directory Managed Identity")]
+    [InlineData("Data Source=localhost;Authentication=Active Directory Integrated")]
+    public async Task Entra_sign_in_with_an_ambient_identity_is_refused_even_on_the_server(string connectionString)
+    {
+        Assert.Equal(ConnectionTexts.EntraAmbientRefused, BridgeSqlTargetGuard.CheckTeam(connectionString, onServer: true, callerResolved: true));
+
+        using (BridgeConnection.Set("sock-" + Guid.NewGuid().ToString("N")))
+        {
+            BridgeConnection.SetPrincipal(new TeamPrincipal("ana", "sign-in-ana"));
+            await using var conn = new SqlConnection(connectionString);
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => SqlOpen.OpenAsync(conn, CancellationToken.None));
+            Assert.Equal(ConnectionTexts.EntraAmbientRefused, refused.Message);
+        }
+    }
+
     [Fact]
     public void The_classic_rules_still_apply_on_top()
     {

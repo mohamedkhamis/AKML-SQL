@@ -65,6 +65,18 @@
       "classes": [
         "admin"
       ]
+    },
+    {
+      "line": 20,
+      "classes": [
+        "admin"
+      ]
+    },
+    {
+      "line": 21,
+      "classes": [
+        "admin"
+      ]
     }
   ],
   "parseable": true

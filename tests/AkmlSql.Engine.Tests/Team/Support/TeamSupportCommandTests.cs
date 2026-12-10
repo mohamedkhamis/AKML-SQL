@@ -91,7 +91,7 @@ public sealed class TeamSupportCommandTests : IDisposable
         var owner = _kit.Services.Accounts.Get(TeamStore.OwnerUserId)!;
         Assert.Equal(PasswordVerification.Succeeded, _kit.Services.Hasher.Verify(password, owner.PasswordHash));
         Assert.Equal(PasswordVerification.Failed, _kit.Services.Hasher.Verify(OwnerPassword, owner.PasswordHash));
-        var archive = Snapshot();
+        var archive = await SnapshotAsync();
         Assert.ThrowsAny<Exception>(() => BackupArchive.ExtractVerified(archive, Passphrase, Path.Combine(_kit.Folder, "wrong-phrase")).Dispose());
         BackupArchive.ExtractVerified(archive, passphrase, Path.Combine(_kit.Folder, "right-phrase")).Dispose();
     }
@@ -100,7 +100,7 @@ public sealed class TeamSupportCommandTests : IDisposable
     public async Task Restore_drops_a_byte_order_mark_in_front_of_the_passphrase()
     {
         Assert.Equal(0, await Run($"{OwnerPassword}\n{Passphrase}\n", "on", "--owner", "khamis"));
-        var archive = Snapshot();
+        var archive = await SnapshotAsync();
         var destination = Path.Combine(_kit.Folder, "restored", "config.json");
         var tool = new TeamSupportCommand(new StringReader($"\uFEFF{Passphrase}\n"), _out, _err,
             _ => throw new InvalidOperationException("Restore must not open the old store."), _service, () => @"SERVER\admin",
@@ -184,10 +184,10 @@ public sealed class TeamSupportCommandTests : IDisposable
         Assert.Throws<DecoderFallbackException>(() => TeamSupportCommand.ReadSecretLine(new StringReader("pass\0word\n"), ref started));
     }
 
-    private string Snapshot()
+    private async Task<string> SnapshotAsync()
     {
         var path = Path.Combine(_kit.Folder, "support-test.akmlbackup");
-        BackupArchive.CreateSnapshot(_kit.Services, path, "manual");
+        await BackupArchive.CreateSnapshotAsync(_kit.Services, path, "manual");
         return path;
     }
 
@@ -371,7 +371,7 @@ public sealed class TeamSupportCommandTests : IDisposable
         try
         {
             var archive = Path.Combine(elsewhere, "kept.akmlbackup");
-            BackupArchive.CreateSnapshot(_kit.Services, archive, "manual");
+            await BackupArchive.CreateSnapshotAsync(_kit.Services, archive, "manual");
             var tool = new TeamSupportCommand(new StringReader(typed + "\n"), _out, _err,
                 _ => throw new InvalidOperationException("Restore must not open the old store."), _service, () => @"SERVER\admin",
                 () => (new TeamTestKit.TestKeyProtector(), new TeamTestKit.TestKeyProtector()));

@@ -326,17 +326,20 @@ public static class PgStatementClassifier
         "pg_read_file", "pg_read_binary_file", "pg_stat_file", "pg_logdir_ls", "pg_current_logfile", "lo_import", "lo_export",
         "pg_create_physical_replication_slot", "pg_create_logical_replication_slot", "pg_drop_replication_slot",
         "pg_replication_slot_advance", "pg_copy_physical_replication_slot", "pg_copy_logical_replication_slot",
-        "pg_logical_slot_get_changes", "pg_logical_slot_get_binary_changes", "pg_logical_emit_message", "pg_sync_replication_slots",
+        "pg_logical_emit_message", "pg_sync_replication_slots",
     };
 
     /// <summary>Families of the same: <c>pg_ls_dir</c>, <c>pg_ls_waldir</c>…, the adminpack <c>pg_file_*</c> writers, the
-    /// <c>pg_stat_reset*</c> functions and the replication-origin ones.</summary>
-    private static readonly string[] ServerFunctionPrefixes = { "pg_ls_", "pg_file_", "pg_stat_reset", "pg_replication_origin_" };
+    /// <c>pg_stat_reset*</c> functions, the replication-origin ones, and every logical slot reader — <c>get</c> and, code review of
+    /// PR #262 (second round), <c>peek</c>: both return the decoded changes of every table in the database.</summary>
+    private static readonly string[] ServerFunctionPrefixes = { "pg_ls_", "pg_file_", "pg_stat_reset", "pg_replication_origin_", "pg_logical_slot_" };
 
-    /// <summary>Code review of PR #262: functions that change data although a SELECT calls them — a sequence, a large object.</summary>
+    /// <summary>Code review of PR #262: functions that change data although a SELECT calls them — a sequence, a large object —
+    /// and (second round) <c>pg_notify</c>, the function form of <c>NOTIFY</c>, which is a data change as a statement.</summary>
     private static readonly HashSet<string> DataFunctions = new(StringComparer.Ordinal)
     {
         "nextval", "setval", "lo_create", "lo_creat", "lo_unlink", "lo_put", "lo_from_bytea", "lowrite", "lo_truncate", "lo_truncate64",
+        "pg_notify",
     };
 
     /// <summary>Whether the statement calls a function of <see cref="DataFunctions"/>.</summary>

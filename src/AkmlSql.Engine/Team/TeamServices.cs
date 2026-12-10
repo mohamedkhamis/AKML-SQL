@@ -60,7 +60,7 @@ public sealed class TeamServices : IDisposable
         ActivationSteps.Add(new Content.CopyClassicContentStep());
         // An activated web store opens its audit at once. The activation steps it still owes are not run here: the support tool
         // builds these services too, under another Windows account. The hosting engine runs them when it starts polling
-        // (TeamModeService.RunPendingActivation; review R02).
+        // (TeamModeService.RunPendingActivationAsync; review R02).
         if (WebMode && Mode.IsActivated) _ = Audit;
 
         // Every account change is seen by the next request; a change of roles or status may take away a shared connection (FR-030).
