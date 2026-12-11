@@ -19,6 +19,7 @@
 *@
 @using System.Threading
 @using AkmlSql.Core
+@using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
 @using Microsoft.JSInterop
 @implements IAsyncDisposable
@@ -34,7 +35,7 @@
     <div class="akml-scrim akml-connmgr-scrim" @onclick="Close" data-testid="connection-manager-scrim">
         @* Review of US1 (finding 29): named by its visible title, so a screen reader announces "Connect to database". *@
         <div class="akml-dialog akml-connmgr-panel" role="dialog" aria-modal="true" aria-labelledby="akml-connmgr-title"
-             tabindex="-1" @ref="_panelRef" @onkeydown="OnPanelKeyDown"
+             aria-busy="@(_busy ? "true" : null)" tabindex="-1" @ref="_panelRef" @onkeydown="OnPanelKeyDown"
              @onclick:stopPropagation="true" data-testid="connection-manager">
 
             <div class="akml-connmgr-header">
@@ -46,13 +47,73 @@
 
             <div class="akml-connmgr-body">
                 <!-- LEFT: saved-connections list -->
-                <div class="akml-connmgr-list-pane">
+                <div class="akml-connmgr-list-pane @(TeamOn ? "akml-connmgr-list-pane--team" : "")">
                     <div class="akml-connmgr-list-head">
-                        <span>Saved connections</span>
-                        <button type="button" class="akml-connmgr-newbtn" @onclick="NewConnection"
-                                data-testid="conn-new-btn">＋ New</button>
+                        <span>@(TeamOn ? "Connections" : "Saved connections")</span>
+                        @if (CanAddConnection)
+                        {
+                            <button type="button" class="akml-connmgr-newbtn" @onclick="NewConnection"
+                                    data-testid="conn-new-btn">＋ @(TeamOn ? "Add connection" : "New")</button>
+                        }
                     </div>
-                    @if (_saved.Count == 0)
+                    @if (TeamOn)
+                    {
+                        @* Spec 048 (T129, web-ui.md §8): the shared connections granted to the account, then its own. *@
+                        <h3 class="akml-connmgr-grouphead" id="conn-shared-head">Shared with you</h3>
+                        @if (!_saved.Any(c => c.IsShared))
+                        {
+                            <p class="akml-connmgr-empty" data-testid="conn-shared-empty">No connections are shared with you yet.</p>
+                        }
+                        else
+                        {
+                            <ul class="akml-connmgr-list" aria-labelledby="conn-shared-head" data-testid="conn-shared-list">
+                                @foreach (var c in _saved.Where(c => c.IsShared))
+                                {
+                                    var row = c;
+                                    <li class="akml-connmgr-row @(row.Id == _selectedId ? "selected" : "")"
+                                        @onclick="@(() => SelectSharedAsync(row))" data-testid="@($"conn-shared-{row.SharedConnectionId}")" data-conn-id="@row.Id">
+                                        <button type="button" class="akml-connmgr-rowbtn" data-testid="conn-row-pick"
+                                                aria-current="@(row.Id == _selectedId ? "true" : null)">
+                                            <span class="akml-connmgr-row-name">@row.Name</span>
+                                            <span class="akml-connmgr-row-sub">@row.Server · @LevelLabel(row.GrantLevel)</span>
+                                            @if (row.AllowedDatabases.Length > 0)
+                                            {
+                                                @* UI review 2026-12-03, TM1: its own grid line (it shared "sub" and was drawn over it). *@
+                                                <span class="akml-connmgr-row-allowed" data-testid="conn-shared-allowed">@string.Join(", ", row.AllowedDatabases)</span>
+                                            }
+                                            <span class="akml-connmgr-row-badge" title="@(row.Kind == DatabaseKind.PostgreSql ? "PostgreSQL" : "SQL Server")">@(row.Kind == DatabaseKind.PostgreSql ? "PG" : "SQL")</span>
+                                        </button>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                        <h3 class="akml-connmgr-grouphead" id="conn-personal-head">My connections</h3>
+                        @if (!_saved.Any(c => !c.IsShared))
+                        {
+                            <p class="akml-connmgr-empty" data-testid="conn-personal-empty">
+                                @(CanAddConnection ? "Add your own connections with Add connection." : "Your role does not include adding your own connections.")
+                            </p>
+                        }
+                        else
+                        {
+                            <ul class="akml-connmgr-list" aria-labelledby="conn-personal-head" data-testid="conn-personal-list">
+                                @foreach (var c in _saved.Where(c => !c.IsShared))
+                                {
+                                    var row = c;
+                                    <li class="akml-connmgr-row @(row.Id == _selectedId ? "selected" : "")"
+                                        @onclick="@(() => OnSavedRowClickAsync(row))" data-testid="@($"conn-personal-{row.Id}")" data-conn-id="@row.Id">
+                                        <button type="button" class="akml-connmgr-rowbtn" data-testid="conn-row-pick"
+                                                aria-current="@(row.Id == _selectedId ? "true" : null)">
+                                            <span class="akml-connmgr-row-name">@row.Name</span>
+                                            <span class="akml-connmgr-row-sub">@row.Server / @row.Database</span>
+                                            <span class="akml-connmgr-row-badge" title="@(row.Kind == DatabaseKind.PostgreSql ? "PostgreSQL" : "SQL Server")">@(row.Kind == DatabaseKind.PostgreSql ? "PG" : row.WindowsAuth ? "Win" : "SQL")</span>
+                                        </button>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    }
+                    else if (_saved.Count == 0)
                     {
                         <p class="akml-connmgr-empty" data-testid="conn-list-empty">
                             No saved connections — fill the form and Save.
@@ -84,6 +145,45 @@
                      connection is described - Server, Sign-in, Database, Security - with paired fields side by side, so the
                      SQL Server form fits a 1280x720 window without scrolling and the trust choice is never below the fold. -->
                 <div class="akml-connmgr-form-pane">
+                    @if (_sharedSelected is { } shared)
+                    {
+                        @* Spec 048 (T129, web-ui.md §8): a shared connection has no credential fields — the AKML server signs in. *@
+                        <fieldset class="akml-connmgr-group" data-testid="conn-shared-pane">
+                            <legend>@shared.Name</legend>
+                            <dl class="akml-connmgr-facts">
+                                <dt>Server</dt><dd data-testid="conn-shared-server">@shared.Server (@(shared.Kind == DatabaseKind.PostgreSql ? "PostgreSQL" : "SQL Server"))</dd>
+                                <dt>Your access</dt><dd data-testid="conn-shared-level">@LevelLabel(shared.GrantLevel)</dd>
+                                <dt>Signs in</dt><dd>@(shared.UsesEngineWindowsAccount ? "With the AKML server's Windows account" : "With a login your administrator stored")</dd>
+                            </dl>
+                            <div class="akml-field akml-connmgr-field">
+                                <label class="akml-field-label" for="conn-shared-database">Database</label>
+                                <select id="conn-shared-database" class="akml-input" @bind="_sharedDatabase" data-testid="conn-shared-database">
+                                    @foreach (var db in _sharedDatabases)
+                                    {
+                                        @* UI review 2026-12-03, TV6: the list replaces its options after the value is bound, so the option
+                                           says it is the selected one; without it the browser showed the first database while Connect
+                                           opened the default (the personal form's select below has the same rule). *@
+                                        <option value="@db" selected="@string.Equals(db, _sharedDatabase, StringComparison.OrdinalIgnoreCase)">@db</option>
+                                    }
+                                </select>
+                                @if (shared.AllowedDatabases.Length > 0)
+                                {
+                                    <span class="akml-connmgr-hint" data-testid="conn-shared-allowed-hint">Limited to @string.Join(", ", shared.AllowedDatabases).</span>
+                                }
+                            </div>
+                        </fieldset>
+                    }
+                    else if (NoFormHere)
+                    {
+                        @* UI review 2026-12-03, TM9: no new-connection form for a role that may not add one (the engine refuses it). *@
+                        <p class="akml-connmgr-noform" data-testid="conn-no-form">
+                            @(_saved.Any(c => c.IsShared) ? "Pick a shared connection from the list." : "No connection is shared with you yet.")
+                            Adding your own connections needs the “@AkmlSql.Core.Team.TeamPermissions.Label(AkmlSql.Core.Team.TeamPermissions.ConnectionsPersonal)”
+                            permission. Ask an administrator.
+                        </p>
+                    }
+                    else
+                    {
                     @* Spec 042 (FR-001): every connection has a kind, chosen here. The choice is two buttons, not a colour. *@
                     <div class="akml-field akml-connmgr-field akml-connmgr-kindrow">
                         <span class="akml-field-label" id="conn-kind-label">Database kind</span>
@@ -243,7 +343,8 @@
                             <legend>Sign-in</legend>
                             <div class="akml-connmgr-auth" role="radiogroup" aria-label="Authentication">
                                 <label class="akml-connmgr-radio">
-                                    <input type="radio" name="connauth" checked="@_windowsAuth"
+                                    <input type="radio" name="connauth" checked="@_windowsAuth" disabled="@(!WindowsAuthOffered)"
+                                           title="@(WindowsAuthOffered ? null : WindowsFromAnotherComputerText)"
                                            @onchange="@(() => SetAuth(true))" data-testid="conn-auth-windows" />
                                     Windows authentication
                                 </label>
@@ -255,6 +356,10 @@
                             </div>
                             @* The one rule that decides remote connections, stated where the choice is made. Once SQL Server
                                authentication is chosen it has been followed, and the room goes to the remember option. *@
+                            @if (!WindowsAuthOffered)
+                            {
+                                <span class="akml-connmgr-hint" data-testid="conn-auth-windows-refused">@WindowsFromAnotherComputerText</span>
+                            }
                             @if (_windowsAuth)
                             {
                                 <span class="akml-connmgr-hint" data-testid="conn-auth-hint">@WindowsAuthHint</span>
@@ -365,25 +470,34 @@
                             </span>
                         </fieldset>
                     }
+                    }
                 </div>
             </div>
 
             @* Outside the scrolling form, so the result of Test or Connect is always in view. *@
             @if (!string.IsNullOrEmpty(_message))
             {
-                <p class="akml-connmgr-msg @(_messageIsError ? "error" : "ok")" role="status" data-testid="conn-message">@_message</p>
+                <p class="akml-connmgr-msg @(_messageIsBusy ? "busy" : _messageIsError ? "error" : "ok")" role="status" data-testid="conn-message">@_message</p>
             }
 
             <div class="akml-connmgr-footer">
+                @* UI review 2026-12-03, EG2: aria-disabled while busy, not disabled: a disabled button drops focus to the page body,
+                   where Escape no longer reaches the dialog. The handlers ignore a press while busy. *@
                 <button type="button" class="akml-btn" @onclick="TestAsync"
-                        disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-test-btn">Test</button>
+                        disabled="@NoFormHere" aria-disabled="@(_busy ? "true" : null)" title="@(_busy ? "Wait for the current connection operation" : NoFormHere ? PickSharedFirstText : null)" data-testid="conn-test-btn">Test</button>
+                @if (_sharedSelected == null && CanAddConnection)
+                {
                 <button type="button" class="akml-btn" @onclick="SaveAsync"
-                        disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-save-btn">Save</button>
+                        aria-disabled="@(_busy ? "true" : null)" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-save-btn">Save</button>
+                }
+                @if (_sharedSelected == null && !NoFormHere)
+                {
                 <button type="button" class="akml-btn" @onclick="DeleteAsync"
-                        disabled="@(_busy || string.IsNullOrEmpty(_selectedId))" title="@(_busy ? "Wait for the current connection operation" : string.IsNullOrEmpty(_selectedId) ? "Select a saved connection to delete" : null)" data-testid="conn-delete-btn">Delete</button>
+                        disabled="@string.IsNullOrEmpty(_selectedId)" aria-disabled="@(_busy ? "true" : null)" title="@(_busy ? "Wait for the current connection operation" : string.IsNullOrEmpty(_selectedId) ? "Select a saved connection to delete" : null)" data-testid="conn-delete-btn">Delete</button>
+                }
                 <span class="akml-connmgr-footer-spacer"></span>
                 <button type="button" class="akml-btn akml-btn--primary" @onclick="ConnectAsync"
-                        disabled="@_busy" title="@(_busy ? "Wait for the current connection operation" : null)" data-testid="conn-connect-btn">Connect</button>
+                        disabled="@NoFormHere" aria-disabled="@(_busy ? "true" : null)" title="@(_busy ? "Wait for the current connection operation" : NoFormHere ? PickSharedFirstText : null)" data-testid="conn-connect-btn">Connect</button>
             </div>
         </div>
     </div>
@@ -400,11 +514,16 @@
 
     /* A shell dialog (.akml-dialog in shell.css) sized for the list and the form side by side. Spec 043 (R16): tall
        enough for the whole SQL Server form in a 1280x720 window, never taller than the window. */
+    /* UI review 2026-12-03, EG8 / TH12: at least the old fixed height (so the dialog does not jump between forms), growing to
+       fit a longer form (the PostgreSQL notice, an error message) up to the window; past that the panes scroll. */
     .akml-connmgr-panel {
         width: 720px;
-        height: min(600px, calc(100vh - 48px));
+        height: auto;
+        min-height: min(600px, calc(100vh - 48px));
+        max-height: calc(100vh - 48px);
         overflow: hidden;
     }
+    .akml-connmgr-kindrow .akml-capability-notice-icon { flex: 0 0 16px; }
 
     .akml-connmgr-header {
         flex: 0 0 auto;
@@ -471,7 +590,7 @@
     .akml-connmgr-rowbtn {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas: "name badge" "sub badge";
+        grid-template-areas: "name badge" "sub badge" "allowed badge";
         column-gap: var(--akml-scalar-spacing-xs);
         width: 100%;
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m);
@@ -490,6 +609,20 @@
         font-family: var(--akml-type-editor-family);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
+    .akml-connmgr-row-allowed {
+        grid-area: allowed; color: var(--akml-text-secondary); font-size: 11px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    /* UI review 2026-12-03 (TM1, TH2 pattern): in high contrast hover and selection are CanvasText fills, so the row's text
+       takes the inverse colour, as the Settings navigation does. */
+    [data-akml-theme="high-contrast"] .akml-connmgr-row:hover .akml-connmgr-rowbtn,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row.selected .akml-connmgr-rowbtn,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row:hover .akml-connmgr-row-sub,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row.selected .akml-connmgr-row-sub,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row:hover .akml-connmgr-row-allowed,
+    [data-akml-theme="high-contrast"] .akml-connmgr-row.selected .akml-connmgr-row-allowed,
+    [data-akml-theme="high-contrast"] .akml-connmgr-kindbtn.selected { color: var(--akml-text-onaccent); }
+    [data-akml-theme="high-contrast"] .akml-connmgr-row.selected { box-shadow: none; }
     .akml-connmgr-row-badge {
         grid-area: badge; align-self: center;
         font-size: 10px; padding: 0 4px; border-radius: var(--akml-scalar-radius-xs);
@@ -571,6 +704,11 @@
         overflow-wrap: anywhere;
     }
     .akml-connmgr-msg.error { color: var(--akml-status-danger); }
+    .akml-connmgr-msg.busy { color: var(--akml-text-secondary); }
+    .akml-connmgr-noform { margin: 0; color: var(--akml-text-secondary); }
+    /* EG2: the look of a disabled button for one that is busy (it stays focusable). */
+    .akml-connmgr-footer .akml-btn[aria-disabled="true"] { color: var(--akml-text-disabled); opacity: 0.6; cursor: progress; }
+    .akml-connmgr-footer .akml-btn--primary[aria-disabled="true"] { color: var(--akml-text-onaccent); }
     .akml-connmgr-msg.ok { color: var(--akml-status-success); }
 
     .akml-connmgr-footer {
@@ -583,10 +721,140 @@
         background-color: var(--akml-surface-sidebar);
     }
     .akml-connmgr-footer-spacer { flex: 1 1 auto; }
+    /* UI review 2026-12-03, TM1: indented as the list head and the rows are. */
+    .akml-connmgr-grouphead { font-size: var(--akml-type-chrome-size); font-weight: 600; margin: var(--akml-scalar-spacing-s) 0 var(--akml-scalar-spacing-xs); padding: 0 var(--akml-scalar-spacing-m); color: var(--akml-text-secondary); }
+    /* Team mode has two lists: the pane scrolls as a whole, so the first list does not take the free height and push
+       "My connections" to the bottom. */
+    .akml-connmgr-list-pane--team { overflow-y: auto; }
+    .akml-connmgr-list-pane--team .akml-connmgr-list { flex: 0 0 auto; overflow: visible; }
+
+    /* Live QA cycle 2 (M6): a phone-width window stacks the list above the form, each scrolling on its own, and the paired
+       fields go one to a row, so nothing is cut off and nothing runs off the screen. */
+    @@media (max-width: 600px) {
+        .akml-connmgr-panel { width: calc(100vw - 16px); height: calc(100vh - 16px); }
+        .akml-connmgr-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+        .akml-connmgr-list-pane { overflow-y: auto; }
+        .akml-connmgr-form-pane { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); }
+        .akml-connmgr-grid, .akml-connmgr-grid--hostport { grid-template-columns: minmax(0, 1fr); }
+        .akml-connmgr-kind { flex-wrap: wrap; }
+        .akml-connmgr-footer { flex-wrap: wrap; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); }
+    }
+    .akml-connmgr-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); margin: 0 0 var(--akml-scalar-spacing-s); }
+    .akml-connmgr-facts dt { color: var(--akml-text-secondary); }
+    .akml-connmgr-facts dd { margin: 0; }
 </style>
 
 @code {
     private bool _open;
+
+    // ── Spec 048 (T129, web-ui.md §8): Team mode ─────────────────────────────────────────────────────────────
+    private ITeamAccount? TeamAccount => Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+    private ITeamConnections? TeamConnectionList => Services.GetService(typeof(ITeamConnections)) as ITeamConnections;
+    private bool TeamOn => TeamAccount?.IsTeamOn == true;
+
+    /// <summary>Adding a connection of one's own: always without Team mode; with it, for <c>connections.personal</c>.</summary>
+    private bool CanAddConnection => !TeamOn || TeamConnectionList?.CanAddPersonal == true;
+
+
+    /// <summary>FR-032: in Team mode Windows authentication of one's own is for a browser on the AKML server only.</summary>
+    private bool WindowsAuthOffered => !TeamOn || TeamAccount?.CanManageTeamHere == true;
+
+    internal const string WindowsFromAnotherComputerText =
+        "Windows authentication from another computer is available only through a connection your administrator shares.";
+
+    /// <summary>
+    /// UI review 2026-12-03, TM9: a Team member whose role may not add connections (the engine refuses one) on no shared and
+    /// no saved row: no new-connection form, and Test and Connect have nothing to act on.
+    /// </summary>
+    private bool NoFormHere => TeamOn && !CanAddConnection && _sharedSelected == null && _selectedId == null;
+
+    private const string PickSharedFirstText = "Pick a shared connection first";
+
+    private SavedSqlConnection? _sharedSelected;
+    private List<string> _sharedDatabases = new();
+    private string _sharedDatabase = string.Empty;
+
+    internal static string LevelLabel(string? level) => level switch
+    {
+        AkmlSql.Core.Team.GrantLevels.Read => "Read only",
+        AkmlSql.Core.Team.GrantLevels.ReadWrite => "Read and change data",
+        AkmlSql.Core.Team.GrantLevels.Full => "Full access",
+        _ => string.Empty,
+    };
+
+    private ConnectionTarget SharedTarget(SavedSqlConnection shared) => new(shared.Kind, shared.Server,
+        string.IsNullOrWhiteSpace(_sharedDatabase) ? shared.Database : _sharedDatabase,
+        WindowsAuth: shared.UsesEngineWindowsAccount, SavedConnectionId: shared.Id, SharedConnectionId: shared.SharedConnectionId);
+
+    /// <summary>A shared row: the database list comes from the engine, limited to the databases the connection allows.</summary>
+    private async Task SelectSharedAsync(SavedSqlConnection shared)
+    {
+        _selectedId = shared.Id;
+        _sharedSelected = shared;
+        _kind = shared.Kind;
+        _name = shared.Name;
+        _sharedDatabase = shared.Database;
+        _sharedDatabases = shared.AllowedDatabases.Length > 0 ? shared.AllowedDatabases.ToList() : new List<string> { shared.Database };
+        _message = null;
+        StateHasChanged();
+        var (ok, databases, error) = await SqlConn.ListDatabasesAsync(SharedTarget(shared), CancellationToken.None);
+        if (ok && databases.Count > 0)
+        {
+            _sharedDatabases = databases.ToList();
+            if (!_sharedDatabases.Contains(_sharedDatabase)) _sharedDatabase = _sharedDatabases[0];
+        }
+        else if (!ok && error != null) SetMessage(error, isError: true);
+        StateHasChanged();
+    }
+
+    private async Task TestSharedAsync(SavedSqlConnection shared)
+    {
+        _busy = true;
+        SetBusyMessage(TestingText);
+        StateHasChanged();
+        try
+        {
+            var result = await SqlConn.TestAsync(SharedTarget(shared), CancellationToken.None);
+            SetMessage(result.Ok ? "Connection test succeeded." : result.Error ?? "Connection test failed.", isError: !result.Ok);
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ConnectSharedAsync(SavedSqlConnection shared)
+    {
+        if (!await ConfirmLeaveTransactionAsync()) return;
+        _busy = true;
+        SetBusyMessage(ConnectingText);
+        StateHasChanged();
+        try
+        {
+            var result = await ConnectTargetAsync(SharedTarget(shared));
+            if (!result.Ok) { SetMessage(result.Error ?? "Could not connect.", isError: true); return; }
+            _message = null;
+            await Store.SetActiveIdAsync(shared.Id);
+            _connected = true;
+            Close();
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// Spec 048: the personal connection the form is on, while it still names that connection's sign-in. The engine then builds
+    /// the connection from the stored definition and may use its remembered password; a form changed to another server or login
+    /// is sent as typed.
+    /// </summary>
+    private SavedSqlConnection? _displayedPersonal;
+    private SavedSqlConnection? PersonalForForm => TeamOn && _displayedPersonal is { } row && row.Id == _selectedId
+        && ConnectionBinding.FromTarget(_kind == DatabaseKind.PostgreSql ? PgIdentity() : SqlIdentity(), null).SameConnectionAs(row)
+            ? row : null;
 
     // Spec 043 (T056): the query tab session this opening connects (the tab whose run asked, else the active tab's), and
     // whether it did — the run that opened the dialog goes on only after a successful connect.
@@ -786,6 +1054,7 @@
 
     private string? _message;
     private bool _messageIsError;
+    private bool _messageIsBusy;
 
     protected override async Task OnInitializedAsync()
     {
@@ -819,9 +1088,35 @@
         if (prefill == null && requested == null && TargetSession is { Binding: null, PasswordMissing: true, PasswordMissingFor: { } missing })
             prefill = missing.Clone();
         var kind = requested ?? DatabaseKind.SqlServer;
-        if (active != null && active.Kind == kind) SelectSaved(active);
+        // Spec 048: a tab on a shared connection opens on that connection; a shared row most recently used, likewise.
+        var sharedRow = prefill?.SharedConnectionId is { } sharedId ? _saved.FirstOrDefault(c => c.SharedConnectionId == sharedId)
+            : prefill == null && active is { IsShared: true } && active.Kind == kind ? active : null;
+        // UI review 2026-12-03, TM14: the tab's shared connection is no longer granted. Its server and database are not offered
+        // as a new connection of the user's own (that would reconnect around the administrator's change); the dialog says so.
+        string? sharedGone = null;
+        if (sharedRow == null && prefill?.SharedConnectionId != null)
+        {
+            prefill = null;
+            exact = false;
+            sharedGone = SharedConnectionGoneText;
+        }
+        // UI review 2026-12-03, TM9: a role that may not add connections opens on the first shared connection, not a blank form.
+        if (sharedRow == null && TeamOn && !CanAddConnection && (prefill == null || prefill.PersonalConnectionId == null))
+            sharedRow = _saved.FirstOrDefault(c => c.IsShared && c.Kind == kind) ?? _saved.FirstOrDefault(c => c.IsShared);
+        if (sharedRow != null)
+        {
+            _open = true;
+            _focusOnNextRender = true;
+            await SelectSharedAsync(sharedRow);
+            if (prefill != null && !string.IsNullOrWhiteSpace(prefill.Database) && _sharedDatabases.Contains(prefill.Database)) _sharedDatabase = prefill.Database;
+            if (sharedGone != null) SetMessage(sharedGone, isError: true);
+            StateHasChanged();
+            return;
+        }
+        if (active != null && active.Kind == kind && !active.IsShared) SelectSaved(active);
         else NewConnection(kind);
         if (prefill != null) ApplyPrefill(prefill, exact);
+        if (sharedGone != null) SetMessage(sharedGone, isError: true);
         _open = true;
         _focusOnNextRender = true;
         StateHasChanged();
@@ -846,13 +1141,16 @@
 
     private void NewConnection(DatabaseKind kind)
     {
+        _sharedSelected = null;
         _selectedId = null;
+        _displayedPersonal = null;
         _prefilledUnsaved = false;
         _kind = kind == DatabaseKind.PostgreSql && !SqlConn.EngineSupportsPostgres ? DatabaseKind.SqlServer : kind;
         _name = string.Empty;
         _server = "localhost";
         _database = "master";
-        _windowsAuth = true;
+        // Spec 048 (FR-032): where Windows authentication of one's own is not offered, a new connection starts on a login.
+        _windowsAuth = WindowsAuthOffered;
         _login = string.Empty;
         _password = string.Empty;
         _trustServerCertificate = false;
@@ -889,6 +1187,7 @@
         _message = null;
         if (_selectedId != null) _name = string.Empty;
         _selectedId = null;
+        _displayedPersonal = null;
         ClearDatabaseList();
         if (kind == DatabaseKind.PostgreSql) ResetPostgresFields();
         else
@@ -1003,7 +1302,9 @@
 
     private void SelectSaved(SavedSqlConnection c)
     {
+        _sharedSelected = null;
         _selectedId = c.Id;
+        _displayedPersonal = c.PersonalConnectionId == null ? null : c;
         _name = c.Name;
         _kind = c.Kind;
         if (c.Kind == DatabaseKind.PostgreSql)
@@ -1057,6 +1358,7 @@
     {
         if (_windowsAuth == windows) return;
         _windowsAuth = windows;
+        _message = null;   // UI review 2026-12-03 (EG2): a prompt for the other sign-in's password does not stay
         ClearDatabaseList();   // accessible-database set depends on the identity/login
         if (!windows) _ = InvokeAsync(RefreshRememberedAsync);
     }
@@ -1109,7 +1411,8 @@
     private ConnectionTarget SqlServerTarget() => new(DatabaseKind.SqlServer, _server, _database, WindowsAuth: _windowsAuth,
         User: _windowsAuth ? null : _login, Password: _windowsAuth ? null : _password, TrustServerCertificate: _trustServerCertificate,
         RememberPassword: !_windowsAuth && _sqlRemember && SqlConn.EngineRemembersSqlServerPasswords, SavedConnectionId: _selectedId,
-        CopyPasswordFrom: string.IsNullOrEmpty(_password) && CanCopySqlPassword ? TargetSession?.CopyPasswordFrom : null);
+        CopyPasswordFrom: string.IsNullOrEmpty(_password) && CanCopySqlPassword ? TargetSession?.CopyPasswordFrom : null,
+        PersonalConnectionId: PersonalForForm?.PersonalConnectionId, PersonalRowVersion: PersonalForForm?.RowVersion);
 
     // ── PostgreSQL (spec 042) ────────────────────────────────────────────────────────────────────────────
 
@@ -1117,7 +1420,8 @@
         User: _pgUser, Password: _pgPassword, Port: _pgPort, SslMode: _pgSslMode,
         RootCertificatePath: string.IsNullOrWhiteSpace(_pgRootCert) ? null : _pgRootCert, RememberPassword: _pgRemember,
         SavedConnectionId: _selectedId,
-        CopyPasswordFrom: string.IsNullOrEmpty(_pgPassword) && CanCopyPgPassword ? TargetSession?.CopyPasswordFrom : null);
+        CopyPasswordFrom: string.IsNullOrEmpty(_pgPassword) && CanCopyPgPassword ? TargetSession?.CopyPasswordFrom : null,
+        PersonalConnectionId: PersonalForForm?.PersonalConnectionId, PersonalRowVersion: PersonalForForm?.RowVersion);
 
     // Spec 043 (T056): the connect goes to the tab that opened the dialog.
     private Task<ConnectResult> ConnectTargetAsync(ConnectionTarget target) =>
@@ -1179,6 +1483,19 @@
     private const string ForgetUnanswered =
         "The engine did not confirm that it forgot the password; it may still be remembered on the engine machine.";
 
+    private Task<bool?> ForgetSqlLoginAsync(ConnectionTarget target) =>
+        PersonalForForm is { } row ? ForgetPersonalAsync(row)
+            : SqlConn.ForgetRememberedSqlServerPasswordAsync(target.Server, target.User ?? string.Empty, CancellationToken.None);
+
+    private async Task<bool?> ForgetPersonalAsync(SavedSqlConnection row)
+    {
+        var reply = await TeamConnectionList!.SavePersonalAsync(PersonalConnectionActions.ForgetPassword, TeamSavedSqlConnectionStore.ToPersonal(row));
+        if (!reply.Ok || reply.Connection == null) return null;
+        _displayedPersonal = TeamSavedSqlConnectionStore.FromPersonal(reply.Connection);
+        await ReloadAsync();
+        return true;
+    }
+
     private async Task ForgetSqlPasswordAsync()
     {
         _busy = true;
@@ -1187,7 +1504,7 @@
         {
             // Review: only the engine's answer counts. No answer (not paired, no reply in time) is not "forgotten".
             var forgotten = SqlIdentity();   // review, round 4: the login asked about, as it was when asked
-            var answer = await SqlConn.ForgetRememberedSqlServerPasswordAsync(forgotten.Server, forgotten.User ?? string.Empty, CancellationToken.None);
+            var answer = await ForgetSqlLoginAsync(forgotten);
             if (answer == null)
             {
                 SetMessage(ForgetUnanswered, isError: true);
@@ -1211,7 +1528,7 @@
     // login whose password was forgotten (RowNamesLogin) — the form may have been edited to another login since the row was shown.
     private async Task ClearSavedRememberAsync(ConnectionTarget forgotten)
     {
-        if (_selectedId != null && await Store.GetAsync(_selectedId) is { RememberPassword: true } row && RowNamesLogin(row, forgotten))
+        if (!TeamOn && _selectedId != null && await Store.GetAsync(_selectedId) is { RememberPassword: true } row && RowNamesLogin(row, forgotten))
         {
             row.RememberPassword = false;
             await Store.UpdateAsync(row);
@@ -1263,7 +1580,8 @@
         try
         {
             // Review: as for SQL Server, no answer from the engine leaves everything as it was.
-            var answer = await SqlConn.ForgetRememberedPasswordAsync(host, port, _pgUser, CancellationToken.None);
+            var answer = PersonalForForm is { } row ? await ForgetPersonalAsync(row)
+                : await SqlConn.ForgetRememberedPasswordAsync(host, port, _pgUser, CancellationToken.None);
             if (answer == null)
             {
                 SetMessage(ForgetUnanswered, isError: true);
@@ -1303,7 +1621,7 @@
     {
         if (PgPasswordNeeded) { SetMessage(PgPasswordNeededText, isError: true); return; }
         _busy = true;
-        _message = null;
+        SetBusyMessage(TestingText);
         StateHasChanged();
         try
         {
@@ -1350,10 +1668,12 @@
                 SslMode = _pgSslMode,
                 RootCertificatePath = string.IsNullOrWhiteSpace(_pgRootCert) ? null : _pgRootCert.Trim(),
                 RememberPassword = _pgRemember,
+                RowVersion = _displayedPersonal?.RowVersion ?? 0,
             };
             if (_selectedId == null) await Store.AddAsync(record);
             else await Store.UpdateAsync(record);
             _selectedId = record.Id;
+            _displayedPersonal = record.PersonalConnectionId == null ? null : record;
             await Store.SetActiveIdAsync(_selectedId);
             await ReloadAsync();
             _name = name;
@@ -1403,7 +1723,7 @@
         if (RefuseWhileBusy()) return;
         if (!await ConfirmLeaveTransactionAsync()) return;
         _busy = true;
-        _message = null;
+        SetBusyMessage(ConnectingText);
         StateHasChanged();
         try
         {
@@ -1412,6 +1732,7 @@
             if (result.Ok)
             {
                 _connected = true;
+                _message = null;
                 if (!string.IsNullOrEmpty(_selectedId))
                 {
                     try
@@ -1420,7 +1741,7 @@
                         if (existing != null)
                         {
                             existing.LastConnectedAt = DateTimeOffset.UtcNow;
-                            await Store.UpdateAsync(existing);
+                            if (!TeamOn) await Store.UpdateAsync(existing);
                             await Store.SetActiveIdAsync(existing.Id);
                         }
                     }
@@ -1440,6 +1761,8 @@
 
     private async Task TestAsync()
     {
+        if (_busy || NoFormHere) return;   // EG2: the button stays focusable while busy
+        if (_sharedSelected is { } shared) { await TestSharedAsync(shared); return; }
         if (_kind == DatabaseKind.PostgreSql) { await TestPostgresAsync(); return; }
 
         // Passwords are never stored in the browser, so a saved SQL-auth connection loads with an empty password. Require one
@@ -1450,7 +1773,7 @@
             return;
         }
         _busy = true;
-        _message = null;
+        SetBusyMessage(TestingText);
         StateHasChanged();
         try
         {
@@ -1467,6 +1790,7 @@
 
     private async Task SaveAsync()
     {
+        if (_busy) return;   // EG2: the button stays focusable while busy
         if (_kind == DatabaseKind.PostgreSql) { await SavePostgresAsync(); return; }
         if (_busy) return;   // spec 047: a second Save while the login is being checked does nothing
 
@@ -1477,8 +1801,8 @@
         {
             // Default the display name to the server/db if the user left it blank.
             var name = string.IsNullOrWhiteSpace(_name) ? $"{_server} / {_database}" : _name.Trim();
-            var previous = _selectedId == null ? null : await Store.GetAsync(_selectedId);
-            var (remember, message, isError) = await DecideSqlRememberOnSaveAsync(previous);
+            var previous = TeamOn ? _displayedPersonal : _selectedId == null ? null : await Store.GetAsync(_selectedId);
+            var result = TeamOn ? (Remember: false, Message: "Saved.", IsError: false) : await DecideSqlRememberOnSaveAsync(previous);
             var record = new SavedSqlConnection
             {
                 Name = name,
@@ -1487,7 +1811,8 @@
                 WindowsAuth = _windowsAuth,
                 Login = _windowsAuth ? null : (string.IsNullOrWhiteSpace(_login) ? null : _login.Trim()),
                 TrustServerCertificate = _trustServerCertificate,
-                RememberPassword = remember,
+                RememberPassword = result.Remember,
+                RowVersion = _displayedPersonal?.RowVersion ?? 0,
             };
             if (_selectedId == null)
             {
@@ -1499,12 +1824,17 @@
                 await Store.UpdateAsync(record);
             }
             _selectedId = record.Id;
+            _displayedPersonal = record.PersonalConnectionId == null ? null : record;
+            if (TeamOn) result = await DecideSqlRememberOnSaveAsync(previous);
             _prefilledUnsaved = false;
             await Store.SetActiveIdAsync(_selectedId);
             await ReloadAsync();
+            if (TeamOn && _displayedPersonal is { } shown &&
+                _saved.FirstOrDefault(c => c.Id == shown.Id && c.RowVersion == shown.RowVersion) is { } refreshed)
+                _displayedPersonal = refreshed;
             _name = name;
             _password = string.Empty;   // never kept in the browser: the engine has it now, or the next connect asks for it
-            SetMessage(message, isError);
+            SetMessage(result.Message, result.IsError);
         }
         catch (Exception ex)
         {
@@ -1531,7 +1861,7 @@
             if (previous is { RememberPassword: true } && canRemember && !string.IsNullOrWhiteSpace(_login))
             {
                 var forgotten = SqlIdentity();
-                var answer = await SqlConn.ForgetRememberedSqlServerPasswordAsync(forgotten.Server, forgotten.User ?? string.Empty, CancellationToken.None);
+                var answer = await ForgetSqlLoginAsync(forgotten);
                 if (answer == null) return (false, "Saved. " + ForgetUnanswered, true);
                 _sqlHasRemembered = false;
                 return (false, answer == true ? $"Saved. The engine machine no longer keeps the password for {login}." : "Saved.", false);
@@ -1568,7 +1898,7 @@
 
     private async Task DeleteAsync()
     {
-        if (string.IsNullOrEmpty(_selectedId)) return;
+        if (_busy || string.IsNullOrEmpty(_selectedId)) return;
         // Spec 041 (FR-057, FR-102): deleting a saved connection confirms, naming it.
         var name = (await Store.GetAsync(_selectedId!))?.Name;
         var ok = await Dialogs.ConfirmAsync(new DialogRequest
@@ -1598,6 +1928,8 @@
 
     private async Task ConnectAsync()
     {
+        if (_busy || NoFormHere) return;   // EG2: the button stays focusable while busy
+        if (_sharedSelected is { } shared) { await ConnectSharedAsync(shared); return; }
         if (_kind == DatabaseKind.PostgreSql) { await ConnectPostgresAsync(); return; }
 
         if (SqlPasswordMissing)
@@ -1608,7 +1940,7 @@
         if (RefuseWhileBusy()) return;
         if (!await ConfirmLeaveTransactionAsync()) return;
         _busy = true;
-        _message = null;
+        SetBusyMessage(ConnectingText);
         StateHasChanged();
         try
         {
@@ -1624,6 +1956,7 @@
             if (result.Ok)
             {
                 _connected = true;
+                _message = null;
                 // Review: the engine could not keep the password Remember asked it to keep. The connect stands; the user is
                 // told, and the saved row is not left saying the password is remembered. Review, round 2: when the engine held a
                 // password for this login before, that one is still there and may still be used (another tab, another client):
@@ -1635,7 +1968,7 @@
                 bool forgotten = false;
                 if (forgetRemembered)
                 {
-                    var answer = await SqlConn.ForgetRememberedSqlServerPasswordAsync(target.Server, target.User ?? string.Empty, CancellationToken.None);
+                    var answer = await ForgetSqlLoginAsync(target);
                     forgotten = answer != null;
                     if (answer == null)
                     {
@@ -1665,7 +1998,7 @@
                             if (namesLogin && ((notRemembered && !hadRemembered) || forgotten)) existing.RememberPassword = false;
                             bool pointTo = olderStillKept && namesLogin;
                             if (pointTo || (namesLogin && kept && RowIsGivenPasswordOf(existing, target))) existing.RememberPassword = true;
-                            await Store.UpdateAsync(existing);
+                            if (!TeamOn) await Store.UpdateAsync(existing);
                             rowOffersForget = pointTo;
                             await Store.SetActiveIdAsync(existing.Id);
                         }
@@ -1698,7 +2031,22 @@
     {
         _message = message;
         _messageIsError = isError;
+        _messageIsBusy = false;
     }
+
+    // UI review 2026-12-03, EG2: what the dialog is waiting for, in the message line (role="status"), until the answer replaces it.
+    private void SetBusyMessage(string message)
+    {
+        _message = message;
+        _messageIsError = false;
+        _messageIsBusy = true;
+    }
+
+    internal const string TestingText = "Testing the connection…";
+    internal const string ConnectingText = "Connecting…";
+
+    internal const string SharedConnectionGoneText =
+        "The shared connection this tab used is no longer available to you. Pick another connection.";
 
     private void OnPanelKeyDown(KeyboardEventArgs e)
     {

@@ -90,8 +90,8 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             Loaded += (_, _) =>
             {
                 TitleBarTheme.Apply(this, ReferenceEquals(theme, PageTheme.Dark));
-                // Add… starts on the provider (the name is already suggested); Edit… on the name.
-                var first = (UIElement)(editor.IsNew ? editor.ProviderCombo : editor.NameBox);
+                // Add… starts on the template list (the name is already suggested); Edit… on the name.
+                var first = (UIElement)(editor.IsNew ? editor.TemplateCombo : editor.NameBox);
                 first.Focus();
                 if (!editor.IsNew) editor.NameBox.SelectAll();
             };

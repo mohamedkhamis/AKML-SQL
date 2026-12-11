@@ -224,6 +224,10 @@ public sealed class ResultsGridEditingTests : IDisposable
         var key = Assert.Single(edit.KeyCells);
         Assert.Equal("id", key.BaseColumnName);
         Assert.Equal("1", key.Value);
+        // Live QA cycle 2 (H3): the value fetched for the edited column goes too, so a row changed in between is not overwritten.
+        var original = Assert.Single(edit.OriginalCells!);
+        Assert.Equal("name", original.BaseColumnName);
+        Assert.Equal("alpha", original.Value);
         cut.WaitForAssertion(() => Assert.Contains("Applied 1 change.", cut.Find("[data-testid=results-apply-message]").TextContent));
     }
 
@@ -246,7 +250,7 @@ public sealed class ResultsGridEditingTests : IDisposable
 
         cut.Find("[data-testid=results-apply]").Click();
 
-        cut.WaitForAssertion(() => Assert.Equal("Conversion failed when converting date.",
+        cut.WaitForAssertion(() => Assert.Equal("Conversion failed when converting date. " + AkmlSql.Web.Shared.ResultSetGrid.NothingSavedNote,
             cut.Find("[data-testid=results-apply-message]").TextContent.Trim()));
         Assert.Equal("ALPHA", Cell(cut, 0, 1).TextContent.Trim());
         Assert.NotNull(cut.Find("[data-testid=results-applybar]"));

@@ -130,9 +130,7 @@ public sealed class InstalledRunFixesTests(ITestOutputHelper output)
         await page.GetByRole(AriaRole.Textbox, new() { Name = "Endpoint" }).FillAsync(mock.ChatCompletionsUrl);
         await page.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
         await Assertions.Expect(page.GetByTestId("ai-agent-form")).ToHaveCountAsync(0);
-        var setActive = page.GetByTestId("ai-agent-set-active");
-        if (await setActive.IsEnabledAsync()) await setActive.ClickAsync();
-        await page.WaitForTimeoutAsync(750);
+        await Assertions.Expect(page.GetByTestId("ai-agent-set-active")).ToBeDisabledAsync();
         await page.ClickAsync("nav >> text=Editor");
         await page.WaitForSelectorAsync("[data-testid='sql-editor'] .cm-content", new() { Timeout = 30_000 });
 

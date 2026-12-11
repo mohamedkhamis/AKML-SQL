@@ -1,5 +1,25 @@
 # AKML SQL — Configuration Guide
 
+## Team mode policy and storage
+
+[Team mode](topics/team-mode.md) adds no `config.json` keys. The web-mode engine derives its Team store from the
+config's directory, normally `%ProgramData%\AKML SQL Web\team`. Policy is stored in `team.db` and edited in
+Administration → Security. Team state (`never`, `on`, `off`) is also stored there; setup keeps that machine data.
+
+| Policy | Default | Range |
+| --- | --- | --- |
+| Minimum password length | 12 | 8–128 |
+| Failed sign-ins before lockout | 5 | 3–20 |
+| Lockout minutes | 15 | 1–1440 |
+| Idle session minutes | 120 | 5–1440 |
+| Maximum session hours | 12 | 1–168 |
+| Audit retention days | 365 | 30–3650 |
+
+Changes apply at subsequent checks; shortening session timeouts can end idle sessions. Backup folder/status is
+kept in the same store, while the derived backup key and master key are protected in `team/keys`. Restore resets
+the operational backup settings to the destination's default. The public `akml-engine.json` uses its additive
+boolean `teamMode` field so an unreachable Team server still leaves the browser behind the sign-in gate.
+
 Every `config.json` setting of AKML SQL and the per-project `.casettings` file, with defaults and examples.
 
 The file is stored at:

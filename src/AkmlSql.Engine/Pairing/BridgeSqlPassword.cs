@@ -26,7 +26,11 @@ namespace AkmlSql.Engine.Pairing
         public static Supplied Supply(string connectionString, string? copyFromSessionId, RpcContext? ctx) =>
             Supply(connectionString, copyFromSessionId, ctx, BridgeSourceIp.Current is not null);
 
-        internal static Supplied Supply(string connectionString, string? copyFromSessionId, RpcContext? ctx, bool fromBridge)
+        /// <param name="engineRemembered">
+        /// Spec 048 (T125): the engine's own remembered logins may fill the password. False for a signed-in Team user, whose
+        /// remembered passwords are the ones of their personal connections (the Team vault), never the machine's.
+        /// </param>
+        internal static Supplied Supply(string connectionString, string? copyFromSessionId, RpcContext? ctx, bool fromBridge, bool engineRemembered = true)
         {
             if (string.IsNullOrEmpty(connectionString)) return new Supplied(connectionString, false, false);
             SqlConnectionStringBuilder builder;
@@ -45,7 +49,7 @@ namespace AkmlSql.Engine.Pairing
                 && SessionPasswordCopy.TryCopySqlServer(builder, source.ConnectionString))
                 return new Supplied(builder.ConnectionString, false, false);
 
-            if (SqlServerCredentialResolver.TryFill(builder))
+            if (engineRemembered && SqlServerCredentialResolver.TryFill(builder))
                 return new Supplied(builder.ConnectionString, false, false);
 
             var sqlLogin = !builder.IntegratedSecurity && !string.IsNullOrWhiteSpace(builder.UserID);

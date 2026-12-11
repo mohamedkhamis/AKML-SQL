@@ -205,6 +205,13 @@ namespace AkmlSql.Engine.Execution
                 _activeQueries.TryRemove(queryId, out _);
         }
 
+        /// <summary>
+        /// Spec 048 (T055, research R8): a query is registered and not yet completed — between <see cref="RegisterQuery"/> and
+        /// <see cref="CompleteQuery"/>. A sign-in session with a running query is not idle, and a Team transition gives it its
+        /// grace (amendment A2) before the connection is closed.
+        /// </summary>
+        public bool IsRunning => !_activeQueries.IsEmpty;
+
         /// <summary>Signal cancellation for an in-flight/queued execute. Returns true when found.</summary>
         public bool TryCancel(string queryId)
         {

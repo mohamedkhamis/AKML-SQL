@@ -1,5 +1,36 @@
 # M3 — WebSocket bridge security & threat model
 
+## Team mode security boundary (spec 048)
+
+Team mode replaces the loopback pairing shortcut with an authenticated AKML account on every web connection.
+Only handshake and sign-in pass the pre-authentication gate. Credentials use PBKDF2-SHA256 with 600,000 iterations,
+per-account lockout and per-address throttling. Random session tokens are handed to the browser once and stored
+hashed on the server; expiry, disable/delete, password change, revocation and restore end sessions. LAN access
+requires TLS and the existing Origin/Host checks.
+
+The fail-closed access map covers every routed request. Engine-session DTOs implement ISessionScoped and name a
+session owned by the current principal. Statement classification checks the entire script before any statement
+runs, intersecting role permissions and shared-connection grants. This is a safeguard; database login permissions
+remain essential. activity.review authorizes audited read-only review, not editing someone else's private data.
+
+One AES-GCM master key protects shared and remembered personal secrets with row-specific associated data. The
+master key is itself protected with DPAPI LocalMachine and fixed purpose entropy. Administrators/SYSTEM can use it;
+the installed parent folder's ACL excludes ordinary local users. Scheduled backup encryption uses a passphrase-derived
+key separately protected by DPAPI; encrypted archives carry the raw master key only inside their authenticated body.
+Restore's ZIP spool is encrypted too, and verified data is staged under the destination's protected root before swap.
+
+Browser data is separated by account-specific IndexedDB databases. AI keys remain browser-held. This separates
+normal account sessions, while someone controlling the same browser/Windows profile or developer tools can inspect
+that profile. Sign-out can delete the selected account's browser data without deleting its server data. Server-side
+data isolation and authorization remain independently enforced. Audit records include SQL text and personal data;
+structured credential/token/passphrase fields are removed, a password literal in SQL text is redacted while the rest of
+the statement is kept, and connection-string password values in other text fields are redacted (`contracts/ipc-team.md`
+§6 of spec 048 lists what is not covered).
+
+`AKML_TEST_PEERS_ARE_REMOTE=1` is a restrict-only test seam: loopback callers are treated as remote, so they lose
+local-only capabilities. It cannot turn a remote peer into a local one or grant administration. Tests use temporary
+configs and stores. Installed-service testing is a separate deployment operation with the owner's authorization.
+
 **Spec**: [025-m3-bridge-closure](../specs/025-m3-bridge-closure/spec.md) (FR-007 / FR-009)
 **PRD**: [M3-websocket-transport.md](WEB/M3-websocket-transport.md)
 **Last reviewed**: 2026-05-27

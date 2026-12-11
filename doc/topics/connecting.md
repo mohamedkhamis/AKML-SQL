@@ -1,5 +1,19 @@
 # Connecting to SQL Server
 
+## Connections in the browser with Team mode
+
+[Team mode](team-mode.md) separates **Shared with you** connections from your personal connections. Administrators
+store shared passwords on the AKML server and grant users or roles read-only, read-and-change-data, or full access.
+The browser selects the shared connection by identifier and never receives its saved password. Your role and the
+connection grant both limit statements. Revoking a grant disconnects affected tabs. Use a database login whose
+actual permissions match the intended access, particularly for read-only sharing.
+
+Creating personal connections requires **Add personal connections**. Remembered personal passwords are protected
+on the server for that account. From another computer, personal Windows authentication is unavailable: use SQL or
+PostgreSQL authentication, or an administrator-defined shared connection. On the server, personal Windows sign-in
+can use the browser's Windows identity; a shared **Windows account of the AKML engine** connection explicitly uses
+the engine/service account. Database hostnames resolve from the engine machine.
+
 AKML SQL works with the connection your query window already uses. Connect in SSMS the way you normally do, and AKML SQL picks up the active connection, loads the database schema, and starts offering completions, hover info, and schema-aware features.
 
 ## Connect a query window

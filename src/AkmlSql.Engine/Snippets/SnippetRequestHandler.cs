@@ -15,9 +15,11 @@ public class SnippetRequestHandler
     private readonly SnippetIndex _index = new();
     private readonly BuiltInVariableResolver _variableResolver = new();
     private readonly List<SnippetSource> _sources = [];
+    private readonly bool _sharedReadOnly;
 
-    public SnippetRequestHandler(string personalFolder, string builtInFolder, string? teamFolder = null)
+    public SnippetRequestHandler(string personalFolder, string builtInFolder, string? teamFolder = null, bool sharedReadOnly = false)
     {
+        _sharedReadOnly = sharedReadOnly;
         _sources.Add(new SnippetSource { Type = SnippetSourceType.Personal, Path = personalFolder, IsWriteable = true });
         if (!string.IsNullOrEmpty(teamFolder))
             _sources.Add(new SnippetSource { Type = SnippetSourceType.Team, Path = teamFolder, IsWriteable = false });
@@ -127,6 +129,7 @@ public class SnippetRequestHandler
             SurroundsWith = r.Snippet.Metadata.SurroundsWith,
             UsageCount = 0, // TODO: integrate usage tracker
             Tags = r.Snippet.Metadata.Tags,
+            SnippetJson = request.IncludeContent ? System.Text.Json.JsonSerializer.Serialize(r.Snippet) : null,
             // Spec 030 T046 / FR-036 — deliver the custom variable definitions to the shell so the
             // Snippet Manager can edit/re-save them without wiping. Engine SnippetVariable JSON keys
             // (name/default/tooltip/schemaAware) are preserved on the Core DTO.
@@ -153,6 +156,9 @@ public class SnippetRequestHandler
             if (snippet == null)
                 return new SnippetSaveResponse { Success = false, ErrorMessage = "Invalid snippet JSON" };
 
+            if (_sharedReadOnly && _index.GetById(snippet.Metadata.Id) is { Source: not SnippetSourceType.Personal })
+                return new SnippetSaveResponse { Success = false, ErrorMessage = "Shared and built-in snippets are read-only. Make your own copy first." };
+
             var personalSource = _sources.FirstOrDefault(s => s.Type == SnippetSourceType.Personal);
             if (personalSource == null)
                 return new SnippetSaveResponse { Success = false, ErrorMessage = "No personal snippet folder configured" };
@@ -178,6 +184,8 @@ public class SnippetRequestHandler
             return new SnippetDeleteResponse { Success = false, ErrorMessage = "Snippet not found" };
         if (entry.Value.Source == SnippetSourceType.BuiltIn)
             return new SnippetDeleteResponse { Success = false, ErrorMessage = "Cannot delete built-in snippet" };
+        if (_sharedReadOnly && entry.Value.Source != SnippetSourceType.Personal)
+            return new SnippetDeleteResponse { Success = false, ErrorMessage = "Shared and built-in snippets are read-only." };
 
         var filePath = _index.GetFilePath(request.SnippetId);
         if (filePath == null)

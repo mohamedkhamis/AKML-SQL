@@ -1,0 +1,132 @@
+@page "/admin/security"
+@*
+    Spec 048 (T071, contracts/web-ui.md §10, data-model §1.2): Administration › Security — the Team policy. Each field shows
+    its range; the engine checks them again and answers with its own words. A change applies to the next sign-in, and
+    shorter timeouts end idle sessions at once.
+    UI review 2026-12-03 (TA15, TV14): the page checks the fields itself (novalidate), so a wrong value gets a message that
+    names the field instead of the browser's bubble beside a stale message; a field that is not a whole number is reported
+    instead of ignored; a change clears the old messages; the problems are a list inside the alert; Save is a button, not a
+    360 px bar.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAdminClient Admin
+@inject IServiceProvider Services
+
+<AdminPage PageId="security" Title="Security">
+    @if (_policy is { } policy)
+    {
+        <form class="akml-admin-form akml-admin-narrow" data-testid="admin-policy" novalidate @onsubmit="SaveAsync" @onsubmit:preventDefault="true">
+            @foreach (var field in Fields)
+            {
+                <label class="akml-field">
+                    <span class="akml-field-label">@field.Label</span>
+                    <input class="akml-input" type="number" step="1" min="@field.Min" max="@field.Max" data-testid="@($"admin-policy-{field.Id}")"
+                           aria-describedby="@($"admin-policy-{field.Id}-range")" aria-invalid="@(_invalid.Contains(field.Id) ? "true" : null)"
+                           value="@(_typed.TryGetValue(field.Id, out var typed) ? typed : field.Get(policy).ToString())" @onchange="e => Set(field, e.Value)" />
+                    <span class="akml-hint" id="@($"admin-policy-{field.Id}-range")">@field.Min to @field.Max</span>
+                </label>
+            }
+
+            @if (_problems.Count > 0)
+            {
+                <div class="akml-field-error" role="alert" data-testid="admin-policy-problems">
+                    <ul class="akml-admin-problems">
+                        @foreach (var p in _problems) { <li>@p</li> }
+                    </ul>
+                </div>
+            }
+            @if (_saved)
+            {
+                <p class="akml-admin-status" role="status" data-testid="admin-policy-saved">Saved. The policy applies to the next sign-in.</p>
+            }
+
+            <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-policy-save" disabled="@_busy">Save</button>
+        </form>
+    }
+    else if (_problems.Count > 0)
+    {
+        <p class="akml-field-error" role="alert" data-testid="admin-policy-problems">@_problems[0]</p>
+    }
+</AdminPage>
+
+@code {
+    internal sealed record Field(string Id, string Label, int Min, int Max, Func<TeamPolicyDto, int> Get, Action<TeamPolicyDto, int> Put);
+
+    /// <summary>The fields and ranges of data-model §1.2.</summary>
+    internal static readonly Field[] Fields =
+    {
+        new("min-length", "Minimum password length", 8, 128, p => p.PasswordMinLength, (p, v) => p.PasswordMinLength = v),
+        new("lockout-threshold", "Failed sign-ins before lockout", 3, 20, p => p.LockoutThreshold, (p, v) => p.LockoutThreshold = v),
+        new("lockout-minutes", "Lockout minutes", 1, 1440, p => p.LockoutMinutes, (p, v) => p.LockoutMinutes = v),
+        new("idle-minutes", "Idle minutes before sign-out", 5, 1440, p => p.IdleMinutes, (p, v) => p.IdleMinutes = v),
+        new("session-hours", "Maximum session hours", 1, 168, p => p.MaxSessionHours, (p, v) => p.MaxSessionHours = v),
+        new("retention-days", "Audit retention days", 30, 3650, p => p.AuditRetentionDays, (p, v) => p.AuditRetentionDays = v),
+    };
+
+    private TeamPolicyDto? _policy;
+    private List<string> _problems = new();
+    private bool _busy;
+    private bool _saved;
+
+    /// <summary>What was typed in a field that is not a whole number; kept so the field shows it until it is corrected.</summary>
+    private readonly Dictionary<string, string> _typed = new(StringComparer.Ordinal);
+
+    /// <summary>The fields the last Save found wrong.</summary>
+    private readonly HashSet<string> _invalid = new(StringComparer.Ordinal);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "security")) return;
+        var reply = await Admin.GetPolicyAsync();
+        if (reply.Ok) _policy = reply.Policy;
+        else _problems = reply.Problems.ToList();
+    }
+
+    private void Set(Field field, object? value)
+    {
+        if (_policy == null) return;
+        _saved = false;
+        // The old messages describe values that are gone (TA15).
+        _problems = new List<string>();
+        _invalid.Remove(field.Id);
+        var text = value?.ToString() ?? string.Empty;
+        if (int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var n))
+        {
+            field.Put(_policy, n);
+            _typed.Remove(field.Id);
+        }
+        else _typed[field.Id] = text;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_policy == null || _busy) return;
+        _busy = true;
+        _saved = false;
+        _problems = new List<string>();
+        _invalid.Clear();
+        try
+        {
+            var wrong = Fields.Where(f => _typed.ContainsKey(f.Id) || f.Get(_policy) < f.Min || f.Get(_policy) > f.Max).ToList();
+            if (wrong.Count > 0)
+            {
+                foreach (var f in wrong) _invalid.Add(f.Id);
+                _problems = wrong.Select(f => _typed.ContainsKey(f.Id)
+                    ? $"{f.Label} must be a whole number between {f.Min} and {f.Max}."
+                    : $"{f.Label} must be between {f.Min} and {f.Max}.").ToList();
+                return;
+            }
+
+            var reply = await Admin.SetPolicyAsync(_policy);
+            if (reply.Policy != null) _policy = reply.Policy;
+            if (reply.Ok) _saved = true;
+            else _problems = reply.Problems.ToList();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

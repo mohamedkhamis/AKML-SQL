@@ -98,6 +98,15 @@ public interface IWorkspaceStatus
 
     /// <summary>Say what an editor action did; null or blank clears it.</summary>
     void SetNotice(string? text) { }
+
+    /// <summary>
+    /// UI review 2026-12-03 (EG11, IT7): whether <see cref="Notice"/> reports a failure ("Format failed: …", a rejected Apply). The
+    /// status bar marks it as one; a failure drawn like "Formatted." read as a success.
+    /// </summary>
+    bool NoticeIsError => false;
+
+    /// <summary>Say what an editor action did, marked as a failure when <paramref name="isError"/>; null or blank clears it.</summary>
+    void SetNotice(string? text, bool isError) => SetNotice(text);
 }
 
 /// <summary>
@@ -128,8 +137,19 @@ public sealed record RunSnapshot(ExecutionPhase Phase, DateTimeOffset? StartedAt
             ExecuteStatus.Cancelled => ExecutionPhase.Cancelled,
             _ => ExecutionPhase.Failed,
         };
-        return new(phase, startedAt, result.ElapsedMs, rows, phase == ExecutionPhase.Succeeded ? null : result.ErrorMessage);
+        // Spec 048 (T111, web-ui.md §7): a script refused before anything ran says so in the status bar.
+        // Live QA cycle 2 (M2): a script refused because it could not be read is a syntax problem, not a permission one.
+        var outcome = !AkmlSql.Core.Team.StatementRefusalTexts.IsRefusal(result) ? null
+            : (result.MessageDetails ?? Array.Empty<ExecuteMessageDto>()).Any(m => m.Kind == ExecuteMessageKind.Error
+                && AkmlSql.Core.Team.StatementRefusalTexts.IsSyntaxText(m.Text)) ? NotRunSyntax : NotRunPermission;
+        return new(phase, startedAt, result.ElapsedMs, rows, phase == ExecutionPhase.Succeeded ? null : result.ErrorMessage, outcome);
     }
+
+    /// <summary>Spec 048: the status bar's outcome for a script the user's role may not run.</summary>
+    public const string NotRunPermission = "Not run: permission";
+
+    /// <summary>Live QA cycle 2 (M2): the status bar's outcome for a script AKML could not read, so could not check.</summary>
+    public const string NotRunSyntax = "Not run: syntax error";
 }
 
 /// <summary>A result as the editor page showed it: the reply, the connection generation it was read under, where the executed text
@@ -202,10 +222,15 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
 
     public DateTimeOffset? NoticeAt { get; private set; }
 
-    public void SetNotice(string? text)
+    public bool NoticeIsError { get; private set; }
+
+    public void SetNotice(string? text) => SetNotice(text, isError: false);
+
+    public void SetNotice(string? text, bool isError)
     {
         Notice = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
         NoticeAt = Notice == null ? null : _clock();
+        NoticeIsError = Notice != null && isError;
         Changed?.Invoke();
     }
 
@@ -220,6 +245,7 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         // A run's outcome takes over the status bar; "Formatted." from before it would describe an older moment.
         Notice = null;
         NoticeAt = null;
+        NoticeIsError = false;
         Changed?.Invoke();
     }
 
@@ -230,7 +256,7 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         _elapsedMs = run.ElapsedMs;
         Phase = run.Phase;
         ErrorMessage = run.ErrorMessage;
-        _outcome = null;
+        _outcome = run.Outcome;
         Changed?.Invoke();
     }
 
@@ -252,6 +278,7 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         {
             Notice = null;
             NoticeAt = null;
+            NoticeIsError = false;
         }
         Changed?.Invoke();
     }

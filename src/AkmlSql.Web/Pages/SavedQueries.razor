@@ -1,0 +1,867 @@
+@page "/saved-queries"
+@*
+    Spec 048 (T083, web-ui.md §5, FR-033–FR-039, FR-041): the saved-queries library. The tree on the left (My queries and its
+    folders, Shared folders, Recently deleted), the folder's queries or the search's matches in the middle, the chosen query's
+    text on the right. Each row opens, lists versions, deletes, and from More renames, moves, duplicates and downloads.
+    An administrator with activity.review picks a user and reviews that library read-only; anyone else in Team mode is told
+    administrators can do that. Served by the engine (library.v1) for the signed-in user, or for the owner without Team mode.
+*@
+@using System.Globalization
+@using System.Text.RegularExpressions
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Library
+@using Microsoft.AspNetCore.Components.Forms
+@implements IDisposable
+@inject ILibraryService Library
+@inject LibraryEditorFlow LibraryFlow
+@inject IQueryTabs QueryTabs
+@inject IDialogService Dialogs
+@inject INotificationService Notifications
+@inject IFileDownloader Downloader
+@inject NavigationManager Nav
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+
+<PageTitle>Saved queries — AKML SQL</PageTitle>
+
+<div class="akml-page akml-library" data-testid="saved-queries-page">
+    @* UI review 2026-12-03, TH13: the header padded as History's and Snippets' are (library.css). *@
+    <div class="akml-page-header akml-library-header" data-testid="page-header">
+        <h1 class="akml-page-title" data-testid="page-title">Saved queries</h1>
+        <span class="akml-page-spacer"></span>
+        <div class="akml-page-actions" data-testid="page-actions">
+            @if (CanReview)
+            {
+                <label class="akml-visually-hidden" for="akml-library-review">Review a user's saved queries</label>
+                <select id="akml-library-review" class="akml-select" data-testid="library-review-user" value="@(_forUserId ?? "")"
+                        @onchange="OnReviewUserChangedAsync">
+                    <option value="">My saved queries</option>
+                    @foreach (var user in _users)
+                    {
+                        <option value="@user.Id">@($"{user.DisplayName} ({user.Username})")</option>
+                    }
+                </select>
+            }
+            @if (_forUserId == null && CanShare && Library.IsAvailable)
+            {
+                <button type="button" class="akml-btn" data-testid="library-new-shared" @onclick="NewSharedFolderAsync">
+                    <Icon Name="folder-plus" /><span>New shared folder</span>
+                </button>
+            }
+            @if (!ReadOnly && Library.IsAvailable)
+            {
+                <button type="button" class="akml-btn" data-testid="library-new-folder" @onclick="NewFolderAsync"
+                        title="A new folder in the folder shown (My queries when none is)">
+                    <Icon Name="folder-plus" /><span>New folder</span>
+                </button>
+                @* The Snippets idiom: the label opens the file picker; the word names the file input, so it stays in the tree. *@
+                <label class="akml-btn" data-testid="library-import" title="Import .sql files into the folder shown">
+                    <Icon Name="upload" /><span>Import .sql files</span>
+                    <InputFile class="akml-visually-hidden" accept=".sql,.txt" multiple data-testid="library-import-input" OnChange="ImportAsync" />
+                </label>
+            }
+            <button type="button" class="akml-btn" data-testid="library-refresh" @onclick="() => LoadAsync()" title="Refresh">
+                <Icon Name="refresh-cw" /><span>Refresh</span>
+            </button>
+        </div>
+    </div>
+
+    @if (ShowAdminNotice)
+    {
+        <p class="akml-hint akml-library-notice" data-testid="library-admin-notice">
+            <Icon Name="info" Size="14" /> Administrators can view your private saved queries.
+        </p>
+    }
+    @if (_forUserId != null)
+    {
+        <div class="akml-library-banner" role="status" data-testid="library-review-banner">
+            <Icon Name="eye" Size="14" />
+            <span>You are reviewing @_forUserName's saved queries. They are read-only, and opening one is recorded in the audit log.</span>
+            <button type="button" class="akml-btn akml-btn--compact" data-testid="library-review-leave" @onclick="LeaveReviewAsync">Back to my saved queries</button>
+        </div>
+    }
+
+    @if (!Library.IsAvailable)
+    {
+        <div class="akml-empty" data-testid="library-unavailable">
+            <p class="akml-empty-title">Saved queries are kept by the AKML server.</p>
+            <p class="akml-hint">Connect this browser to an AKML server to save, search and open your queries.</p>
+        </div>
+    }
+    else
+    {
+        <div class="akml-library-body">
+            <aside class="akml-library-side" aria-label="Folders and search">
+                <input type="search" class="akml-input akml-library-search" placeholder="Search name, description and text…"
+                       aria-label="Search saved queries" spellcheck="false" data-testid="library-search" value="@_search" @oninput="OnSearchInput" />
+                <LibraryTree Folders="Folders" Counts="_counts" Selected="@(Searching ? null : _node)" SelectedChanged="SelectNodeAsync" />
+            </aside>
+
+            <section class="akml-library-list" aria-labelledby="akml-library-list-title" data-testid="library-list">
+                <div class="akml-library-list-header">
+                    <h2 class="akml-library-list-title" id="akml-library-list-title" data-testid="library-list-title">@ListTitle</h2>
+                    @if (!Searching && GrantRoot is { } grantRoot && CanSetGrants(grantRoot))
+                    {
+                        <button type="button" class="akml-btn akml-btn--compact" data-testid="folder-grants" @onclick="() => _grantsFor = grantRoot">Who has access</button>
+                    }
+                    @if (!ReadOnly && !Searching && SelectedFolder is { } folder && (folder.ParentId != null || folder.Kind == FolderKinds.Shared))
+                    {
+                        <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-folder-actions"
+                                aria-label="@($"Actions for the folder {folder.Name}")" aria-haspopup="menu" title="Folder actions"
+                                @onclick="e => OpenFolderMenuAsync(e, folder)"><Icon Name="ellipsis-vertical" /></button>
+                    }
+                </div>
+                @if (_error != null)
+                {
+                    <p class="akml-field-error" role="alert" data-testid="library-error">@_error</p>
+                }
+                @if (_forUserId == null && SelectedFolder?.Access is FolderAccessLevels.View or FolderAccessLevels.Review)
+                {
+                    <p class="akml-hint" role="note" data-testid="library-readonly-reason">You have view access. Open and run queries, or copy them to My queries to save your changes.</p>
+                }
+                @if (_node == LibraryTree.DeletedNode && !Searching)
+                {
+                    <p class="akml-hint" data-testid="library-deleted-note">Items here are removed for good after 30 days.</p>
+                }
+                @if (_loading)
+                {
+                    <p class="akml-hint">Loading…</p>
+                }
+                else if (Searching)
+                {
+                    @Rows(_searchResult?.Queries ?? Array.Empty<QueryHeaderDto>(), deleted: false, $"No saved query matches “{_search.Trim()}”.")
+                }
+                else if (_node == LibraryTree.SharedNode)
+                {
+                    var sharedRoots = Folders.Where(f => f.Kind == FolderKinds.Shared && f.ParentId == null).ToArray();
+                    @if (sharedRoots.Length == 0)
+                    {
+                        <div class="akml-empty" data-testid="library-empty"><p class="akml-hint">No shared folders. @SharedEmptyReason</p></div>
+                    }
+                    else
+                    {
+                        <ul class="akml-library-rows">
+                            @foreach (var shared in sharedRoots)
+                            {
+                                <li><button type="button" class="akml-btn" @onclick="() => SelectNodeAsync(shared.Id)"><Icon Name="folder" />@shared.Name</button></li>
+                            }
+                        </ul>
+                    }
+                }
+                else if (_node == LibraryTree.DeletedNode)
+                {
+                    @DeletedRows()
+                }
+                else
+                {
+                    @Rows(QueriesIn(_node), deleted: false, EmptyText)
+                }
+            </section>
+
+            <section class="akml-library-preview-pane" aria-label="Query text" data-testid="library-preview-pane">
+                @if (_preview is { } query)
+                {
+                    <div class="akml-library-preview-header">
+                        <span class="akml-library-preview-name" data-testid="library-preview-name">@query.Name</span>
+                        <span class="akml-hint">@Meta(query.Version, query.ModifiedUtc, query.ModifiedBy, query.Database)</span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(query.Description))
+                    {
+                        <p class="akml-library-preview-description" data-testid="library-preview-description">@query.Description</p>
+                    }
+                    <pre class="akml-library-preview" data-testid="library-preview">@query.SqlText</pre>
+                }
+                else
+                {
+                    @* UI review 2026-12-03, TH13: the empty state Snippets uses (a title and a line, centred). *@
+                    <div class="akml-empty akml-library-preview-empty" data-testid="library-preview-empty">
+                        <p class="akml-empty-title">No saved query selected</p>
+                        <p>Select a saved query to see its text here.</p>
+                    </div>
+                }
+            </section>
+        </div>
+    }
+</div>
+
+@if (_versionsFor is { } versioned)
+{
+    <LibraryVersionsDialog Query="versioned" ForUserId="@_forUserId" ReadOnly="@(!QueryWritable(versioned))" OnClose="() => _versionsFor = null" OnRestored="OnVersionRestoredAsync" />
+}
+@if (_grantsFor is { } grantsFor)
+{
+    <FolderGrantsEditor Folder="grantsFor" OnSaved="GrantsSavedAsync" OnCancel="() => _grantsFor = null" />
+}
+@if (_menu is { } menu)
+{
+    <ContextMenu Items="menu.Items" X="menu.X" Y="menu.Y" OnClose="() => _menu = null" TestId="library-menu" AriaLabel="Saved query actions" />
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "review")] public string? ReviewUser { get; set; }
+    private bool _queryApplied;
+    private string? _lastReviewParameter;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_queryApplied && ReviewUser == _lastReviewParameter) return;
+        _queryApplied = true; _lastReviewParameter = ReviewUser;
+        var next = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
+        if (next == _forUserId) return;
+        _forUserId = next;
+        _forUserName = _users.FirstOrDefault(u => u.Id == next)?.DisplayName;
+        await LoadAsync();
+    }
+    private LibraryResponse? _tree;
+    private LibraryResponse? _deleted;
+    private LibraryResponse? _searchResult;
+    private Dictionary<string, int> _counts = new();
+    private string? _node;
+    private string _search = string.Empty;
+    private QueryHeaderDto? _selected;
+    private QueryDto? _preview;
+    private QueryHeaderDto? _versionsFor;
+    private FolderDto? _grantsFor;
+    private string? _forUserId;
+    private string? _forUserName;
+    private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
+    private string? _error;
+    private bool _loading = true;
+    private (double X, double Y, IReadOnlyList<MenuItem> Items)? _menu;
+    private CancellationTokenSource? _searchDelay;
+    private ITeamAccount? _team;
+    private IEngineBridge? _bridge;
+
+    private ITeamAdminClient? AdminClient => Services.GetService(typeof(ITeamAdminClient)) as ITeamAdminClient;
+
+    /// <summary>An administrator with activity.review in Team mode may pick a user and review that library (FR-041).</summary>
+    private bool CanReview => _team is { IsTeamOn: true } team && team.HasPermission(TeamPermissions.ActivityReview);
+
+    /// <summary>web-ui.md §5: in Team mode, everyone who is not an administrator is told administrators can see their queries.</summary>
+    private bool ShowAdminNotice => _team is { IsTeamOn: true, IsAdministrator: false } && Library.IsAvailable;
+
+    private bool ReadOnly => _forUserId != null || (!Searching && SelectedFolder?.Access is FolderAccessLevels.View or FolderAccessLevels.Review);
+
+    private bool CanShare => _team is { IsTeamOn: true } team && team.HasPermission(TeamPermissions.FoldersShare);
+
+    private bool QueryWritable(QueryHeaderDto query) => _forUserId == null &&
+        Folders.FirstOrDefault(f => f.Id == query.FolderId)?.Access is FolderAccessLevels.Owner or FolderAccessLevels.Edit;
+
+    private FolderDto? GrantRoot
+    {
+        get
+        {
+            var folder = SelectedFolder;
+            var seen = new HashSet<string>();
+            while (folder?.ParentId != null && seen.Add(folder.Id)) folder = Folders.FirstOrDefault(f => f.Id == folder.ParentId);
+            return folder?.Kind == FolderKinds.Shared ? folder : null;
+        }
+    }
+
+    private bool CanSetGrants(FolderDto folder) => _forUserId == null && folder.Access == FolderAccessLevels.Owner;
+
+    private bool Searching => !string.IsNullOrWhiteSpace(_search);
+
+    private IReadOnlyList<FolderDto> Folders => _tree?.Folders ?? Array.Empty<FolderDto>();
+
+    private FolderDto? Root => Folders.FirstOrDefault(f => f.ParentId == null && f.DeletedUtc == null && f.Kind == FolderKinds.Private);
+
+    private FolderDto? SelectedFolder => Folders.FirstOrDefault(f => f.Id == _node && f.DeletedUtc == null);
+
+    private string ListTitle =>
+        Searching ? "Search results"
+        : _node == LibraryTree.SharedNode ? "Shared folders"
+        : _node == LibraryTree.DeletedNode ? "Recently deleted"
+        : SelectedFolder?.Name ?? "My queries";
+
+    private string EmptyText =>
+        SelectedFolder is { ParentId: null }
+            ? (ReadOnly ? "No saved queries." : "No saved queries yet. In the editor, Save to Saved queries (Ctrl+K, Ctrl+Q) puts a query here.")
+            : "This folder is empty.";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        _forUserId = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
+        _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
+        if (_bridge != null) _bridge.StateChanged += OnBridgeChanged;
+        await LoadAsync();
+        if (CanReview) await LoadUsersAsync();
+    }
+
+    private void OnBridgeChanged(BridgeState state)
+    {
+        if (state == BridgeState.Open) _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    public void Dispose()
+    {
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeChanged;
+        _searchDelay?.Cancel();
+        _searchDelay?.Dispose();
+    }
+
+    // ── loading ──────────────────────────────────────────────────────────────────────────────────────────
+
+    private async Task LoadAsync(string? select = null)
+    {
+        if (!Library.IsAvailable) { _loading = false; return; }
+        _loading = true;
+        _error = null;
+        var tree = await Library.TreeAsync(_forUserId);
+        _loading = false;
+        if (!tree.Ok)
+        {
+            _error = tree.Message ?? "Saved queries could not be read.";
+            _tree = null;
+            return;
+        }
+        _tree = tree;
+        _counts = tree.Queries.GroupBy(q => q.FolderId).ToDictionary(g => g.Key, g => g.Count());
+        if (select != null) _node = select;
+        if (_node == null || (_node != LibraryTree.SharedNode && _node != LibraryTree.DeletedNode && SelectedFolder == null)) _node = Root?.Id;
+        if (_node == LibraryTree.DeletedNode) await LoadDeletedAsync();
+        if (Searching) await SearchAsync();
+        if (_selected != null && tree.Queries.All(q => q.Id != _selected.Id) && _searchResult?.Queries.Any(q => q.Id == _selected.Id) != true)
+        {
+            _selected = null;
+            _preview = null;
+        }
+    }
+
+    private async Task LoadDeletedAsync()
+    {
+        var deleted = await Library.DeletedAsync(_forUserId);
+        if (!deleted.Ok) _error = deleted.Message ?? "Recently deleted could not be read.";
+        _deleted = deleted.Ok ? deleted : null;
+    }
+
+    private async Task LoadUsersAsync()
+    {
+        if (AdminClient is not { } admin) return;
+        var directory = await admin.DirectoryAsync(includeDeleted: true);
+        var me = _team?.Account?.UserId;
+        _users = directory.Users.Where(u => u.Id != me).OrderBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        _forUserName = _users.FirstOrDefault(u => u.Id == _forUserId) is { } user ? (user.IsDeleted ? user.Username + " (deleted account)" : user.DisplayName) : null;
+    }
+
+    private IReadOnlyList<QueryHeaderDto> QueriesIn(string? folderId) =>
+        (_tree?.Queries ?? Array.Empty<QueryHeaderDto>()).Where(q => q.FolderId == folderId)
+            .OrderBy(q => q.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+
+    private async Task SelectNodeAsync(string node)
+    {
+        _search = string.Empty;
+        _searchResult = null;
+        _node = node;
+        _error = null;
+        if (node == LibraryTree.DeletedNode) await LoadDeletedAsync();
+    }
+
+    // ── search ───────────────────────────────────────────────────────────────────────────────────────────
+
+    private async Task OnSearchInput(ChangeEventArgs e)
+    {
+        _search = e.Value?.ToString() ?? string.Empty;
+        _searchDelay?.Cancel();
+        _searchDelay?.Dispose();
+        _searchDelay = new CancellationTokenSource();
+        var token = _searchDelay.Token;
+        if (!Searching) { _searchResult = null; return; }
+        try { await Task.Delay(250, token); }
+        catch (TaskCanceledException) { return; }
+        await SearchAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        var text = _search.Trim();
+        if (text.Length == 0) return;
+        var reply = await Library.SearchAsync(text, _forUserId);
+        if (!string.Equals(text, _search.Trim(), StringComparison.Ordinal)) return;   // a newer search is on its way
+        _searchResult = reply.Ok ? reply : null;
+        _error = reply.Ok ? null : reply.Message ?? "The search failed.";
+    }
+
+    /// <summary>The excerpt with each search word marked (web-ui.md §5: highlighted excerpts).</summary>
+    internal static RenderFragment Highlight(string excerpt, string search) => __builder =>
+    {
+        var words = Regex.Matches(search ?? string.Empty, @"[\p{L}\p{N}_]+").Select(m => Regex.Escape(m.Value)).Distinct().ToList();
+        if (words.Count == 0) { __builder.AddContent(0, excerpt); return; }
+        var pattern = new Regex("(" + string.Join("|", words) + ")", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        int seq = 0;
+        // One capturing group: the parts alternate between text and a matched word.
+        var parts = pattern.Split(excerpt);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (parts[i].Length == 0) continue;
+            if (i % 2 == 1)
+            {
+                __builder.OpenElement(seq++, "mark");
+                __builder.AddAttribute(seq++, "class", "akml-library-hit");
+                __builder.AddContent(seq++, parts[i]);
+                __builder.CloseElement();
+            }
+            else
+            {
+                __builder.AddContent(seq++, parts[i]);
+            }
+        }
+    };
+
+    // ── rows ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    private RenderFragment Rows(IReadOnlyList<QueryHeaderDto> queries, bool deleted, string empty) => __builder =>
+    {
+        if (queries.Count == 0)
+        {
+            <div class="akml-empty" data-testid="library-empty"><p class="akml-hint">@empty</p></div>
+            return;
+        }
+        <ul class="akml-library-rows">
+            @foreach (var q in queries)
+            {
+                var query = q;
+                var selected = _selected?.Id == query.Id;
+                <li class="akml-library-row @(selected ? "is-selected" : null)" data-testid="@($"library-query-{query.Id}")">
+                    <button type="button" class="akml-library-row-main" aria-pressed="@(selected ? "true" : "false")"
+                            data-testid="library-select" @onclick="() => SelectQueryAsync(query)" @ondblclick="() => OpenAsync(query)">
+                        @* UI review 2026-12-03 (PS1, TV12): a long name is cut with an ellipsis; the title keeps it whole. *@
+                        <span class="akml-library-row-name" title="@query.Name">@query.Name</span>
+                        <span class="akml-hint">@Meta(query.Version, query.ModifiedUtc, query.ModifiedBy, query.Database)</span>
+                        @if (Searching && !string.IsNullOrEmpty(query.Excerpt))
+                        {
+                            <span class="akml-library-excerpt" data-testid="library-excerpt">@Highlight(query.Excerpt!, _search)</span>
+                        }
+                    </button>
+                    <span class="akml-library-row-actions">
+                        <button type="button" class="akml-btn akml-btn--compact" data-testid="library-open" title="Open in new tab"
+                                aria-label="@($"Open {query.Name} in a new tab")" @onclick="() => OpenAsync(query)">Open</button>
+                        <button type="button" class="akml-btn akml-btn--compact" data-testid="library-versions"
+                                aria-label="@($"Versions of {query.Name}")" @onclick="() => _versionsFor = query"><Icon Name="history" Size="14" /><span>Versions</span></button>
+                        @if (QueryWritable(query))
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-delete"
+                                    aria-label="@($"Delete {query.Name}")" title="Delete (kept in Recently deleted for 30 days)"
+                                    @onclick="() => DeleteAsync(query)"><Icon Name="trash-2" Size="14" /></button>
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-more"
+                                    aria-label="@($"More actions for {query.Name}")" aria-haspopup="menu" title="Rename, move, duplicate, download"
+                                    @onclick="e => OpenQueryMenuAsync(e, query)"><Icon Name="ellipsis-vertical" Size="14" /></button>
+                        }
+                        else
+                        {
+                            @if (_forUserId == null && Folders.Any(f => f.Id == query.FolderId && f.Kind == FolderKinds.Shared))
+                            {
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="library-copy" @onclick="() => CopyToMineAsync(query)">Copy to My queries</button>
+                            }
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--icon" data-testid="library-download"
+                                    aria-label="@($"Download {query.Name}")" title="Download .sql"
+                                    @onclick="() => DownloadAsync(query)"><Icon Name="download" Size="14" /></button>
+                        }
+                    </span>
+                </li>
+            }
+        </ul>
+    };
+
+    private RenderFragment DeletedRows() => __builder =>
+    {
+        var folders = _deleted?.Folders ?? Array.Empty<FolderDto>();
+        var queries = _deleted?.Queries ?? Array.Empty<QueryHeaderDto>();
+        if (folders.Length == 0 && queries.Length == 0)
+        {
+            <div class="akml-empty" data-testid="library-empty"><p class="akml-hint">Nothing was deleted in the last 30 days.</p></div>
+            return;
+        }
+        <ul class="akml-library-rows">
+            @foreach (var f in folders)
+            {
+                var folder = f;
+                <li class="akml-library-row" data-testid="@($"library-deleted-folder-{folder.Id}")">
+                    <span class="akml-library-row-main">
+                        <span class="akml-library-row-name" title="@folder.Name"><Icon Name="folder" Size="14" /> @folder.Name</span>
+                        <span class="akml-hint">@DeletedText(folder.DeletedUtc)</span>
+                    </span>
+                    @DeletedActions(folder.Name, null, folder.Id, CanPurge(folder))
+                </li>
+            }
+            @foreach (var q in queries)
+            {
+                var query = q;
+                <li class="akml-library-row" data-testid="@($"library-query-{query.Id}")">
+                    <span class="akml-library-row-main">
+                        <span class="akml-library-row-name" title="@query.Name">@query.Name</span>
+                        <span class="akml-hint">@Meta(query.Version, query.ModifiedUtc, query.ModifiedBy, query.Database)</span>
+                    </span>
+                    @DeletedActions(query.Name, query.Id, null, canPurge: true)
+                </li>
+            }
+        </ul>
+    };
+
+    private RenderFragment DeletedActions(string name, string? queryId, string? folderId, bool canPurge) => __builder =>
+    {
+        if (ReadOnly) return;
+        <span class="akml-library-row-actions">
+            <button type="button" class="akml-btn akml-btn--compact" data-testid="library-restore" aria-label="@($"Restore {name}")"
+                    @onclick="() => RestoreAsync(name, queryId, folderId)"><Icon Name="archive-restore" Size="14" /><span>Restore</span></button>
+            @if (canPurge)
+            {
+                <button type="button" class="akml-btn akml-btn--compact akml-btn--danger" data-testid="library-purge" aria-label="@($"Delete {name} permanently")"
+                        @onclick="() => PurgeAsync(name, queryId, folderId)">Delete permanently</button>
+            }
+        </span>
+    };
+
+    /// <summary>
+    /// Review R14 (data-model §1.8, FR-039): an edit grant recycles and restores a shared folder; deleting it for good is for
+    /// its owner and administrators (the engine reports an administrator's access as Owner, and refuses anyone else).
+    /// </summary>
+    private static bool CanPurge(FolderDto folder) => folder.Kind != FolderKinds.Shared || folder.Access == FolderAccessLevels.Owner;
+
+    /// <summary>UI review 2026-12-03, PS11: why the Shared folders node is empty, and what leads on from there.</summary>
+    private string SharedEmptyReason =>
+        _team is not { IsTeamOn: true } ? "Shared folders are part of Team mode, which is off on this AKML server."
+        : CanShare ? "New shared folder makes one and lets you choose who can use it."
+        : "An administrator can share a folder with you.";
+
+    private static string Meta(int version, DateTimeOffset modified, string? by, string? database)
+    {
+        var text = $"Version {version} · {modified.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)}";
+        if (!string.IsNullOrWhiteSpace(by)) text += $" by {by}";
+        if (!string.IsNullOrWhiteSpace(database)) text += $" · {database}";
+        return text;
+    }
+
+    private static string DeletedText(DateTimeOffset? deleted) =>
+        deleted is { } at ? $"Deleted {at.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)}" : "Deleted";
+
+    // ── query actions ────────────────────────────────────────────────────────────────────────────────────
+
+    private async Task SelectQueryAsync(QueryHeaderDto query)
+    {
+        _selected = query;
+        var reply = await Library.GetAsync(query.Id, _forUserId);
+        if (_selected?.Id != query.Id) return;
+        _preview = reply.Ok ? reply.Query : null;
+        if (!reply.Ok) _error = reply.Message ?? "The saved query could not be read.";
+    }
+
+    private async Task OpenAsync(QueryHeaderDto query)
+    {
+        var tab = await LibraryFlow.OpenAsync(QueryTabs, query.Id, _forUserId);
+        if (tab != null) Nav.NavigateTo("editor");
+    }
+
+    private async Task DeleteAsync(QueryHeaderDto query)
+    {
+        var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.Delete, QueryId = query.Id });
+        if (!Done(reply)) return;
+        Notifications.Notify($"Moved {query.Name} to Recently deleted.", NotificationKind.Success);
+        if (_selected?.Id == query.Id) { _selected = null; _preview = null; }
+        await LoadAsync();
+    }
+
+    private async Task RenameAsync(QueryHeaderDto query)
+    {
+        var name = await Dialogs.PromptAsync(new PromptRequest
+        {
+            Title = "Rename saved query", Label = "Name", InitialValue = query.Name, ConfirmLabel = "Rename", MaxLength = 200,
+            Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : null,
+        });
+        if (name == null || name.Trim() == query.Name) return;
+        if (Done(await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.Rename, QueryId = query.Id, Name = name.Trim() })))
+            await LoadAsync();
+    }
+
+    private async Task MoveAsync(QueryHeaderDto query, string folderId)
+    {
+        if (Done(await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.Move, QueryId = query.Id, TargetFolderId = folderId })))
+            await LoadAsync();
+    }
+
+    private async Task DuplicateAsync(QueryHeaderDto query)
+    {
+        var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.Duplicate, QueryId = query.Id });
+        if (!Done(reply)) return;
+        Notifications.Notify($"Saved {reply.Query?.Name ?? "a copy"}.", NotificationKind.Success);
+        await LoadAsync();
+    }
+
+    private async Task CopyToMineAsync(QueryHeaderDto query)
+    {
+        var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.Duplicate, QueryId = query.Id, TargetFolderId = Root?.Id });
+        if (!Done(reply)) return;
+        Notifications.Notify($"Copied {query.Name} to My queries.", NotificationKind.Success);
+        await LoadAsync();
+    }
+
+    private async Task DownloadAsync(QueryHeaderDto query)
+    {
+        var reply = await Library.GetAsync(query.Id, _forUserId);
+        if (!reply.Ok || reply.Query == null) { _error = reply.Message ?? "The saved query could not be read."; return; }
+        var file = EditorDocument.SanitizeFileName(query.Name, 1) + ".sql";
+        await Downloader.DownloadTextAsync(file, "application/sql", reply.Query.SqlText, withBom: true);
+        Notifications.Notify($"Saved {file} to your downloads.", NotificationKind.Success);
+    }
+
+    private async Task OnVersionRestoredAsync(QueryHeaderDto query)
+    {
+        _versionsFor = null;
+        Notifications.Notify($"Restored as version {query.Version} of {query.Name}.", NotificationKind.Success);
+        await LoadAsync();
+        if (_selected?.Id == query.Id) await SelectQueryAsync(query);
+    }
+
+    private async Task OpenQueryMenuAsync(MouseEventArgs e, QueryHeaderDto query)
+    {
+        var moves = LibraryEditorFlow.FolderChoices(Folders).Where(f => f.Id != query.FolderId)
+            .Select(f => new MenuItem { Label = f.Path, TestId = $"library-move-to-{f.Id}", OnSelect = Rendered(() => MoveAsync(query, f.Id)) })
+            .ToList();
+        var (x, y) = await MenuAnchorAsync(e);
+        _menu = (x, y, new List<MenuItem>
+        {
+            new() { Label = "Rename…", TestId = "library-rename", OnSelect = Rendered(() => RenameAsync(query)) },
+            moves.Count > 0
+                ? new MenuItem { Label = "Move to", TestId = "library-move", Children = moves }
+                : new MenuItem { Label = "Move to", TestId = "library-move", Disabled = true, DisabledReason = "There is no other folder." },
+            new() { Label = "Duplicate", TestId = "library-duplicate", OnSelect = Rendered(() => DuplicateAsync(query)) },
+            MenuItem.Separator(),
+            new() { Label = "Download .sql", TestId = "library-download", OnSelect = Rendered(() => DownloadAsync(query)) },
+        });
+    }
+
+    /// <summary>
+    /// UI review 2026-12-03 (PS4, TM4): where a menu opens. A pointer click opens it at the pointer, as before. Enter or Space
+    /// on the button is a click with no pointer position (no click count, 0, 0), so the menu opens under the focused button
+    /// (js/akml-menu-anchor.js) instead of the window's top-left corner; with no answer, the event's position is kept.
+    /// </summary>
+    private async Task<(double X, double Y)> MenuAnchorAsync(MouseEventArgs e)
+    {
+        if (e.Detail == 0)
+        {
+            try
+            {
+                _anchor ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-menu-anchor.js");
+                if (_anchor != null && await _anchor.InvokeAsync<double[]?>("focusedCorner") is { Length: 2 } corner) return (corner[0], corner[1]);
+            }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+            catch (InvalidOperationException) { }
+        }
+        return (e.ClientX, e.ClientY + 8);
+    }
+
+    private IJSObjectReference? _anchor;
+
+    /// <summary>
+    /// UI review 2026-12-03, TM4: a menu command runs after its menu has closed (ContextMenu.RunAsync), from the menu's own
+    /// event, so the page would not render what the command changed (the list kept a renamed query's old name). The page
+    /// renders itself when the command is done.
+    /// </summary>
+    private Func<Task> Rendered(Func<Task> command) => async () =>
+    {
+        await command();
+        StateHasChanged();
+    };
+
+    // ── folder actions ───────────────────────────────────────────────────────────────────────────────────
+
+    private async Task NewFolderAsync()
+    {
+        var parent = SelectedFolder ?? Root;
+        if (parent == null) return;
+        var reply = await AskFolderNameAsync("New folder", $"In {parent.Name}.", "Create", null, parent.Id, exceptId: null,
+            name => new LibraryActionRequest { Action = LibraryActions.CreateFolder, FolderId = parent.Id, Name = name });
+        if (reply != null) await LoadAsync(reply.Folder?.Id);
+    }
+
+    private async Task NewSharedFolderAsync()
+    {
+        var reply = await AskFolderNameAsync("New shared folder", null, "Create", null, parentId: null, exceptId: null,
+            name => new LibraryActionRequest { Action = LibraryActions.CreateFolder, Shared = true, Name = name });
+        if (reply != null) { await LoadAsync(reply.Folder?.Id); _grantsFor = reply.Folder; }
+    }
+
+    internal const string FolderNameTaken = "A folder of that name is already here.";
+
+    /// <summary>
+    /// UI review 2026-12-03, PS5: a folder name that is taken is refused while the dialog is open, by the engine's rule
+    /// (LibraryStore.SiblingNameTaken: trimmed, any letter case, among the folders beside it that are not deleted; a shared
+    /// root among the shared roots), so the typed name is never lost. A refusal only the engine can find (another window made
+    /// that folder meanwhile) asks again with the name typed and the reason, instead of closing and writing it on the page.
+    /// Returns the engine's answer when it was done, or null when the user cancelled.
+    /// </summary>
+    private async Task<LibraryActionResponse?> AskFolderNameAsync(string title, string? message, string confirm, string? initial,
+        string? parentId, string? exceptId, Func<string, LibraryActionRequest> request)
+    {
+        var value = initial;
+        var note = message;
+        while (true)
+        {
+            var name = await Dialogs.PromptAsync(new PromptRequest
+            {
+                Title = title, Message = note ?? string.Empty, Label = "Folder name", InitialValue = value ?? string.Empty, ConfirmLabel = confirm, MaxLength = 100,
+                Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : FolderNameTakenHere(v, parentId, exceptId) ? FolderNameTaken : null,
+            });
+            if (name == null) return null;
+            if (exceptId != null && Folders.FirstOrDefault(f => f.Id == exceptId)?.Name == name.Trim()) return null;   // unchanged
+            var reply = await Library.ActAsync(request(name.Trim()));
+            if (reply.Ok) { _error = null; return reply; }
+            if (reply.Status != LibraryStatuses.Refused) { Done(reply); return null; }
+            value = name;
+            note = string.IsNullOrEmpty(message) ? reply.Message : $"{reply.Message} {message}";
+        }
+    }
+
+    private bool FolderNameTakenHere(string name, string? parentId, string? exceptId)
+    {
+        var key = name.Trim();
+        return Folders.Any(f => f.Id != exceptId && f.DeletedUtc == null && f.ParentId == parentId
+                                && (parentId != null || f.Kind == FolderKinds.Shared)
+                                && string.Equals(f.Name.Trim(), key, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task GrantsSavedAsync()
+    {
+        _grantsFor = null;
+        Notifications.Notify("Saved who has access to the folder.", NotificationKind.Success);
+        await LoadAsync();
+    }
+
+    private async Task OpenFolderMenuAsync(MouseEventArgs e, FolderDto folder)
+    {
+        var inside = DescendantsOf(folder.Id);
+        var sameKind = Folders.Where(f => f.Kind == folder.Kind).ToArray();
+        var moves = LibraryEditorFlow.FolderChoices(sameKind).Where(f => folder.ParentId != null && f.Id != folder.Id && f.Id != folder.ParentId && !inside.Contains(f.Id))
+            .Select(f => new MenuItem { Label = f.Path, TestId = $"library-folder-move-to-{f.Id}", OnSelect = Rendered(() => MoveFolderAsync(folder, f.Id)) })
+            .ToList();
+        var (x, y) = await MenuAnchorAsync(e);
+        _menu = (x, y, new List<MenuItem>
+        {
+            new() { Label = "Rename folder…", TestId = "library-folder-rename", OnSelect = Rendered(() => RenameFolderAsync(folder)) },
+            moves.Count > 0
+                ? new MenuItem { Label = "Move folder to", TestId = "library-folder-move", Children = moves }
+                : new MenuItem { Label = "Move folder to", TestId = "library-folder-move", Disabled = true, DisabledReason = "There is no other folder." },
+            MenuItem.Separator(),
+            new() { Label = "Delete folder…", TestId = "library-folder-delete", OnSelect = Rendered(() => DeleteFolderAsync(folder)) },
+        });
+    }
+
+    private HashSet<string> DescendantsOf(string id)
+    {
+        var found = new HashSet<string>();
+        var queue = new Queue<string>(new[] { id });
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var child in Folders.Where(f => f.ParentId == current))
+                if (found.Add(child.Id)) queue.Enqueue(child.Id);
+        }
+        return found;
+    }
+
+    private async Task RenameFolderAsync(FolderDto folder)
+    {
+        var reply = await AskFolderNameAsync("Rename folder", null, "Rename", folder.Name, folder.ParentId, folder.Id,
+            name => new LibraryActionRequest { Action = LibraryActions.RenameFolder, FolderId = folder.Id, Name = name });
+        if (reply != null) await LoadAsync();
+    }
+
+    private async Task MoveFolderAsync(FolderDto folder, string targetId)
+    {
+        if (Done(await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.MoveFolder, FolderId = folder.Id, TargetFolderId = targetId })))
+            await LoadAsync();
+    }
+
+    private async Task DeleteFolderAsync(FolderDto folder)
+    {
+        bool sure = await Dialogs.ConfirmAsync(new DialogRequest
+        {
+            Title = "Delete folder",
+            Message = $"Delete {folder.Name} and everything in it?",
+            Details = new[] { "The folder and its queries stay in Recently deleted for 30 days, where you can restore them." },
+            ConfirmLabel = "Delete folder",
+            Destructive = true,
+            DialogId = "library-folder-delete",
+        });
+        if (!sure) return;
+        if (Done(await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.DeleteFolder, FolderId = folder.Id })))
+            await LoadAsync(Root?.Id);
+    }
+
+    // ── recently deleted ─────────────────────────────────────────────────────────────────────────────────
+
+    private async Task RestoreAsync(string name, string? queryId, string? folderId)
+    {
+        var reply = await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.Restore, QueryId = queryId, FolderId = folderId });
+        if (!Done(reply)) return;
+        Notifications.Notify($"Restored {name}.", NotificationKind.Success);
+        await LoadAsync();
+    }
+
+    private async Task PurgeAsync(string name, string? queryId, string? folderId)
+    {
+        bool sure = await Dialogs.ConfirmAsync(new DialogRequest
+        {
+            Title = "Delete permanently",
+            Message = $"Delete {name} permanently?",
+            Details = new[] { "It cannot be restored afterwards, and its versions go with it." },
+            ConfirmLabel = "Delete permanently",
+            Destructive = true,
+            DialogId = "library-purge",
+        });
+        if (!sure) return;
+        if (Done(await Library.ActAsync(new LibraryActionRequest { Action = LibraryActions.Purge, QueryId = queryId, FolderId = folderId })))
+            await LoadAsync();
+    }
+
+    // ── import, review ───────────────────────────────────────────────────────────────────────────────────
+
+    private async Task ImportAsync(InputFileChangeEventArgs e)
+    {
+        var folderId = SelectedFolder?.Id;
+        var files = new List<ImportFileDto>();
+        var tooLarge = new List<string>();
+        foreach (var file in e.GetMultipleFiles(500))
+        {
+            if (file.Size > EditorDocumentFlow.MaxFileBytes) { tooLarge.Add($"{file.Name} (over 10 MB)"); continue; }
+            await using var stream = file.OpenReadStream(EditorDocumentFlow.MaxFileBytes);
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            var decoded = EditorDocument.DecodeFile(buffer.ToArray());
+            if (decoded.Error != null) { tooLarge.Add($"{file.Name} ({decoded.Error.TrimEnd('.')})"); continue; }
+            files.Add(new ImportFileDto { Name = file.Name, Content = decoded.Text! });
+        }
+        var reply = await Library.ImportAsync(folderId, files);
+        reply.Skipped = tooLarge.Concat(reply.Skipped ?? Array.Empty<string>()).ToArray();
+        Notifications.Notify(LibraryService.ImportSummary(reply), reply.Ok && reply.Skipped.Length == 0 ? NotificationKind.Success : NotificationKind.Warning,
+            TimeSpan.FromSeconds(10));
+        await LoadAsync();
+    }
+
+    private async Task OnReviewUserChangedAsync(ChangeEventArgs e)
+    {
+        var id = e.Value?.ToString();
+        _forUserId = string.IsNullOrEmpty(id) ? null : id;
+        _forUserName = _users.FirstOrDefault(u => u.Id == _forUserId)?.DisplayName;
+        _node = null;
+        _selected = null;
+        _preview = null;
+        _search = string.Empty;
+        _searchResult = null;
+        await LoadAsync();
+    }
+
+    private Task LeaveReviewAsync() => OnReviewUserChangedAsync(new ChangeEventArgs { Value = string.Empty });
+
+    /// <summary>The engine's words for a refused action, on the page; true when it was done.</summary>
+    private bool Done(LibraryActionResponse reply)
+    {
+        if (reply.Ok) { _error = null; return true; }
+        _error = reply.Message ?? "That did not work.";
+        return false;
+    }
+}

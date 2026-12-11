@@ -1,0 +1,242 @@
+@*
+    Spec 048 (T130, contracts/web-ui.md §10, FR-029, FR-030, research R12): who may use a shared connection — roles and users,
+    each with a level (read only · read and change data · full access). Saving replaces the grants; whoever lost the connection
+    is disconnected at once and told why. A read-only grant on a connection whose login can change data carries the R12 warning.
+    UI review 2026-12-03: it takes the keyboard through the akml-ui.js focus stack and keeps focus in the dialog after Add,
+    Remove and Save (TA3, TV3, R18); problems are a list inside an alert (TV14); a long name cannot push Add out of the dialog
+    (TV2); an access box keeps its text in a hovered row in high contrast (R47).
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@inject ITeamAdminClient Admin
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="akml-scrim">
+    <div @ref="_panel" tabindex="-1" class="akml-dialog akml-conn-grants" role="dialog" aria-modal="true" aria-labelledby="conn-grants-title"
+         data-testid="admin-connection-grants" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header">
+            <h2 id="conn-grants-title" class="akml-dialog-title">Who can use @Connection.Name</h2>
+        </div>
+        <div class="akml-dialog-body akml-conn-grants-body">
+            @if (_rows.Count == 0)
+            {
+                <p class="akml-hint" data-testid="admin-connection-grants-empty">No one can use this connection yet.</p>
+            }
+            else
+            {
+                <table class="akml-table">
+                    <thead><tr><th scope="col">Role or user</th><th scope="col">Access</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var row in _rows)
+                        {
+                            var r = row;
+                            <tr data-testid="@($"admin-connection-grant-{r.Type}-{r.Id}")">
+                                <td class="akml-conn-grants-name">@NameOf(r.Type, r.Id) <span class="akml-pill akml-pill--neutral">@(r.Type == PrincipalTypes.Role ? "Role" : "User")</span></td>
+                                <td>
+                                    <select class="akml-input" aria-label="@($"Access for {NameOf(r.Type, r.Id)}")" data-testid="admin-connection-grant-level"
+                                            value="@r.Level" @onchange="e => r.Level = e.Value?.ToString() ?? GrantLevels.Read">
+                                        @foreach (var level in GrantLevels.All) { <option value="@level">@Capitalised(GrantLevels.Label(level))</option> }
+                                    </select>
+                                </td>
+                                <td><button type="button" id="@RemoveId(r)" class="akml-btn akml-btn--compact" data-testid="admin-connection-grant-remove"
+                                            aria-label="@($"Remove {NameOf(r.Type, r.Id)}")" @onclick="() => Remove(r)">Remove</button></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+
+            <div class="akml-conn-grants-add">
+                <select id="@PickerId" class="akml-input" aria-label="Role or user to add" data-testid="admin-connection-grant-principal" @bind="_adding">
+                    <option value="">Add a role or user…</option>
+                    <optgroup label="Roles">
+                        @foreach (var role in _roles.Where(x => !_rows.Any(g => g.Type == PrincipalTypes.Role && g.Id == x.Id)))
+                        {
+                            <option value="@($"{PrincipalTypes.Role}:{role.Id}")">@role.Name</option>
+                        }
+                    </optgroup>
+                    <optgroup label="Users">
+                        @foreach (var user in _users.Where(x => !x.IsDeleted && !_rows.Any(g => g.Type == PrincipalTypes.User && g.Id == x.Id)))
+                        {
+                            <option value="@($"{PrincipalTypes.User}:{user.Id}")">@user.DisplayName (@user.Username)</option>
+                        }
+                    </optgroup>
+                </select>
+                <button type="button" class="akml-btn" data-testid="admin-connection-grant-add" disabled="@string.IsNullOrEmpty(_adding)" @onclick="Add">Add</button>
+            </div>
+
+            @if (LoginCanWrite == true && _rows.Any(r => r.Level == GrantLevels.Read))
+            {
+                <p class="akml-conn-warning" role="note" data-testid="admin-connection-grants-canwrite">@ConnectionEditor.CanWriteText(Connection.DefaultDatabase, LoginWriteScope)</p>
+            }
+
+            @if (_problems.Count > 0)
+            {
+                <div class="akml-field-error akml-dialog-problems" role="alert" data-testid="admin-connection-grants-problems">
+                    <ul>@foreach (var p in _problems) { <li>@p</li> }</ul>
+                </div>
+            }
+        </div>
+        <div class="akml-dialog-footer">
+            <button @ref="_cancel" type="button" class="akml-btn" data-testid="admin-connection-grants-cancel" @onclick="CancelAsync">Cancel</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-connection-grants-save" aria-disabled="@(_busy ? "true" : null)" @onclick="SaveAsync">Save</button>
+        </div>
+    </div>
+</div>
+
+<style>
+    .akml-conn-grants { width: min(620px, calc(100vw - 32px)); }
+    /* One column no wider than the body: an auto track grows to the widest content (TV2). */
+    .akml-conn-grants-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--akml-scalar-spacing-s); }
+    .akml-conn-grants-add { display: flex; gap: var(--akml-scalar-spacing-xs); }
+    /* A select is as wide as its longest option unless told otherwise: a long user name pushed Add out of the dialog (TV2). */
+    .akml-conn-grants-add select { flex: 1 1 0; min-width: 0; }
+    .akml-conn-grants-name { overflow-wrap: anywhere; }
+    /* A rule beside every message, not only its colour: in high contrast an error and a hint are the same colour (TA15). */
+    .akml-dialog-problems { border-left: 3px solid currentColor; padding-left: var(--akml-scalar-spacing-s); }
+    .akml-dialog-problems ul { margin: 0; padding-left: 1.25em; }
+    .akml-conn-grants .akml-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; pointer-events: none; }
+    /* shell.css turns every descendant of a hovered table row to the inverse text colour in high contrast; a select keeps its
+       field fill, so its value vanished (R47). The field keeps the field's own text colour. */
+    [data-akml-theme="high-contrast"] .akml-conn-grants .akml-table tbody tr:hover select,
+    [data-akml-theme="high-contrast"] .akml-conn-grants .akml-table tbody tr:hover select option { color: var(--akml-text-primary); }
+    .akml-conn-grants .akml-conn-warning { margin: 0; padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); border-left: 3px solid var(--akml-status-warning); }
+</style>
+
+@code {
+    [Parameter, EditorRequired] public SharedConnectionDto Connection { get; set; } = default!;
+
+    /// <summary>What the last test said about the login (research R12); null when it was not tested.</summary>
+    [Parameter] public bool? LoginCanWrite { get; set; }
+
+    /// <summary>Where the login's write permission comes from (<see cref="LoginWriteScopes"/>), from the same test.</summary>
+    [Parameter] public string? LoginWriteScope { get; set; }
+
+    [Parameter] public EventCallback OnSaved { get; set; }
+
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    internal sealed class Row
+    {
+        public string Type { get; init; } = PrincipalTypes.Role;
+        public string Id { get; init; } = string.Empty;
+        public string Level { get; set; } = GrantLevels.Read;
+    }
+
+    private List<Row> _rows = new();
+    private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
+    private RoleDto[] _roles = Array.Empty<RoleDto>();
+    private string _adding = string.Empty;
+    private List<string> _problems = new();
+    private bool _busy;
+    private ElementReference _panel, _cancel;
+    private IJSObjectReference? _ui;
+    private bool _focusStashed;
+    private string? _focusNext;
+
+    private const string PickerId = "conn-grants-principal";
+
+    private static string RemoveId(Row r) => $"conn-grant-remove-{r.Type}-{r.Id}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var directory = await Admin.DirectoryAsync();
+        _users = directory.Users;
+        _roles = directory.Roles;
+        var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.GetGrants, ConnectionId = Connection.Id });
+        if (!reply.Ok) { _problems = new List<string> { reply.Message ?? "The grants could not be read." }; return; }
+        _rows = reply.Grants.Select(g => new Row { Type = g.PrincipalType, Id = g.PrincipalId, Level = g.Level }).ToList();
+    }
+
+    /// <summary>Contracts/web-ui.md: the existing focus stack — the opener is remembered, Tab stays inside, focus starts on Cancel.
+    /// After Add or Remove, focus goes to a control that is still there (<see cref="_focusNext"/>).</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            if (firstRender)
+            {
+                _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                if (_ui != null)
+                {
+                    _focusStashed = await _ui.InvokeAsync<bool>("stashFocus", ".akml-conn-grants");
+                    await _ui.InvokeVoidAsync("trapTab", _panel);
+                }
+                await _cancel.FocusAsync();
+            }
+            if (_focusNext is { } id && _ui != null)
+            {
+                _focusNext = null;
+                await _ui.InvokeVoidAsync("focusById", id);
+            }
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ui == null) return;
+        try
+        {
+            if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus");
+            await _ui.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    private string NameOf(string type, string id) => type == PrincipalTypes.Role
+        ? _roles.FirstOrDefault(r => r.Id == id)?.Name ?? BuiltInRoles.NameOf(id)
+        : _users.FirstOrDefault(u => u.Id == id) is { } u ? $"{u.DisplayName} ({u.Username})" : id;
+
+    private static string Capitalised(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+
+    private void Add()
+    {
+        var parts = _adding.Split(':', 2);
+        if (parts.Length != 2) return;
+        _rows.Add(new Row { Type = parts[0], Id = parts[1], Level = GrantLevels.Read });
+        _adding = string.Empty;
+        _focusNext = PickerId;   // Add turns disabled under the focus
+    }
+
+    /// <summary>The removed row's button leaves with it: focus goes to the row that takes its place, the one before it after the
+    /// last row, or the picker when none is left.</summary>
+    private void Remove(Row r)
+    {
+        var at = _rows.IndexOf(r);
+        _rows.Remove(r);
+        _focusNext = _rows.Count == 0 ? PickerId : RemoveId(_rows[Math.Min(at, _rows.Count - 1)]);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _problems.Clear();
+        try
+        {
+            var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest
+            {
+                Action = SharedConnectionAdminActions.SetGrants,
+                ConnectionId = Connection.Id,
+                Grants = _rows.Select(r => new ConnectionGrantDto { PrincipalType = r.Type, PrincipalId = r.Id, Level = r.Level }).ToArray(),
+            });
+            if (!reply.Ok)
+            {
+                _problems = reply.Problems.Length > 0 ? reply.Problems.ToList() : new List<string> { reply.Message ?? "The grants were not saved." };
+                return;
+            }
+            await OnSaved.InvokeAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task CancelAsync() => OnCancel.InvokeAsync();
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
+}

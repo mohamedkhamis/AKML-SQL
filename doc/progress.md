@@ -2,6 +2,21 @@
 
 ## Overview
 
+Current web feature: **spec 048 Team mode**, on branch `048-web-user-management`. All twelve implementation phases
+and the local upgrade are validated (2026-12-01), with physical LAN/hallway and documented environment checks pending.
+
+| Area | Implemented behavior |
+| --- | --- |
+| Accounts and roles | Optional Team activation, forced password change, current permissions, session ending and offline support commands |
+| Connections and execution | Server-held credentials, per-role/user grants, whole-script authorization and ownership checks |
+| Library and history | Private and shared saved queries, versions/recycle/conflicts, per-user history and read-only administrator review |
+| Settings and content | Five account settings sections, private styles/snippets, team publishing and one-time legacy import |
+| Audit and recovery | Durable filtered Activity/export, encrypted daily/manual backups and offline cross-machine restore |
+
+Follow-ups outside spec 048: storage quotas, Argon2id migration, Windows/Active Directory sign-in and two-factor
+authentication. The physical two-computer HTTPS check and ten-participant hallway study retain explicit pending
+status until their required equipment/participants are available; machine automation cannot supply that evidence.
+
 This document tracks the development progress, complete feature inventory, issues encountered, root causes identified, and solutions applied during the AKML SQL extension development. It serves as institutional knowledge for future sessions.
 
 ---
@@ -2898,3 +2913,235 @@ Deferred (quickstart.md §4):
 - Found during the work, not fixed here: the casing of non-reserved keywords (`nocount`, `output`, `try`, `catch`,
   `tran`); the indentation of a single-statement IF body; the web ANSI profile's "uppercase" against "UPPERCASE" casing
   names; `EngineAutoConnectTests` has no skip for a localhost-only install.
+
+## Spec 048 — Team mode, US6 shared query folders (2026-11-27)
+
+Completed **T133–T140** on `048-web-user-management`, stopping at the story checkpoint before US7.
+Shared roots have view/edit grants for users and roles; their subfolders inherit access. Search includes visible
+shared content; viewers can open, run and copy to My queries, with a reason when saving back is refused. Editors
+share the existing version/conflict protocol. Shared recycle entries are restorable for writers for 30 days, and
+deleting an account transfers all its shared folders, including recycled ones, to the deleting administrator.
+
+The owner explicitly chose **any administration permission** for full shared-folder management, superseding the
+original narrower contract. Removing folders.share prevents new roots but retains existing ownership and Directory
+access for grants. Folder moves stay within private/shared trees; individual queries can move where both ends are
+writable. Restoring a shared root whose name was reused gives it a unique suffix. These choices are in the contracts.
+
+The web adds the shared tree, New shared folder, the Directory grant dialog and Administration › Shared folders.
+The grant dialog traps Tab, starts on Cancel, closes on Escape and restores focus. Accessibility checks also corrected
+Administration hover text and high-contrast library selections using existing tokens. `FolderGrants` (265) is registered
+only on web-mode engines, and `folder.created`, `folder.deleted` and `folder.grants_changed` use the existing audit seam
+(still NullAuditLog until US7). No IPC keys changed.
+
+Tests first: the missing shared store/handler behavior failed 20 cases and the missing UI failed six; later regression
+tests reproduced the administrator-rule mismatch, restore-name collision, lost Directory access, cleared copy error
+and contrast defects before their fixes. Evidence and the complete V21 row are in
+`specs/048-web-user-management/baseline.md`.
+
+Verification: full Release Engine **3303 passed, 0 failed, 133 prerequisite skips**, excluding the two known environmental
+classes (`PerformanceBaselineTests`, `HistoryScaleTests`) as requested; full Debug Web **2529 passed, 0 failed**;
+**five distinct browser passes** after focused reruns, including real SQL Server execution, private/classic library
+regressions, all nine axe scans and keyboard checks. Both theme drift checks and the final one-pass MSBuild Release
+solution build passed. No new US6 acceptance skip remains. Later-story work and manual checks remain in tasks.md.
+
+All engines and Team stores used for verification were isolated. No installed service/SSMS files were changed, and no
+Git mutations were performed by this implementation. Existing staged changes were preserved; `.test-results/spec048-us6/`
+contains local diagnostic artifacts, including artifacts staged externally during the session.
+
+## Spec 048 — Team mode, US7 durable audit and Activity (2026-11-27)
+
+Completed **T141–T151** on `048-web-user-management`, stopping at the story checkpoint before US8.
+Activated web stores now retain audit.db with append-only events, statement completion once, indexed search,
+persisted review deduplication and startup/daily retention from the current policy. Unactivated and desktop stores
+retain NullAuditLog. The audit boundary redacts Password/PWD assignments, removes sensitive JSON properties,
+omits malformed/oversized details and caps statements at 65,536 UTF-8 bytes. Unknown sign-in names remain omitted.
+
+SQL Server and PostgreSQL execution write statement.run/started before opening or entering the execution gate,
+then complete with the final outcome, row count and duration. Parse is excluded; permission refusals remain
+statement.refused. Old-process starts display as unknown. Grid applies record table/edit/row counts without cell
+values. The catalogue uncovered a missing sign_out event, now emitted alongside session.ended. Connection-change
+audit metadata uses credentialsReplaced so the sanitizer preserves the non-secret flag.
+
+AuditSearch (259) is registered on web engines behind activity.review. Additive request/response snapshot fields
+keep concurrent inserts out of an export; pages obey a conservative frame budget and the client advances by the
+actual returned count. The first export page is read before audit.exported is written. Administration > Activity
+adds the shared keyboard tab strip, UTC/user/event/connection/text filters, paging, inline details, deleted-account
+labels and CSV through IFileDownloader. CSV quotes every field and neutralizes spreadsheet formula prefixes.
+History ?user= and Saved queries ?review= open the existing read-only review with permission checks.
+
+Tests first reproduced the missing audit (14 failures), missing page (4 failures), absent execution event and later
+incorrect active-tab binding. The corrected binding passed keyboard navigation and nine axe scans across Audit/detail,
+History and Saved queries in Light, Dark and HighContrast. V22, SC-006 and SC-009 evidence is recorded in
+`specs/048-web-user-management/baseline.md`; raw logs/TRX are ignored in `artifacts/spec048-us7/`.
+
+Final verification: Engine Release **3,328 passed, 0 failed, 133 prerequisite skips**, excluding only the agreed
+PerformanceBaselineTests and HistoryScaleTests; Web Release **2,536 passed, 0 failed/skipped**; Core Release
+**1,738 passed, 0 failed, 3 prerequisite skips**. All **25 audit tests** pass, including a live SQL run observed as
+started, success, timeout and a temporary-table grid edit. The secret scan reports zero occurrences in captured
+engine logs, every audit.db text column, eligible team.db text, CSV and captured responses outside token handoff
+fields. The browser workflow passes (89 seconds). Full MSBuild restore/one-pass Release solution build, Debug
+Engine/Web builds, both theme drift checks and diff whitespace checks pass.
+
+An initial broad run found the old passwordReplaced test expectation plus a load-sensitive refactoring threshold;
+the expectation was updated, and the final entire Engine run passes both with no extra exclusions. Core DPAPI tests
+pass with Windows profile access. A VS Code-owned Debug test host was identified read-only and left running;
+the final Web regression uses fresh Release outputs. No installed service or ProgramData store was targeted.
+
+Phase 11 T165/T166 explicitly retain backup.* and support.restore catalogue coverage, since those producers are
+implemented there. The contracts record this dependency and the snapshot/frame-budget choices. Project memory
+and the task ledger are updated; existing staged edits were preserved and no Git mutations were performed.
+
+## Spec 048 — Team mode, US8 account settings and content (2026-11-30)
+
+Completed **T152–T163**, stopping before Phase 11. Preferences (271) stores each account's bounded settings document
+with server timestamps and last-writer-wins semantics. Per-principal formatting/snippet services use a 50-entry LRU;
+activation copies classic owner content once, and deletion removes private content/preferences. Classic and named-pipe
+mutation behavior is preserved. TeamContent (273) checks team.publish for shared writes, while ordinary Team editors
+remain read-only. Published snippet ids use a team. prefix, keeping private and shared copies distinct.
+
+The browser syncs only General, Editor, Format, Queries and Code analysis after two seconds of quiet. Styles/snippets
+use the engine in Team mode, including private built-in style overrides and portable active ids. The counted legacy
+offer imports permitted items once, preserves connection TLS options, maps active styles and retains every original
+record after either choice. Mine/Team/Built-in groups and permission-gated publishing controls are implemented.
+Readonly option text and selected badges keep contrast; groups, scrolling and import-dialog keyboard focus pass axe.
+
+Validation: V23 **3 passed**, **9 clean axe scans**; all **13 Team.Content engine tests** pass; Web **2,549 passed**;
+Core **1,741 passed / 3 existing skips**; Formatting **1,951 passed**; JavaScript **340 passed**. The full Engine run
+reported **3,340 passed / 133 PostgreSQL prerequisite skips / one held-port startup timeout**. Its existing
+EngineHostTests class then passed **13/13 alone**, including that case, without a source/test change or another
+exclusion. The two agreed performance/history classes remain the only exclusions. Core skips are one deferred scanner
+and two missing local-only reference-pack checks. Full MSBuild restore/Release solution build, current Debug prerequisites,
+both theme drift checks and whitespace checks pass. No goldens were regenerated.
+
+SC-011 measures **605 ms after the authenticated handshake** to synchronized theme/font controls. Full Debug form
+submission plus the required page reload took **5.223 seconds**; it exceeds five seconds if counted from submission.
+Both timings and the clock boundary are explicit in [baseline.md](../specs/048-web-user-management/baseline.md),
+alongside fails-before evidence and exact TRX paths. The contracts and project memory describe the implementation choices.
+
+Changes remain uncommitted. The earlier US6/US7 commit is 08bd524f. No installed service or ProgramData store was
+targeted; backups and Phase 12 validation remain separate work.
+
+## Spec 048 — Team backups and recovery (2026-12-01; validation completed 2026-11-30)
+
+Completed **T164–T174**, stopping before Phase 12. US8 was committed as **cfe1a2ee** at the owner's request before
+this phase. Backup (257) now provides team.manage-only status, passphrase/folder settings, manual backups, a file
+list and bounded downloads. The web engine checks the daily schedule every 15 minutes after listener startup:
+after 02:00 local time and at least 20 hours after the last completed scheduled backup. Newest-14 retention runs
+after an archive is complete; cleanup failures retain the new archive, show a sticky error and record one failed
+outcome with its file metadata. A later successful attempt clears the error.
+
+AKMLTB01 archives stream online SQLite copies, user/shared content and the master key through chunked AES-GCM.
+Restore authenticates the complete archive and manifest, checks SQLite integrity, rejects future schemas, requires
+RESTORE unless --yes, rewraps keys on the destination, ends sessions and keeps the renamed old store. The first
+new audit row is backup.restored, followed once by support.restore with the Windows actor and file metadata.
+Failed replacement rolls back. Restore staging's ZIP spool stays encrypted, so the raw master key never becomes
+a plaintext temporary file. Administration › Backups includes the lost-passphrase note, chunk download and CLI
+restore text; every permitted Administration page shows the failure banner.
+
+The default team/backups folder is the explicit exception to custom-folder exclusion. Custom destinations must
+be outside the store/web root, writable and direct; Windows short names are expanded before comparisons.
+Restored backup status resets to the new destination default. The unactivated-store test found an existing eager
+per-user history directory creation: it now happens only at initialization, through the Team root/ACL helper.
+Classic history is unchanged. These choices are recorded in the contracts' As built notes.
+
+Validation: full Engine **3,367 passed / 0 failed / 133 skipped** in 3 m 31 s, with only the two agreed performance/
+history exclusions. All skips are PostgreSQL integration cases not enabled for this run. Full Web **2,562 passed**;
+JavaScript **341 passed**; latest V25 browser/real-CLI restore **1 passed**, with **3 clean axe scans**. The separate
+cross-machine protector test compares all copied data, recovers the stored shared password and existing account
+passwords, and verifies ended sessions and audit order. Combined history/audit/retention/isolation checks pass
+**19/19**. Full MSBuild restore and final one-pass Release build, current Debug prerequisites, both theme gates
+and whitespace checks pass. Existing compiler/analyzer warnings remain; no goldens were regenerated.
+
+Evidence and fails-before results are in [baseline.md](../specs/048-web-user-management/baseline.md) and ignored
+artifacts/spec048-backups. The first full Engine attempt was stopped for the audit correction; only the completed
+final run is reported above. Backup changes remain uncommitted, and existing staging was preserved. No installed
+store/service or deployment was touched. Phase 12 (T175–T188) remains open.
+
+## Spec 048 — Final validation and local deployment (2026-12-01)
+
+At the owner's instruction, Phase 11 was committed as **c60db552** before continuing through the final phase and
+local deployment. Phase 12 adds the public Team-mode runbook and updates connection/history/browser help,
+architecture, configuration, deployment, threat model and all 47 IPC message/key definitions (231–277).
+
+The new accessibility gate passes **39 scans** (13 Team surfaces in three themes). The published Release Engine
+answers `team status` with state `never` against an isolated config. Registration ratchets confirm all web Team
+requests, with only Library 261/263 available on desktop. Setup preserves boolean manifest state, explains Team
+setup and always keeps machine data on uninstall. The old delete-all-state prompt conflicted with the storage
+contract and was removed.
+
+The production-cost 50-user load check exposed repeated audit WAL checkpoints. An idle non-pooled connection now
+keeps WAL open for the log's lifetime, while each write still commits synchronously. In the full Engine run,
+sign-in/open-saved-query p95 is **1,509/491 ms**, with 1,940 completed SELECT loops and 600,000 PBKDF2 iterations.
+The separate simultaneous 50-password-check burst remains a recorded capacity limit; it is not the SC-008 sampling
+method. Audit/online-backup/cross-protector restore checks all pass with the connection lifetime change.
+
+The full CLI regression found a pre-existing Formatter report race: concurrent List.Add lost an input file. A
+thread-safe collector and single report snapshot fix it, with two- and 64-file coverage. CLI fixtures disable
+MSBuild node reuse so build children cannot keep redirected streams open after their parent exits.
+
+All non-browser regression suites are green; exact counts and skip reasons are recorded in
+[baseline.md](../specs/048-web-user-management/baseline.md). The full serial browser run's nine initial failures
+are fixed and pass their repair runs. This includes a real editor-lifetime fix: cancel delayed caret callbacks
+before destroying the view and leave the Blazor-owned reference's disposal to Blazor. JavaScript passes 343 cases.
+
+The owner-authorized upgrade installed **1.26.1201.1011** (60,223,966-byte installer), preserving the existing IIS
+endpoint, loopback bridge, pairing-store bytes, Team-never state and all **5,106** original history rows. Protected
+pre-install backups and read-only preservation evidence are in ignored `artifacts/spec048-final/`. The installed
+Team cycle passes **27/27** with private stores; the actual IIS/service cycle passes **14**, with two explicit
+SQL-login/grant skips. All five capture tours pass; committed screenshots remain unchanged. The second-browser
+settings check takes **2,447 ms** from sign-in submission including reload and is asserted below five seconds.
+
+SSMS starts with the new version and AKML SQL menu. The owner reported Connect closed and explicitly skipped deeper
+native SSMS checks on 2026-12-01. The owner confirmed no second LAN computer, so V24 remains pending equipment;
+SC-012 remains pending
+ten participants. Firefox's bundled runtime cannot launch; native-key and destructive-VM opt-ins are documented.
+Follow-ups remain quotas, Argon2id, Windows/AD sign-in and two-factor authentication. T175–T188 are recorded in
+the ledger. Phase 12 was committed/pushed as **f41fe25b** and [PR #262](https://github.com/mohamedkhamis/AKML-SQL/pull/262)
+is open against master, mergeable, with no GitHub CI runs/status checks reported for that commit.
+
+Follow-up opt-in tab measurements pass **3/3**. Connection switching max is 140 ms; six kept-view swaps between a
+10,485,668-byte file and an empty tab max at 143 ms; restoring 20 tabs shows the active editor in 3,175 ms and
+reconnects in 3,185 ms. The large-file setup initially exceeded the test's default five-second wait. The test now
+waits for Open and New setup completion before measuring swaps and separately reports New's **8,355 ms** latency.
+That slow setup remains an explicit measured limitation. This follow-up changes tests/evidence only; the installed
+version remains 1.26.1201.1011. Evidence: `measurements-final.trx` and the earlier failed runs in the final artifacts.
+
+### 2026-12-04 — PR 262 review corrections
+
+Fixed Team reconnect across browser accounts, preference acknowledgements under concurrent writes, and three
+backup issues involving unreadable content, a folder change during retention, and manifests over the restore limit.
+The Release solution build and both theme checks passed. The focused Release suites passed all 74 Engine tests
+and all 332 Web tests. New tests cover a Windows directory ACL, a folder change between snapshot and pruning,
+an oversized manifest, overlapping settings writes, and reconnects from account and shared workspaces.
+
+### 2026-12-05 — PR 262 follow-up review
+
+Fixed cross-tab Team sign-out, offline saves of linked library queries, and preference sync after restoring an
+older backup or one without a settings document. Two Chromium tests passed on a disposable Team engine,
+covering account isolation across reloads and removal of a user's browser data. All 2,905 Web tests,
+382 JavaScript tests, and both theme drift checks passed.
+
+### 2026-12-05 PR 262 review fixes
+
+Preserved PostgreSQL certificate verification on Team connections and bound stored passwords to the edited
+connection endpoint. Fixed concurrent browser sign-in record writes, closing a library tab with edits made
+during Save, and duplicate items after an interrupted legacy import. Concurrent backup passphrase changes
+use separate temporary files. Changing the backup folder refreshes its download list.
+
+The full Release solution built successfully. All 2,911 Web tests and 382 JavaScript tests passed.
+The Team engine suite passed 875 tests with eight skipped. Core passed 1,750 with three skipped.
+A two-tab Chromium test on a disposable Team engine verified competing IndexedDB writes and sign-out across reloads.
+
+### 2026-12-06 PR 262 review cycle 3
+
+Personal connection requests bind typed credentials to the displayed definition and preserve the form's login
+and TLS choices. Concurrent edits report a version conflict. Narrowing a shared connection's database list
+disconnects affected sessions, and PostgreSQL database names are matched with exact case.
+
+Saved queries read text and version from the same SQLite snapshot. File imports keep the folder selected
+when the upload began. Browser sign-out preserves a newer session for the same account. A browser-wide
+claim limits legacy import to one engine and account, which can resume an interrupted copy.
+
+The full Release solution built successfully. The Web suite passed 2,917 tests, Core passed 1,750 with
+three skipped, and the Team engine suite passed 880 with eight skipped. After the final refusal-message
+change, all 137 connection and statement tests passed. Both two-tab Chromium scenarios passed across reloads.

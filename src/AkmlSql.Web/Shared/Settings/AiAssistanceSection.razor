@@ -3,11 +3,18 @@
     T135, spec 028 T011/T012), reshaped by the 2026-11 master–detail redesign (web layout A): the AI agents as a
     list on the left (+ Add agent, a status pill per agent) and the selected agent on the right — its details with
     Edit, Duplicate, Test connection, Set as active and Delete; Edit and Add turn the right side into a form with
-    Save / Cancel. One provider can carry several agents. The stored key is never shown: an empty key box keeps it.
+    Save / Cancel. One provider can carry several agents. An empty key box keeps the stored key.
     Then the privacy modes and ghost text. Status lines are notifications; Delete confirms. The form keeps the labels
     the E2E suites select ("Provider", "Model", "Endpoint", "API key", "Save", "Enable ghost text").
+
+    2026-12 (owner request): Add starts from a template (AkmlSql.Core AiProviderTemplates — Groq, OpenRouter, DeepSeek…
+    as the Custom provider on their OpenAI-compatible base URL); "custom" is a provider here too; and Show reveals the
+    stored key, in the details and in the form. No control's accessible name contains "API key" except the key box,
+    which the E2E suites find with GetByLabel("API key").
 *@
+@using AkmlSql.Core.Config
 @using AkmlSql.Web.Services
+@inject IJSRuntime JS
 @inject IAiKeyVault Vault
 @inject IAiPreference Preference
 @inject IAiFeatureSettings FeatureSettings
@@ -15,131 +22,145 @@
 @inject IDialogService Dialogs
 @inject INotificationService Notifications
 @inject IServiceProvider ServiceProvider
+@implements IDisposable
 
-<p class="akml-hint">
-    AKML SQL never sees your API keys. They live encrypted in your browser via Web Crypto (AES-GCM 256). When you
-    invoke an AI action the key is unwrapped for the duration of one fetch to the provider's own endpoint, then
-    dropped.
-</p>
+@if (!AiAllowed)
+{
+    @* Spec 048 (T110, FR-025): a role without ai.use gets the reason and nothing else; no provider is called. *@
+    <p class="akml-hint akml-ai-not-permitted" role="status" data-testid="ai-not-permitted">Your role does not include AI assistance.</p>
+}
+else
+{
+    <p class="akml-hint">
+        AKML SQL never sees your API keys. They live encrypted in your browser via Web Crypto (AES-GCM 256). When you
+        invoke an AI action the key is unwrapped for the duration of one fetch to the provider's own endpoint, then
+        dropped. Show displays a stored key on this screen only.
+    </p>
 
-<SettingRow Id="ai-providers" Kind="block">
-    @if (_configs == null)
-    {
-        <p class="akml-settings-status">Loading…</p>
-    }
-    else
-    {
-        <div class="akml-agents" data-testid="ai-agents">
-            <section class="akml-agents__master" aria-label="AI agents">
-                <div class="akml-agents__toolbar">
-                    <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-add"
-                            disabled="@(_configs.Count >= MaxAgents || _mode == EditMode.Edit)" title="@(_configs.Count >= MaxAgents ? $"The list holds the maximum of {MaxAgents} agents" : "Add an AI agent")"
-                            @onclick="StartAdd">+ Add agent</button>
-                    <span class="akml-agents__count" data-testid="ai-agent-count">@_configs.Count of @MaxAgents</span>
-                </div>
-                @if (_configs.Count == 0)
-                {
-                    <p class="akml-agents__empty">No AI agents yet. Add one to use Explain, Fix, Optimize, chat and ghost text.</p>
-                }
-                else
-                {
-                    <ul class="akml-agents__list" aria-label="AI agents">
-                        @foreach (var c in _configs)
-                        {
-                            var agent = c;
-                            var selected = agent.Id == _selectedId;
-                            <li>
-                                <button type="button" class="@($"akml-agents__item{(agent.Enabled ? "" : " is-off")}")"
-                                        aria-current="@(selected ? "true" : null)" data-testid="@($"ai-agent-item-{agent.Id}")"
-                                        @onclick="@(() => Select(agent.Id))" @ondblclick="@(() => StartEdit(agent.Id))"
-                                        @onkeydown="@(e => OnItemKeyDownAsync(e, agent.Id))">
-                                    <span class="akml-agents__name">@agent.DisplayName</span>
-                                    <span class="akml-agents__meta">@ProviderLabel(agent.ProviderId) · <span class="akml-mono">@agent.Model</span></span>
-                                    <span class="akml-agents__pills">
-                                        @if (agent.Id == _activeId)
-                                        {
-                                            <span class="akml-pill akml-pill--active" data-testid="@($"ai-agent-active-{agent.Id}")">Active</span>
-                                        }
-                                        @StatusPill(agent)
-                                    </span>
-                                </button>
-                            </li>
-                        }
-                    </ul>
-                }
-            </section>
-
-            <section class="akml-agents__detail" data-testid="ai-agent-detail">
-                @if (_mode != EditMode.None)
-                {
-                    @RenderForm()
-                }
-                else if (Selected is { } a)
-                {
-                    @RenderDetails(a)
-                }
-                else
-                {
-                    <p class="akml-hint">Add an agent to connect an AI provider: Anthropic, Gemini, Ollama and LM Studio work straight from the browser.</p>
-                }
-            </section>
-        </div>
-    }
-</SettingRow>
-
-<SettingRow Id="ai-privacy" Kind="block">
-    @if (_aiSettings != null)
-    {
-        @if (_aiSettings.GlobalDefaultMode == AiPrivacyMode.FullyLocal)
+    <SettingRow Id="ai-providers" Kind="block">
+        @if (_configs == null)
         {
-            <p class="akml-hint">Fully local is on — only Ollama or LM Studio can be the active provider.</p>
+            <p class="akml-settings-status">Loading…</p>
         }
-        <label class="akml-field">Global default
-            <select class="akml-select" @onchange="OnGlobalModeChanged">
-                @foreach (var m in AllModes)
-                {
-                    <option value="@m" selected="@(_aiSettings.GlobalDefaultMode == m)">@ModeLabel(m)</option>
-                }
-            </select>
-        </label>
-        <table class="akml-table">
-            <thead><tr><th>Feature</th><th>Mode</th></tr></thead>
-            <tbody>
-                @foreach (var (id, label) in Features)
-                {
-                    <tr>
-                        <td>@label</td>
-                        <td>
-                            <select class="akml-select" aria-label="@($"{label} privacy mode")" @onchange="@(e => OnFeatureModeChanged(id, e))">
-                                <option value="" selected="@(!_aiSettings.FeatureModeOverrides.ContainsKey(id))">Use the default</option>
-                                @foreach (var m in AllModes)
-                                {
-                                    <option value="@m" selected="@(_aiSettings.FeatureModeOverrides.TryGetValue(id, out var fm) && fm == m)">@ModeLabel(m)</option>
-                                }
-                            </select>
-                        </td>
-                    </tr>
-                }
-            </tbody>
-        </table>
-    }
-</SettingRow>
+        else
+        {
+            <div class="akml-agents" data-testid="ai-agents">
+                <section class="akml-agents__master" aria-label="AI agents">
+                    <div class="akml-agents__toolbar">
+                        <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-add"
+                                disabled="@(_configs.Count >= MaxAgents || _mode == EditMode.Edit)" title="@(_configs.Count >= MaxAgents ? $"The list holds the maximum of {MaxAgents} agents" : "Add an AI agent")"
+                                @onclick="StartAdd">+ Add agent</button>
+                        <span class="akml-agents__count" data-testid="ai-agent-count">@_configs.Count of @MaxAgents</span>
+                    </div>
+                    @if (_configs.Count == 0)
+                    {
+                        <p class="akml-agents__empty">No AI agents yet. Add one to use Explain, Fix, Optimize, chat and ghost text.</p>
+                    }
+                    else
+                    {
+                        <ul class="akml-agents__list" aria-label="AI agents">
+                            @foreach (var c in _configs)
+                            {
+                                var agent = c;
+                                var selected = agent.Id == _selectedId;
+                                <li>
+                                    <button type="button" class="@($"akml-agents__item{(agent.Enabled ? "" : " is-off")}")"
+                                            aria-current="@(selected ? "true" : null)" data-testid="@($"ai-agent-item-{agent.Id}")"
+                                            @onclick="@(() => Select(agent.Id))" @ondblclick="@(() => StartEdit(agent.Id))"
+                                            @onkeydown="@(e => OnItemKeyDownAsync(e, agent.Id))">
+                                        <span class="akml-agents__name">@agent.DisplayName</span>
+                                        <span class="akml-agents__meta">@AgentLabel(agent) · <span class="akml-mono">@agent.Model</span></span>
+                                        <span class="akml-agents__pills">
+                                            @if (agent.Id == _activeId)
+                                            {
+                                                <span class="akml-pill akml-pill--active" data-testid="@($"ai-agent-active-{agent.Id}")">Active</span>
+                                            }
+                                            @StatusPill(agent)
+                                        </span>
+                                    </button>
+                                </li>
+                            }
+                        </ul>
+                    }
+                </section>
 
-<SettingRow Id="ai-ghost-text" Kind="block">
-    @if (_aiSettings != null)
-    {
-        <label class="akml-field-inline">
-            <input type="checkbox" checked="@_aiSettings.GhostTextEnabled" @onchange="OnGhostEnabledChanged" />
-            Enable ghost text
-        </label>
-        <label class="akml-field">Wait after typing (ms)
-            <input class="akml-input" type="number" min="100" step="50" value="@_aiSettings.GhostTextDelayMs" @onchange="OnGhostDelayChanged" />
-        </label>
-        <label class="akml-field">Most requests per 3 seconds
-            <input class="akml-input" type="number" min="1" value="@_aiSettings.GhostTextMaxRequestsPer3s" @onchange="OnGhostRateChanged" />
-        </label>
-    }
-</SettingRow>
+                <section class="akml-agents__detail" data-testid="ai-agent-detail">
+                    @if (_mode != EditMode.None)
+                    {
+                        @RenderForm()
+                    }
+                    else if (Selected is { } a)
+                    {
+                        @RenderDetails(a)
+                    }
+                    else
+                    {
+                        <p class="akml-hint">Add an agent to connect an AI provider: Anthropic, Gemini, Groq, OpenRouter, DeepSeek, Mistral, Ollama, LM Studio and other OpenAI-compatible services work straight from the browser.</p>
+                    }
+                </section>
+            </div>
+        }
+    </SettingRow>
+
+    <SettingRow Id="ai-privacy" Kind="block">
+        @if (_aiSettings != null)
+        {
+            @if (_aiSettings.GlobalDefaultMode == AiPrivacyMode.FullyLocal)
+            {
+                <p class="akml-hint">Fully local is on — only Ollama or LM Studio can be the active provider.</p>
+            }
+            <label class="akml-field">Global default
+                <select class="akml-select" @onchange="OnGlobalModeChanged">
+                    @foreach (var m in AllModes)
+                    {
+                        <option value="@m" selected="@(_aiSettings.GlobalDefaultMode == m)">@ModeLabel(m)</option>
+                    }
+                </select>
+            </label>
+            <table class="akml-table">
+                <thead><tr><th>Feature</th><th>Mode</th></tr></thead>
+                <tbody>
+                    @foreach (var (id, label) in Features)
+                    {
+                        <tr>
+                            <td>@label</td>
+                            <td>
+                                <select class="akml-select" aria-label="@($"{label} privacy mode")" @onchange="@(e => OnFeatureModeChanged(id, e))">
+                                    <option value="" selected="@(!_aiSettings.FeatureModeOverrides.ContainsKey(id))">Use the default</option>
+                                    @foreach (var m in AllModes)
+                                    {
+                                        <option value="@m" selected="@(_aiSettings.FeatureModeOverrides.TryGetValue(id, out var fm) && fm == m)">@ModeLabel(m)</option>
+                                    }
+                                </select>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </SettingRow>
+
+    <SettingRow Id="ai-ghost-text" Kind="block">
+        @if (_aiSettings != null)
+        {
+            <label class="akml-field-inline">
+                <input type="checkbox" checked="@_aiSettings.GhostTextEnabled" @onchange="OnGhostEnabledChanged" />
+                Enable ghost text
+            </label>
+            @* UI review 2026-12-03 (PS9): refused values say so and the box shows what is saved; the wait has an upper limit. *@
+            <div class="akml-field">
+                <label for="setting-ai-ghost-delay-control">Wait after typing (ms)</label>
+                <SettingNumber InputId="setting-ai-ghost-delay-control" Value="@_aiSettings.GhostTextDelayMs" Min="100" Max="@MaxGhostDelayMs" Step="50"
+                               Name="Wait after typing" Unit="ms" ShowUnit="false" TestId="ai-ghost-delay" OnSave="OnGhostDelayChanged" />
+            </div>
+            <div class="akml-field">
+                <label for="setting-ai-ghost-rate-control">Most requests per 3 seconds</label>
+                <SettingNumber InputId="setting-ai-ghost-rate-control" Value="@_aiSettings.GhostTextMaxRequestsPer3s" Min="1" Max="@MaxGhostRequests"
+                               Name="Most requests per 3 seconds" TestId="ai-ghost-rate" OnSave="OnGhostRateChanged" />
+            </div>
+        }
+    </SettingRow>
+}
 
 @code {
     /// <summary>The most agents one browser keeps (the desktop edition's limit).</summary>
@@ -168,6 +189,7 @@
         ("azure",     "Azure OpenAI"),
         ("ollama",    "Ollama (local)"),
         ("lmstudio",  "LM Studio (local)"),
+        (AiProviders.Custom, "Custom (OpenAI-compatible)"),
     };
 
     private static string DefaultDisplayName(string id) =>
@@ -175,6 +197,25 @@
 
     /// <summary>The provider's name without the "(local)" note, for agent names and sentences.</summary>
     private static string ProviderLabel(string id) => DefaultDisplayName(id).Replace(" (local)", string.Empty);
+
+    /// <summary>The name of the service an agent talks to: "Groq" for a custom endpoint on api.groq.com, else the provider's.</summary>
+    private static string ServiceLabel(string providerId, string? endpoint) =>
+        AiProviderTemplates.Label(providerId, endpoint, ProviderLabel(providerId));
+
+    private static string AgentLabel(AiProviderConfig c) => ServiceLabel(c.ProviderId, c.Endpoint);
+
+    /// <summary>The details view's Provider line: a known service on a custom endpoint says both.</summary>
+    private static string ProviderDetail(AiProviderConfig c)
+    {
+        if (c.ProviderId != AiProviders.Custom) return DefaultDisplayName(c.ProviderId);
+        var service = AgentLabel(c);
+        return service == ProviderLabel(c.ProviderId) ? service : $"{service} (OpenAI-compatible endpoint)";
+    }
+
+    /// <summary>Ollama, LM Studio, or a custom endpoint on this computer.</summary>
+    private static bool RunsLocally(string providerId, string? endpoint) =>
+        AiProviders.IsLocal(providerId)
+        || (providerId == AiProviders.Custom && AiProviderTemplates.IsLoopbackHost(AiProviderTemplates.HostOf(endpoint)));
 
     private static string ModelPlaceholder(string id) => id switch
     {
@@ -187,24 +228,28 @@
         _ => string.Empty,
     };
 
+    /// <summary>The Model box's hint: a custom endpoint has no default, so it says what to enter.</summary>
+    private static string ModelHint(string id) => id == AiProviders.Custom ? "The model id the service lists" : ModelPlaceholder(id);
+
     /// <summary>The model an empty Model box stands for: its placeholder, except Azure's, which names no real model.</summary>
     internal static string? DefaultModel(string id) => id == "azure" ? null : NullIfEmpty(ModelPlaceholder(id));
 
     private static string? NullIfEmpty(string text) => string.IsNullOrEmpty(text) ? null : text;
 
-    private static bool RequiresEndpoint(string id) => id is "azure" or "ollama" or "lmstudio";
+    private static bool RequiresEndpoint(string id) => id is "azure" or "ollama" or "lmstudio" or AiProviders.Custom;
 
-    // Local providers (Ollama, LM Studio) authenticate by network reachability, not a key.
-    private static bool RequiresApiKey(string id) => id is not ("ollama" or "lmstudio");
+    // Local providers (Ollama, LM Studio) authenticate by network reachability, not a key; a custom endpoint may take one.
+    private static bool ShowsApiKey(string id) => !AiProviders.IsLocal(id);
 
-    /// <summary>R49: a cloud agent with no key stored (one imported from a settings file).</summary>
-    private static bool NeedsKey(AiProviderConfig c) => !c.HasKey && !AiProviders.IsLocal(c.ProviderId);
+    /// <summary>R49: an agent whose provider needs a key and has none stored (one imported from a settings file).</summary>
+    private static bool NeedsKey(AiProviderConfig c) => !c.HasKey && AiProviders.KeyRequired(c.ProviderId, c.Endpoint);
 
     private static string EndpointPlaceholder(string id) => id switch
     {
         "azure"    => "https://your-resource.openai.azure.com/",
         "ollama"   => "http://localhost:11434",
         "lmstudio" => "http://localhost:1234/v1",
+        AiProviders.Custom => "https://api.example.com/v1",
         _ => string.Empty,
     };
 
@@ -221,8 +266,25 @@
 
     private AiProviderConfig? Selected => _configs?.FirstOrDefault(c => c.Id == _selectedId);
 
+    // Spec 048 (FR-025): the section needs ai.use in Team mode; a permissions change shows or hides it without a reload.
+    private ITeamAccount? _team;
+
+    private bool AiAllowed => AiPermission.Allows(_team);
+
+    private void OnTeamChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        if (_team != null) _team.Changed -= OnTeamChanged;
+        _shownKey = null;
+        _revealedKey = null;
+    }
+
     protected override async Task OnInitializedAsync()
     {
+        _team = ServiceProvider.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        if (_team != null) _team.Changed += OnTeamChanged;
+        if (!AiAllowed) return;   // nothing is read or tested for a role without AI
         _tester = ServiceProvider.GetService(typeof(IAiConnectionTester)) as IAiConnectionTester;
         try { _secureStorage = ServiceProvider.GetService(typeof(IWebCryptoWrapper)) is not IWebCryptoWrapper crypto || await crypto.IsSecureStorageAvailableAsync(); }
         catch (JSException) { _secureStorage = false; }
@@ -248,7 +310,11 @@
     private void Select(string id)
     {
         if (_mode != EditMode.None) return;   // the form keeps the panel until Save or Cancel
-        if (_selectedId != id) _detailTest = null;
+        if (_selectedId != id)
+        {
+            _detailTest = null;
+            _shownKey = null;   // a shown key belongs to the agent it was shown for
+        }
         _selectedId = id;
     }
 
@@ -306,7 +372,7 @@
         <div class="akml-agents__head">
             <div>
                 <h4 class="akml-agents__title" data-testid="ai-agent-title">@a.DisplayName</h4>
-                <p class="akml-agents__subtitle">@ProviderLabel(a.ProviderId) · @(AiProviders.IsLocal(a.ProviderId) ? "runs on your machine" : "cloud provider")@(isActive ? " · the active agent" : string.Empty)</p>
+                <p class="akml-agents__subtitle">@AgentLabel(a) · @(RunsLocally(a.ProviderId, a.Endpoint) ? "runs on your machine" : "cloud provider")@(isActive ? " · the active agent" : string.Empty)</p>
             </div>
             <div class="akml-btn-group">
                 <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-edit" @onclick="@(() => StartEdit(a.Id))">Edit</button>
@@ -320,14 +386,35 @@
             </div>
         </div>
         <dl class="akml-agents__fields">
-            <dt>Provider</dt><dd>@DefaultDisplayName(a.ProviderId)</dd>
+            <dt>Provider</dt><dd>@ProviderDetail(a)</dd>
             <dt>Model</dt><dd class="akml-mono">@a.Model</dd>
             <dt>Endpoint</dt><dd>@(string.IsNullOrEmpty(a.Endpoint) ? StandardEndpoint(a.ProviderId) : a.Endpoint)</dd>
             <dt>API key</dt>
             <dd>
                 @if (AiProviders.IsLocal(a.ProviderId)) { <span>Not needed</span> }
-                else if (a.HasKey) { <span>Stored, encrypted in this browser</span> }
-                else { <span class="akml-agents__warn" data-testid="@($"provider-needs-key-{a.Id}")">Needs a key — click Edit and enter it</span> }
+                else if (a.HasKey)
+                {
+                    @* 2026-12 (owner request): Show puts the stored key on screen until Hide or another agent is selected. *@
+                    <span class="akml-agents__key">
+                        @if (_shownKey != null)
+                        {
+                            <code class="akml-mono akml-agents__key-value" data-testid="ai-agent-key-value">@_shownKey</code>
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="ai-agent-key-copy" @onclick="CopyShownKeyAsync">Copy</button>
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="ai-agent-key-hide" @onclick="HideShownKey">Hide</button>
+                        }
+                        else
+                        {
+                            <span>Stored, encrypted in this browser</span>
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="ai-agent-key-show" aria-label="Show the stored key"
+                                    disabled="@_revealing" @onclick="@(() => ShowStoredKeyAsync(a.Id))">Show</button>
+                        }
+                    </span>
+                }
+                else if (AiProviders.KeyRequired(a.ProviderId, a.Endpoint))
+                {
+                    <span class="akml-agents__warn" data-testid="@($"provider-needs-key-{a.Id}")">Needs a key — click Edit and enter it</span>
+                }
+                else { <span>None — this endpoint is called without one</span> }
             </dd>
             <dt>Enabled</dt><dd>@(a.Enabled ? "Yes" : "No — it cannot be the active agent")</dd>
             <dt>Status</dt>
@@ -343,7 +430,7 @@
         {
             <p class="akml-hint">
                 @ProviderLabel(a.ProviderId) can't be used directly from the browser — its API doesn't send CORS headers. It runs
-                only in the desktop edition or through an OpenAI-compatible endpoint.
+                only in the desktop edition or through an OpenAI-compatible endpoint (the Custom provider).
             </p>
         }
         @if (_detailTest != null)
@@ -358,12 +445,35 @@
     private RenderFragment RenderForm() => __builder =>
     {
         var editing = _mode == EditMode.Edit ? Selected : null;
-        var keepsKey = editing != null && editing.HasKey && editing.ProviderId == _form.ProviderId;
+        var keepsKey = KeepsStoredKey(editing);
+        var template = CurrentTemplate;
         <form class="akml-ai-form" data-testid="ai-agent-form" @onsubmit="SubmitAsync" @onsubmit:preventDefault="true" @onkeydown="OnFormKeyDown">
             <h4 class="akml-agents__title">@(_mode == EditMode.Add ? (_configs!.Count == 0 ? "Add your first AI agent" : "New agent") : $"Edit agent: {editing?.DisplayName}")</h4>
+            @if (_mode == EditMode.Add)
+            {
+                @* 2026-12: one click fills the provider, endpoint and model; the boxes below stay editable. *@
+                <fieldset class="akml-agents__templates" data-testid="ai-agent-templates">
+                    <legend>Start from a template</legend>
+                    @foreach (var group in AiProviderTemplates.Groups)
+                    {
+                        <div class="akml-agents__template-group">
+                            <span class="akml-agents__template-group-name">@group</span>
+                            <div class="akml-agents__template-chips">
+                                @foreach (var t in AiProviderTemplates.All.Where(x => x.Group == group))
+                                {
+                                    var chip = t;
+                                    var pressed = template?.Id == chip.Id;
+                                    <button type="button" class="@($"akml-agents__template{(pressed ? " is-on" : string.Empty)}")" aria-pressed="@(pressed ? "true" : "false")"
+                                            data-testid="@($"ai-template-{chip.Id}")" title="@chip.Description" @onclick="@(() => ApplyTemplate(chip))">@chip.Name</button>
+                                }
+                            </div>
+                        </div>
+                    }
+                </fieldset>
+            }
             <div class="akml-agents__row">
                 <label class="akml-field">Name
-                    <input class="akml-input" @bind="_form.Name" maxlength="40" placeholder="@SuggestName(_form.ProviderId, editing?.Id)" />
+                    <input class="akml-input" @bind="_form.Name" maxlength="40" placeholder="@SuggestName(ServiceLabel(_form.ProviderId, _form.Endpoint), editing?.Id)" />
                 </label>
                 <label class="akml-field">Provider
                     <select class="akml-select" @bind="_form.ProviderId" @bind:after="OnProviderChanged">
@@ -375,11 +485,11 @@
                 </label>
             </div>
             <div class="akml-agents__row">
-                <label class="akml-field">Model <input class="akml-input" @bind="_form.Model" placeholder="@ModelPlaceholder(_form.ProviderId)" /></label>
+                <label class="akml-field">Model <input class="akml-input" @bind="_form.Model" placeholder="@ModelHint(_form.ProviderId)" /></label>
                 @if (RequiresEndpoint(_form.ProviderId))
                 {
                     <label class="akml-field">Endpoint
-                        <input class="akml-input" @bind="_form.Endpoint" placeholder="@EndpointPlaceholder(_form.ProviderId)" />
+                        <input class="akml-input" @bind="_form.Endpoint" @bind:after="OnEndpointChanged" placeholder="@EndpointPlaceholder(_form.ProviderId)" />
                     </label>
                 }
                 else
@@ -390,19 +500,38 @@
                     </label>
                 }
             </div>
-            @if (RequiresApiKey(_form.ProviderId) && !_secureStorage)
+            @if (_form.ProviderId == AiProviders.Custom)
+            {
+                <p class="akml-hint" data-testid="ai-agent-custom-hint">
+                    Enter the service's OpenAI-compatible base URL (it usually ends in /v1); requests go to its /chat/completions.
+                    They go straight from this browser, so the server must allow calls from this page (CORS) — every template above does.
+                </p>
+            }
+            @if (ShowsApiKey(_form.ProviderId) && !_secureStorage)
             {
                 <SecureContextNotice What="API keys" />
             }
-            @if (RequiresApiKey(_form.ProviderId))
+            @if (ShowsApiKey(_form.ProviderId))
             {
-                <label class="akml-field">API key
-                    <input class="akml-input" type="password" @bind="_form.ApiKey" autocomplete="new-password"
-                           placeholder="@(keepsKey ? "Stored. Leave empty to keep it." : "Enter or paste your key (stored wrapped)")" />
-                </label>
+                <div class="akml-agents__key-field">
+                    <label class="akml-field">API key
+                        <input class="akml-input" type="@(_keyVisible ? "text" : "password")" @bind="_form.ApiKey" @bind:after="OnApiKeyChanged" autocomplete="new-password"
+                               spellcheck="false" placeholder="@KeyPlaceholder(keepsKey)" />
+                    </label>
+                    @* The toggle's name must not contain "API key": the E2E suites find the box with GetByLabel("API key"). *@
+                    <button type="button" class="akml-btn" data-testid="ai-agent-key-toggle" aria-pressed="@(_keyVisible ? "true" : "false")"
+                            aria-label="@(_keyVisible ? "Hide the key" : "Show the key")" disabled="@_revealing" @onclick="@(() => ToggleKeyAsync(editing, keepsKey))">@(_keyVisible ? "Hide" : "Show")</button>
+                </div>
+                @if (template is { KeyUrl.Length: > 0 })
+                {
+                    <p class="akml-hint akml-agents__key-help">
+                        <a href="@template.KeyUrl" target="_blank" rel="noopener noreferrer" data-testid="ai-agent-key-link"
+                           title="Opens in a new tab"><Icon Name="key-round" Size="12" /> Get your @template.Name key</a>
+                    </p>
+                }
                 @if (editing != null && editing.HasKey && !keepsKey)
                 {
-                    <p class="akml-hint">The stored key belongs to @ProviderLabel(editing.ProviderId) and is removed. Enter a key for @ProviderLabel(_form.ProviderId).</p>
+                    <p class="akml-hint">The stored key belongs to @AgentLabel(editing) and is removed. Enter a key for @ServiceLabel(_form.ProviderId, _form.Endpoint).</p>
                 }
             }
             else
@@ -419,7 +548,8 @@
                 <p class="akml-hint">
                     @ProviderLabel(_form.ProviderId) can't be used directly from the browser — its API doesn't send
                     CORS headers. You can configure it here, but it runs only in the desktop edition or via an
-                    OpenAI-compatible endpoint. Claude, Gemini, Ollama and LM Studio work browser-direct.
+                    OpenAI-compatible endpoint. Claude, Gemini, Ollama, LM Studio and the OpenAI-compatible templates
+                    (Groq, OpenRouter…) work browser-direct.
                 </p>
             }
 
@@ -455,12 +585,19 @@
         </form>
     };
 
+    /// <summary>UI review 2026-12-03 (PS12): once a key is typed, "API key is required." no longer stands under Save.</summary>
+    private void OnApiKeyChanged()
+    {
+        if (!string.IsNullOrEmpty(_form.ApiKey)) _errors.Remove(ApiKeyRequired);
+    }
+
+    private const string ApiKeyRequired = "API key is required.";
+
     private void StartAdd()
     {
         if (_configs != null && _configs.Count >= MaxAgents) return;
         _form = new AgentForm();
-        _errors.Clear();
-        _formTest = null;
+        ResetFormState();
         _mode = EditMode.Add;
     }
 
@@ -475,20 +612,151 @@
             ProviderId = c.ProviderId,
             Model = c.Model,
             Endpoint = c.Endpoint ?? string.Empty,
-            ApiKey = string.Empty,   // never read back: empty keeps the stored key
+            ApiKey = string.Empty,   // read back only on Show: empty keeps the stored key
             Enabled = c.Enabled,
         };
-        _errors.Clear();
-        _formTest = null;
+        ResetFormState();
         _mode = EditMode.Edit;
     }
 
     private void CancelForm()
     {
         _form = new AgentForm();
+        ResetFormState();
+        _mode = EditMode.None;
+    }
+
+    /// <summary>A new form starts with no errors, no test, the key masked and nothing revealed.</summary>
+    private void ResetFormState()
+    {
         _errors.Clear();
         _formTest = null;
-        _mode = EditMode.None;
+        _keyVisible = false;
+        _revealedKey = null;
+        _templateId = null;
+        _shownKey = null;
+    }
+
+    // ── Templates (2026-12) ────────────────────────────────────────────────────────
+
+    /// <summary>The template picked last, else the one the values in the form look like.</summary>
+    private string? _templateId;
+
+    private AiProviderTemplate? CurrentTemplate =>
+        AiProviderTemplates.Find(_templateId) ?? AiProviderTemplates.Match(_form.ProviderId, _form.Endpoint);
+
+    /// <summary>Fills the provider, endpoint and model from <paramref name="t"/>; the name follows through its placeholder.</summary>
+    private void ApplyTemplate(AiProviderTemplate t)
+    {
+        var (provider, endpoint) = t.Resolve(AiProviders.IsSupported);
+        _form.ProviderId = provider;
+        _form.Endpoint = endpoint;
+        _form.Model = t.Model;   // empty for a local server or Azure: the box's hint says what to enter
+        _templateId = t.Id;
+        DropRevealedKeyIfMoved();
+        _formTest = null;
+        _errors.Clear();
+    }
+
+    // ── The key in the form ────────────────────────────────────────────────────────
+
+    // 2026-12 (owner request): the key box has Show / Hide; Show on an empty box of an agent with a stored key puts that
+    // key in the box. A revealed key left as it is saves nothing new (the stored key stays as it was).
+    private bool _keyVisible;
+    private string? _revealedKey;
+    private bool _revealing;
+
+    /// <summary>The agent being edited has a stored key that still belongs to the provider and endpoint in the form.</summary>
+    private bool KeepsStoredKey(AiProviderConfig? editing) =>
+        editing != null && editing.HasKey
+        && AiProviders.KeyFollows(editing.ProviderId, editing.Endpoint, _form.ProviderId, NormalizedEndpoint());
+
+    private string? NormalizedEndpoint() => RequiresEndpoint(_form.ProviderId) ? _form.Endpoint.Trim() : null;
+
+    private string KeyPlaceholder(bool keepsKey)
+    {
+        if (keepsKey) return "Stored. Leave empty to keep it.";
+        return AiProviders.KeyRequired(_form.ProviderId, NormalizedEndpoint())
+            ? "Enter or paste your key (stored wrapped)"
+            : "Optional for this endpoint";
+    }
+
+    private async Task ToggleKeyAsync(AiProviderConfig? editing, bool keepsKey)
+    {
+        if (_keyVisible) { _keyVisible = false; return; }
+        if (string.IsNullOrEmpty(_form.ApiKey) && keepsKey && editing != null)
+        {
+            var key = await ReadStoredKeyAsync(editing.Id);
+            if (key == null) return;
+            _form.ApiKey = key;
+            _revealedKey = key;
+        }
+        _keyVisible = true;
+    }
+
+    /// <summary>A key revealed for one provider or server leaves the box when the form moves to another.</summary>
+    private void DropRevealedKeyIfMoved()
+    {
+        if (_revealedKey == null || _form.ApiKey != _revealedKey) return;
+        if (KeepsStoredKey(_mode == EditMode.Edit ? Selected : null)) return;
+        _form.ApiKey = string.Empty;
+        _revealedKey = null;
+    }
+
+    private void OnEndpointChanged()
+    {
+        _templateId = null;
+        DropRevealedKeyIfMoved();
+        _formTest = null;
+    }
+
+    // ── The key in the details ─────────────────────────────────────────────────────
+
+    /// <summary>The selected agent's key while Show is on; cleared by Hide, another selection, the form and leaving the page.</summary>
+    private string? _shownKey;
+
+    private async Task ShowStoredKeyAsync(string agentId)
+    {
+        var key = await ReadStoredKeyAsync(agentId);
+        if (key != null && agentId == _selectedId) _shownKey = key;
+    }
+
+    private void HideShownKey() => _shownKey = null;
+
+    private async Task CopyShownKeyAsync()
+    {
+        if (_shownKey == null) return;
+        var copied = false;
+        try
+        {
+            // copyText also works on the http LAN deployment, where navigator.clipboard is absent (spec 041 R5).
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            copied = await ui.InvokeAsync<bool>("copyText", _shownKey);
+        }
+        catch (JSException) { copied = false; }
+        catch (JSDisconnectedException) { return; }
+        Notifications.Notify(copied ? "Copied the key." : "Could not copy the key. Select it and copy it by hand.",
+            copied ? NotificationKind.Success : NotificationKind.Warning);
+    }
+
+    /// <summary>The stored key in plain text, or null (and a notification) when this browser cannot read it.</summary>
+    private async Task<string?> ReadStoredKeyAsync(string agentId)
+    {
+        _revealing = true;
+        try
+        {
+            using var key = await Vault.UnwrapForCallAsync(agentId);
+            return key.Value;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException or FormatException)
+        {
+            Notifications.Notify("The stored key could not be read in this browser. Edit the agent and enter the key again.", NotificationKind.Warning);
+            return null;
+        }
+        finally
+        {
+            _revealing = false;
+        }
     }
 
     private void OnFormKeyDown(KeyboardEventArgs e)
@@ -498,18 +766,25 @@
 
     private void OnProviderChanged()
     {
-        // A model typed for another provider is not this one's: an empty box shows the default instead.
-        if (ProviderLabels.Any(p => ModelPlaceholder(p.Id) == _form.Model.Trim())) _form.Model = string.Empty;
+        // A model typed for another provider (or filled by a template) is not this one's: an empty box shows the default instead.
+        var model = _form.Model.Trim();
+        if (ProviderLabels.Any(p => ModelPlaceholder(p.Id) == model)
+            || (model.Length > 0 && AiProviderTemplates.All.Any(t => t.Model == model)))
+        {
+            _form.Model = string.Empty;
+        }
         if (!RequiresEndpoint(_form.ProviderId)) _form.Endpoint = string.Empty;
+        _templateId = null;
+        DropRevealedKeyIfMoved();
         _formTest = null;
     }
 
-    /// <summary>The provider's name, numbered when it is taken: "OpenAI", "OpenAI 2"…</summary>
-    private string SuggestName(string providerId, string? exceptId)
+    /// <summary>The service's name, numbered when it is taken: "OpenAI", "OpenAI 2"…</summary>
+    private string SuggestName(string label, string? exceptId)
     {
         var taken = new HashSet<string>((_configs ?? Array.Empty<AiProviderConfig>())
             .Where(c => c.Id != exceptId).Select(c => c.DisplayName.Trim()), StringComparer.OrdinalIgnoreCase);
-        var name = ProviderLabel(providerId);
+        var name = label.Length <= 37 ? label : label.Substring(0, 37).TrimEnd();   // room for " 99" within 40
         if (!taken.Contains(name)) return name;
         for (var n = 2; ; n++)
         {
@@ -533,25 +808,29 @@
         // The model shown in the empty box is the one used: "Model is required" under a box that reads gemini-flash-latest told
         // the user to type what the form already showed. Azure has no default (it is the user's deployment name).
         var model = string.IsNullOrWhiteSpace(_form.Model) ? DefaultModel(_form.ProviderId) : _form.Model.Trim();
-        var name = string.IsNullOrWhiteSpace(_form.Name) ? SuggestName(_form.ProviderId, editing?.Id) : _form.Name.Trim();
-        var keepsKey = editing != null && editing.HasKey && editing.ProviderId == _form.ProviderId;
-        var newKey = !string.IsNullOrEmpty(_form.ApiKey) && RequiresApiKey(_form.ProviderId);
+        var endpoint = NormalizedEndpoint();
+        var name = string.IsNullOrWhiteSpace(_form.Name) ? SuggestName(ServiceLabel(_form.ProviderId, endpoint), editing?.Id) : _form.Name.Trim();
+        var keepsKey = KeepsStoredKey(editing);
+        // A revealed key left as it is is the stored key: nothing new is wrapped.
+        var unchangedReveal = keepsKey && _revealedKey != null && _form.ApiKey == _revealedKey;
+        var newKey = !string.IsNullOrEmpty(_form.ApiKey) && ShowsApiKey(_form.ProviderId) && !unchangedReveal;
 
         if (string.IsNullOrEmpty(_form.ProviderId)) _errors.Add("Provider is required.");
         if (string.IsNullOrEmpty(model)) _errors.Add("Model is required.");
         if (name.Length > 40) _errors.Add("Name must be 40 characters or fewer.");
         if (_configs!.Any(c => c.Id != editing?.Id && string.Equals(c.DisplayName.Trim(), name, StringComparison.OrdinalIgnoreCase)))
             _errors.Add($"Another agent is already named \"{name}\".");
-        if (RequiresApiKey(_form.ProviderId) && !newKey && !keepsKey) _errors.Add("API key is required.");
+        if (AiProviders.KeyRequired(_form.ProviderId, endpoint) && !newKey && !keepsKey) _errors.Add(ApiKeyRequired);
         if (newKey && !_secureStorage)
             _errors.Add("This page was opened over plain HTTP from another computer, so the key cannot be stored. Open the site's HTTPS address.");
         if (RequiresEndpoint(_form.ProviderId) && string.IsNullOrWhiteSpace(_form.Endpoint))
             _errors.Add($"Endpoint is required for {ProviderLabel(_form.ProviderId)}.");
-        if (_mode == EditMode.Add && _configs.Count >= MaxAgents)
+        else if (_form.ProviderId == AiProviders.Custom && CustomEndpointProblem(endpoint!) is { } problem)
+            _errors.Add(problem);
+        if (_mode == EditMode.Add && _configs!.Count >= MaxAgents)
             _errors.Add($"The list already holds the maximum of {MaxAgents} agents. Delete an agent before adding another.");
         if (_errors.Count > 0) return;
 
-        var endpoint = RequiresEndpoint(_form.ProviderId) ? _form.Endpoint.Trim() : null;
         // The last check still describes the agent when nothing it connects with changed — or a test of these very values ran.
         var connectionChanged = editing == null || newKey || editing.ProviderId != _form.ProviderId
                                 || editing.Model != model || (editing.Endpoint ?? string.Empty) != (endpoint ?? string.Empty);
@@ -570,6 +849,8 @@
         };
         await Vault.SaveAgentAsync(config, newKey ? _form.ApiKey : null);
         _form.ApiKey = string.Empty;   // tighten the residual exposure window
+        _revealedKey = null;
+        _keyVisible = false;
         var added = _mode == EditMode.Add;
         _mode = EditMode.None;
         _formTest = null;
@@ -585,10 +866,24 @@
         else if (!config.Enabled && config.Id == _activeId) await HandOverActiveAsync(config.Id);
     }
 
+    /// <summary>
+    /// Why a custom endpoint cannot be used from the browser, or null: it must be an absolute http(s) URL, and https unless
+    /// the server is on this computer (the client refuses anything else, so the form says so before saving).
+    /// </summary>
+    internal static string? CustomEndpointProblem(string endpoint)
+    {
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return "Endpoint must be a full URL such as https://api.example.com/v1.";
+        if (!AiProviders.IsCustomOriginAllowed(uri.GetLeftPart(UriPartial.Authority)))
+            return "Use an https:// endpoint. A plain http:// endpoint works only for a server on this computer.";
+        return null;
+    }
+
     private async Task DuplicateAsync()
     {
         var source = Selected;
         if (source == null || _configs!.Count >= MaxAgents) return;
+        _shownKey = null;
         var copy = new AiProviderConfig
         {
             Id = Guid.NewGuid().ToString("N"),
@@ -623,6 +918,7 @@
             Destructive = true,
         });
         if (!ok) return;
+        _shownKey = null;
         await Vault.RemoveAsync(c.Id);
         if (isActive) await Preference.SetActiveAsync(next?.Id ?? string.Empty);
         _detailTest = null;
@@ -705,14 +1001,14 @@
             Id = editing?.Id ?? string.Empty,   // lets an empty key box use the stored key
             ProviderId = _form.ProviderId,
             Model = string.IsNullOrWhiteSpace(_form.Model) ? DefaultModel(_form.ProviderId) ?? string.Empty : _form.Model.Trim(),
-            Endpoint = RequiresEndpoint(_form.ProviderId) ? _form.Endpoint.Trim() : null,
+            Endpoint = NormalizedEndpoint(),
         };
         _testing = true;
         _formTest = null;
         StateHasChanged();
         try
         {
-            _formTest = await _tester.TestAsync(probe, RequiresApiKey(_form.ProviderId) ? _form.ApiKey : null, CancellationToken.None);
+            _formTest = await _tester.TestAsync(probe, ShowsApiKey(_form.ProviderId) ? _form.ApiKey : null, CancellationToken.None);
         }
         finally
         {
@@ -794,17 +1090,23 @@
         StateHasChanged();
     }
 
-    private async Task OnGhostDelayChanged(ChangeEventArgs e)
+    /// <summary>UI review 2026-12-03 (PS9): the longest wait (5 s) and the most requests per 3 s ghost text takes. Before, any
+    /// number was accepted (999999 ms switched ghost text off in effect, with a success toast).</summary>
+    internal const int MaxGhostDelayMs = 5000;
+    internal const int MaxGhostRequests = 10;
+
+    // SettingNumber hands over a whole number within the range only.
+    private async Task OnGhostDelayChanged(int v)
     {
-        if (_aiSettings == null || !int.TryParse(e.Value?.ToString(), out var v) || v < 100) return;
+        if (_aiSettings == null) return;
         _aiSettings.GhostTextDelayMs = v;
         await FeatureSettings.SetAsync(_aiSettings);
         Notifications.Notify($"Ghost text waits {v} ms.", NotificationKind.Success);
     }
 
-    private async Task OnGhostRateChanged(ChangeEventArgs e)
+    private async Task OnGhostRateChanged(int v)
     {
-        if (_aiSettings == null || !int.TryParse(e.Value?.ToString(), out var v) || v < 1) return;
+        if (_aiSettings == null) return;
         _aiSettings.GhostTextMaxRequestsPer3s = v;
         await FeatureSettings.SetAsync(_aiSettings);
         Notifications.Notify($"Ghost text: at most {v} requests per 3 seconds.", NotificationKind.Success);

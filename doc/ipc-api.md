@@ -1250,6 +1250,12 @@ base columns in result order) and `CrudCellDto.TypeName` (key 6, the column's ty
 to), and `CrudEditResult.Row` (key 5, the written row as the server stored it, in `ReturnColumns` order, from `RETURNING`; null for
 a delete).
 
+`CrudEditDto.OriginalCells` (key 3; spec 048 live QA cycle 2, H3) carries, for an UPDATE, the values the grid fetched for the
+columns in `SetCells`. The engine adds them to the WHERE (SQL Server `[c] = @oN` or `IS NULL`, skipping text, ntext, image, xml,
+CLR types and sql_variant; PostgreSQL `c IS NOT DISTINCT FROM $n::type`, skipping json, xml and the geometric types). An
+UPDATE that then touches no row fails with `CrudTexts.RowChanged` ("This row was changed by someone else since you loaded it…")
+instead of overwriting another user's change. Null (an older web bundle) checks the key only.
+
 `CrudEditResult.Column` (key 6; UI scan 2026-11-03, W3) names the base column of the cell the failed edit stumbled on, when the
 engine knows it: on SQL Server the cell whose text could not be converted to its column's type (`SqlScalarEncoder.Decode` threw a
 `FormatException` or `OverflowException` — `CrudCellException`), on PostgreSQL the column the server named (`PostgresException.ColumnName`,
@@ -1477,3 +1483,166 @@ quoting the text: the client must not send the original without the user's say-s
 - **Appended keys** (all append-only; an older peer ignores them): see `specs/042-postgresql-support/contracts/ipc.md` for the full list. In this file they appear
   where the message is described: `Dialect` on `FormatPreviewRequest` (3), `ProfileJson` on the three format requests (6), `Kind` on `SnippetListRequest` (5),
   `IncludePostgreSql` on `ListAnalysisRulesRequest` (1), `Kind` (9) and `ReferenceUrl` (10) on `AnalysisRuleInfoDto`.
+
+
+## Team accounts and saved queries (231–277) — spec 048
+
+`team.v1` is advertised by web-mode engines. `library.v1` is advertised by every engine with a bridge;
+Library (261) and LibraryAction (263) also work in the desktop composition, using the owner's library.
+The other requests below are web-only. All payloads use the existing MessagePack `RpcMessage` envelope.
+Keys are append-only. Missing appended keys retain their defaults, so older clients keep their existing wire shape.
+
+### Authentication, transitions and notices
+
+HandshakeRequest appends key 7 `string? SessionToken`. HandshakeResponse appends key 10 `string? TeamMode`
+(`never`, `on`, `off`), key 11 `AccountDto? Account`, and key 12 `bool CanManageTeamHere`.
+`sign_in_required` means the Team token is absent, ended or expired; `ErrorMessage` supplies display text.
+While Team mode is on, every browser, including loopback, must authenticate. Until then the read loop accepts
+only HandshakeRequest (200) and SignInRequest (231), and refuses other frames before routing them.
+An accepted handshake or sign-in opens the gate. The access guard then checks current permissions and session ownership.
+The forced password-change gate permits only the account/session actions needed to finish or end that sign-in.
+
+The engine closes the WebSocket with code **1008** and one of these reasons:
+
+| Reason | Meaning |
+| --- | --- |
+| `team mode turned on` | Team mode was enabled; the enabling connection is retained until its reload |
+| `team mode turned off` | Team mode was disabled |
+| `session ended: {end_reason}` | Sign-out, expiry, password change, disable, delete, restore or administrative session end |
+| `pairing revoked` | Existing pairing was revoked |
+
+AccountNotice (277) has request id 0 and no reply. Its keys are listed below. `permissionsChanged` refreshes
+AccountGet and visible actions; `connectionRevoked` disconnects the engine sessions in `SessionIds`;
+`sessionEnding` shows `Text` before the close, when delivery is possible. Tokens and password fields must never
+be logged, audited, exported or persisted in the browser's IndexedDB databases.
+
+For IIS and Don't host, the additive boolean `teamMode` in `Web/akml-engine.json` tells an unreachable page to
+show its sign-in gate. The manifest remains version 1. The engine atomically updates the existing sibling file at
+startup and transitions; setup preserves an existing boolean during repair. The page fetches it without cache.
+The manifest contains no host, user, token, PIN or server path.
+
+### Message keys
+
+Requests are odd, responses are the following even number; 277 is the notification.
+`Action` values select operations within the same request. Authorization is checked for each operation:
+account/role/connection administration require `users.manage`, `roles.manage`, `connections.manage` respectively;
+policy writes, backups and turning Team mode off require `team.manage`. Enable/disable also require a browser
+on the server. Audit/review requires `activity.review`; publishing requires `team.publish` (listing is open to
+signed-in accounts). Shared-folder management is allowed to an owner or **any administration permission**;
+other accounts follow view/edit grants. Private library, connections and preferences remain scoped to the caller.
+
+While Team mode is not on (`never` or `off`) only 231 (a typed `failed`, "Team mode is not on."), 243, 245, 261 and 263 of
+this table are served. Every other request in it is refused by the access guard with the error envelope "Team mode is
+off.", whoever asks. SharedConnectionAdmin `test` uses the stored password only while the form names the kind, server,
+port, login and encryption settings it was stored for; otherwise it answers "Type the password again to test a changed server, port, login or encryption setting."
+and opens nothing.
+
+| Type | Payload | Keys |
+| --- | --- | --- |
+| 231 | `SignInRequest` | 0 `string Username`; 1 `string Password`; 2 `string? BrowserLabel` |
+| 232 | `SignInResponse` | 0 `string Status`; 1 `string? SessionToken`; 2 `AccountDto? Account`; 3 `string? Message` |
+| 233 | `SignOutRequest` | 0 `bool Everywhere` |
+| 234 | `SignOutResponse` | 0 `bool Ok`; 1 `int SessionsEnded` |
+| 235 | `AccountGetRequest` | (empty) |
+| 236 | `AccountGetResponse` | 0 `bool Ok`; 1 `AccountDto? Account`; 2 `string? TeamMode` |
+| 237 | `PasswordChangeRequest` | 0 `string CurrentPassword`; 1 `string NewPassword` |
+| 238 | `PasswordChangeResponse` | 0 `bool Ok`; 1 `string[] Problems`; 2 `string? Message` |
+| 239 | `SessionListRequest` | 0 `string? UserId` |
+| 240 | `SessionListResponse` | 0 `bool Ok`; 1 `SessionDto[] Sessions`; 2 `string? Message` |
+| 241 | `SessionEndRequest` | 0 `string[] SessionIds`; 1 `string? UserId` |
+| 242 | `SessionEndResponse` | 0 `bool Ok`; 1 `int Ended`; 2 `string? Message` |
+| 243 | `TeamStatusRequest` | (empty) |
+| 244 | `TeamStatusResponse` | 0 `bool Ok`; 1 `string State`; 2 `bool CanManageHere`; 3 `bool Supported`; 4 `string? OwnerUsername` |
+| 245 | `TeamEnableRequest` | 0 `string? OwnerUsername`; 1 `string? OwnerDisplayName`; 2 `string OwnerPassword`; 3 `string? BackupPassphrase` |
+| 246 | `TeamEnableResponse` | 0 `bool Ok`; 1 `string[] Problems`; 2 `string? SessionToken`; 3 `AccountDto? Account`; 4 `string? Message` |
+| 247 | `TeamDisableRequest` | 0 `string Confirm` |
+| 248 | `TeamDisableResponse` | 0 `bool Ok`; 1 `string? Message` |
+| 249 | `UserAdminRequest` | 0 `string Action`; 1 `string? UserId`; 2 `UserEditDto? User`; 3 `string? TemporaryPassword`; 4 `string? TransferQueriesToUserId`; 5 `bool DeletePrivateQueries` |
+| 250 | `UserAdminResponse` | 0 `bool Ok`; 1 `UserDto[] Users`; 2 `string[] Problems`; 3 `string? Message`; 4 `bool Conflict` |
+| 251 | `RoleAdminRequest` | 0 `string Action`; 1 `string? RoleId`; 2 `RoleDto? Role`; 3 `string? CopyFromRoleId` |
+| 252 | `RoleAdminResponse` | 0 `bool Ok`; 1 `RoleDto[] Roles`; 2 `string[] Problems`; 3 `string? Message`; 4 `bool Conflict` |
+| 253 | `SharedConnectionAdminRequest` | 0 `string Action`; 1 `string? ConnectionId`; 2 `SharedConnectionDto? Connection`; 3 `string? NewPassword`; 4 `ConnectionGrantDto[] Grants` |
+| 254 | `SharedConnectionAdminResponse` | 0 `bool Ok`; 1 `SharedConnectionDto[] Connections`; 2 `ConnectionGrantDto[] Grants`; 3 `string[] Problems`; 4 `ConnectionTestDto? Test`; 5 `bool Conflict`; 6 `string? Message` |
+| 255 | `TeamPolicyRequest` | 0 `string Action`; 1 `TeamPolicyDto? Policy` |
+| 256 | `TeamPolicyResponse` | 0 `bool Ok`; 1 `TeamPolicyDto? Policy`; 2 `string[] Problems`; 3 `bool Conflict` |
+| 257 | `BackupRequest` | 0 `string Action`; 1 `string? Passphrase`; 2 `string? Folder`; 3 `string? BackupName`; 4 `long Offset`; 5 `int Length` |
+| 258 | `BackupResponse` | 0 `bool Ok`; 1 `BackupStatusDto? Status`; 2 `BackupFileDto[] Backups`; 3 `byte[]? Chunk`; 4 `long TotalLength`; 5 `string? Message` |
+| 259 | `AuditSearchRequest` | 0 `string? UserId`; 1 `string[] Events`; 2 `string? ConnectionName`; 3 `DateTimeOffset? FromUtc`; 4 `DateTimeOffset? ToUtc`; 5 `string? Text`; 6 `int Offset`; 7 `int Limit`; 8 `bool ForExport`; 9 `long? SnapshotId` |
+| 260 | `AuditSearchResponse` | 0 `AuditEntryDto[] Entries`; 1 `int Total`; 2 `long SnapshotId`; 3 `string? Message` |
+| 261 | `LibraryRequest` | 0 `string Action`; 1 `string? ForUserId`; 2 `string? FolderId`; 3 `string? QueryId`; 4 `string? Text`; 5 `int Version`; 6 `int Offset`; 7 `int Limit` |
+| 262 | `LibraryResponse` | 0 `bool Ok`; 1 `FolderDto[] Folders`; 2 `QueryHeaderDto[] Queries`; 3 `QueryDto? Query`; 4 `VersionDto[] Versions`; 5 `string? Message`; 6 `int Total` |
+| 263 | `LibraryActionRequest` | 0 `string Action`; 1 `string? FolderId`; 2 `string? QueryId`; 3 `string? Name`; 4 `string? Description`; 5 `string? SqlText`; 6 `string? ConnectionRef`; 7 `string? Database`; 8 `string? Kind`; 9 `int BaseVersion`; 10 `bool Force`; 11 `string? TargetFolderId`; 12 `ImportFileDto[] Files`; 13 `bool Shared`; 14 `int Version` |
+| 264 | `LibraryActionResponse` | 0 `bool Ok`; 1 `string Status`; 2 `QueryHeaderDto? Query`; 3 `FolderDto? Folder`; 4 `int CurrentVersion`; 5 `string? Message`; 6 `int Imported`; 7 `string[] Skipped` |
+| 265 | `FolderGrantsRequest` | 0 `string Action`; 1 `string FolderId`; 2 `FolderGrantDto[] Grants` |
+| 266 | `FolderGrantsResponse` | 0 `bool Ok`; 1 `FolderGrantDto[] Grants`; 2 `string? Message` |
+| 267 | `ConnectionsListRequest` | (empty) |
+| 268 | `ConnectionsListResponse` | 0 `SharedConnectionSummaryDto[] Shared`; 1 `PersonalConnectionDto[] Personal`; 2 `bool CanAddPersonal` |
+| 269 | `PersonalConnectionRequest` | 0 `string Action`; 1 `PersonalConnectionDto? Connection`; 2 `string? Password`; 3 `bool Remember` |
+| 270 | `PersonalConnectionResponse` | 0 `bool Ok`; 1 `PersonalConnectionDto? Connection`; 2 `string[] Problems` |
+| 271 | `PreferencesRequest` | 0 `string Action`; 1 `string Key`; 2 `string? Json`; 3 `DateTimeOffset? BaseUpdatedUtc` |
+| 272 | `PreferencesResponse` | 0 `bool Ok`; 1 `string? Json`; 2 `DateTimeOffset? UpdatedUtc` |
+| 273 | `TeamContentRequest` | 0 `string Action`; 1 `string? Name` |
+| 274 | `TeamContentResponse` | 0 `bool Ok`; 1 `string? Message`; 2 `string[] Styles`; 3 `string[] Snippets` |
+| 275 | `DirectoryRequest` | 0 `bool IncludeDeleted` |
+| 276 | `DirectoryResponse` | 0 `DirectoryUserDto[] Users`; 1 `RoleDto[] Roles` |
+| 277 | `AccountNoticeMessage` | 0 `string Kind`; 1 `string? Text`; 2 `string[] SessionIds` |
+
+### Shared payload types
+
+| DTO | Keys |
+| --- | --- |
+| `AccountDto` | 0 `string UserId`; 1 `string Username`; 2 `string DisplayName`; 3 `string[] RoleIds`; 4 `string[] Permissions`; 5 `bool MustChangePassword`; 6 `bool IsOwner`; 7 `string SignInSessionId`; 8 `bool IsFirstSignIn`; 9 `int PasswordMinLength` |
+| `SessionDto` | 0 `string Id`; 1 `string BrowserLabel`; 2 `string SourceAddress`; 3 `DateTimeOffset SignedInUtc`; 4 `DateTimeOffset LastActiveUtc`; 5 `DateTimeOffset ExpiresUtc`; 6 `bool IsCurrent` |
+| `UserEditDto` | 0 `string Username`; 1 `string DisplayName`; 2 `string? Email`; 3 `string[] RoleIds`; 4 `int RowVersion` |
+| `UserDto` | 0 `string Id`; 1 `string Username`; 2 `string DisplayName`; 3 `string? Email`; 4 `string[] RoleIds`; 5 `string Status`; 6 `bool MustChangePassword`; 7 `DateTimeOffset CreatedUtc`; 8 `DateTimeOffset? LastSignInUtc`; 9 `bool IsOwner`; 10 `int RowVersion`; 11 `DateTimeOffset? LockedUntilUtc`; 12 `int ActiveSessions` |
+| `RoleDto` | 0 `string Id`; 1 `string Name`; 2 `string[] Permissions`; 3 `bool IsBuiltIn`; 4 `int RowVersion`; 5 `int MemberCount` |
+| `SharedConnectionDto` | 0 `string Id`; 1 `string Name`; 2 `string Kind`; 3 `string Server`; 4 `int? Port`; 5 `string DefaultDatabase`; 6 `string[] AllowedDatabases`; 7 `string AuthMode`; 8 `string? Login`; 9 `bool HasPassword`; 10 `string? Options`; 11 `int RowVersion` |
+| `ConnectionGrantDto` | 0 `string PrincipalType`; 1 `string PrincipalId`; 2 `string Level` |
+| `ConnectionTestDto` | 0 `bool Ok`; 1 `string? Message`; 2 `bool? LoginCanWrite` |
+| `TeamPolicyDto` | 0 `int PasswordMinLength`; 1 `int LockoutThreshold`; 2 `int LockoutMinutes`; 3 `int IdleMinutes`; 4 `int MaxSessionHours`; 5 `int AuditRetentionDays`; 6 `int RowVersion` |
+| `BackupStatusDto` | 0 `string Folder`; 1 `bool HasPassphrase`; 2 `DateTimeOffset? LastSuccessUtc`; 3 `DateTimeOffset? LastFailureUtc`; 4 `string? LastError`; 5 `DateTimeOffset? NextDueUtc` |
+| `BackupFileDto` | 0 `string Name`; 1 `DateTimeOffset CreatedUtc`; 2 `long SizeBytes`; 3 `string Kind`; 4 `string AkmlVersion` |
+| `AuditEntryDto` | 0 `long Id`; 1 `DateTimeOffset AtUtc`; 2 `string Event`; 3 `string? UserId`; 4 `string? Username`; 5 `string? SourceAddress`; 6 `string Outcome`; 7 `string? Target`; 8 `string? Details`; 9 `string? ConnectionName`; 10 `string? Server`; 11 `string? Database`; 12 `string? StatementText`; 13 `bool Shortened`; 14 `long? RowsAffected`; 15 `long? DurationMs` |
+| `DirectoryUserDto` | 0 `string Id`; 1 `string Username`; 2 `string DisplayName`; 3 `bool IsDeleted` |
+| `SharedConnectionSummaryDto` | 0 `string Id`; 1 `string Name`; 2 `string Kind`; 3 `string Server`; 4 `string DefaultDatabase`; 5 `string[] AllowedDatabases`; 6 `string Level`; 7 `bool UsesEngineWindowsAccount` |
+| `PersonalConnectionDto` | 0 `string Id`; 1 `string Name`; 2 `string Kind`; 3 `string Server`; 4 `int? Port`; 5 `string Database`; 6 `bool WindowsAuth`; 7 `string? Login`; 8 `bool HasRememberedPassword`; 9 `string? Options`; 10 `int RowVersion` |
+| `FolderDto` | 0 `string Id`; 1 `string? ParentId`; 2 `string Name`; 3 `string Kind`; 4 `string OwnerUserId`; 5 `string Access`; 6 `DateTimeOffset? DeletedUtc` |
+| `QueryHeaderDto` | 0 `string Id`; 1 `string FolderId`; 2 `string Name`; 3 `string? Description`; 4 `string? ConnectionRef`; 5 `string? Database`; 6 `string Kind`; 7 `DateTimeOffset ModifiedUtc`; 8 `string? ModifiedBy`; 9 `int Version`; 10 `string? Excerpt`; 11 `bool ConnectionUsable` |
+| `QueryDto` | 0 `string Id`; 1 `string FolderId`; 2 `string Name`; 3 `string? Description`; 4 `string? ConnectionRef`; 5 `string? Database`; 6 `string Kind`; 7 `DateTimeOffset ModifiedUtc`; 8 `string? ModifiedBy`; 9 `int Version`; 10 `string? Excerpt`; 11 `bool ConnectionUsable`; 12 `string SqlText` |
+| `VersionDto` | 0 `int Version`; 1 `DateTimeOffset SavedUtc`; 2 `string? SavedBy`; 3 `string Name`; 4 `int Length`; 5 `string? SqlText` |
+| `ImportFileDto` | 0 `string Name`; 1 `string Content` |
+| `FolderGrantDto` | 0 `string PrincipalType`; 1 `string PrincipalId`; 2 `string Access` |
+
+### Existing payload additions and operational bounds
+
+| Payload | Appended keys |
+| --- | --- |
+| `ConnectionInfo` | 8 `string? SharedConnectionId`; 9 `string? PersonalConnectionId` |
+| `HistorySearchRequest` | 16 `string? ForUserId` (another account requires `activity.review`, read-only) |
+| `SnippetListRequest` | 6 `bool IncludeContent` (default false) |
+| `SnippetInfo` | 10 `string? SnippetJson` |
+| `ProfileGetResponse` | 9 `string? Source`; 10 `bool IsReadOnly` |
+
+Snippet source is requested only by the manager; completion summaries stay compact. Team style/snippet responses
+carry logical identifiers, never filesystem paths. Preferences (271) accepts only the `settings` key and a JSON object
+of at most 1,048,576 UTF-8 bytes. It assigns a monotonic timestamp and returns the stored document; writes use
+last-writer-wins. The browser synchronizes only General, Editor, Format, Queries and Code analysis.
+Published snippet ids receive the `team.` prefix; unpublish uses ids returned by TeamContent.
+
+Backup downloads use names from the backup list, never request-supplied paths. Each response is at most 4 MiB;
+advance Offset by the bytes received, verify TotalLength stays fixed, and reject an empty premature chunk.
+An offset-zero request records one `backup.downloaded`; continuation chunks add no event. Restore is an offline CLI
+operation. A retention failure retains the completed archive and records one failed outcome with safe diagnostics.
+
+Audit export sends `ForExport` on the first page and reuses the returned SnapshotId on every later page. The snapshot
+excludes subsequent inserts; retention still applies. Results are ordered by time then id descending, capped at 1,000
+rows and a conservative 12 MiB text budget per page. Advance by the number actually returned. The first export search
+precedes its `audit.exported` event. A response Message aborts the download. SQL text is capped at 65,536 UTF-8 bytes
+without splitting a code point; details remove secrets recursively.
+
+Execute/Apply retain their existing keys. A refused whole script runs no statement and returns an Error message for
+each refused statement with its original batch/line. Apply returns its existing failure shape. Every engine-session
+payload implements `ISessionScoped`; the principal must own that engine session before a handler runs.
+
+The source of truth for payloads is `src/AkmlSql.Core/Ipc/Messages`; detailed action semantics and the permission
+matrix are in `specs/048-web-user-management/contracts/ipc-team.md` and `authorization.md`.

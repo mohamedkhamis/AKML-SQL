@@ -1,0 +1,152 @@
+@*
+    Spec 048 (T082, web-ui.md §6): "Save to Saved queries" — the name (the tab's document name), the folder, an optional
+    description, and "Link this connection", on when the tab is connected. A connection that cannot be linked says why.
+    The name has focus on open; Enter in it saves, Escape cancels.
+    UI review 2026-12-03, PS11: the engine keeps two saved queries of one name in a folder (data-model §1.9 sets no rule), so
+    a name the chosen folder already has is a warning, not an error: Save still works, and keeps both.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@inject IServiceProvider Services
+
+<div class="akml-scrim" data-testid="library-save-scrim">
+    <div class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="library-save-title" tabindex="-1"
+         data-testid="library-save-dialog" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header">
+            <h2 class="akml-dialog-title" id="library-save-title">@Question.Title</h2>
+        </div>
+        <div class="akml-dialog-body akml-library-form">
+            <label class="akml-field">
+                <span class="akml-field-label">Name</span>
+                <input @ref="_nameInput" class="akml-input" type="text" spellcheck="false" maxlength="200" data-testid="library-save-name"
+                       value="@_name" aria-invalid="@(NameError != null ? "true" : "false")"
+                       aria-describedby="@DescribedBy"
+                       @oninput="e => _name = e.Value?.ToString() ?? string.Empty" @onkeydown="OnNameKeyDownAsync" />
+            </label>
+            @if (NameError != null && _touched)
+            {
+                <p class="akml-field-error" id="library-save-name-error" role="alert" data-testid="library-save-name-error">@NameError</p>
+            }
+            @if (NameTaken)
+            {
+                <p class="akml-hint" id="library-save-name-taken" role="status" data-testid="library-save-name-taken">
+                    This folder already has a saved query named “@_name.Trim()”. Saving keeps both.
+                </p>
+            }
+            <label class="akml-field">
+                <span class="akml-field-label">Folder</span>
+                <select class="akml-select" data-testid="library-save-folder" value="@_folderId"
+                        @onchange="e => _folderId = e.Value?.ToString() ?? _folderId">
+                    @foreach (var folder in Question.Folders)
+                    {
+                        <option value="@folder.Id" selected="@(folder.Id == _folderId)">@folder.Path</option>
+                    }
+                </select>
+            </label>
+            <label class="akml-field">
+                <span class="akml-field-label">Description (optional)</span>
+                <textarea class="akml-textarea" rows="3" maxlength="2000" data-testid="library-save-description"
+                          @oninput="e => _description = e.Value?.ToString()">@_description</textarea>
+            </label>
+            <label class="akml-field-inline">
+                <input type="checkbox" data-testid="library-save-link" checked="@_link" disabled="@(!Question.CanLink)"
+                       aria-describedby="library-save-link-detail" @onchange="e => _link = e.Value is true" />
+                Link this connection
+            </label>
+            <p class="akml-hint" id="library-save-link-detail" data-testid="library-save-link-detail">
+                @(Question.CanLink ? Question.LinkDescription : Question.LinkUnavailableReason)
+            </p>
+        </div>
+        <div class="akml-dialog-footer">
+            <button type="button" class="akml-btn" data-testid="library-save-cancel" @onclick="CancelAsync">Cancel</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="library-save-confirm"
+                    disabled="@(NameError != null)" title="@NameError" @onclick="SaveAsync">Save</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public LibrarySaveQuestion Question { get; set; } = default!;
+
+    /// <summary>The answer, or null on Cancel or Escape.</summary>
+    [Parameter] public EventCallback<LibrarySaveAnswer?> OnDone { get; set; }
+
+    private ElementReference _nameInput;
+    private string _name = string.Empty;
+    private string _folderId = string.Empty;
+    private string? _description;
+    private bool _link;
+    private bool _touched;
+    private LibrarySaveQuestion? _shown;
+    private IReadOnlyList<QueryHeaderDto> _existing = Array.Empty<QueryHeaderDto>();
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The names already saved, to warn about a second one in the same folder; without a library to ask, no warning.
+        if (Services.GetService(typeof(ILibraryService)) is not ILibraryService { IsAvailable: true } library) return;
+        try
+        {
+            var tree = await library.TreeAsync();
+            if (tree.Ok) _existing = tree.Queries;
+        }
+        catch (Exception) { /* the warning is a help, never a reason not to save */ }
+    }
+
+    /// <summary>The chosen folder holds a saved query of this name (trimmed, any letter case).</summary>
+    private bool NameTaken => NameError == null && _existing.Any(q => q.FolderId == _folderId
+        && string.Equals(q.Name.Trim(), _name.Trim(), StringComparison.CurrentCultureIgnoreCase));
+
+    private string? DescribedBy
+    {
+        get
+        {
+            var ids = new List<string>();
+            if (NameError != null) ids.Add("library-save-name-error");
+            if (NameTaken) ids.Add("library-save-name-taken");
+            return ids.Count == 0 ? null : string.Join(" ", ids);
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_shown, Question)) return;
+        _shown = Question;
+        _name = Question.Name ?? string.Empty;
+        _folderId = Question.FolderId ?? Question.Folders.FirstOrDefault()?.Id ?? string.Empty;
+        _description = Question.Description;
+        _link = Question.CanLink && Question.Link;
+        _touched = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await _nameInput.FocusAsync(); }
+        catch (Exception) { /* not attached (prerender, a test host) */ }
+    }
+
+    /// <summary>1–200 characters (data-model §1.9); the engine checks it again.</summary>
+    private string? NameError => string.IsNullOrWhiteSpace(_name) ? "Enter a name."
+        : _name.Trim().Length > 200 ? "A name has at most 200 characters."
+        : string.IsNullOrEmpty(_folderId) ? "Choose a folder."
+        : null;
+
+    private async Task SaveAsync()
+    {
+        _touched = true;
+        if (NameError != null) return;
+        await OnDone.InvokeAsync(new LibrarySaveAnswer(_name.Trim(), _folderId, _description, Question.CanLink && _link));
+    }
+
+    private Task CancelAsync() => OnDone.InvokeAsync(null);
+
+    private async Task OnNameKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await SaveAsync();
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") await CancelAsync();
+    }
+}

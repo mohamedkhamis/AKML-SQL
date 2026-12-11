@@ -39,6 +39,7 @@ internal sealed class AiGhostTextService : IAiGhostTextService
     private readonly IAiFeatureSettings _settings;
     private readonly Func<DateTimeOffset> _clock;
     private readonly AiOutboundGate _gate;
+    private readonly ITeamAccount? _team;
 
     private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
     private readonly Queue<DateTimeOffset> _recent = new();
@@ -46,16 +47,17 @@ internal sealed class AiGhostTextService : IAiGhostTextService
     public AiGhostTextService(
         IAiClientFactory client, IAiPreference preference,
         IAiSchemaContextProvider schema, IAiFeatureSettings settings,
-        IAiDialectContext? dialect = null, IPostgresRedactor? redactor = null)
-        : this(client, preference, schema, settings, () => DateTimeOffset.UtcNow, dialect, redactor)
+        IAiDialectContext? dialect = null, IPostgresRedactor? redactor = null, ITeamAccount? team = null)
+        : this(client, preference, schema, settings, () => DateTimeOffset.UtcNow, dialect, redactor, team)
     {
     }
 
     internal AiGhostTextService(
         IAiClientFactory client, IAiPreference preference,
         IAiSchemaContextProvider schema, IAiFeatureSettings settings, Func<DateTimeOffset> clock,
-        IAiDialectContext? dialect = null, IPostgresRedactor? redactor = null)
+        IAiDialectContext? dialect = null, IPostgresRedactor? redactor = null, ITeamAccount? team = null)
     {
+        _team = team;
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _preference = preference ?? throw new ArgumentNullException(nameof(preference));
         _schema = schema ?? throw new ArgumentNullException(nameof(schema));
@@ -71,6 +73,8 @@ internal sealed class AiGhostTextService : IAiGhostTextService
     public async Task<string?> CompleteAsync(string precedingText, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(precedingText)) return null;
+        // Spec 048 (FR-025): without ai.use in Team mode there is no ghost text and nothing is sent.
+        if (!AiPermission.Allows(_team)) return null;
 
         var settings = await _settings.GetAsync().ConfigureAwait(false);
         if (!settings.GhostTextEnabled) return null; // opt-in (FR-027)

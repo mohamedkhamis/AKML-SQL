@@ -1,0 +1,96 @@
+@*
+    Spec 048 (T068, contracts/web-ui.md §4): Settings › Account, shown with Team mode on. Who is signed in, the password
+    change, and this user's sessions — each can be ended, and "Sign out everywhere else" ends all but this one.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Pages
+@using AkmlSql.Web.Services
+@inject ITeamAccount Team
+@inject ITeamAdminClient Admin
+
+<div class="akml-account-section" data-testid="account-section">
+    @if (Team.Account is { } account)
+    {
+        <dl class="akml-account-facts">
+            <dt>Name</dt>
+            <dd data-testid="account-display-name">@account.DisplayName</dd>
+            <dt>Username</dt>
+            <dd data-testid="account-username">@account.Username</dd>
+        </dl>
+
+        <h3 class="akml-account-heading">Password</h3>
+        @if (_changing)
+        {
+            <ChangePassword Embedded="true" />
+        }
+        else
+        {
+            <button type="button" class="akml-btn" data-testid="account-change-password" @onclick="() => _changing = true">Change password…</button>
+        }
+
+        <h3 class="akml-account-heading">Your sessions</h3>
+        @if (_message != null)
+        {
+            <p class="akml-field-error" role="alert" data-testid="account-sessions-message">@_message</p>
+        }
+        <table class="akml-table" data-testid="account-sessions">
+            <thead>
+                <tr><th scope="col">Browser</th><th scope="col">From</th><th scope="col">Signed in</th><th scope="col">Last active</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var s in _sessions)
+                {
+                    <tr data-testid="@($"account-session-{s.Id}")">
+                        <td>@(string.IsNullOrEmpty(s.BrowserLabel) ? "Browser" : s.BrowserLabel)@if (s.IsCurrent) {<span class="akml-account-current"> (This session)</span>}</td>
+                        <td>@s.SourceAddress</td>
+                        <td>@s.SignedInUtc.ToLocalTime().ToString("g")</td>
+                        <td>@s.LastActiveUtc.ToLocalTime().ToString("g")</td>
+                        <td>
+                            @if (!s.IsCurrent)
+                            {
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"account-session-end-{s.Id}")"
+                                        @onclick="() => EndAsync(new[] { s.Id })">End</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (_sessions.Any(s => !s.IsCurrent))
+        {
+            <button type="button" class="akml-btn" data-testid="account-signout-others"
+                    @onclick="() => EndAsync(_sessions.Where(s => !s.IsCurrent).Select(s => s.Id).ToArray())">Sign out everywhere else</button>
+        }
+    }
+</div>
+
+<style>
+    .akml-account-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m); }
+    .akml-account-facts dt { color: var(--akml-text-secondary); }
+    .akml-account-facts dd { margin: 0; }
+    .akml-account-heading { margin: var(--akml-scalar-spacing-m) 0 var(--akml-scalar-spacing-s); font-size: 1em; }
+    .akml-account-current { color: var(--akml-text-secondary); }
+</style>
+
+@code {
+    private SessionDto[] _sessions = Array.Empty<SessionDto>();
+    private string? _message;
+    private bool _changing;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var reply = await Admin.ListSessionsAsync();
+        _sessions = reply.Sessions;
+        _message = reply.Ok ? null : reply.Message;
+    }
+
+    private async Task EndAsync(string[] ids)
+    {
+        if (ids.Length == 0) return;
+        var reply = await Admin.EndSessionsAsync(ids);
+        _message = reply.Ok ? null : reply.Message;
+        await LoadAsync();
+    }
+}

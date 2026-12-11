@@ -17,11 +17,17 @@ namespace AkmlSql.Engine.History;
 /// </summary>
 public sealed class HistoryDatabase : IDisposable
 {
-    private const int SchemaVersion = 4;   // v2: query_sessions + history.session_id; v3: open_pid, FTS update trigger, ISO timestamps (spec 040); v4: kind (spec 042)
+    private const int SchemaVersion = 5;   // v2: query_sessions + history.session_id; v3: open_pid, FTS update trigger, ISO timestamps (spec 040); v4: kind (spec 042); v5: user_id (spec 048)
     private const int MaxSqlTextChars = 1_048_576; // 1 MB
 
     private readonly string _connectionString;
     private bool _disposed;
+
+    // Spec 048 (US3, data-model §3): the Team store's history.db is per user. Its rows and query sessions carry user_id,
+    // and a user's view (ForUser) reads, writes and changes only that user's rows. A classic database leaves user_id null
+    // and has no view: behaviour there is exactly as before.
+    private readonly bool _perUser;
+    private readonly string? _userId;
 
     public HistoryDatabase()
     {
@@ -39,16 +45,102 @@ public sealed class HistoryDatabase : IDisposable
     /// the per-user AppData location. Used by the engine test project (via InternalsVisibleTo)
     /// to isolate each test run in a temporary database.
     /// </summary>
-    internal HistoryDatabase(string dbPath)
+    internal HistoryDatabase(string dbPath) : this(dbPath, perUser: false)
     {
+    }
+
+    /// <summary>
+    /// Spec 048 (R16): a history database at <paramref name="dbPath"/>. <paramref name="perUser"/> makes it the Team store's
+    /// <c>team\history.db</c>: query sessions are unique per user (key and day's ordinal), legacy rows are not regrouped, and
+    /// requests go through <see cref="ForUser"/>.
+    /// </summary>
+    public HistoryDatabase(string dbPath, bool perUser)
+    {
+        _perUser = perUser;
         if (string.IsNullOrWhiteSpace(dbPath))
             throw new ArgumentException("Database path must be provided.", nameof(dbPath));
 
         var dir = Path.GetDirectoryName(dbPath);
-        if (!string.IsNullOrEmpty(dir))
+        if (!perUser && !string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
         _connectionString = $"Data Source={dbPath}";
+    }
+
+    private HistoryDatabase(HistoryDatabase root, string userId)
+    {
+        _connectionString = root._connectionString;
+        _perUser = true;
+        _userId = userId;
+        ProcessStartTicks = root.ProcessStartTicks;
+    }
+
+    /// <summary>The Team store's per-user history database (see the path constructor).</summary>
+    public bool IsPerUser => _perUser;
+
+    /// <summary>The user this view belongs to; null for the database itself.</summary>
+    public string? UserId => _userId;
+
+    /// <summary>
+    /// Spec 048 (R16): one user's view of a per-user database. Every insert is stamped with the user, every read is filtered
+    /// on it, and every change touches only the user's rows. It holds nothing to dispose.
+    /// </summary>
+    public HistoryDatabase ForUser(string userId)
+    {
+        if (!_perUser) throw new InvalidOperationException("Only the Team store's history database is per user.");
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        return new HistoryDatabase(this, userId);
+    }
+
+    /// <summary>" AND {alias}user_id = @uid" in a user's view; nothing otherwise.</summary>
+    private string AndUser(string alias = "") => _userId == null ? string.Empty : $" AND {alias}user_id = @uid";
+
+    private void BindUser(SqliteCommand cmd)
+    {
+        if (_userId != null && !cmd.Parameters.Contains("@uid")) cmd.Parameters.AddWithValue("@uid", _userId);
+    }
+
+    /// <summary>
+    /// Spec 048 (R16): whether every id in <paramref name="entryIds"/> is a row of <paramref name="userId"/>. One foreign or
+    /// unknown id answers false, so the whole action is refused.
+    /// </summary>
+    public async Task<bool> OwnsAllAsync(IReadOnlyList<long> entryIds, string userId)
+    {
+        var ids = (entryIds ?? Array.Empty<long>()).Distinct().ToList();
+        if (ids.Count == 0) return true;
+        await using var conn = new SqliteConnection(_connectionString);
+        await conn.OpenAsync();
+        await using var cmd = new SqliteCommand { Connection = conn };
+        var names = new List<string>(ids.Count);
+        for (var i = 0; i < ids.Count; i++)
+        {
+            names.Add("@o" + i);
+            cmd.Parameters.AddWithValue("@o" + i, ids[i]);
+        }
+        cmd.CommandText = $"SELECT COUNT(*) FROM history WHERE user_id = @owner AND id IN ({string.Join(", ", names)});";
+        cmd.Parameters.AddWithValue("@owner", userId);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync()) == ids.Count;
+    }
+
+    /// <summary>Spec 048 (R16): the users the given rows belong to (a review audits each once). Unknown ids are left out.</summary>
+    public async Task<IReadOnlyList<string>> OwnersOfAsync(IReadOnlyList<long> entryIds)
+    {
+        var ids = (entryIds ?? Array.Empty<long>()).Distinct().ToList();
+        var owners = new List<string>();
+        if (ids.Count == 0) return owners;
+        await using var conn = new SqliteConnection(_connectionString);
+        await conn.OpenAsync();
+        await using var cmd = new SqliteCommand { Connection = conn };
+        var names = new List<string>(ids.Count);
+        for (var i = 0; i < ids.Count; i++)
+        {
+            names.Add("@o" + i);
+            cmd.Parameters.AddWithValue("@o" + i, ids[i]);
+        }
+        cmd.CommandText = $"SELECT DISTINCT user_id FROM history WHERE user_id IS NOT NULL AND id IN ({string.Join(", ", names)});";
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync()) owners.Add(r.GetString(0));
+        return owners;
     }
 
     /// <summary>
@@ -78,6 +170,8 @@ public sealed class HistoryDatabase : IDisposable
     private async Task InitializeCoreAsync()
     {
         await using var conn = new SqliteConnection(_connectionString);
+        if (_perUser && Path.GetDirectoryName(conn.DataSource) is { Length: > 0 } directory)
+            Directory.CreateDirectory(directory);
         await conn.OpenAsync();
 
         // Run an integrity check on first access to detect corruption early
@@ -175,11 +269,15 @@ public sealed class HistoryDatabase : IDisposable
                 created_at    TEXT    NOT NULL
             );");
 
-        await ExecuteNonQueryAsync(conn,
-            "CREATE UNIQUE INDEX IF NOT EXISTS IX_qs_session_key ON query_sessions (session_key);");
-        // Backstop for the ordinal race: two shell windows can read the same MAX(ordinal).
-        await ExecuteNonQueryAsync(conn,
-            "CREATE UNIQUE INDEX IF NOT EXISTS IX_qs_date_ordinal ON query_sessions (local_date, ordinal);");
+        // Spec 048: the Team history database makes both unique per user instead (schema v5, below).
+        if (!_perUser)
+        {
+            await ExecuteNonQueryAsync(conn,
+                "CREATE UNIQUE INDEX IF NOT EXISTS IX_qs_session_key ON query_sessions (session_key);");
+            // Backstop for the ordinal race: two shell windows can read the same MAX(ordinal).
+            await ExecuteNonQueryAsync(conn,
+                "CREATE UNIQUE INDEX IF NOT EXISTS IX_qs_date_ordinal ON query_sessions (local_date, ordinal);");
+        }
 
         // Column BEFORE its index — an index cannot reference a column that does not exist yet.
         try
@@ -258,9 +356,26 @@ public sealed class HistoryDatabase : IDisposable
             "CREATE INDEX IF NOT EXISTS IX_history_group_kind ON history " +
             "(COALESCE(CAST(session_id AS TEXT), 'hash:' || content_hash) || ':' || kind, executed_at DESC, id DESC);");
 
+        // -- Schema v5 (spec 048, data-model §3): the user each entry and query session belongs to --
+        // Added nullable, so a classic database keeps every row as it was (null) and an older engine ignores it. The Team
+        // store's database stamps every row and keeps its sessions unique per user.
+        await AddColumnIfMissingAsync(conn, "ALTER TABLE history ADD COLUMN user_id TEXT NULL;");
+        await AddColumnIfMissingAsync(conn, "ALTER TABLE query_sessions ADD COLUMN user_id TEXT NULL;");
+        await ExecuteNonQueryAsync(conn,
+            "CREATE INDEX IF NOT EXISTS IX_history_user_executed ON history (user_id, executed_at);");
+        if (_perUser)
+        {
+            await ExecuteNonQueryAsync(conn,
+                "CREATE UNIQUE INDEX IF NOT EXISTS IX_qs_user_session_key ON query_sessions (user_id, session_key);");
+            await ExecuteNonQueryAsync(conn,
+                "CREATE UNIQUE INDEX IF NOT EXISTS IX_qs_user_date_ordinal ON query_sessions (user_id, local_date, ordinal);");
+        }
+
         Log.Information("History database initialized at {ConnectionString}", _connectionString);
 
         await RepairV3Async(conn);
+        // Legacy regrouping is for rows from before sessions; the Team database only ever holds stamped rows of today's engine.
+        if (_perUser) return;
         await BackfillSessionsAsync(conn);
         await CorrectMisclassifiedScratchNamesAsync(conn);
     }
@@ -783,6 +898,8 @@ public sealed class HistoryDatabase : IDisposable
         string? sessionKey = null,
         int kind = 0)
     {
+        // Spec 048: a per-user database takes rows only through a user's view, which stamps them.
+        if (_perUser && _userId == null) throw new InvalidOperationException("A Team history row needs its user (ForUser).");
         // Spec 042: the database kind this run belongs to ("sqlserver" / "postgresql"); anything unknown is SQL Server.
         var kindName = DatabaseKindNames.ToName(DatabaseKindNames.FromInt(kind));
 
@@ -805,7 +922,7 @@ public sealed class HistoryDatabase : IDisposable
         {
             try
             {
-                sessionId = await new QuerySessionStore(_connectionString)
+                sessionId = await new QuerySessionStore(_connectionString, _userId)
                     .GetOrCreateAsync(sessionKey!, DateTime.UtcNow, tabTitle, server, database, kindName);
             }
             catch (Exception ex)
@@ -829,14 +946,14 @@ public sealed class HistoryDatabase : IDisposable
                 INSERT INTO history (
                     sql_text, truncated, server, database_name, username,
                     executed_at, duration_ms, row_count, status, error_msg,
-                    source, tab_title, content_hash, is_favorite, session_id, kind
+                    source, tab_title, content_hash, is_favorite, session_id, kind, user_id
                 ) VALUES (
                     @sqlText, @truncated, @server, @database, @username,
                     @executedAt, @durationMs, @rowCount, @status, @errorMsg,
                     @source, @tabTitle, @contentHash,
                     CASE WHEN @sessionId IS NULL THEN 0
                          ELSE COALESCE((SELECT MAX(is_favorite) FROM history WHERE session_id = @sessionId), 0) END,
-                    @sessionId, @kind
+                    @sessionId, @kind, @userId
                 );
                 SELECT last_insert_rowid();";
 
@@ -856,6 +973,7 @@ public sealed class HistoryDatabase : IDisposable
             cmd.Parameters.AddWithValue("@contentHash", contentHash);
             cmd.Parameters.AddWithValue("@sessionId", (object?)sessionId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@kind", kindName);
+            cmd.Parameters.AddWithValue("@userId", (object?)_userId ?? DBNull.Value);
 
             var result = await cmd.ExecuteScalarAsync();
             var entryId = Convert.ToInt64(result);
@@ -929,6 +1047,11 @@ public sealed class HistoryDatabase : IDisposable
     /// 1. Deletes non-favorite entries older than <paramref name="retentionDays"/>.
     /// 2. If total count exceeds <paramref name="maxEntries"/>, deletes oldest non-favorite entries.
     /// FTS cleanup is handled automatically by the AFTER DELETE trigger.
+    /// <para>
+    /// Spec 048 (review R35, data-model §3): in the Team store's per-user database the cap of step 2 counts each user's
+    /// rows. It was sized for one person's history, and one user's volume must not remove another user's rows before the
+    /// age limit of step 1 does.
+    /// </para>
     /// </summary>
     public async Task PurgeExpiredEntriesAsync(int retentionDays, int maxEntries)
     {
@@ -948,6 +1071,36 @@ public sealed class HistoryDatabase : IDisposable
                 Log.Information("History purge: deleted {Count} entries older than {Days} days",
                     expiredCount, retentionDays);
             }
+        }
+
+        // Step 2 in the Team store's database: the same rule, once for each user who is over the cap.
+        if (_perUser)
+        {
+            var over = new List<(string UserId, long Total)>();
+            await using (var usersCmd = new SqliteCommand(
+                "SELECT user_id, COUNT(*) FROM history WHERE user_id IS NOT NULL GROUP BY user_id HAVING COUNT(*) > @max;", conn))
+            {
+                usersCmd.Parameters.AddWithValue("@max", maxEntries);
+                await using var reader = await usersCmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync()) over.Add((reader.GetString(0), reader.GetInt64(1)));
+            }
+
+            foreach (var (userId, userTotal) in over)
+            {
+                await using var deleteCmd = new SqliteCommand(@"
+                    DELETE FROM history WHERE id IN (
+                        SELECT id FROM history
+                        WHERE is_favorite = 0 AND user_id = @uid
+                        ORDER BY executed_at ASC
+                        LIMIT @limit
+                    );", conn);
+                deleteCmd.Parameters.AddWithValue("@uid", userId);
+                deleteCmd.Parameters.AddWithValue("@limit", userTotal - maxEntries);
+                var deletedCount = await deleteCmd.ExecuteNonQueryAsync();
+                Log.Information("History purge: deleted {Count} excess entries of user {User} (total was {Total}, limit is {Max} per user)",
+                    deletedCount, userId, userTotal, maxEntries);
+            }
+            return;
         }
 
         // Step 2: If still over limit, delete oldest non-favorite entries
@@ -1047,6 +1200,13 @@ public sealed class HistoryDatabase : IDisposable
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
             (searchClauseFts, searchClauseLike) = BuildSearchClauses(filter.SearchText!, filter.SqlOnly, parameters);
         if (searchClauseFts != null) whereClauses.Add(searchClauseFts);
+
+        // Spec 048 (R16): a user's view lists only that user's runs.
+        if (_userId != null)
+        {
+            whereClauses.Add("h.user_id = @uid");
+            parameters.Add(new SqliteParameter("@uid", _userId));
+        }
 
         if (!string.IsNullOrEmpty(filter.PathFilter))
         {
@@ -1237,6 +1397,7 @@ public sealed class HistoryDatabase : IDisposable
                             UNION
                             SELECT h2.content_hash FROM history h2
                              WHERE h.session_id IS NULL AND h2.session_id IS NULL AND h2.content_hash = h.content_hash
+                               AND h2.user_id IS h.user_id
                             UNION
                             SELECT v.content_hash FROM history_versions v
                              WHERE v.content_hash IS NOT NULL
@@ -1245,7 +1406,8 @@ public sealed class HistoryDatabase : IDisposable
                             SELECT v.content_hash FROM history_versions v
                              WHERE v.content_hash IS NOT NULL AND h.session_id IS NULL
                                AND v.history_id IN (SELECT h3.id FROM history h3
-                                                     WHERE h3.session_id IS NULL AND h3.content_hash = h.content_hash)
+                                                     WHERE h3.session_id IS NULL AND h3.content_hash = h.content_hash
+                                                       AND h3.user_id IS h.user_id)
                         )) as version_count,
                         h.content_hash,
                         page.is_open,
@@ -1395,8 +1557,9 @@ public sealed class HistoryDatabase : IDisposable
         {
             var values = new List<string>();
             await using var cmd = new SqliteCommand(
-                $"SELECT DISTINCT {column} FROM history WHERE {column} IS NOT NULL AND TRIM({column}) <> '' " +
+                $"SELECT DISTINCT {column} FROM history WHERE {column} IS NOT NULL AND TRIM({column}) <> ''{AndUser()} " +
                 $"ORDER BY {column} COLLATE NOCASE LIMIT {MaxFilterValues};", conn);
+            BindUser(cmd);
             await using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync()) values.Add(reader.GetString(0));
             return values;
@@ -1415,7 +1578,8 @@ public sealed class HistoryDatabase : IDisposable
 
         var servers = new List<string>();
         await using var cmd = new SqliteCommand(
-            "SELECT DISTINCT server FROM history WHERE server IS NOT NULL ORDER BY server;", conn);
+            $"SELECT DISTINCT server FROM history WHERE server IS NOT NULL{AndUser()} ORDER BY server;", conn);
+        BindUser(cmd);
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
@@ -1435,7 +1599,8 @@ public sealed class HistoryDatabase : IDisposable
 
         var databases = new List<string>();
         await using var cmd = new SqliteCommand(
-            "SELECT DISTINCT database_name FROM history WHERE database_name IS NOT NULL ORDER BY database_name;", conn);
+            $"SELECT DISTINCT database_name FROM history WHERE database_name IS NOT NULL{AndUser()} ORDER BY database_name;", conn);
+        BindUser(cmd);
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
@@ -1472,7 +1637,8 @@ public sealed class HistoryDatabase : IDisposable
             SELECT h.id, h.sql_text, h.server, h.database_name, h.executed_at, h.status, h.source,
                    COALESCE(qs.name, h.tab_title), h.is_favorite, h.is_open, qs.session_key, h.kind
               FROM history h LEFT JOIN query_sessions qs ON qs.id = h.session_id
-             WHERE h.id IN ({string.Join(", ", names)});";
+             WHERE h.id IN ({string.Join(", ", names)}){AndUser("h.")};";
+        BindUser(cmd);
 
         var byId = new Dictionary<long, HistoryEntryDto>();
         await using (var reader = await cmd.ExecuteReaderAsync())
@@ -1509,8 +1675,9 @@ public sealed class HistoryDatabase : IDisposable
         await conn.OpenAsync();
 
         await using var cmd = new SqliteCommand(
-            "SELECT sql_text FROM history WHERE id = @id;", conn);
+            $"SELECT sql_text FROM history WHERE id = @id{AndUser()};", conn);
         cmd.Parameters.AddWithValue("@id", entryId);
+        BindUser(cmd);
 
         var result = await cmd.ExecuteScalarAsync();
         return result as string;
@@ -1529,7 +1696,8 @@ public sealed class HistoryDatabase : IDisposable
         string? sql2 = null;
 
         await using var cmd = new SqliteCommand(
-            "SELECT id, sql_text FROM history WHERE id IN (@id1, @id2);", conn);
+            $"SELECT id, sql_text FROM history WHERE id IN (@id1, @id2){AndUser()};", conn);
+        BindUser(cmd);
         cmd.Parameters.AddWithValue("@id1", id1);
         cmd.Parameters.AddWithValue("@id2", id2);
 
@@ -1556,14 +1724,16 @@ public sealed class HistoryDatabase : IDisposable
 
         // Step 1: Toggle the favorite flag
         await using var updateCmd = new SqliteCommand(
-            "UPDATE history SET is_favorite = 1 - is_favorite WHERE id = @id", conn);
+            $"UPDATE history SET is_favorite = 1 - is_favorite WHERE id = @id{AndUser()}", conn);
         updateCmd.Parameters.AddWithValue("@id", entryId);
+        BindUser(updateCmd);
         await updateCmd.ExecuteNonQueryAsync();
 
         // Step 2: Read back the new state (separate command — ExecuteScalarAsync only runs first statement)
         await using var selectCmd = new SqliteCommand(
-            "SELECT is_favorite FROM history WHERE id = @id", conn);
+            $"SELECT is_favorite FROM history WHERE id = @id{AndUser()}", conn);
         selectCmd.Parameters.AddWithValue("@id", entryId);
+        BindUser(selectCmd);
         var result = await selectCmd.ExecuteScalarAsync();
         var newState = result != null && Convert.ToInt32(result) != 0;
 
@@ -1585,8 +1755,9 @@ public sealed class HistoryDatabase : IDisposable
         for (int i = 0; i < entryIds.Length; i++)
             paramNames[i] = $"@id{i}";
 
-        var sql = $"UPDATE history SET is_open = @val WHERE id IN ({string.Join(", ", paramNames)})";
+        var sql = $"UPDATE history SET is_open = @val WHERE id IN ({string.Join(", ", paramNames)}){AndUser()}";
         await using var cmd = new SqliteCommand(sql, conn);
+        BindUser(cmd);
         cmd.Parameters.AddWithValue("@val", isOpen ? 1 : 0);
         for (int i = 0; i < entryIds.Length; i++)
             cmd.Parameters.AddWithValue(paramNames[i], entryIds[i]);
@@ -1601,27 +1772,30 @@ public sealed class HistoryDatabase : IDisposable
     /// or — for a legacy row with no session — every session-less row with the same content hash.
     /// Null when the entry does not exist.
     /// </summary>
-    private static async Task<(long? SessionId, string ContentHash)?> ResolveGroupAsync(
+    private async Task<(long? SessionId, string ContentHash, string? UserId)?> ResolveGroupAsync(
         SqliteConnection conn, long entryId, SqliteTransaction? tx = null)
     {
         await using var cmd = new SqliteCommand(
-            "SELECT session_id, content_hash FROM history WHERE id = @id;", conn, tx);
+            $"SELECT session_id, content_hash, user_id FROM history WHERE id = @id{AndUser()};", conn, tx);
         cmd.Parameters.AddWithValue("@id", entryId);
+        BindUser(cmd);
         await using var r = await cmd.ExecuteReaderAsync();
         if (!await r.ReadAsync()) return null;
-        return (r.IsDBNull(0) ? (long?)null : r.GetInt64(0), r.GetString(1));
+        return (r.IsDBNull(0) ? (long?)null : r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2));
     }
 
-    /// <summary>WHERE fragment (alias <c>h</c>) selecting a group's rows; binds @gsid or @ghash.</summary>
-    private static string GroupPredicate((long? SessionId, string ContentHash) group, SqliteCommand cmd)
+    /// <summary>WHERE fragment (alias <c>h</c>) selecting a group's rows; binds @gsid or @ghash, and the group's user. Spec 048:
+    /// a group is one user's rows (IS: a classic database's null matches null).</summary>
+    private static string GroupPredicate((long? SessionId, string ContentHash, string? UserId) group, SqliteCommand cmd)
     {
+        if (!cmd.Parameters.Contains("@guser")) cmd.Parameters.AddWithValue("@guser", (object?)group.UserId ?? DBNull.Value);
         if (group.SessionId.HasValue)
         {
-            cmd.Parameters.AddWithValue("@gsid", group.SessionId.Value);
-            return "h.session_id = @gsid";
+            if (!cmd.Parameters.Contains("@gsid")) cmd.Parameters.AddWithValue("@gsid", group.SessionId.Value);
+            return "h.session_id = @gsid AND h.user_id IS @guser";
         }
-        cmd.Parameters.AddWithValue("@ghash", group.ContentHash);
-        return "h.session_id IS NULL AND h.content_hash = @ghash";
+        if (!cmd.Parameters.Contains("@ghash")) cmd.Parameters.AddWithValue("@ghash", group.ContentHash);
+        return "h.session_id IS NULL AND h.content_hash = @ghash AND h.user_id IS @guser";
     }
 
     /// <summary>
@@ -1769,9 +1943,10 @@ public sealed class HistoryDatabase : IDisposable
         var started = isOpen ? ProcessStartTicks(ownerPid) : null;
         await using var conn = new SqliteConnection(_connectionString);
         await conn.OpenAsync();
-        await using var cmd = new SqliteCommand(@"
+        await using var cmd = new SqliteCommand($@"
             UPDATE history SET is_open = @open, open_pid = @pid, open_pid_started = @started
-             WHERE session_id = (SELECT id FROM query_sessions WHERE session_key = @key);", conn);
+             WHERE session_id = (SELECT id FROM query_sessions WHERE session_key = @key{AndUser()}){AndUser()};", conn);
+        BindUser(cmd);
         cmd.Parameters.AddWithValue("@open", isOpen ? 1 : 0);
         cmd.Parameters.AddWithValue("@pid", isOpen ? ownerPid : (object)DBNull.Value);
         cmd.Parameters.AddWithValue("@started", (object?)started ?? DBNull.Value);
@@ -1902,8 +2077,9 @@ public sealed class HistoryDatabase : IDisposable
             paramNames[i] = $"@id{i}";
         }
 
-        var sql = $"DELETE FROM history WHERE id IN ({string.Join(", ", paramNames)});";
+        var sql = $"DELETE FROM history WHERE id IN ({string.Join(", ", paramNames)}){AndUser()};";
         await using var cmd = new SqliteCommand(sql, conn);
+        BindUser(cmd);
         for (int i = 0; i < entryIds.Length; i++)
         {
             cmd.Parameters.AddWithValue(paramNames[i], entryIds[i]);
@@ -1938,9 +2114,10 @@ public sealed class HistoryDatabase : IDisposable
 
         string? cutoff;
         await using (var lookup = new SqliteCommand(
-            "SELECT executed_at FROM history WHERE id = @id;", conn))
+            $"SELECT executed_at FROM history WHERE id = @id{AndUser()};", conn))
         {
             lookup.Parameters.AddWithValue("@id", referenceEntryId);
+            BindUser(lookup);
             cutoff = (await lookup.ExecuteScalarAsync()) as string;
         }
 
@@ -1951,9 +2128,10 @@ public sealed class HistoryDatabase : IDisposable
         }
 
         var sql = keepFavorites
-            ? "DELETE FROM history WHERE datetime(executed_at) < datetime(@cutoff) AND is_favorite = 0;"
-            : "DELETE FROM history WHERE datetime(executed_at) < datetime(@cutoff);";
+            ? $"DELETE FROM history WHERE datetime(executed_at) < datetime(@cutoff) AND is_favorite = 0{AndUser()};"
+            : $"DELETE FROM history WHERE datetime(executed_at) < datetime(@cutoff){AndUser()};";
         await using var cmd = new SqliteCommand(sql, conn);
+        BindUser(cmd);
         cmd.Parameters.AddWithValue("@cutoff", cutoff);
         var deletedCount = await cmd.ExecuteNonQueryAsync();
         Log.Information("History: RemoveOlderThan deleted {Count} entries older than {Cutoff} (keepFavorites={Keep})",
@@ -1970,7 +2148,8 @@ public sealed class HistoryDatabase : IDisposable
         await conn.OpenAsync();
 
         await using var cmd = new SqliteCommand(
-            "DELETE FROM history WHERE is_favorite = 0;", conn);
+            $"DELETE FROM history WHERE is_favorite = 0{AndUser()};", conn);
+        BindUser(cmd);
         var deletedCount = await cmd.ExecuteNonQueryAsync();
         Log.Information("History: deleted all {Count} non-favorite entries", deletedCount);
         return deletedCount;
@@ -2263,9 +2442,10 @@ public sealed class HistoryDatabase : IDisposable
 
         long? sessionId;
         await using (var lookupCmd = new SqliteCommand(
-            "SELECT session_id FROM history WHERE id = @id;", conn))
+            $"SELECT session_id FROM history WHERE id = @id{AndUser()};", conn))
         {
             lookupCmd.Parameters.AddWithValue("@id", entryId);
+            BindUser(lookupCmd);
             var result = await lookupCmd.ExecuteScalarAsync();
             sessionId = result == null || result == DBNull.Value ? (long?)null : Convert.ToInt64(result);
         }
@@ -2284,7 +2464,9 @@ public sealed class HistoryDatabase : IDisposable
         }
 
         await using var fallbackCmd = new SqliteCommand(
-            "UPDATE history SET tab_title = @name WHERE content_hash = (SELECT content_hash FROM history WHERE id = @id);", conn);
+            "UPDATE history SET tab_title = @name WHERE content_hash = (SELECT content_hash FROM history WHERE id = @id) " +
+            "AND user_id IS (SELECT user_id FROM history WHERE id = @id)" + AndUser() + ";", conn);
+        BindUser(fallbackCmd);
         fallbackCmd.Parameters.AddWithValue("@name", newName);
         fallbackCmd.Parameters.AddWithValue("@id", entryId);
         await fallbackCmd.ExecuteNonQueryAsync();
@@ -2350,8 +2532,9 @@ public sealed class HistoryDatabase : IDisposable
         {
             await using var bySession = new SqliteCommand(@"
                 SELECT h.id FROM history h JOIN query_sessions qs ON qs.id = h.session_id
-                 WHERE qs.session_key = @key ORDER BY h.id DESC LIMIT 1", conn);
+                 WHERE qs.session_key = @key" + AndUser("h.") + " ORDER BY h.id DESC LIMIT 1", conn);
             bySession.Parameters.AddWithValue("@key", sessionKey);
+            BindUser(bySession);
             result = await bySession.ExecuteScalarAsync();
         }
         // Only a caller that names no session falls back to the path: with a session named, a
@@ -2359,8 +2542,9 @@ public sealed class HistoryDatabase : IDisposable
         if (result == null && string.IsNullOrEmpty(sessionKey) && !string.IsNullOrEmpty(source))
         {
             await using var findCmd = new SqliteCommand(
-                "SELECT id FROM history WHERE source = @source ORDER BY id DESC LIMIT 1", conn);
+                $"SELECT id FROM history WHERE source = @source{AndUser()} ORDER BY id DESC LIMIT 1", conn);
             findCmd.Parameters.AddWithValue("@source", source);
+            BindUser(findCmd);
             result = await findCmd.ExecuteScalarAsync();
         }
         if (result == null) return false;
@@ -2430,8 +2614,11 @@ public sealed class HistoryDatabase : IDisposable
 
         var versions = new List<(long, string, string)>();
         await using var cmd = new SqliteCommand(
-            "SELECT id, sql_text, saved_at FROM history_versions WHERE history_id = @historyId ORDER BY saved_at DESC, id DESC;", conn);
+            "SELECT id, sql_text, saved_at FROM history_versions WHERE history_id = @historyId" +
+            (_userId == null ? string.Empty : " AND history_id IN (SELECT id FROM history WHERE user_id = @uid)") +
+            " ORDER BY saved_at DESC, id DESC;", conn);
         cmd.Parameters.AddWithValue("@historyId", historyId);
+        BindUser(cmd);
 
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())

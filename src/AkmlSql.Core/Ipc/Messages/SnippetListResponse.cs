@@ -45,6 +45,9 @@ namespace AkmlSql.Core.Ipc.Messages
         // that omit it deserialize to an empty array (never null), preserving MessagePack back-compat.
         [Key(9)]
         public SnippetVariableInfo[] Variables { get; set; } = [];
+
+        /// <summary>Present only when the request asks for content; no engine file path is exposed.</summary>
+        [Key(10)] public string? SnippetJson { get; set; }
     }
 
     /// <summary>

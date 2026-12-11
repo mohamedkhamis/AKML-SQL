@@ -12,6 +12,9 @@
 @import url("components/shell.css");
 /* Spec 041 (R45): the Settings page layout and its preference rows. */
 @import url("components/settings.css");
+/* Spec 048 (US2): the saved-queries page and dialogs, and the two-text comparison History shares. */
+@import url("components/library.css");
+@import url("components/admin.css"); /* Spec 048 (contracts/web-ui.md §10): the Administration pages. */
 
 /* ── Base ────────────────────────────────────────────────────────────────── */
 html, body {

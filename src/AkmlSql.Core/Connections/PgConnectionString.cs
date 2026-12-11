@@ -53,7 +53,9 @@ namespace AkmlSql.Core.Connections
                 case "prefer": return "Prefer";
                 case "disable": return "Disable";
                 case "require": return "Require";
+                case "verifyca": // Earlier stored Team definitions may use the driver spelling.
                 case "verify-ca": return "VerifyCA";
+                case "verifyfull":
                 case "verify-full": return "VerifyFull";
                 default:
                     throw new ArgumentException("The TLS mode must be disable, prefer, require, verify-ca or verify-full.", nameof(sslMode));

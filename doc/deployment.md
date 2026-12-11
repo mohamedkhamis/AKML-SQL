@@ -1,5 +1,45 @@
 # AKML SQL — Deployment Guide
 
+## Team mode operations and upgrades
+
+Team mode is off on a new install. Enable it from Settings → Team mode in a browser on the server, or through the
+installed engine's `team on` command. Upgrades preserve `%ProgramData%\AKML SQL Web\team`, including accounts,
+sessions, libraries, history, content, audit and protected keys. Uninstall keeps machine data and names the Team
+store folder in its summary; deletion of kept data is a separate administrator action.
+
+For IIS/files-only hosting, the engine updates `teamMode` in the existing `Web/akml-engine.json` at startup and
+transitions. Setup/repair retain an existing boolean field when changing the bridge port or scheme. The manifest
+contains no host, account, token or filesystem path. Service hosting is served directly by the engine.
+
+Use an elevated server console for `team status`, `team on`, `team off --yes`, `team reset-password --user <name>`,
+`team unlock --user <name>` and `team restore --file <archive> [--yes]`. Add an explicit `--config` for an isolated
+store. Supply passwords/passphrases on standard input. Status and ordinary support changes use SQLite without
+stopping the service; a running engine applies mutations at its five-second poll. Team transitions give statements
+30 seconds to finish before sessions are cleared.
+
+Only restore controls AkmlSqlWebEngine, and only for the canonical default service config. It authenticates all
+archive chunks and hashes before touching the destination, refuses future schemas, keeps the old directory,
+protects keys on the new machine, ends sessions and records backup.restored before support.restore. Exit 6 means
+wrong/damaged backup; exit 7 means a newer schema; exit 5 requests elevation. A failed apply rolls the swap back.
+
+For a server move, install AKML at the destination, copy an encrypted backup and restore there with its passphrase.
+Review database addresses, connection permissions and the destination backup folder before serving users. Daily
+backups run after 02:00 local time, at least 20 hours after the last completed scheduled backup, checked every
+15 minutes. Newest-14 cleanup follows archive completion. The exact default team/backups is allowed inside the
+store; custom folders must be outside the store/web root. See [Team mode](topics/team-mode.md) for the full runbook.
+
+For installed-build acceptance, set `AKML_E2E_INSTALLED_ROOT` to the absolute AKML installation folder before
+running the Team browser tests. `SandboxEngine` then launches a private copy of that folder's Engine with a temporary explicit
+config, app-data root and Team store. Both Engine and Web assets are staged from the installed bytes; the private
+engine-served page omits the installed IIS discovery manifest and discovers its own origin. Staging the Engine
+also keeps its manifest writer away from the real installation. No Debug bundle is substituted and no
+installed-service account data is changed. Leave the variable unset for the normal
+working-tree acceptance run. The separate `AKML_INSTALLED_WEB=1` classic tests exercise the actual service and
+may restart it, so run them only during an authorized local deployment window.
+Screenshot tours can set an absolute `AKML_E2E_SCREENSHOT_ROOT` to collect review artifacts without replacing
+the committed workspace/documentation images. The default capture destinations remain available for deliberate
+documentation refreshes.
+
 ## Prerequisites
 
 | Tool | Version | Purpose |
@@ -117,6 +157,10 @@ Requires that Engine and all shell targets are already built/published:
 Output: `src/AkmlSql.Installer/Output/AKMLSQLSetup.exe`
 
 ### Release publishing & the update manifest (spec 036)
+
+The **AKML 3 - Build then Deploy Site** desktop shortcut runs `scripts/build-then-deploy-site.ps1` as administrator.
+It builds with `-SkipTests`, verifies the new installer, then runs the IIS deployment. Each run writes a transcript
+under `artifacts/build-then-deploy/`. Run the script with `-WhatIf` to check its paths and preview both steps.
 
 `scripts/deploy-site-iis.ps1` stages a release and publishes the product site. As part of the
 staging block (before the site publish step) it now writes **two** files from the same in-memory

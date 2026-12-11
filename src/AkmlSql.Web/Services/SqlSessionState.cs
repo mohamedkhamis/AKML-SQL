@@ -81,6 +81,14 @@ public sealed class SqlSessionState
     /// <summary>A run is in flight on this tab: its connection and database cannot be changed until it ends.</summary>
     public bool IsBusy { get; set; }
 
+    /// <summary>Spec 048 (US5): the shared connection the session is on, and the account's level there (the grid's rule).</summary>
+    public string? SharedConnectionId { get; internal set; }
+
+    public string? GrantLevel { get; internal set; }
+
+    /// <summary>Spec 048 (FR-030): why the session lost its connection when an administrator took it away; null otherwise.</summary>
+    public string? RevokedText { get; internal set; }
+
     // The PostgreSQL schema-cache key, and the engine the connection was opened through (SqlConnectionService.SchemaIdentity).
     internal string? PgServerKey { get; set; }
     internal string? EngineUrl { get; set; }

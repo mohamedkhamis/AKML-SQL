@@ -28,15 +28,24 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
     /// notice and guard (PR #251 review finding 2), health reset on a connection edit (R10,
     /// T086), the two local test refusals (T087) and the test flow (FR-054, T084/T085).</para>
     ///
-    /// <para>New: the stored key is never shown. The key box starts empty; left empty it keeps
-    /// the stored key, unless the provider changed — a key belongs to its provider, so switching
-    /// provider drops it.</para>
+    /// <para>The key box starts empty; left empty it keeps the stored key, unless the provider
+    /// changed — a key belongs to its provider (and a custom endpoint's key to its server), so
+    /// switching drops it.</para>
+    ///
+    /// <para>2026-12 (owner request): Add… starts from a template (<see cref="AiProviderTemplates"/>:
+    /// Groq, OpenRouter, DeepSeek… as the Custom provider on their OpenAI-compatible base URL), and
+    /// Show on an empty key box puts the stored key in it. A revealed key left as it is keeps the
+    /// stored value exactly (no re-wrap); a provider or server change takes it out of the box.</para>
     /// </summary>
     internal sealed class AiAgentEditor
     {
+        /// <summary>The template list's first entry: nothing picked.</summary>
+        internal const string NoTemplate = "(Choose a template)";
+
         private readonly PageTheme _theme;
         private readonly IReadOnlyList<AiAgent> _siblings;
         private readonly string _originalProvider;
+        private readonly string _originalEndpoint;
         private readonly string _storedKey;
         private readonly Func<int> _timeoutSeconds;
         private readonly SolidColorBrush _successBrush;
@@ -44,6 +53,16 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
         private readonly Brush _idleBrush;
         private bool _suppressEdits;
         private bool _suppressKeySync;
+
+        /// <summary>The name a template (or Add…) suggested; a template renames only a name still equal to it.</summary>
+        private string? _autoName;
+
+        /// <summary>The stored key Show put in the box, while it is there.</summary>
+        private string? _revealedKey;
+
+        private readonly ComboBox _template;
+        private readonly TextBlock _templateHint;
+        private readonly TextBlock _keyHelpText;
 
         // Field names match the old page editor's, so the reflection-based tests read the same.
         private readonly TextBox _name;
@@ -82,6 +101,9 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             : "Edit AI agent: " + ((Draft.Name ?? string.Empty).Trim().Length > 0 ? Draft.Name.Trim() : "(unnamed)");
 
         // Test seams (the shell test assembly compiles these sources in).
+        internal ComboBox TemplateCombo => _template;
+        internal TextBlock TemplateHint => _templateHint;
+        internal TextBlock KeyHelpText => _keyHelpText;
         internal TextBox NameBox => _name;
         internal CheckBox EnabledToggle => _agentEnabled;
         internal ComboBox ProviderCombo => _provider;
@@ -114,13 +136,30 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             IsNew = isNew;
             _timeoutSeconds = timeoutSeconds ?? (() => draft.Timeout);
             _originalProvider = AiProviderIds.Normalize(draft.Provider);
+            _originalEndpoint = draft.Endpoint ?? string.Empty;
             _storedKey = draft.ApiKey ?? string.Empty;
+            _autoName = isNew ? draft.Name : null;
             var dark = ReferenceEquals(theme, PageTheme.Dark);
             _successBrush = AiAgentListView.BadgeBrushFor(AgentHealthStatus.Ready, dark);
             _failureBrush = AiAgentListView.BadgeBrushFor(AgentHealthStatus.Failed, dark);
 
             var rows = new RowFactory(theme);
             Root = new StackPanel { Margin = new Thickness(0) };
+
+            // 2026-12: Add… starts from a template — one pick fills the provider, model, endpoint and
+            // name; every box stays editable. Edit… keeps the agent's own values and hides the list.
+            var templateNames = new string[AiProviderTemplates.All.Count + 1];
+            templateNames[0] = NoTemplate;
+            for (var i = 0; i < AiProviderTemplates.All.Count; i++) templateNames[i + 1] = AiProviderTemplates.All[i].Name;
+            var templateRow = new StackPanel();
+            (_, _template) = rows.AddDropdown(templateRow, "Start from a template", templateNames, string.Empty, width: 300);
+            _template.ToolTip = "Fill in the provider, model and endpoint of a well-known AI service — Groq, OpenRouter, DeepSeek, Mistral and more";
+            AutomationProperties.SetName(_template, "Template");
+            _templateHint = rows.MakeDescription(TemplateIdleHint);
+            _templateHint.Margin = new Thickness(0, -8, 0, 12);
+            templateRow.Children.Add(_templateHint);
+            templateRow.Visibility = isNew ? Visibility.Visible : Visibility.Collapsed;
+            Root.Children.Add(templateRow);
 
             // Name ─ Enabled on one row.
             var nameRow = new Grid();
@@ -257,6 +296,14 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             };
             Root.Children.Add(_keyNotice);
 
+            // The help names the selected service's key page first (a link), then the general list.
+            _keyHelpText = new TextBlock
+            {
+                Foreground = theme.FgSecondary,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 18,
+            };
             _keyHelp = new Border
             {
                 BorderBrush = theme.FgAccent,
@@ -265,19 +312,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 Margin = new Thickness(0, -4, 0, 12),
                 Background = theme.Panel,
                 Visibility = Visibility.Collapsed,
-                Child = new TextBlock
-                {
-                    Text =
-                        "How to get your API key:\n" +
-                        "  • Anthropic (Claude): console.anthropic.com → API Keys  —  example model: claude-sonnet-4-6\n" +
-                        "  • Google (Gemini): aistudio.google.com → Get API Key  —  example model: gemini-flash-latest\n" +
-                        "  • OpenAI: platform.openai.com → API Keys  —  example model: gpt-4o\n" +
-                        "Keys are stored encrypted with Windows DPAPI and never written in plain text.",
-                    Foreground = theme.FgSecondary,
-                    FontSize = 11,
-                    TextWrapping = TextWrapping.Wrap,
-                    LineHeight = 18,
-                },
+                Child = _keyHelpText,
             };
             Root.Children.Add(_keyHelp);
 
@@ -368,8 +403,20 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 UpdateProviderRows();
                 ResetHealthOnEdit();
             };
+            _template.SelectionChanged += (_, _) =>
+            {
+                if (_suppressEdits) return;
+                var template = SelectedTemplate;
+                if (template != null) ApplyTemplate(template);
+                UpdateTemplateHint();
+            };
             _model.TextChanged += (_, _) => ResetHealthOnEdit();
-            _endpoint.TextChanged += (_, _) => ResetHealthOnEdit();
+            _endpoint.TextChanged += (_, _) =>
+            {
+                ResetHealthOnEdit();
+                // A custom endpoint's key belongs to its server: the hint and a revealed key follow the host.
+                if (!_suppressEdits) UpdateProviderRows();
+            };
             _apiKey.TextChanged += (_, _) =>
             {
                 if (!_suppressEdits && (_apiKey.Text ?? string.Empty).Length > 0)
@@ -379,6 +426,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                     _keyNotice.Visibility = Visibility.Collapsed;
                 }
                 ResetHealthOnEdit();
+                if (!_suppressEdits && _revealedKey != null) UpdateProviderRows();   // typed over the revealed key: the hint follows
             };
 
             // The masked face mirrors the TextBox both ways; every flow reads _apiKey.Text.
@@ -405,7 +453,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 }
                 finally { _suppressKeySync = false; }
             };
-            _showKey.Click += (_, _) => SetKeyShown(_apiKey.Visibility != Visibility.Visible);
+            _showKey.Click += (_, _) => ToggleKeyShown();
             _keyHelpLink.Click += (_, _) => SetKeyHelpOpen(_keyHelp.Visibility != Visibility.Visible);
             _name.LostFocus += (_, _) => ValidateNameOnFocusLoss();
             _testButton.Click += async (_, _) => await RunProviderTestAsync();
@@ -422,7 +470,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 var index = Array.FindIndex(AiAssistancePage.Providers, p => p.Id == _originalProvider);
                 _provider.SelectedIndex = index >= 0 ? index : 0;
                 _model.Text = Draft.Model ?? string.Empty;
-                _apiKey.Text = string.Empty;   // the stored key is never shown
+                _apiKey.Text = string.Empty;   // the stored key is shown only on Show
                 _endpoint.Text = Draft.Endpoint ?? string.Empty;
                 _keyNotice.Visibility = Draft.KeyDecryptFailed ? Visibility.Visible : Visibility.Collapsed;
             }
@@ -449,9 +497,27 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             }
         }
 
-        /// <summary>A stored key exists and still belongs to the provider in the box.</summary>
+        /// <summary>
+        /// A stored key exists and still belongs to the provider in the box — and, for a custom
+        /// endpoint, to the server in the Endpoint box (a Groq key is not kept for OpenRouter).
+        /// </summary>
         private bool StoredKeyApplies =>
-            _storedKey.Length > 0 && string.Equals(SelectedProviderId, _originalProvider, StringComparison.Ordinal);
+            _storedKey.Length > 0
+            && string.Equals(SelectedProviderId, _originalProvider, StringComparison.Ordinal)
+            && (SelectedProviderId != AiProviderIds.Custom || AiProviderTemplates.SameServer(_originalEndpoint, _endpoint.Text));
+
+        /// <summary>The template the values in the boxes look like (by endpoint host, else provider), or null.</summary>
+        private AiProviderTemplate? CurrentTemplate => AiProviderTemplates.Match(SelectedProviderId, _endpoint.Text);
+
+        /// <summary>The template picked in the list, or null for "(Choose a template)".</summary>
+        private AiProviderTemplate? SelectedTemplate
+        {
+            get
+            {
+                var index = _template.SelectedIndex;
+                return index > 0 && index <= AiProviderTemplates.All.Count ? AiProviderTemplates.All[index - 1] : null;
+            }
+        }
 
         /// <summary>Writes the boxes into <see cref="Draft"/>.</summary>
         internal void Commit()
@@ -461,7 +527,13 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             Draft.Provider = SelectedProviderId;
             Draft.Model = (_model.Text ?? string.Empty).Trim();
             var keyText = _apiKey.Text ?? string.Empty;
-            if (keyText.Length > 0)
+            if (keyText.Length > 0 && _revealedKey != null && keyText == _revealedKey && StoredKeyApplies)
+            {
+                // The stored key Show put in the box, unchanged: keep the stored value as it was
+                // (a fresh DPAPI wrap would differ byte for byte and mark the agent changed).
+                Draft.ApiKey = _storedKey;
+            }
+            else if (keyText.Length > 0)
             {
                 // FR-008: keys are DPAPI-wrapped at rest; an already-wrapped value is never re-wrapped.
                 Draft.ApiKey = ApiKeyProtector.IsProtected(keyText) ? keyText : ApiKeyProtector.Protect(keyText);
@@ -497,6 +569,12 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             {
                 var all = new List<AiAgent>(_siblings) { Draft };
                 error = AiAgentResolver.Validate(Draft, all, Draft.KeyDecryptFailed);
+                // A custom endpoint's key is optional in general, but a known service refuses every request without one.
+                if (error == null && SelectedProviderId == AiProviderIds.Custom && string.IsNullOrEmpty(Draft.ApiKey)
+                    && CurrentTemplate is { NeedsKey: true } service)
+                {
+                    error = service.Name + " needs an API key. Create one at " + service.KeyUrl + ".";
+                }
             }
             _error.Text = error ?? string.Empty;
             _error.Visibility = error != null ? Visibility.Visible : Visibility.Collapsed;
@@ -513,22 +591,170 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             _localKeyNote.Text = local ? display + " runs locally and needs no API key." : string.Empty;
             if (local) _keyHelp.Visibility = Visibility.Collapsed;
 
+            DropRevealedKeyIfMoved();
+            var service = CurrentTemplate;
+            var keyText = _apiKey.Text ?? string.Empty;
             if (_storedKey.Length > 0 && !StoredKeyApplies && providerId.Length > 0)
-                _keyHint.Text = "The stored key belongs to the previous provider and is removed. Paste a key for " + display + ".";
+                _keyHint.Text = providerId == AiProviderIds.Custom && _originalProvider == AiProviderIds.Custom
+                    ? "The stored key belongs to the previous endpoint's server and is removed. Paste a key for this one."
+                    : "The stored key belongs to the previous provider and is removed. Paste a key for " + display + ".";
             else if (StoredKeyApplies && Draft.KeyDecryptFailed)
                 _keyHint.Text = "Type the key again to replace the one this machine cannot read.";
+            else if (StoredKeyApplies && _revealedKey != null && keyText == _revealedKey)
+                _keyHint.Text = "This is the stored key. Leave it as it is to keep it.";
             else if (StoredKeyApplies)
-                _keyHint.Text = "A key is stored. Leave this empty to keep it.";
+                _keyHint.Text = "A key is stored. Leave this empty to keep it, or click Show to see it.";
+            else if (providerId == AiProviderIds.Custom && service is { NeedsKey: true })
+                _keyHint.Text = "Paste the key from " + service.Name + "'s console. It is stored encrypted.";
             else if (providerId == AiProviderIds.Custom)
                 _keyHint.Text = "Optional for a custom endpoint.";
             else
                 _keyHint.Text = "Paste the key from your provider's console. It is stored encrypted.";
 
-            _endpointHint.Text = AiAgentResolver.RequiresEndpoint(providerId)
-                ? "Required for " + display + "."
-                : providerId.Length == 0
-                    ? "Leave empty to use the provider's standard endpoint."
-                    : "Leave empty to use " + display + "'s standard endpoint.";
+            _endpointHint.Text = providerId == AiProviderIds.Custom
+                ? "Required: the service's OpenAI-compatible base URL, such as https://api.groq.com/openai/v1."
+                : AiAgentResolver.RequiresEndpoint(providerId)
+                    ? "Required for " + display + "."
+                    : providerId.Length == 0
+                        ? "Leave empty to use the provider's standard endpoint."
+                        : "Leave empty to use " + display + "'s standard endpoint.";
+            UpdateKeyHelp(service);
+        }
+
+        // ── Templates (2026-12) ──────────────────────────────────────────────────
+
+        private const string TemplateIdleHint =
+            "Fills in the provider, model and endpoint of a well-known service. You can change them afterwards.";
+
+        /// <summary>
+        /// Puts <paramref name="template"/>'s provider, model and endpoint in the boxes, and its name
+        /// when the name is still the one suggested. The key box is left alone: the user pastes it.
+        /// </summary>
+        internal void ApplyTemplate(AiProviderTemplate template)
+        {
+            var (providerId, endpoint) = template.Resolve(_ => true);   // SSMS has every canonical provider
+            var index = Array.FindIndex(AiAssistancePage.Providers, p => p.Id == providerId);
+            if (index >= 0) _provider.SelectedIndex = index;            // runs the provider-switch autofill…
+            _model.Text = template.Model;                               // …which the template's model replaces
+            _endpoint.Text = endpoint;
+
+            var name = (_name.Text ?? string.Empty).Trim();
+            if (name.Length == 0 || string.Equals(name, _autoName, StringComparison.Ordinal))
+            {
+                _name.Text = UniqueName(template.Name);
+                _autoName = _name.Text;
+                _nameError.Visibility = Visibility.Collapsed;
+            }
+            UpdateProviderRows();
+            UpdateTemplateHint();
+        }
+
+        private void UpdateTemplateHint()
+        {
+            var template = SelectedTemplate;
+            _templateHint.Text = template == null
+                ? TemplateIdleHint
+                : template.Description + (template.NeedsKey ? " Get a key at " + template.KeyUrl + "." : string.Empty);
+        }
+
+        /// <summary><paramref name="name"/>, numbered when another agent has it ("Groq 2").</summary>
+        private string UniqueName(string name)
+        {
+            bool Taken(string candidate)
+            {
+                foreach (var other in _siblings)
+                {
+                    if (string.Equals((other.Name ?? string.Empty).Trim(), candidate, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                return false;
+            }
+
+            if (!Taken(name)) return name;
+            for (var n = 2; ; n++)
+            {
+                var candidate = name + " " + n.ToString(CultureInfo.InvariantCulture);
+                if (!Taken(candidate)) return candidate;
+            }
+        }
+
+        /// <summary>The key help: the selected service's key page as a link, then the general list.</summary>
+        private void UpdateKeyHelp(AiProviderTemplate? service)
+        {
+            _keyHelpText.Inlines.Clear();
+            if (service is { NeedsKey: true })
+            {
+                _keyHelpText.Inlines.Add(new System.Windows.Documents.Run(service.Name + ": "));
+                var link = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(service.KeyUrl))
+                {
+                    NavigateUri = new Uri(service.KeyUrl),
+                    Foreground = _theme.FgAccent,
+                    ToolTip = "Open " + service.Name + "'s key page in the browser",
+                };
+                link.RequestNavigate += (_, e) => OpenInBrowser(e.Uri);
+                _keyHelpText.Inlines.Add(link);
+                _keyHelpText.Inlines.Add(new System.Windows.Documents.LineBreak());
+                _keyHelpText.Inlines.Add(new System.Windows.Documents.LineBreak());
+            }
+            _keyHelpText.Inlines.Add(new System.Windows.Documents.Run(
+                "How to get your API key:\n" +
+                "  • Anthropic (Claude): console.anthropic.com → API Keys  —  example model: claude-sonnet-4-6\n" +
+                "  • Google (Gemini): aistudio.google.com → Get API Key  —  example model: gemini-flash-latest\n" +
+                "  • OpenAI: platform.openai.com → API Keys  —  example model: gpt-4o\n" +
+                "  • Groq, OpenRouter, DeepSeek, Mistral…: pick the service under Start from a template\n" +
+                "Keys are stored encrypted with Windows DPAPI and never written in plain text."));
+        }
+
+        private static void OpenInBrowser(Uri uri)
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)
+            {
+                Log.Warning(ex, "AI agents: could not open the key page {Url}", uri.AbsoluteUri);
+            }
+        }
+
+        // ── Show / Hide the key ──────────────────────────────────────────────────
+
+        /// <summary>
+        /// Show on an empty box puts the stored key in it — decrypted for this Windows user, only
+        /// when it still belongs to the provider in the box. A key this machine cannot decrypt
+        /// stays hidden (the notice above says so). Hide masks the box again.
+        /// </summary>
+        internal void ToggleKeyShown()
+        {
+            var show = _apiKey.Visibility != Visibility.Visible;
+            if (show && (_apiKey.Text ?? string.Empty).Length == 0 && StoredKeyApplies && !Draft.KeyDecryptFailed)
+            {
+                var (plain, decrypted) = AiAgentTestFlow.UnwrapKeyForDisplay(_storedKey);
+                if (decrypted && plain.Length > 0)
+                {
+                    _suppressEdits = true;   // a reveal is not an edit: no health reset
+                    try { _apiKey.Text = plain; }
+                    finally { _suppressEdits = false; }
+                    _revealedKey = plain;
+                    UpdateProviderRows();
+                }
+            }
+            SetKeyShown(show);
+        }
+
+        /// <summary>A revealed key leaves the box once the provider or the custom server no longer owns it.</summary>
+        private void DropRevealedKeyIfMoved()
+        {
+            if (_revealedKey == null) return;
+            if (!string.Equals(_apiKey.Text ?? string.Empty, _revealedKey, StringComparison.Ordinal))
+            {
+                _revealedKey = null;   // the user typed over it: it is a typed key now
+                return;
+            }
+            if (StoredKeyApplies) return;
+            _revealedKey = null;
+            _suppressEdits = true;
+            try { _apiKey.Text = string.Empty; }
+            finally { _suppressEdits = false; }
         }
 
         private void SetKeyShown(bool shown)

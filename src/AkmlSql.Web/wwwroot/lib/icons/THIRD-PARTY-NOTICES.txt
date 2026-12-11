@@ -4,6 +4,7 @@ The icons in akml-icons.svg are taken from Lucide (lucide-static 1.47.0),
 https://lucide.dev, under the licence below: ISC, with the MIT licence covering the icons
 Lucide derives from the Feather project. Icons used:
 
+  archive-restore
   arrow-down
   arrow-left
   arrow-right
@@ -29,11 +30,14 @@ Lucide derives from the Feather project. Icons used:
   file-code
   file-plus
   filter
+  folder
   folder-open
+  folder-plus
   folder-tree
   history
   info
   key-round
+  library
   link
   list-ordered
   loader-circle
@@ -65,7 +69,9 @@ Lucide derives from the Feather project. Icons used:
   square-function
   star
   table-2
+  trash-2
   triangle-alert
+  upload
   wand-sparkles
   x
   zap

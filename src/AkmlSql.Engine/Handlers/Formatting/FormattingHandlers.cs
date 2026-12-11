@@ -31,8 +31,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class FormatDocumentHandler : IRpcRequestHandler<FormatRequest, FormatResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public FormatDocumentHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public FormatDocumentHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public FormatDocumentHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.FormatDocument;
         public int ResponseMessageType => MessageTypes.FormatDocumentResult;
         public Task<FormatResponse> HandleAsync(FormatRequest request, RpcContext ctx, CancellationToken ct)
@@ -43,8 +45,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class FormatSelectionHandler : IRpcRequestHandler<FormatSelectionRequest, FormatSelectionResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public FormatSelectionHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public FormatSelectionHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public FormatSelectionHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.FormatSelection;
         public int ResponseMessageType => MessageTypes.FormatSelectionResult;
         public Task<FormatSelectionResponse> HandleAsync(FormatSelectionRequest request, RpcContext ctx, CancellationToken ct)
@@ -55,8 +59,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class FormatPreviewHandler : IRpcRequestHandler<FormatPreviewRequest, FormatPreviewResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public FormatPreviewHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public FormatPreviewHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public FormatPreviewHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.FormatPreview;
         public int ResponseMessageType => MessageTypes.FormatPreviewResult;
         public Task<FormatPreviewResponse> HandleAsync(FormatPreviewRequest request, RpcContext ctx, CancellationToken ct)
@@ -67,8 +73,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class FormatActionHandler : IRpcRequestHandler<FormatActionRequest, FormatActionResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public FormatActionHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public FormatActionHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public FormatActionHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.FormatAction;
         public int ResponseMessageType => MessageTypes.FormatActionResult;
         public Task<FormatActionResponse> HandleAsync(FormatActionRequest request, RpcContext ctx, CancellationToken ct)
@@ -84,8 +92,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
     /// </summary>
     public sealed class ProfileListHandler : IRpcRequestHandler<ProfileListRequest, ProfileListResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public ProfileListHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public ProfileListHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public ProfileListHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.ProfileList;
         public int ResponseMessageType => MessageTypes.ProfileListResult;
         public bool AllowsEmptyPayload => true;
@@ -95,8 +105,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class ProfileSaveHandler : IRpcRequestHandler<ProfileSaveRequest, ProfileSaveResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public ProfileSaveHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public ProfileSaveHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public ProfileSaveHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.ProfileSave;
         public int ResponseMessageType => MessageTypes.ProfileSaveResult;
         public Task<ProfileSaveResponse> HandleAsync(ProfileSaveRequest request, RpcContext ctx, CancellationToken ct)
@@ -105,8 +117,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class ProfileDeleteHandler : IRpcRequestHandler<ProfileDeleteRequest, ProfileDeleteResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public ProfileDeleteHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public ProfileDeleteHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public ProfileDeleteHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.ProfileDelete;
         public int ResponseMessageType => MessageTypes.ProfileDeleteResult;
         public Task<ProfileDeleteResponse> HandleAsync(ProfileDeleteRequest request, RpcContext ctx, CancellationToken ct)
@@ -115,8 +129,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class ProfileImportHandler : IRpcRequestHandler<ProfileImportRequest, ProfileImportResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public ProfileImportHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public ProfileImportHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public ProfileImportHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.ProfileImport;
         public int ResponseMessageType => MessageTypes.ProfileImportResult;
         public Task<ProfileImportResponse> HandleAsync(ProfileImportRequest request, RpcContext ctx, CancellationToken ct)
@@ -131,8 +147,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
     /// </summary>
     public sealed class ProfileExportSqlPromptHandler : IRpcRequestHandler<ProfileExportSqlPromptRequest, ProfileExportSqlPromptResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public ProfileExportSqlPromptHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public ProfileExportSqlPromptHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public ProfileExportSqlPromptHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.ProfileExportSqlPrompt;
         public int ResponseMessageType => MessageTypes.ProfileExportSqlPromptResult;
         public Task<ProfileExportSqlPromptResponse> HandleAsync(ProfileExportSqlPromptRequest request, RpcContext ctx, CancellationToken ct)
@@ -141,8 +159,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class StyleEditorSchemaHandler : IRpcRequestHandler<StyleEditorSchemaRequest, StyleEditorSchemaResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public StyleEditorSchemaHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public StyleEditorSchemaHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public StyleEditorSchemaHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.RequestStyleEditorSchema;
         public int ResponseMessageType => MessageTypes.StyleEditorSchemaResult;
         public Task<StyleEditorSchemaResponse> HandleAsync(StyleEditorSchemaRequest request, RpcContext ctx, CancellationToken ct)
@@ -156,8 +176,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
     /// </summary>
     public sealed class DuplicateProfileHandler : IRpcRequestHandler<DuplicateProfileRequest, DuplicateProfileResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public DuplicateProfileHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public DuplicateProfileHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public DuplicateProfileHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.DuplicateProfile;
         public int ResponseMessageType => MessageTypes.DuplicateProfileResult;
         public Task<DuplicateProfileResponse> HandleAsync(DuplicateProfileRequest request, RpcContext ctx, CancellationToken ct)
@@ -171,8 +193,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
     /// </summary>
     public sealed class ProfileGetHandler : IRpcRequestHandler<ProfileGetRequest, ProfileGetResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public ProfileGetHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public ProfileGetHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public ProfileGetHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.ProfileGet;
         public int ResponseMessageType => MessageTypes.ProfileGetResult;
         public Task<ProfileGetResponse> HandleAsync(ProfileGetRequest request, RpcContext ctx, CancellationToken ct)
@@ -185,8 +209,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
     /// </summary>
     public sealed class ProfileRenameHandler : IRpcRequestHandler<ProfileRenameRequest, ProfileRenameResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public ProfileRenameHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public ProfileRenameHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public ProfileRenameHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.ProfileRename;
         public int ResponseMessageType => MessageTypes.ProfileRenameResult;
         public Task<ProfileRenameResponse> HandleAsync(ProfileRenameRequest request, RpcContext ctx, CancellationToken ct)
@@ -199,8 +225,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
     /// </summary>
     public sealed class ProfileResetHandler : IRpcRequestHandler<ProfileResetRequest, ProfileResetResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public ProfileResetHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public ProfileResetHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public ProfileResetHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.ProfileReset;
         public int ResponseMessageType => MessageTypes.ProfileResetResult;
         public Task<ProfileResetResponse> HandleAsync(ProfileResetRequest request, RpcContext ctx, CancellationToken ct)

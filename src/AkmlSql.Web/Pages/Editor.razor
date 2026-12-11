@@ -75,7 +75,9 @@
                 @onclick="ExecuteAsync" disabled="@(Running || Tab == null)"
                 title="@ExecuteTitle">
             <Icon Name="@(Running ? "loader-circle" : "play")" Class="@(Running ? "akml-spin akml-run-icon" : "akml-run-icon")" />
-            <span>@(Running ? "Running…" : "Execute")</span>
+            @* UI review 2026-12-03 (EG9): the label reserves the width of the other word (data-ghost), so the button is as wide
+               running as idle and the buttons after it do not move when a run starts. *@
+            <span class="akml-run-label" data-ghost="@(Running ? "Execute" : "Running…")">@(Running ? "Running…" : "Execute")</span>
         </button>
         @* While a query runs, Cancel takes Parse's place (Parse cannot run then anyway), so the toolbar does not reflow
            and push the last buttons onto a second row. *@
@@ -87,7 +89,7 @@
                is SSMS's Cancel Executing Query. *@
             <button type="button" class="akml-btn" data-testid="execute-cancel" @onclick="CancelExecuteAsync" aria-label="Cancel"
                     title="Cancel: the engine stops the statement that is running, and the batches after it do not run.">
-                <Icon Name="octagon-x" /><span class="akml-tool-label akml-tool-label--s2">Cancel</span>
+                <Icon Name="octagon-x" /><span class="akml-tool-label akml-tool-label--s2 akml-run-label" data-ghost="Parse">Cancel</span>
             </button>
         }
         else
@@ -96,7 +98,7 @@
             <button type="button" class="akml-btn" data-testid="parse-button" aria-label="Parse"
                     @onclick="ParseAsync" disabled="@(!CanParse)"
                     title="@ParseTitle">
-                <Icon Name="file-check" /><span class="akml-tool-label akml-tool-label--s2">Parse</span>
+                <Icon Name="file-check" /><span class="akml-tool-label akml-tool-label--s2 akml-run-label" data-ghost="Cancel">Parse</span>
             </button>
         }
         <span class="akml-toolbar-sep" aria-hidden="true"></span>
@@ -119,10 +121,14 @@
                 @onclick="OpenRefactorMenuAsync" title="@Surfaces.Tooltip(WorkspaceSurface.Refactor, WorkspaceKeyMap.TitleFor("Refactor", "editor:refactor"))">
             <Icon Name="replace" /><span class="akml-tool-label akml-tool-label--s3">Refactor</span><Icon Name="chevron-down" Size="12" />
         </button>
-        <button type="button" class="akml-btn @(AiShown ? "is-active" : null)" data-testid="ai-button" aria-label="AI"
-                aria-pressed="@(AiShown ? "true" : "false")" @onclick="ToggleAiAsync" title="AI assistance">
-            <Icon Name="bot" /><span class="akml-tool-label akml-tool-label--s3">AI</span><Icon Name="chevron-down" Size="12" />
-        </button>
+        @if (AiAllowed)
+        {
+            @* Spec 048 (FR-025): no AI button for a role without ai.use. *@
+            <button type="button" class="akml-btn @(AiShown ? "is-active" : null)" data-testid="ai-button" aria-label="AI"
+                    aria-pressed="@(AiShown ? "true" : "false")" @onclick="ToggleAiAsync" title="AI assistance">
+                <Icon Name="bot" /><span class="akml-tool-label akml-tool-label--s3">AI</span><Icon Name="chevron-down" Size="12" />
+            </button>
+        }
         @* Spec 041 (R64, FR-072): documents as SSMS has them. Ctrl+N / Ctrl+O are the browser's: the keys gain Alt. *@
         <span class="akml-toolbar-sep" aria-hidden="true"></span>
 
@@ -155,11 +161,12 @@
         </button>
         <span class="akml-caps">
             <label title="Most rows to fetch for each result set (the engine may allow fewer)">rows
-                <input type="number" class="akml-caps-input" data-testid="caps-maxrows" min="1" max="100000"
+                @* UI review 2026-12-03 (EG13): keyed, so a value that was not taken as typed is drawn again as the value in effect. *@
+                <input @key="@($"rows-{_capsRevision}")" type="number" class="akml-caps-input" data-testid="caps-maxrows" min="1" max="100000"
                        value="@_maxRows" @onchange="OnMaxRowsChanged" />
             </label>
             <label title="Seconds a query may run before it is stopped (the engine may allow less)">timeout
-                <input type="number" class="akml-caps-input" data-testid="caps-timeout" min="1" max="600"
+                <input @key="@($"timeout-{_capsRevision}")" type="number" class="akml-caps-input" data-testid="caps-timeout" min="1" max="600"
                        value="@_timeoutSeconds" @onchange="OnTimeoutChanged" />
             </label>
         </span>
@@ -253,7 +260,8 @@
                                               OnJumpToIssue="OnJumpToIssueAsync" OnSuppressLine="OnSuppressLineAsync" OnSuppressGlobal="OnSuppressGlobalAsync"
                                               SelectionStartLine="t.SelectionStartLine" SelectionStartColumn="t.SelectionStartColumn" ReceivedAt="t.ResultReceivedAt"
                                               OnNavigateToLine="OnNavigateToLineAsync" OnNavigateToPosition="OnNavigateToPositionAsync"
-                                              OnApplied="@(() => OnAppliedReExecuteAsync(t))" DocumentName="@t.Name"
+                                              OnApplied="@((string message) => OnAppliedReExecuteAsync(t, message))"
+                                              OnApplyFailed="@((string _) => OnApplyFailed(t))" DocumentName="@t.Name"
                                               ShowColumnTypes="_showColumnTypes" RetainLineBreaksOnCopy="_retainLineBreaksOnCopy"
                                               HasPendingEditsChanged="@(pending => OnGridPendingEditsChanged(t, pending))" />
                     </div>
@@ -272,7 +280,7 @@
                                    OnCollapseToggled="@(() => CollapseFromSplitterAsync(WorkspacePanel.Ai))" />
             </div>
         }
-        else
+        else if (AiAllowed)
         {
             <button type="button" class="akml-ws-edge akml-ws-edge--right" data-testid="workspace-edge-right"
                     title="Show AI panel" @onclick="@(() => RestoreFromStripAsync(WorkspacePanel.Ai))">AI</button>
@@ -336,6 +344,11 @@
 
     @* Spec 027 T012 (US1) — surround-with picker. Opened by Ctrl+K, Ctrl+S; lists the
        surround-capable snippets and wraps the current selection on pick. *@
+    @if (_showLibraryOpen)
+    {
+        <AkmlSql.Web.Shared.Library.LibraryOpenPicker OnPick="OnLibraryPickedAsync" OnClose="() => _showLibraryOpen = false" />
+    }
+
     @if (_showSurroundPicker)
     {
         <div class="akml-scrim" @onclick="CloseSurroundPicker">
@@ -444,6 +457,13 @@
     .akml-tool-button-run { border-color: var(--akml-accent-primary); color: var(--akml-text-primary); }
     .akml-run-icon { color: var(--akml-status-success); }
     .akml-btn:disabled .akml-run-icon { color: inherit; }
+    /* UI review 2026-12-03 (EG10): in high contrast the hover fill is CanvasText, the same as the green status colour there, so the
+       play icon vanished on hover; it follows the button's inverted text instead. */
+    [data-akml-theme="high-contrast"] .akml-tool-button-run:hover:not(:disabled) .akml-run-icon { color: inherit; }
+    /* UI review 2026-12-03 (EG9): a label that changes during a run (Execute / Running…, Parse / Cancel) is as wide as the wider
+       word: the other word is a hidden, zero-height line under it (generated content, so the label's text stays one word). */
+    .akml-run-label { display: inline-flex; flex-direction: column; }
+    .akml-run-label::after { content: attr(data-ghost); height: 0; overflow: hidden; visibility: hidden; }
     .akml-caps {
         display: flex;
         align-items: center;
@@ -458,7 +478,7 @@
         font-size: var(--akml-type-chrome-size);
         background-color: var(--akml-surface-canvas);
         color: var(--akml-text-primary);
-        border: 1px solid var(--akml-border-default);
+        border: 1px solid var(--akml-border-control);   /* a control's edge (UI review 2026-12-03, EG6) */
         border-radius: var(--akml-scalar-radius-xs);
         padding: 1px 4px;
     }
@@ -745,8 +765,18 @@
     private int _wsHeight;
     // The side panel the user last opened by hand folds last (so opening AI at 1440 px folds Schema rather than
     // doing nothing); one opened by hand in a window too narrow even for it alone shows until the width changes.
-    private WorkspacePanel _keep;
-    private WorkspacePanel _forced;
+    // UI review 2026-12-03 (IT14): both outlive the page. They were page fields, so a visit to Settings (the AI panel's own "Add one
+    // in Settings" link) or History and back forgot that the AI panel was opened by hand, and at 1440 px the default fold hid it
+    // again. A browser tab runs one app, so the memory is the app's; Reset layout and a new window width clear it as before.
+    private static class PanelMemory
+    {
+        public static WorkspacePanel Keep;
+        public static WorkspacePanel Forced;
+        public static int Width;
+    }
+
+    private WorkspacePanel _keep { get => PanelMemory.Keep; set => PanelMemory.Keep = value; }
+    private WorkspacePanel _forced { get => PanelMemory.Forced; set => PanelMemory.Forced = value; }
     private bool _aiMounted;
     private static readonly IReadOnlyList<TabItem> AiTabs = new[]
     {
@@ -833,7 +863,19 @@
         return HidePanelAsync(WorkspacePanel.Schema);
     }
 
-    private bool AiShown => Fitted.AiVisible && (!Fold.AiFolded || _forced == WorkspacePanel.Ai);
+    private bool AiShown => AiAllowed && Fitted.AiVisible && (!Fold.AiFolded || _forced == WorkspacePanel.Ai);
+
+    // Spec 048 (T110, FR-025): in Team mode the AI dock, its button and its command need ai.use; a permissions change shows or
+    // hides them without a reload (ITeamAccount.Changed).
+    private ITeamAccount? TeamAccount => Services is { } services ? services.GetService(typeof(ITeamAccount)) as ITeamAccount : null;
+
+    private bool AiAllowed => AiPermission.Allows(TeamAccount);
+
+    string? IWorkspaceViewHost.AiUnavailableReason => AiAllowed ? null : AiPermission.NotPermittedText;
+
+    private ITeamAccount? _teamWatched;
+
+    private void OnTeamChanged() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
 
     private int SchemaMax => Math.Max(Limits.SchemaMinWidth,
         (_wsWidth > 0 ? _wsWidth : 1600) - Limits.EditorMinWidth - Limits.SplitterTrack - (AiShown ? Fitted.AiWidth + Limits.SplitterTrack : Limits.EdgeStrip));
@@ -955,6 +997,8 @@
         // pressed while the stores below still load — F5 above all, which would reload the page — never reaches the browser.
         // Their closures read the page when they run; the ⌘P palette gets them at the end, once the page is ready.
         _contextActions = BuildContextActions().Concat(WorkspaceViewActions.Build(this)).ToList();
+        _teamWatched = TeamAccount;
+        if (_teamWatched != null) _teamWatched.Changed += OnTeamChanged;
 
         // T034: apply the persisted theme as soon as we have services. The shim is wired
         // for "system" already (index.html runs apply('system') inline), so this is an
@@ -1259,9 +1303,7 @@
         // The results tab is the layout's: only the tab on screen moves it.
         if (chooseTab && active)
         {
-            _resultsTab = result.ResultSets.Length > 0 && result.Status == ExecuteStatus.Ok
-                ? ResultsPaneComponent.ResultsTab
-                : ResultsPaneComponent.MessagesTab;
+            _resultsTab = ResultsPaneComponent.TabFor(result);
         }
         tab.Run = RunSnapshot.Of(result, tab.RunStartedAt);
         if (active) Workspace.Show(tab.Run);
@@ -1470,13 +1512,59 @@
         await QueryExec.CancelAsync(tab.Session, qid, CancellationToken.None);
     }
 
-    private async Task OnAppliedReExecuteAsync(QueryTab tab)
+    /// <summary>UI review 2026-12-03 (EG11): the status bar's note for a rejected Apply; the grid's footer names the failed edit.</summary>
+    internal const string ApplyFailedNotice = "Apply failed: nothing was saved. The results pane says which change the server refused.";
+
+    /// <summary>UI review 2026-12-03 (EG11): a rejected Apply is marked as a failure beside the last run's outcome, which stays
+    /// green because the run itself succeeded.</summary>
+    private void OnApplyFailed(QueryTab tab)
     {
-        if (string.IsNullOrWhiteSpace(tab.LastExecutedSql) || !tab.Session.IsConnected || tab.IsClosing) return;
+        if (ReferenceEquals(tab, Tab)) Workspace.SetNotice(ApplyFailedNotice, isError: true);
+    }
+
+    /// <summary>
+    /// A grid's Apply succeeded: re-run a single read-only SELECT to show what the server stored, and say what was applied in the
+    /// status bar. UI review 2026-12-03 (EG1): the re-run replaces the result, and with it the grid's "Applied 4 changes.", in
+    /// the same frame; the run start clears the status notice too, so the confirmation is set once the re-run has shown.
+    /// </summary>
+    private async Task OnAppliedReExecuteAsync(QueryTab tab, string? message)
+    {
+        if (!ShouldReRunAfterApply(tab))
+        {
+            AnnounceApplied(tab, message);
+            return;
+        }
+
+        // Share the tab's reentry guard with Execute so a manual Execute can't race the
+        // auto-refresh on the tab's serial connection (and vice-versa).
+        tab.IsExecuting = true;
+        try
+        {
+            tab.ActiveQueryId = Guid.NewGuid().ToString("N");
+            BeginRun(tab);
+            bool sent = Bridge.State == BridgeState.Open && tab.Session.IsConnected;
+            var result = await QueryExec.ExecuteAsync(tab.Session, tab.LastExecutedSql!, _maxRows, _timeoutSeconds, tab.ActiveQueryId, CancellationToken.None);
+            ShowResult(tab, result, tab.SelectionStartLine, tab.SelectionStartColumn, chooseTab: false, engineAnswered: sent); // keep the user on the tab they are on.
+        }
+        finally
+        {
+            AnnounceApplied(tab, message);
+            await EndRunAsync(tab);
+        }
+    }
+
+    private void AnnounceApplied(QueryTab tab, string? message)
+    {
+        if (!string.IsNullOrWhiteSpace(message) && ReferenceEquals(tab, Tab)) ActionNotice = message;
+    }
+
+    private static bool ShouldReRunAfterApply(QueryTab tab)
+    {
+        if (string.IsNullOrWhiteSpace(tab.LastExecutedSql) || !tab.Session.IsConnected || tab.IsClosing) return false;
 
         // PostgreSQL (spec 042, FR-133): the write returned the rows as the server stored them and the grid already shows
         // them, so the script is not run again - not even a single SELECT - and only the written rows were ever read back.
-        if (tab.Session.Kind == AkmlSql.Core.DatabaseKind.PostgreSql) return;
+        if (tab.Session.Kind == AkmlSql.Core.DatabaseKind.PostgreSql) return false;
 
         // Refresh by re-running the query ONLY when it is a single read-only SELECT. Re-running a
         // multi-statement batch or any mutating statement would REPEAT its side effects on the
@@ -1485,31 +1573,22 @@
         // and the grid already shows the committed values with tints cleared (ResetEditState ran before
         // this callback), so skipping the auto-refresh is safe — the user can re-Execute manually to
         // pick up server-side recomputes (triggers / computed columns).
-        if (!QueryRefreshSafety.IsSingleReadOnlySelect(tab.LastExecutedSql)) return;
+        if (!QueryRefreshSafety.IsSingleReadOnlySelect(tab.LastExecutedSql)) return false;
 
-        // Share the tab's reentry guard with Execute so a manual Execute can't race the
-        // auto-refresh on the tab's serial connection (and vice-versa).
-        if (tab.IsExecuting) return;
-        tab.IsExecuting = true;
-        try
-        {
-            tab.ActiveQueryId = Guid.NewGuid().ToString("N");
-            BeginRun(tab);
-            bool sent = Bridge.State == BridgeState.Open && tab.Session.IsConnected;
-            var result = await QueryExec.ExecuteAsync(tab.Session, tab.LastExecutedSql, _maxRows, _timeoutSeconds, tab.ActiveQueryId, CancellationToken.None);
-            ShowResult(tab, result, tab.SelectionStartLine, tab.SelectionStartColumn, chooseTab: false, engineAnswered: sent); // keep the user on the tab they are on.
-        }
-        finally
-        {
-            await EndRunAsync(tab);
-        }
+        return !tab.IsExecuting;
     }
+
+    // UI review 2026-12-03 (EG13): the rows and timeout boxes are keyed by this; a value that was not taken as typed draws them again.
+    private int _capsRevision;
 
     // Spec 041 (R52, FR-052): the quick control changes this session only; the saved defaults live in
     // Settings › Queries (saving one there clears the override).
+    // UI review 2026-12-03 (EG13): 0, a negative number or an empty box was ignored while the box kept showing it, so the next
+    // run used a value the toolbar did not show. A value that is not taken is said, and the box shows the value in effect.
     private void OnMaxRowsChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out var v) && v > 0)
+        var typed = e.Value?.ToString();
+        if (int.TryParse(typed, out var v) && v > 0)
         {
             _maxRows = Math.Clamp(v, 1, 100_000);
             ExecSettings.SessionOverride = new SessionOverride
@@ -1517,12 +1596,19 @@
                 MaxRows = _maxRows,
                 CommandTimeoutSeconds = ExecSettings.SessionOverride?.CommandTimeoutSeconds,
             };
+            if (_maxRows != v) _capsRevision++;   // clamped: the box shows the limit even when it was already in effect
+        }
+        else
+        {
+            _capsRevision++;
+            Notifications.Notify($"Rows must be a whole number from 1 to 100,000; the limit stays at {Counted(_maxRows, "row")}.", NotificationKind.Info);
         }
     }
 
     private void OnTimeoutChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out var v) && v > 0)
+        var typed = e.Value?.ToString();
+        if (int.TryParse(typed, out var v) && v > 0)
         {
             _timeoutSeconds = Math.Clamp(v, 1, 600);
             ExecSettings.SessionOverride = new SessionOverride
@@ -1530,6 +1616,12 @@
                 MaxRows = ExecSettings.SessionOverride?.MaxRows,
                 CommandTimeoutSeconds = _timeoutSeconds,
             };
+            if (_timeoutSeconds != v) _capsRevision++;
+        }
+        else
+        {
+            _capsRevision++;
+            Notifications.Notify($"Timeout must be a whole number of seconds from 1 to 600; it stays at {Counted(_timeoutSeconds, "second")}.", NotificationKind.Info);
         }
     }
 
@@ -1633,6 +1725,21 @@
         {
             Id = "editor:saveas", Title = "Save as…", Group = CommandGroup.File,
             Icon = "save-all", Shortcut = WorkspaceKeyMap.DisplayFor("editor:saveas"), Run = SaveAsAsync,
+        };
+        // Spec 048 (US2, web-ui.md §6): the saved-queries library.
+        yield return new CommandAction
+        {
+            Id = LibraryCommands.SaveToLibrary, Title = "Save to Saved queries…", Group = CommandGroup.File,
+            Icon = "library", Shortcut = WorkspaceKeyMap.DisplayFor(LibraryCommands.SaveToLibrary), Run = SaveToLibraryAsync,
+            IsEnabled = () => LibraryAvailable && Tab != null,
+            DisabledReason = () => LibraryAvailable ? null : LibraryUnavailable,
+        };
+        yield return new CommandAction
+        {
+            Id = LibraryCommands.Open, Title = "Open saved query…", Group = CommandGroup.File,
+            Icon = "library", Shortcut = WorkspaceKeyMap.DisplayFor(LibraryCommands.Open), Run = OpenLibraryPickerAsync,
+            IsEnabled = () => LibraryAvailable,
+            DisabledReason = () => LibraryAvailable ? null : LibraryUnavailable,
         };
         // Spec 043 (FR-012, contracts/web-ui.md §2): the query tabs from the keyboard and the palette.
         yield return new CommandAction
@@ -1748,16 +1855,20 @@
     private IReadOnlyList<TabItem> DocTabs => QueryTabs.Tabs.Select(t =>
     {
         bool active = ReferenceEquals(t, Tab);
+        bool linked = t.Document.Library != null;
         return new TabItem(t.Id, t.Name, TestId: "doc-tab",
-            Title: t.CheckingBeforeClose ? $"{t.Name} — checking for an open transaction before it closes…" : TabTitle(t.Name, t.Session, _savedConnections),
+            Title: t.CheckingBeforeClose ? $"{t.Name} — checking for an open transaction before it closes…"
+                : (linked ? "Saved query: " : string.Empty) + TabTitle(t.Name, t.Session, _savedConnections),
             IsModified: t.IsModified,
-            LabelTestId: active ? "doc-name" : null, ModifiedTestId: active ? "doc-modified" : null);
+            LabelTestId: active ? "doc-name" : null, ModifiedTestId: active ? "doc-modified" : null,
+            // Spec 048 (US2, web-ui.md §6): a tab linked to a saved query shows the library icon.
+            Icon: linked ? "library" : null, IconLabel: linked ? "saved query" : null, IconTestId: active && linked ? "doc-library" : null);
     }).ToList();
 
     /// <summary>
     /// A query tab's tooltip: its name, where it connects, and the tab keys. Spec 043 (edge case "a saved connection that a tab
     /// uses is deleted"; review of US1, gap G3): a connection that is none of the saved ones — its entry was deleted or changed,
-    /// or it was never saved — says "not saved"; one saved after it was connected does not. Nothing is said while the saved list
+    /// or it was never saved — says "connection not saved"; one saved after it was connected does not. Nothing is said while the saved list
     /// is unknown (<paramref name="saved"/> null).
     /// </summary>
     internal static string TabTitle(string name, SqlSessionState s, IReadOnlyList<SavedSqlConnection>? saved)
@@ -1765,8 +1876,10 @@
         string? where = s.IsConnected ? $"{s.Server}.{s.Database}"
             : s.Binding is { } b ? $"{b.Server}.{b.Database} (not connected)"
             : null;
+        // UI review 2026-12-03 (IT15): "(connection not saved)", not "(not saved)": right after the document name it read as the
+        // document's own state, even just after a Save.
         if (where != null && saved != null && s.Binding is { } bound && !IsSaved(bound, saved))
-            where += " (not saved)";
+            where += " (connection not saved)";
         return (where == null ? name : $"{name} — {where}") + TabKeysHelp;
     }
 
@@ -1983,6 +2096,7 @@
         bool runningAtCheck = tab.IsExecuting;
         var transaction = await ConfirmCloseTransactionAsync(tab);
         if (transaction == CloseTransactionAnswer.Kept) return;
+        var discardText = false;
         if (tab.IsModified)
         {
             var choice = await Dialogs.ChooseAsync(new DialogRequest
@@ -1998,7 +2112,8 @@
                 CancelTestId = "doc-close-cancel",
             });
             if (choice == DialogChoice.Cancel) return;
-            if (choice == DialogChoice.Confirm && !await SaveTabAsync(tab)) return;
+            discardText = choice == DialogChoice.Alternate;
+            if (!discardText && !await SaveTabAsync(tab)) return;
         }
         if (tab.IsClosing || !QueryTabs.Tabs.Contains(tab)) return;   // closed while a question was open
         // A run that ended while a question was open may have left a transaction open (FR-007: the warning comes before the close)
@@ -2015,6 +2130,7 @@
             if (tab.IsClosing || !QueryTabs.Tabs.Contains(tab)) return;
         }
 
+        if (tab.IsModified && !discardText) return;
         bool wasActive = ReferenceEquals(tab, Tab);
         tab.IsClosing = true;
         tab.CancelRequested = true;   // a run still connecting is not sent
@@ -2063,7 +2179,7 @@
 
     private async Task<bool> SaveTabAsync(QueryTab tab)
     {
-        try { return await tab.Document.SaveAsync(); }
+        try { return LibraryFlow is { } library ? await library.SaveAsync(tab) : await tab.Document.SaveAsync(); }
         catch (JSException ex)
         {
             Notifications.Notify($"The file could not be saved: {ex.Message}", NotificationKind.Error);
@@ -2262,6 +2378,9 @@
     private static string Counted(int n, string noun) =>
         n.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " " + noun + (n == 1 ? string.Empty : "s");
 
+    /// <summary>UI review 2026-12-03 (IT7): Format on an empty document — nothing failed, there was nothing to do.</summary>
+    internal const string NothingToFormatNotice = "Nothing to format: the query is empty.";
+
     /// <summary>Format found nothing to change ("Already canonical." before: a word for the formatter, not for the user).</summary>
     internal const string AlreadyFormattedNotice = "Already formatted: nothing to change.";
 
@@ -2282,7 +2401,15 @@
             // crosses the bridge, and the reply can arrive after the user typed, opened another document, switched kind or
             // switched tabs. Spec 043: the reply goes to the tab it was asked for, shown or not.
             var kind = tab.Session.Kind;
-            var ticket = gate.Begin(await _editor.GetTextAsync(), tab.Document.SessionKey ?? string.Empty, kind);
+            var text = await _editor.GetTextAsync();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                // UI review 2026-12-03 (IT7): an empty editor was reported as "Format failed: Failed to parse SQL".
+                // The status bar redraws on its own notice; nothing on this page changed.
+                ActionNotice = NothingToFormatNotice;
+                return;
+            }
+            var ticket = gate.Begin(text, tab.Document.SessionKey ?? string.Empty, kind);
             var result = await Formatter.FormatAsync(ticket.Text, _activeProfile);
             if (!gate.IsLatest(ticket) || _editor == null || tab.IsClosing) return;   // a newer Format owns the document now
             if (result.Success && (!gate.Applies(ticket, tab.Document.SessionKey ?? string.Empty, tab.Session.Kind)
@@ -2317,21 +2444,43 @@
             }
             else
             {
-                ActionNotice = $"Format failed: {string.Join("; ", result.Diagnostics.Select(d => d.Message))}";
-                Diagnostics.Log(DiagnosticLevel.Warn, "formatter", ActionNotice);
+                var failed = FormatFailedNotice(result, ticket.Text, kind == AkmlSql.Core.DatabaseKind.PostgreSql);
+                Workspace.SetNotice(failed, isError: true);
+                Diagnostics.Log(DiagnosticLevel.Warn, "formatter", failed);
             }
         }
         catch (DocumentTooLargeException ex)
         {
-            ActionNotice = ex.Message;
-            Diagnostics.Log(DiagnosticLevel.Error, "formatter", ActionNotice);
+            Workspace.SetNotice(ex.Message, isError: true);
+            Diagnostics.Log(DiagnosticLevel.Error, "formatter", ex.Message);
         }
         catch (Exception ex)
         {
-            ActionNotice = $"Format failed: {ex.Message}";
-            Diagnostics.Log(DiagnosticLevel.Error, "formatter", ActionNotice, new { Exception = ex.GetType().Name });
+            Workspace.SetNotice($"Format failed: {ex.Message}", isError: true);
+            Diagnostics.Log(DiagnosticLevel.Error, "formatter", $"Format failed: {ex.Message}", new { Exception = ex.GetType().Name });
         }
         StateHasChanged();
+    }
+
+    /// <summary>
+    /// UI review 2026-12-03 (IT7): what a failed Format says. "Format failed: Failed to parse SQL" named neither the problem nor
+    /// its place; T-SQL is checked in the browser (as Parse does offline) for the first syntax error and its line, and the note
+    /// points at Parse, which lists them all. A PostgreSQL format's diagnostics give their own line when they have one.
+    /// </summary>
+    internal static string FormatFailedNotice(AkmlSql.Formatting.Pipeline.FormatResult result, string text, bool postgres)
+    {
+        const string more = " Parse (Ctrl+F5) lists every syntax error.";
+        if (!postgres)
+        {
+            var check = SyntaxCheck.InBrowser(text, string.Empty);
+            var first = check.MessageDetails?.FirstOrDefault(m => m.Kind == ExecuteMessageKind.Error);
+            if (first != null) return $"Format failed: line {first.Line}: {first.Text}{more}";
+        }
+        var diagnostics = result.Diagnostics ?? Array.Empty<AkmlSql.Formatting.Pipeline.FormatDiagnostic>();
+        var located = diagnostics.FirstOrDefault(d => d.Line > 0);
+        if (located != null) return $"Format failed: line {located.Line}: {located.Message}";
+        var words = string.Join("; ", diagnostics.Select(d => d.Message).Where(m => !string.IsNullOrWhiteSpace(m)));
+        return string.IsNullOrEmpty(words) ? "Format failed." : $"Format failed: {words}";
     }
 
     private Task AnalyseAsync() => Tab is { } tab ? AnalyseTabAsync(tab) : Task.CompletedTask;
@@ -2427,9 +2576,43 @@
         StateHasChanged();
     }
 
-    private Task SaveAsync() => Tab is { } tab ? SaveWithAsync(tab.Document.SaveAsync) : Task.CompletedTask;
+    // Spec 048 (US2, web-ui.md §6): a tab linked to a saved query saves back to it, and its Save as offers the library or a
+    // download; any other tab saves its .sql file, as before. The flow is optional: a page built without it downloads.
+    private LibraryEditorFlow? LibraryFlow => Services.GetService(typeof(LibraryEditorFlow)) as LibraryEditorFlow;
 
-    private Task SaveAsAsync() => Tab is { } tab ? SaveWithAsync(tab.Document.SaveAsAsync) : Task.CompletedTask;
+    private Task SaveAsync() => Tab is { } tab
+        ? SaveWithAsync(() => LibraryFlow is { } library ? library.SaveAsync(tab) : tab.Document.SaveAsync())
+        : Task.CompletedTask;
+
+    private Task SaveAsAsync() => Tab is { } tab
+        ? SaveWithAsync(() => LibraryFlow is { } library ? library.SaveAsAsync(tab) : tab.Document.SaveAsAsync())
+        : Task.CompletedTask;
+
+    private Task SaveToLibraryAsync() => Tab is { } tab && LibraryFlow is { } library
+        ? SaveWithAsync(() => library.SaveToLibraryAsync(tab))
+        : Task.CompletedTask;
+
+    private bool LibraryAvailable => LibraryFlow?.IsAvailable == true;
+
+    private const string LibraryUnavailable = "Saved queries need an AKML server that keeps them.";
+
+    // ── Spec 048 (US2): Open saved query… (Ctrl+K, Ctrl+O) ───────────────────────────────────────────────
+    private bool _showLibraryOpen;
+
+    private Task OpenLibraryPickerAsync()
+    {
+        if (!LibraryAvailable) { Notifications.Notify(LibraryUnavailable, NotificationKind.Info); return Task.CompletedTask; }
+        _showLibraryOpen = true;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task OnLibraryPickedAsync(string queryId)
+    {
+        _showLibraryOpen = false;
+        if (LibraryFlow is { } library) await library.OpenAsync(QueryTabs, queryId);
+        StateHasChanged();
+    }
 
     private async Task SaveWithAsync(Func<Task<bool>> save)
     {
@@ -2652,7 +2835,9 @@
     public Task OnWorkspaceResized(int width, int height)
     {
         if (width == _wsWidth && height == _wsHeight) return Task.CompletedTask;
-        if (width != _wsWidth) _forced = WorkspacePanel.None;   // a new width re-applies the fold rule (FR-046)
+        // A new width re-applies the fold rule (FR-046); the first measure of a page coming back is not a new width (IT14).
+        if (width != PanelMemory.Width) _forced = WorkspacePanel.None;
+        PanelMemory.Width = width;
         _wsWidth = width;
         _wsHeight = height;
         return InvokeAsync(StateHasChanged);
@@ -2682,6 +2867,14 @@
             MenuItem.Separator(),
             Item("editor:saveas", "Save as…", "view-saveas", null, SaveAsAsync),
         };
+        // Spec 048 (FR-025): no AI panel item for a role without ai.use.
+        if (!AiAllowed) items.RemoveAll(i => i.TestId == "view-toggle-ai");
+        // Spec 048 (US2): the library's commands, when the engine keeps saved queries.
+        if (LibraryAvailable)
+        {
+            items.Add(Item(LibraryCommands.SaveToLibrary, "Save to Saved queries…", "view-save-to-library", null, SaveToLibraryAsync));
+            items.Add(Item(LibraryCommands.Open, "Open saved query…", "view-library-open", null, OpenLibraryPickerAsync));
+        }
         _viewMenu = (e.ClientX, e.ClientY + 8, items);
     }
 
@@ -2955,6 +3148,7 @@
         // Its continuation must not attach handlers or register commands for this dead page.
         if (_disposed) return;
         _disposed = true;
+        if (_teamWatched != null) _teamWatched.Changed -= OnTeamChanged;
         // Spec 030 — drop our ⌘P palette actions FIRST so a late palette open can't run a closure
         // over the editor we're tearing down.
         _commandRegistration?.Dispose();

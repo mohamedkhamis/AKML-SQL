@@ -1,0 +1,32 @@
+{
+  "statements": [
+    {
+      "line": 2,
+      "classes": [
+        "data",
+        "procedures"
+      ]
+    },
+    {
+      "line": 3,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 4,
+      "classes": [
+        "read",
+        "procedures"
+      ]
+    },
+    {
+      "line": 5,
+      "classes": [
+        "data",
+        "admin"
+      ]
+    }
+  ],
+  "parseable": true
+}

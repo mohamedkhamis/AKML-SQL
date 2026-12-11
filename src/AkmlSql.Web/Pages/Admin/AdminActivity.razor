@@ -1,0 +1,221 @@
+@page "/admin/activity"
+@using System.Globalization
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAdminClient Admin
+@inject IFileDownloader Downloads
+@inject IServiceProvider Services
+
+<AdminPage PageId="activity" Title="Activity">
+    <TabStrip Tabs="Tabs" ActiveId="@_tab" ActiveIdChanged="SetTab" IdPrefix="activity" AriaLabel="Activity" />
+    <div class="akml-admin-stack" role="tabpanel" id="@TabStrip.PanelId("activity", _tab)" aria-labelledby="@TabStrip.TabId("activity", _tab)">
+    @if (_message != null) { <p class="akml-field-error" role="alert" data-testid="audit-message">@_message</p> }
+    @if (_tab == "audit")
+    {
+        @* Review 2026-12-03 (TA6, TV5, R50): each filter is a labelled field of one grid (css/components/admin.css). Live QA
+           cycle 2 (M10) and review TA7: events are chosen by name, in groups, with a box for names outside the catalogue
+           (the support tool writes support.{verb} events of its own). *@
+        <form @onsubmit="FilterAsync" @onsubmit:preventDefault>
+            <div class="akml-admin-filters">
+                <label class="akml-field"><span class="akml-field-label">User</span>
+                    <select class="akml-select" data-testid="audit-user" @bind="_user"><option value="">All users</option>
+                        @foreach (var user in _users) { <option value="@user.Id">@Label(user)</option> }
+                    </select></label>
+                <div class="akml-field akml-audit-events-field">
+                    <span class="akml-field-label" id="audit-events-label">Events</span>
+                    <details class="akml-audit-events" data-testid="audit-events-picker" open="@_eventsOpen">
+                        @* The page owns the open state (a native toggle would be undone by the next render). *@
+                        <summary class="akml-input akml-audit-events-summary" data-testid="audit-events" aria-describedby="audit-events-label"
+                                 @onclick="() => _eventsOpen = !_eventsOpen" @onclick:preventDefault="true"><span>@EventsSummary</span><Icon Name="chevron-down" Size="12" /></summary>
+                        <div class="akml-audit-events-panel" role="group" aria-labelledby="audit-events-label">
+                            @foreach (var group in AuditLabels.Groups)
+                            {
+                                <fieldset class="akml-audit-events-group">
+                                    <legend>@group.Title</legend>
+                                    @foreach (var (id, label) in group.Events)
+                                    {
+                                        var eventId = id;
+                                        <label class="akml-field-inline" title="@eventId">
+                                            <input type="checkbox" data-testid="@($"audit-event-{eventId}")" checked="@_events.Contains(eventId)"
+                                                   @onchange="e => ToggleEvent(eventId, e.Value is true)" />
+                                            @label
+                                        </label>
+                                    }
+                                </fieldset>
+                            }
+                            <label class="akml-field akml-audit-events-other"><span class="akml-field-label">Other event names (comma separated)</span>
+                                <input class="akml-input" data-testid="audit-events-other" spellcheck="false" autocomplete="off" placeholder="support.unlock"
+                                       @bind="_otherEvents" @bind:event="oninput" /></label>
+                            <div class="akml-audit-events-actions">
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="audit-events-clear" disabled="@(EventList().Length == 0)" @onclick="ClearEvents">All events</button>
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="audit-events-done" @onclick="() => _eventsOpen = false">Done</button>
+                            </div>
+                        </div>
+                    </details>
+                </div>
+                <label class="akml-field"><span class="akml-field-label">Connection</span>
+                    <input class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
+                @* Review 2026-12-03 (TA1): no @bind:format. Blazor sends this input's value with seconds and reads it with its
+                   own format; a format without seconds could not read it, so the field went blank and never filtered. *@
+                <label class="akml-field"><span class="akml-field-label">From (@AdminTime.Zone)</span>
+                    <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" /></label>
+                <label class="akml-field"><span class="akml-field-label">To (@AdminTime.Zone)</span>
+                    <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" /></label>
+                <label class="akml-field"><span class="akml-field-label">Statement contains</span>
+                    <input class="akml-input" data-testid="audit-text" @bind="_text" /></label>
+            </div>
+            <div class="akml-admin-filter-actions">
+                <button type="submit" class="akml-btn akml-btn--primary" data-testid="audit-filter" disabled="@_busy">Apply filters</button>
+                <span data-testid="admin-audit-export"><button type="button" class="akml-btn" data-testid="audit-export" aria-describedby="audit-personal-data" disabled="@_busy" @onclick="ExportAsync">Export CSV</button></span>
+                <span class="akml-hint" id="audit-personal-data">Contains personal data</span>
+            </div>
+        </form>
+        <AuditTable Entries="_result.Entries" Users="_users" />
+        <div class="akml-admin-pager" role="group" aria-label="Audit pages">
+            <button type="button" class="akml-btn" data-testid="audit-previous" disabled="@(_busy || _offset == 0)" @onclick="PreviousAsync">Previous</button>
+            <span role="status" data-testid="audit-range">@(_result.Total == 0 ? 0 : _offset + 1)–@(_offset + _result.Entries.Length) of @_result.Total</span>
+            <button type="button" class="akml-btn" data-testid="audit-next" disabled="@(_busy || _offset + _result.Entries.Length >= _result.Total)" @onclick="NextAsync">Next</button>
+        </div>
+    }
+    else
+    {
+        <p class="akml-hint">Choose whose @(_tab == "history" ? "history" : "saved queries") to review. Review is read-only.</p>
+        <ul>@foreach (var user in _users) { <li><a href="@ReviewHref(user.Id)">@Label(user)</a></li> }</ul>
+    }
+    </div>
+</AdminPage>
+
+<style>
+    .akml-audit-events-field { min-width: 0; }
+    .akml-audit-events { position: relative; }
+    .akml-audit-events-other { grid-column: 1 / -1; margin-bottom: 0; }
+    .akml-audit-events-summary { display: flex; align-items: center; justify-content: space-between; gap: var(--akml-scalar-spacing-xs); cursor: pointer; list-style: none; }
+    .akml-audit-events-summary > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .akml-audit-events-summary::-webkit-details-marker { display: none; }
+    .akml-audit-events-panel {
+        position: absolute; z-index: 20; top: calc(100% + 4px); left: 0;
+        width: min(560px, calc(100vw - 32px)); max-height: min(420px, 60vh); overflow-y: auto;
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: var(--akml-scalar-spacing-s);
+        align-items: start;   /* a short group keeps its own height (cycle 3: "Statements" spread over its neighbour's) */
+        padding: var(--akml-scalar-spacing-s); background-color: var(--akml-surface-panel);
+        border: 1px solid var(--akml-border-strong); border-radius: var(--akml-scalar-radius-xs);
+    }
+    .akml-audit-events-group { display: grid; align-content: start; gap: 2px; margin: 0; padding: 0 0 var(--akml-scalar-spacing-xs); border: 0; min-width: 0; }
+    .akml-audit-events-group > legend { padding: 0; margin-bottom: 2px; font-weight: 600; color: var(--akml-text-secondary); }
+    /* Cycle 3: All events and Done stay in view while the list scrolls. */
+    .akml-audit-events-actions {
+        grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-xs);
+        position: sticky; bottom: calc(-1 * var(--akml-scalar-spacing-s)); padding: var(--akml-scalar-spacing-xs) 0;
+        background-color: var(--akml-surface-panel); border-top: 1px solid var(--akml-border-subtle);
+    }
+</style>
+
+@code {
+    private static readonly TabItem[] Tabs = { new("audit", "Audit log", TestId: "activity-tab-audit"), new("history", "History", TestId: "activity-tab-history"), new("saved", "Saved queries", TestId: "activity-tab-saved") };
+    private string _tab = "audit", _user = "", _connection = "", _text = "";
+    private readonly HashSet<string> _events = new(StringComparer.Ordinal);
+    private string _otherEvents = "";
+    private bool _eventsOpen;
+
+    private string EventsSummary
+    {
+        get
+        {
+            var chosen = EventList();
+            return chosen.Length == 0 ? "All events" : chosen.Length == 1 ? AuditLabels.Event(chosen[0]) : $"{chosen.Length} events";
+        }
+    }
+
+    private void ToggleEvent(string id, bool on)
+    {
+        if (on) _events.Add(id);
+        else _events.Remove(id);
+    }
+    private DateTime? _from, _to;
+    private string? _message;
+    private int _offset;
+    private readonly Stack<int> _previous = new();
+    private bool _busy;
+    private AuditSearchResponse _result = new();
+    private AuditSearchRequest _filter = new();
+    private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
+    protected override async Task OnInitializedAsync()
+    {
+        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "activity")) return;
+        _users = (await Admin.DirectoryAsync(includeDeleted: true)).Users;
+        await LoadAsync();
+    }
+    private static string Label(DirectoryUserDto user) => user.IsDeleted ? user.Username + " (deleted account)" : user.DisplayName + " (" + user.Username + ")";
+    private string ReviewHref(string id) => (_tab == "history" ? "history?user=" : "saved-queries?review=") + Uri.EscapeDataString(id);
+    private void SetTab(string id) => _tab = id;
+    /// <summary>The events ticked, then the names typed for events outside the catalogue (sent as typed).</summary>
+    private string[] EventList() => _events
+        .Concat(_otherEvents.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        .Distinct(StringComparer.Ordinal).ToArray();
+
+    private void ClearEvents()
+    {
+        _events.Clear();
+        _otherEvents = "";
+    }
+    private async Task FilterAsync()
+    {
+        if (_busy) return;
+        if (_from > _to) { _message = "From must be before To."; return; }
+        var filter = new AuditSearchRequest { UserId = Empty(_user), Events = EventList(),
+            ConnectionName = Empty(_connection), Text = Empty(_text), FromUtc = Utc(_from), ToUtc = Utc(_to) };
+        if (await LoadAsync(0, filter)) _previous.Clear();
+    }
+    private static string? Empty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+    private static DateTimeOffset? Utc(DateTime? value) => value.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)) : null;
+    private static AuditSearchRequest Request(AuditSearchRequest filter, int offset, int limit, bool export = false, long? snapshot = null) => new() { UserId = filter.UserId, Events = filter.Events,
+        ConnectionName = filter.ConnectionName, FromUtc = filter.FromUtc, ToUtc = filter.ToUtc, Text = filter.Text, Offset = offset, Limit = limit, ForExport = export, SnapshotId = snapshot };
+    private async Task<bool> LoadAsync(int offset = 0, AuditSearchRequest? filter = null)
+    {
+        if (_busy) return false;
+        filter ??= _filter;
+        _busy = true;
+        try
+        {
+            var page = await Admin.AuditAsync(Request(filter, offset, 100, snapshot: filter.SnapshotId));
+            _message = page.Message;
+            if (_message != null) return false;
+            filter.SnapshotId = page.SnapshotId;
+            _filter = filter;
+            _offset = offset;
+            _result = page;
+            return true;
+        }
+        finally { _busy = false; }
+    }
+    private async Task PreviousAsync()
+    {
+        if (_previous.TryPeek(out var offset) && await LoadAsync(offset)) _previous.Pop();
+    }
+    private async Task NextAsync()
+    {
+        var previous = _offset;
+        if (await LoadAsync(previous + _result.Entries.Length)) _previous.Push(previous);
+    }
+    private async Task ExportAsync()
+    {
+        _busy = true; _message = null;
+        try
+        {
+            var entries = new List<AuditEntryDto>(); long? snapshot = null; int total;
+            do
+            {
+                var page = await Admin.AuditAsync(Request(_filter, entries.Count, 1000, entries.Count == 0, snapshot));
+                if (page.Message != null) { _message = page.Message; return; }
+                total = page.Total; snapshot = page.SnapshotId;
+                if (page.Entries.Length == 0 && entries.Count < total) { _message = "The audit export could not finish. Try again."; return; }
+                entries.AddRange(page.Entries);
+            } while (entries.Count < total);
+            await Downloads.DownloadTextAsync("akml-audit-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".csv", "text/csv", AuditCsv.Build(entries, _users), true);
+        }
+        catch (Exception) { _message = "The audit export could not be downloaded. Try again."; }
+        finally { _busy = false; }
+    }
+}

@@ -104,8 +104,8 @@ public partial class ProfileManager
         public DateTime ScannedUtc { get; init; }
     }
 
-    private static bool IsReadOnly(TeamEntry entry, TeamSnapshot snapshot) =>
-        entry.FileReadOnly || snapshot.Writable != true;
+    private bool IsReadOnly(TeamEntry entry, TeamSnapshot snapshot) =>
+        _teamReadOnly || entry.FileReadOnly || snapshot.Writable != true;
 
     /// <summary>
     /// The configured team folder: null when none is set; empty when one is set but isn't a full

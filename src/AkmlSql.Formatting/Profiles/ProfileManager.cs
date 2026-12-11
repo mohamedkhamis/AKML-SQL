@@ -49,14 +49,16 @@ public partial class ProfileManager
     /// Spec 040 (STY-10) — returns the shared team style folder (empty or null = none). Read on
     /// every use, so a changed setting applies without a restart.
     /// </param>
-    public ProfileManager(string builtInProfilesPath, string customProfilesPath, Func<string?>? teamFolderProvider = null)
+    public ProfileManager(string builtInProfilesPath, string customProfilesPath, Func<string?>? teamFolderProvider = null, bool teamReadOnly = false)
     {
         _builtInProfilesPath = builtInProfilesPath ?? throw new ArgumentNullException(nameof(builtInProfilesPath));
         _customProfilesPath = customProfilesPath ?? throw new ArgumentNullException(nameof(customProfilesPath));
         _teamFolderProvider = teamFolderProvider;
+        _teamReadOnly = teamReadOnly;
     }
 
     private readonly Func<string?>? _teamFolderProvider;
+    private readonly bool _teamReadOnly;
 
     /// <summary>
     /// Creates a <see cref="ProfileManager"/> using the default paths.

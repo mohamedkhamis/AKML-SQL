@@ -9,6 +9,18 @@ internal sealed class EngineServedBundle : IDisposable
 
     public EngineServedBundle()
     {
+        if (InstalledTestRoot.Current is { } installed)
+        {
+            Root = Directory.CreateTempSubdirectory("akml-e2e-installed-bundle-").FullName;
+            try
+            {
+                CopyTree(Path.Combine(installed, "Web"), Root);
+                // Discovery for this engine-served sandbox uses its own origin, rather than the real IIS bridge port.
+                File.Delete(Path.Combine(Root, "akml-engine.json"));
+            }
+            catch { Dispose(); throw; }
+            return;
+        }
         var source = Path.Combine(SandboxEngine.RepoRoot(), "src", "AkmlSql.Web");
         var build = Path.Combine(source, "bin", "Debug", "net10.0");
         var dll = Path.Combine(build, "AkmlSql.Web.dll");
@@ -46,11 +58,8 @@ internal sealed class EngineServedBundle : IDisposable
             }
             // This static sandbox has no dotnet-watch provider. Answer the SDK's optional
             // availability check explicitly, without patching its boot scripts or metadata.
-            if (Directory.EnumerateFiles(Path.Combine(Root, "_framework"), "*DotNetWatch*.js").Any())
-            {
-                var tools = Directory.CreateDirectory(Path.Combine(Root, "_framework", "dotnet-browser-tools"));
-                File.WriteAllText(Path.Combine(tools.FullName, "hot-reload-settings.json"), "{\"hotReload\":false}");
-            }
+            var tools = Directory.CreateDirectory(Path.Combine(Root, "_framework", "dotnet-browser-tools"));
+            File.WriteAllText(Path.Combine(tools.FullName, "hot-reload-settings.json"), "{\"hotReload\":false}");
         }
         catch { Dispose(); throw; }
     }

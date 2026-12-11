@@ -1,0 +1,128 @@
+@*
+    Spec 048 (T066, contracts/web-ui.md §1): the sign-in page, shown by the gate (and at /signin). Enter submits; while
+    waiting the button reads "Signing in…" and is disabled. A failure is one sentence in an alert. An ended session's reason
+    is shown above the form. A successful sign-in stores the token and reloads the page (research R19).
+*@
+@using AkmlSql.Web.Services
+@inject ITeamAccount Team
+
+<PageTitle>AKML SQL — Sign in</PageTitle>
+
+<div class="akml-signin" data-testid="@(Unreachable ? "signin-unreachable" : "signin-page")">
+    <form class="akml-signin-card" @onsubmit="SubmitAsync" @onsubmit:preventDefault="true" aria-labelledby="signin-title" aria-busy="@(_busy ? "true" : null)">
+        <h1 id="signin-title" class="akml-signin-title">Sign in to AKML SQL</h1>
+
+        @if (Unreachable)
+        {
+            <p class="akml-signin-reason" role="status">Can't reach the AKML server. Try again when it's available.</p>
+        }
+        else if (!string.IsNullOrEmpty(Team.SignInReason))
+        {
+            <p class="akml-signin-reason" data-testid="signin-reason" role="status">@Team.SignInReason</p>
+        }
+        @if (!_canSignIn)
+        {
+            <SecureContextNotice What="your sign-in" />
+        }
+
+        <label class="akml-field">
+            <span class="akml-field-label">Username</span>
+            <input class="akml-input" data-testid="signin-username" autocomplete="username" spellcheck="false"
+                   @bind="_username" @bind:event="oninput" @ref="_usernameBox"
+                   readonly="@_busy" disabled="@(Unreachable || !_canSignIn)" />
+        </label>
+        <label class="akml-field">
+            <span class="akml-field-label">Password</span>
+            <input class="akml-input" type="password" data-testid="signin-password" autocomplete="current-password"
+                   @bind="_password" @bind:event="oninput" @ref="_passwordBox"
+                   aria-invalid="@(_error != null ? "true" : null)" aria-describedby="@(_error != null ? "signin-error" : null)"
+                   readonly="@_busy" disabled="@(Unreachable || !_canSignIn)" />
+        </label>
+
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <p class="akml-field-error" id="signin-error" data-testid="signin-error" role="alert">@_error</p>
+            @if (_failures >= LockoutHintAfter)
+            {
+                @* Live QA cycle 2 (L4): the engine's one sentence never says whether the account is locked (so a name can't be
+                   probed); after a few failures here, say what may be going on and what to do. *@
+                <p class="akml-hint" data-testid="signin-lockout-hint">After several failed attempts an account is locked for a few
+                    minutes, and even the right password is refused until then. Wait, or ask an administrator to unlock it.</p>
+            }
+        }
+
+        <div class="akml-signin-actions">
+            <button type="submit" class="akml-btn akml-btn--primary" data-testid="signin-submit" disabled="@(_busy || Unreachable || !_canSignIn)">
+                @(_busy ? "Signing in…" : "Sign in")
+            </button>
+            <a class="akml-signin-help" data-testid="signin-help" href="https://akml.khamis.work/docs/topics/team-mode" target="_blank" rel="noopener">Help</a>
+        </div>
+    </form>
+</div>
+
+@code {
+    /// <summary>The server is out of reach: the form is shown, disabled, with that sentence.</summary>
+    [Parameter] public bool Unreachable { get; set; }
+
+    private string _username = string.Empty;
+    private string _password = string.Empty;
+    private string? _error;
+    private bool _busy;
+
+    /// <summary>R41 (merged web fix e1): false where the page cannot keep a sign-in (an insecure context).</summary>
+    private bool _canSignIn = true;
+
+    // UI review 2026-12-03, TM7 / TV10: the fields are read-only, not disabled, while the engine answers (a disabled box
+    // drops focus to the page body); the username has focus on load and the emptied password after a refusal.
+    private ElementReference _usernameBox, _passwordBox;
+    private bool _focusPassword;
+
+    protected override async Task OnInitializedAsync() => _canSignIn = await Team.CanSignInHereAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Unreachable || !_canSignIn) return;
+        try
+        {
+            if (firstRender) await _usernameBox.FocusAsync();
+            else if (_focusPassword)
+            {
+                _focusPassword = false;
+                await _passwordBox.FocusAsync();
+            }
+        }
+        catch (Microsoft.JSInterop.JSException) { /* the page is going away */ }
+    }
+    /// <summary>Failed sign-ins in this page since it opened (live QA cycle 2, L4).</summary>
+    private int _failures;
+
+    internal const int LockoutHintAfter = 3;
+
+    private async Task SubmitAsync()
+    {
+        if (_busy || Unreachable || !_canSignIn) return;
+        if (string.IsNullOrWhiteSpace(_username) || string.IsNullOrEmpty(_password))
+        {
+            _error = "Enter your username and password.";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Team.SignInAsync(_username, _password);
+            if (!result.Ok)
+            {
+                _error = result.Message;
+                _password = string.Empty;
+                _failures++;
+                _focusPassword = true;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

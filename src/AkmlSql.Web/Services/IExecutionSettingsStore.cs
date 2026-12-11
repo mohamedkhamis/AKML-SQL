@@ -33,6 +33,8 @@ public interface IExecutionSettingsStore
 
     /// <summary>Forget the cached record, so the next read sees what another tab saved.</summary>
     Task ReloadAsync();
+
+    event Action? Changed { add { } remove { } }
 }
 
 /// <summary>Spec 041 (R52) — the toolbar's quick control: a value per cap, null where it follows the default.</summary>
@@ -59,6 +61,7 @@ public sealed class ExecutionSettings
 
 internal sealed class ExecutionSettingsStore : IExecutionSettingsStore
 {
+    public event Action? Changed;
     // Reuse the existing analysisSettings object-store with a distinct key so no IndexedDB version
     // bump (and its multi-tab "blocked" risk) is needed. The store is a flat key→JSON map.
     private const string Key = "executionSettings";
@@ -98,6 +101,7 @@ internal sealed class ExecutionSettingsStore : IExecutionSettingsStore
         SessionOverride = null;
         await _store.SetAsync(StoreNames.AnalysisSettings, Key,
             JsonSerializer.Serialize(settings)).ConfigureAwait(false);
+        Changed?.Invoke();
     }
 
     public SessionOverride? SessionOverride { get; set; }
@@ -122,6 +126,7 @@ internal sealed class ExecutionSettingsStore : IExecutionSettingsStore
         await _store.DeleteAsync(StoreNames.AnalysisSettings, Key).ConfigureAwait(false);
         _cached = new ExecutionSettings();
         SessionOverride = null;
+        Changed?.Invoke();
     }
 
     public Task ReloadAsync()

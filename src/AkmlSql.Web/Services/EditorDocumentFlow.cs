@@ -107,6 +107,12 @@ public sealed class EditorDocumentFlow
     /// <summary>The history session key of the current document.</summary>
     public string? SessionKey { get; private set; }
 
+    /// <summary>
+    /// Spec 048 (US2, web-ui.md §6): the saved query this document was opened from or saved to; null for a document that is
+    /// not in the library. Save writes back to it (<see cref="LibraryEditorFlow"/>); a new document is never linked.
+    /// </summary>
+    public LibraryLink? Library { get; private set; }
+
     /// <summary>Raised when the name or the modified state changes.</summary>
     public event Action? Changed;
 
@@ -133,6 +139,7 @@ public sealed class EditorDocumentFlow
         IsModified = restored?.IsModified ?? false;
         _baseline = IsModified ? null : restored?.DocumentText ?? string.Empty;
         SessionKey = restored?.SessionKey;
+        Library = LibraryLink.FromRecord(restored);
         if (_scope != null) SessionKey ??= Guid.NewGuid().ToString("N");   // every tab groups its own runs in History
         return Task.CompletedTask;
     }
@@ -167,6 +174,25 @@ public sealed class EditorDocumentFlow
 
     /// <summary>The session key may be minted by the page before the flow knows it (first run).</summary>
     public void AdoptSessionKey(string key) => SessionKey ??= key;
+
+    /// <summary>The text as it stands: the editor's while the document is shown, else the last one saved or opened.</summary>
+    public Task<string> CurrentTextAsync() =>
+        _text != null ? _text.GetTextAsync() : Task.FromResult(_baseline ?? string.Empty);
+
+    /// <summary>
+    /// Spec 048 (US2): the document is in the library now — opened from it, saved to it, or saved back to a newer version.
+    /// <paramref name="savedText"/> is what the library holds, so the document is modified only when its text differs.
+    /// </summary>
+    public async Task LinkAsync(LibraryLink link, string name, string savedText)
+    {
+        Library = link ?? throw new ArgumentNullException(nameof(link));
+        if (!string.IsNullOrWhiteSpace(name)) Name = name;
+        _baseline = savedText ?? string.Empty;
+        var current = _text != null ? await _text.GetTextAsync().ConfigureAwait(false) : _baseline;
+        IsModified = !string.Equals(current, _baseline, StringComparison.Ordinal);
+        Changed?.Invoke();
+        if (_scope != null) await _scope.Persist().ConfigureAwait(false);
+    }
 
     // ── New, Open ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -237,6 +263,7 @@ public sealed class EditorDocumentFlow
         Name = documentName;
         NextDefaultNumber = number + 1;
         _baseline = text ?? string.Empty;
+        Library = null;
         IsModified = false;
         Changed?.Invoke();
         return true;
@@ -268,6 +295,7 @@ public sealed class EditorDocumentFlow
             : await EditorSessionKeys.StartDocumentAsync(_store, name, text, NextDefaultNumber).ConfigureAwait(false);
         Name = name;
         _baseline = text;
+        Library = null;   // spec 048: a new document is not the saved query the old one was
         _quiet = true;
         try
         {

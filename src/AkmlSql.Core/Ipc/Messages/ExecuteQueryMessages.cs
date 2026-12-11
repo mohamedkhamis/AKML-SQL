@@ -23,7 +23,7 @@ namespace AkmlSql.Core.Ipc.Messages
 
     /// <summary>Browser → Engine: run a SQL batch on the persistent per-session connection.</summary>
     [MessagePackObject]
-    public sealed class ExecuteQueryRequest
+    public sealed class ExecuteQueryRequest : ISessionScoped
     {
         /// <summary>The canonical web session id (ISqlConnectionService.SessionId).</summary>
         [Key(0)]
@@ -164,7 +164,8 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>
         /// Spec 042 (FR-130): why a PostgreSQL set cannot be edited - it joins tables, is a view, has no primary key or leaves part of
-        /// it out. Null when editable, and for SQL Server sets. The grid says it where it would otherwise only say "can't be edited".
+        /// it out. Live QA cycle 2 (L3): a SQL Server set read from tables says it too when it joins tables or has no key. Null when
+        /// editable, and for a computed result. The grid says it where it would otherwise only say "can't be edited".
         /// </summary>
         [Key(12)]
         public string? ReadOnlyReason { get; set; }
@@ -370,7 +371,7 @@ namespace AkmlSql.Core.Ipc.Messages
 
     /// <summary>Browser → Engine: cancel a (possibly queued) execute by QueryId. NOTIFICATION — no reply.</summary>
     [MessagePackObject]
-    public sealed class ExecuteCancelRequest
+    public sealed class ExecuteCancelRequest : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;
@@ -423,11 +424,26 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Key columns for the WHERE clause (UPDATE/DELETE). Empty for Insert.</summary>
         [Key(2)]
         public CrudCellDto[] KeyCells { get; set; } = System.Array.Empty<CrudCellDto>();
+
+        /// <summary>
+        /// Live QA cycle 2 (H3): for an UPDATE, the values the grid fetched for the columns in <see cref="SetCells"/>. The row
+        /// must still hold them, or the edit fails with <see cref="CrudTexts.RowChanged"/> instead of overwriting another user's
+        /// change. Null (an older web bundle) checks the key only.
+        /// </summary>
+        [Key(3)]
+        public CrudCellDto[]? OriginalCells { get; set; }
+    }
+
+    /// <summary>Live QA cycle 2 (H3): the words of an apply that found the row changed since it was fetched.</summary>
+    public static class CrudTexts
+    {
+        public const string RowChanged =
+            "This row was changed by someone else since you loaded it. Run the query again to see the current values, then edit it again.";
     }
 
     /// <summary>Browser → Engine: apply a batch of grid edits against one base table, one transaction.</summary>
     [MessagePackObject]
-    public sealed class ApplyChangesRequest
+    public sealed class ApplyChangesRequest : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;
@@ -484,8 +500,9 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>
         /// Spec 042 (FR-133): the written row as the server holds it, in the order of <see cref="ApplyChangesRequest.ReturnColumns"/>
-        /// (PostgreSQL <c>RETURNING</c>; a SQL Server INSERT's key-based read-back). Null for a delete, a SQL Server UPDATE, when no
-        /// columns were asked for, and for a SQL Server insert whose stored row could not be named (the grid then asks for a refresh).
+        /// (PostgreSQL <c>RETURNING</c>; a SQL Server INSERT's key-based read-back, and since the code review of PR #262 a SQL Server
+        /// UPDATE's read-back by its key). Null for a delete, when no columns were asked for, for an older engine's SQL Server UPDATE,
+        /// and for a SQL Server write whose stored row could not be named (the grid then asks for a refresh).
         /// </summary>
         [Key(5)]
         public string?[]? Row { get; set; }

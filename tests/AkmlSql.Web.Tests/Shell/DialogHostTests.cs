@@ -185,6 +185,98 @@ public sealed class DialogHostTests : BunitContext
         Assert.Equal("abc", await task);
     }
 
+    // ── UI review 2026-12-03 (IT1 = PS3 = TV7): Enter in a prompt ────────────────────────────────────
+    // The prompt confirms on the Enter key-down, closes and hands focus back to the control that opened it. The browser
+    // then sent the same press's keypress to that control: the button was clicked again (the prompt reopened) or the
+    // editor got a blank line. The input's Enter default is cancelled in the browser (akml-ui.js suppressEnterDefault;
+    // the node test pins what it cancels), because Blazor cannot cancel a default for one key only.
+
+    [Fact]
+    public void A_prompt_cancels_the_default_of_Enter_in_its_input_so_the_key_never_reaches_the_opener()
+    {
+        var module = JSInterop.SetupModule("./js/akml-ui.js");
+        module.Mode = JSRuntimeMode.Loose;
+        var cut = Render<DialogHost>();
+        _ = _dialogs.PromptAsync(new PromptRequest { Title = "New folder", Label = "Name" });
+        cut.WaitForElement("[data-testid=dialog-input]");
+
+        cut.WaitForAssertion(() => Assert.Single(module.Invocations.Where(i => i.Identifier == "suppressEnterDefault")));
+        // Before the input takes focus, so no Enter can arrive unguarded.
+        var order = module.Invocations.Select(i => i.Identifier).ToList();
+        Assert.True(order.IndexOf("stashFocus") < order.IndexOf("suppressEnterDefault"));
+    }
+
+    [Fact]
+    public void A_confirmation_has_no_input_to_guard()
+    {
+        var module = JSInterop.SetupModule("./js/akml-ui.js");
+        module.Mode = JSRuntimeMode.Loose;
+        var cut = Render<DialogHost>();
+        _ = _dialogs.ConfirmAsync(new DialogRequest { Title = "t", Message = "m" });
+        cut.WaitForElement("[data-testid=dialog-cancel]");
+
+        cut.WaitForAssertion(() => Assert.Contains(module.Invocations, i => i.Identifier == "trapTab"));
+        Assert.DoesNotContain(module.Invocations, i => i.Identifier == "suppressEnterDefault");
+    }
+
+    [Fact]
+    public void A_held_Enter_does_not_confirm_the_prompt()
+    {
+        // A prompt opened by Enter on a button gets that key's auto-repeat in its input while the key is still down.
+        var cut = Render<DialogHost>();
+        var task = _dialogs.PromptAsync(new PromptRequest { Title = "Save query as", Label = "Name", InitialValue = "SQLQuery1" });
+
+        cut.WaitForElement("[data-testid=dialog-input]").KeyDown(new KeyboardEventArgs { Key = "Enter", Repeat = true });
+
+        Assert.False(task.IsCompleted);
+        Assert.NotEmpty(cut.FindAll("[data-testid=dialog]"));
+    }
+
+    [Fact]
+    public void An_Enter_that_ends_an_IME_composition_does_not_confirm_the_prompt()
+    {
+        var cut = Render<DialogHost>();
+        var task = _dialogs.PromptAsync(new PromptRequest { Title = "t", Label = "l", InitialValue = "abc" });
+
+        cut.WaitForElement("[data-testid=dialog-input]").KeyDown(new KeyboardEventArgs { Key = "Enter", IsComposing = true });
+
+        Assert.False(task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_prompt_that_opens_empty_is_not_marked_invalid_until_the_user_has_tried()
+    {
+        // TV7: New folder opened with aria-invalid="true" and a red border before a key was pressed.
+        var cut = Render<DialogHost>();
+        var task = _dialogs.PromptAsync(new PromptRequest
+        {
+            Title = "New folder",
+            Label = "Name",
+            Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : null,
+        });
+
+        var input = cut.WaitForElement("[data-testid=dialog-input]");
+        Assert.Equal("false", input.GetAttribute("aria-invalid"));
+        Assert.False(input.HasAttribute("aria-describedby"));
+        Assert.Empty(cut.FindAll("[data-testid=dialog-error]"));
+        // The empty name still cannot be confirmed.
+        Assert.True(cut.Find("[data-testid=dialog-confirm]").HasAttribute("disabled"));
+
+        // Enter on the empty box confirms nothing and says why.
+        cut.Find("[data-testid=dialog-input]").KeyDown(new KeyboardEventArgs { Key = "Enter" });
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("Enter a name.", cut.Find("[data-testid=dialog-error]").TextContent);
+            Assert.Equal("true", cut.Find("[data-testid=dialog-input]").GetAttribute("aria-invalid"));
+            Assert.Equal("akml-dialog-error", cut.Find("[data-testid=dialog-input]").GetAttribute("aria-describedby"));
+        });
+        Assert.False(task.IsCompleted);
+
+        cut.Find("[data-testid=dialog-input]").Input("Reports");
+        cut.Find("[data-testid=dialog-input]").KeyDown(new KeyboardEventArgs { Key = "Enter" });
+        Assert.Equal("Reports", await task);
+    }
+
     [Fact]
     public async Task A_second_request_waits_until_the_first_closes()
     {

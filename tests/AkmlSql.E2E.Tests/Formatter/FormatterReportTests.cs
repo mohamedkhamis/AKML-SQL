@@ -76,19 +76,24 @@ public sealed class FormatterReportTests(CliFixture cli)
         // If the report wasn't written in check mode, that's also acceptable — just verify no crash
     }
 
-    [Fact]
-    public async Task Report_MultipleFiles_CountsAllFiles()
+    [Theory]
+    [InlineData(2)]
+    [InlineData(64)]
+    public async Task Report_MultipleFiles_CountsAllFiles(int count)
     {
         using var tmp = new TempSqlDir();
-        tmp.Write("a.sql", SqlSamples.Dirty);
-        tmp.Write("b.sql", SqlSamples.Dirty);
+        for (var i = 0; i < count; i++) tmp.Write($"{i}.sql", SqlSamples.Dirty);
         var reportPath = tmp.FilePath("report.json");
 
-        await CliRunner.RunAsync(
-            cli.FormatterExe, ["-d", tmp.Path, "--report", reportPath]);
+        var result = await CliRunner.RunAsync(
+            cli.FormatterExe, ["-d", tmp.Path, "--parallel", "8", "--report", reportPath]);
+        Assert.Equal(0, result.ExitCode);
 
         using var doc  = JsonDocument.Parse(await File.ReadAllTextAsync(reportPath));
         var totalFiles = doc.RootElement.GetProperty("totalFiles").GetInt32();
-        Assert.Equal(2, totalFiles);
+        Assert.Equal(count, totalFiles);
+        var paths = doc.RootElement.GetProperty("files").EnumerateArray().Select(file => file.GetProperty("path").GetString()).ToArray();
+        Assert.Equal(count, paths.Length);
+        Assert.Equal(count, paths.Distinct().Count());
     }
 }

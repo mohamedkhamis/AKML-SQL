@@ -2,7 +2,7 @@
 
 Last reviewed: **2026-10-05**, Africa/Cairo. Prepared at the owner's request before
 web engine enhancements and SSMS screen fixes. Latest implementation follow-up:
-**2026-10-06**, section 11.
+**2026-12-02**, section 11 and the dated addenda below.
 
 This is a navigation and engineering reference. The review surveyed the solution,
 documentation/spec inventory, build scripts and tests; read the development
@@ -1008,3 +1008,217 @@ and the enhanced-navigation entry path does not initialize them. Source and depl
 files were left unchanged during this check. Evidence and reproduction scripts are in
 `.review-artifacts/deployed-site-20261028/` (ignored); page-script-findings.json records
 both controls as hidden after navigation and visible after reload.
+
+## 2026-11-27 — Spec 048 shared query folders (US6)
+
+The current feature is `specs/048-web-user-management/`, branch `048-web-user-management`.
+US6 extends the existing Team library: shared roots have user/role view or edit grants;
+subfolders inherit from the root. `Team/Library/LibraryStore.Shared.cs` holds the shared
+access and grants alongside the existing save/version/conflict/recycle implementation.
+The owner explicitly chose **any administration permission** as full shared-folder management,
+superseding the original contracts' narrower users.manage/team.manage rule. Private-library
+review remains read-only. Removing folders.share prevents new roots but retains ownership
+of existing roots and Directory access for their grant picker. Account deletion transfers
+all shared folders, including recycled ones, to the deleting administrator.
+
+Web entry points: Saved queries now lists the shared tree, has New shared folder and
+Who has access (`Shared/Library/FolderGrantsEditor.razor`), and offers viewers Copy to
+My queries with a view-access reason. `Pages/Admin/AdminFolders.razor` lists every shared
+root, its owner and grants. Administration hover text keeps the primary text token;
+high-contrast library selections and navigation use the inverse system-color pair.
+`FolderGrants` (265) is web-engine-only; no IPC keys changed.
+`folder.created`, `folder.deleted` and `folder.grants_changed` write through the audit
+seam, which is still NullAuditLog until US7. Evidence, exact test counts and remaining
+story work live in the spec's baseline.md and tasks.md. Tests use isolated stores and
+sandbox engines; this work does not update the installed service or SSMS extension.
+
+## 2026-11-27 — Spec 048 durable audit and Activity (US7)
+
+`TeamServices.Audit` now uses `Team/Audit/AuditLog.cs` after web Team activation, including while Team mode is off;
+unactivated and desktop engines retain NullAuditLog. audit.db uses WAL, per-operation connections, append-only writes,
+complete-once statement outcomes, persisted review deduplication, indexed search and startup/daily policy retention.
+`AuditSanitizer.cs` redacts Password/PWD text assignments, strips sensitive JSON properties and bounds UTF-8 SQL text
+to 65,536 bytes. Unknown sign-in names remain omitted. `Execution/ExecutionAudit.cs` supplies metadata for SQL Server
+and PostgreSQL execution and grid applies; no connection strings or grid values enter the audit. Sign-out now emits
+its catalogue event alongside session.ended. Connection changes use a safe `credentialsReplaced` audit flag.
+
+`Handlers/Team/AuditSearchHandler.cs` (259) and `Pages/Admin/AdminActivity.razor` provide the activity.review-only
+search/export page with shared keyboard tabs. `Shared/Admin/AuditTable.razor` expands row details; Core's `AuditCsv`
+quotes CSV, neutralizes spreadsheet formula prefixes and labels deleted accounts. AuditSearch appends an optional
+snapshot id, response snapshot id and response Message; no existing wire keys moved. Export pages advance by the
+actual returned count within the server's frame budget and omit later inserts. History `?user=` and Saved queries
+`?review=` apply only with activity.review and open read-only review. Tests use isolated stores/sandbox engines.
+
+US7 evidence and exact regression results are in `specs/048-web-user-management/baseline.md`. Backup/restore audit
+producer coverage belongs to Phase 11 T165/T166; US8 and subsequent phases remain in tasks.md. This is source/test
+verification of this checkout, with no deployment or change to the installed service.
+
+## 2026-11-28 — Spec 048 account preferences and content (US8)
+
+`Team/Content/PreferenceStore.cs` stores each account's bounded JSON settings with a server timestamp and
+last-writer-wins semantics. `ContentHandlers.cs` registers Preferences (271) and TeamContent (273). `UserContent.cs`
+resolves per-account ProfileManager, formatter and snippet handlers through a 50-entry LRU once a web Team store
+has been activated. Team mode off uses the owner; never-activated and named-pipe requests keep the classic folders.
+Activation copies classic owner content once, including when an already activated US7 store upgrades to US8.
+Deleting an account removes its private files/preferences. Shared files survive the publisher's deletion.
+
+Publishing is the sole browser write path for shared styles/snippets, checked by team.publish. Ordinary content
+editors treat Team items as read-only. Published snippet ids gain a team. prefix while retaining their shortcodes;
+cache invalidation makes changes visible on the next request. IPC additions are append-only: SnippetListRequest
+IncludeContent (6), SnippetInfo SnippetJson (10), ProfileGetResponse Source (9) and IsReadOnly (10). Completion lists
+omit snippet bodies unless requested by the manager; no server file paths are returned.
+
+Web `PreferencesSync` uses the existing typed settings portability service for General, Editor, Format, Queries
+and Code analysis only. TeamGate pulls a newer document before mounting the workspace, then saves after two seconds
+of quiet. Team styles/snippets are saved on the engine; edited built-ins are private overrides and active style ids
+remain portable. AI preferences/keys, layout and open tabs do not enter the settings document.
+
+`LegacyImport` and `LegacyImportDialog.razor` offer a counted import after the first-sign-in notice, once per browser.
+Global IndexedDB reads do not switch the account database. Import copies permitted items, preserves connection TLS
+options, maps the active imported style, resolves style-name collisions and never copies passwords. Import/Not now
+both preserve every original record and persist the choice. Snippets/Styles show Mine, Team and Built-in groups with
+permission-gated publishing actions. Evidence and exact verification results live in the spec's baseline.md;
+Phase 11 backups and Phase 12 remain separate work. The installed service is unchanged.
+
+US8 follow-up (2026-11-30): shared snippet mutation checks are enabled explicitly on Team content instances;
+classic handlers retain their previous behavior. Read-only style options keep readable help text and a keyboard
+focus target for scrolling. Snippet groups use valid group containers and preserve badge contrast when selected.
+The V23 browser workflow passes all three cases and nine axe scans. Its settings clock starts at the authenticated
+Team handshake (605 ms); the full Debug form submission/page reload is recorded separately (5.223 s). Detailed
+regression results and remaining work are kept in the feature baseline and task ledger.
+US8 tasks T152–T163 are complete. Phase 11 backups and Phase 12 (T164–T188) remain open at this checkpoint.
+
+## 2026-11-30 — Spec 048 backup implementation (Phase 11)
+
+US8 was committed as `cfe1a2ee` at the owner's request before this phase. `Team/Backup/BackupArchive` implements
+AKMLTB01 header authentication, 1 MiB AES-GCM chunks with a final-record marker, streaming ZIP snapshots of the
+three SQLite databases plus account/shared files, and manifest validation. Raw master keys stay inside encryption
+or memory: restore's seekable temporary spool is also encrypted. `BackupService` serializes backup work, persists
+status, validates folders, retains 14 archives and serves download chunks of at most 4 MiB. Its timer starts only
+after the web listener starts and checks immediately/every 15 minutes; unactivated stores stay untouched.
+
+`Handlers/Team/BackupHandler` (257) and `Pages/Admin/AdminBackups.razor` use `team.manage`. The common Administration
+frame shows sticky backup failures to those holders; manual success clears the current banner. Browser downloads
+assemble ordered byte chunks into one Blob. Restore remains CLI-only in `TeamSupportCommand`/`RestoreOperation`.
+It verifies the entire archive and SQLite integrity before changing a store, refuses future schemas, requires
+`RESTORE` unless `--yes`, keeps the renamed old folder, rewraps keys, ends live sessions, resets the operational
+backup folder/status for this destination and writes `backup.restored` then `support.restore` once each. A failed
+apply rolls back the directory swap. Custom configs never control the installed service.
+
+The exact default `team/backups` is an explicit exception to the store exclusion rule; custom paths must remain
+outside the store/web root. Existing Windows short names are expanded before comparisons; device/trailing-dot
+aliases and reparse points are refused. The contracts' As built notes record this and other bounded-format choices.
+Verification and completion status for this phase are recorded in the feature's baseline and task ledger; no
+deployment or installed-service validation is implied by these implementation notes.
+
+The Phase 11 unactivated-store check also found that the existing per-user history constructor eagerly created
+the Team directory. Its creation now occurs at history initialization, using the Team root/ACL helper; constructing
+services and reading backup status leave a never-used Team directory absent. Classic history keeps its prior behavior.
+
+Phase 11 verification (2026-11-30): T164–T174 are complete. The final Engine run passes 3,367 with zero failures and
+133 PostgreSQL prerequisite skips, using only the two agreed exclusions; Web passes 2,562 and JavaScript 341.
+The final V25 browser/real-CLI restore passes with three clean axe scans. The cross-machine protector test compares
+all copied data, decrypts the shared password and verifies old passwords and ended sessions. Full MSBuild restore/
+Release build, Debug prerequisites and both theme gates pass. Exact evidence and implementation choices are in
+the feature baseline/contracts. Backup changes are uncommitted; Phase 12 remains open.
+
+### 2026-12-01 — spec 048 final validation and local deployment continuation
+
+The owner requested a commit, completion through the end, deployment to this machine and a full cycle. Phase 11
+was committed as `c60db552` before this continuation. The owner's later instruction authorizes the final
+Phase 12 commit, push and feature PR; it supersedes the original uncommitted-delivery instruction.
+
+Phase 12 adds `doc/topics/team-mode.md`, updates the surrounding public/operations docs and documents all 47
+IPC payloads 231–277 with their actual keys. Setup keeps an existing boolean `teamMode` manifest field. Uninstall
+keeps machine data and names the Team folder; the former delete-all-data prompt conflicted with that contract.
+The registration ratchet confirms every web Team request and exactly Library 261/263 on desktop.
+
+`AuditLog` now keeps one idle non-pooled SQLite connection until disposal. This avoids repeated last-connection
+WAL checkpoints/deletes under query traffic, without changing per-operation synchronous commits. The production
+600,000-iteration 50-user check passes in the full Engine run: sign-in p95 1,509 ms, saved-query opening 491 ms,
+1,940 completed SELECT loops. A separate 50-password burst exceeded the target; the baseline records its scope
+and result. Audit/online-snapshot/cross-protector recovery tests pass with the connection lifetime change.
+
+Full non-browser regression passes: Engine 3,492 plus its ten TLS cases with the explicit test certificate, Core
+1,741, PostgreSQL 2,282, Web 2,562, SSMS shared shell 1,129, Formatting 1,951, IntelliSense 26, Analysis 10, AI 122,
+Site 925, Installer 152, CLI E2E 117 and JavaScript 343. Existing Core reference/legacy skips, the disposable-VM
+installer opt-ins and the intentionally skipped localhost revocation case remain explained in the baseline.
+The only Engine exclusions are the two previously agreed performance/history-scale classes; no golden changed.
+The CLI run found and fixed an existing parallel Formatter report List.Add race; the collector takes a consistent
+thread-safe snapshot, tested with two and 64 files. CLI build fixtures use `-nr:false` to release redirected pipes.
+
+Installer **1.26.1201.1011** (60,223,966 bytes) is deployed to this machine after full MSBuild restore/Release build,
+both theme checks, published-Analyzer smoke and fresh Debug prerequisites. The actual host remains IIS at
+`http://localhost:59416/` with the loopback bridge/service on 59417; Team remains never activated. Protected
+pre-install backups are under ignored `artifacts/spec048-final/pre-install/` (Administrators/SYSTEM only). Upgrade
+keeps pairing-store bytes and all 5,106 original history rows; metadata schema 4→5 and an appended user-id column
+are expected. Read-only evidence is `history-preservation.json`.
+
+All nine initial browser failures pass their repaired checks. Editor disposal now cancels pending caret reports,
+removes the instance before view destruction and leaves the borrowed Blazor reference to its owner. Completion
+tests await persisted input and Phase B schema rather than a fixed sleep. The installed Team cycle passes 27/27,
+including 39 clean axe scans and a 2,447 ms whole-submission settings sync. `AKML_E2E_INSTALLED_ROOT` stages installed
+Engine bytes and Web assets into private roots, omitting only the private copy's operational IIS discovery
+manifest; it never lets private Team state rewrite the real installation's manifest. The actual IIS/service cycle
+passes 14 with two explicit SQL-login/grant skips. All five screenshot tours pass into ignored capture output.
+SSMS starts with version 1.26.1201.1011 and its AKML SQL menu. The owner reported Connect closed and explicitly
+requested "skip ssms" on 2026-12-01, so deeper native SSMS checks are skipped at the owner's request.
+
+The owner confirmed no second physical LAN computer is available, so V24 remains pending equipment. SC-012 has
+a ten-participant hallway plan and remains pending participants. Firefox's installed bundled runtime fails to
+launch (`spawn UNKNOWN`); Chromium/Edge DOM key checks pass. Native-key and destructive installer VM opt-ins
+remain explicit. T175–T188 are recorded; logs/TRX and protected backups are ignored under `artifacts/spec048-final/`.
+
+Phase 12 was committed/pushed as `f41fe25b`; PR #262 is open against master and reports mergeable, with no GitHub
+CI workflow/status checks on that commit. The owner then continued local validation and explicitly skipped SSMS.
+All three optional tab measurements pass: connection switches max 140 ms; kept-view swaps with a 10,485,668-byte
+file max 143 ms; 20-tab restore 3,175 ms to editor / 3,185 ms to connection. Large-file New setup took 8,355 ms.
+The measurement test now waits for Open and New setup completion (30-second setup bound) before its unchanged
+timed swaps, recording that slow setup separately. Initial five-second setup failures and the confirming screenshot
+remain in final artifacts. No product change/redeployment was needed; see the baseline's follow-up evidence.
+
+### 2026-12-02 — Team web workflow corrections
+
+The sign-in gate owns the sign-in and mandatory password-change forms. The dedicated `/signin` route enters
+the editor when the workspace opens. Web administrators and the support tool generate temporary passwords at
+the current policy minimum when it exceeds 16 characters. Shared saved-query links use `shared:{id}` and
+also resolve the earlier `personal:shared:{id}` form against the caller's current grants. Audit browsing keeps
+one snapshot until filters are reapplied. The Add user dialog restores keyboard focus to its opener.
+Build and browser evidence is in the PR 262 regression entry in `specs/048-web-user-management/baseline.md`.
+
+### 2026-12-02 — Team mode activated on the installed IIS host
+
+The owner requested live Team testing. Playwright enabled Team mode on the actual
+`http://localhost:59416/` installation running web and engine **1.26.1202.1047**.
+The owner is `admin`. The Windows user's desktop holds the protected credentials file.
+Team mode stays on. The [live QA report](specs/048-web-user-management/live-playwright-qa-2026-12-02.md)
+records the Northwind permission matrix and the open UI findings.
+
+### 2026-12-04 — PR 262 account isolation and backup corrections
+
+Team reconnect checks the token's engine and account against the database selected by the page at startup.
+When another tab has signed in to a different account, the reconnecting tab requires sign-in. Preference saves
+return the document and UTC timestamp committed by that request, including when two browsers save concurrently.
+
+Backup creation fails if an account or shared content directory cannot be read or if the UTF-8 manifest exceeds
+the 16 MiB restore limit. Retention operates on the directory that received the archive even when an administrator
+changes the configured destination during the backup.
+
+### 2026-12-05 — Team sign-out, offline library saves and restored settings
+
+Signing out in a tab keeps that tab on the sign-in screen across reloads until someone signs in there again.
+If the library is unreachable, Save keeps a linked query dirty and offers Save as for downloading a copy.
+After a Team backup restore, settings sync accepts an older server revision or the defaults when the backup
+contains no settings document. It drops pending edits based on the replaced revision.
+
+### 2026-12-05 Team connections and browser storage
+
+PostgreSQL Team connections preserve the selected TLS verification mode and a personal connection's root CA
+path on the engine. Editing a shared connection's destination or login requires a new password. A personal
+connection clears the old password when its destination or login changes, including when an earlier connect
+finishes after the edit. Team sign-in record updates use one IndexedDB transaction to compare and replace
+the record. Legacy import reserves per-user destination IDs before copying styles, snippets and connections.
+Personal connection tests, database lists, connects and edits carry the displayed definition version. Shared database
+restrictions use exact PostgreSQL names and disconnect sessions using a removed database. A library query read returns
+its text and version from one SQLite snapshot. Browser sign-out clears only the saved token used by the tab, and a
+legacy import claims the browser-wide record for one workspace before copying any data.

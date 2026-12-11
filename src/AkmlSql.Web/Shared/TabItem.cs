@@ -14,6 +14,9 @@ namespace AkmlSql.Web.Shared;
 /// <param name="IsModified">Spec 043: a query tab with unsaved changes shows <c>*</c> after its label.</param>
 /// <param name="LabelTestId">Spec 043: the label's <c>data-testid</c> (the active query tab keeps <c>doc-name</c>).</param>
 /// <param name="ModifiedTestId">Spec 043: the modified mark's <c>data-testid</c> (the active query tab keeps <c>doc-modified</c>).</param>
+/// <param name="Icon">Spec 048: an icon before the label of a closable tab (a query tab linked to a saved query: <c>library</c>).</param>
+/// <param name="IconLabel">Spec 048: what the icon says to a screen reader ("saved query").</param>
+/// <param name="IconTestId">Spec 048: the icon's <c>data-testid</c> (the active linked tab: <c>doc-library</c>).</param>
 public sealed record TabItem(
     string Id,
     string Label,
@@ -24,4 +27,7 @@ public sealed record TabItem(
     string? BadgeTestId = null,
     bool IsModified = false,
     string? LabelTestId = null,
-    string? ModifiedTestId = null);
+    string? ModifiedTestId = null,
+    string? Icon = null,
+    string? IconLabel = null,
+    string? IconTestId = null);

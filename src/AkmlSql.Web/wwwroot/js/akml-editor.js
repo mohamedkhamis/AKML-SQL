@@ -43,6 +43,28 @@ export function caretPosition(doc, head) {
     return { line: line.number, column: at - line.from + 1 };
 }
 
+/** One throttled caret report per 100 ms, cancelled when its editor leaves the page. */
+export function createCaretReporter(notify) {
+    let timer = 0, state = null, disposed = false;
+    return {
+        report(next) {
+            if (disposed) return;
+            state = next;
+            if (timer) return;
+            timer = setTimeout(() => {
+                timer = 0;
+                if (!disposed) notify(caretPosition(state.doc, state.selection.main.head));
+            }, 100);
+        },
+        dispose() {
+            disposed = true;
+            if (timer) clearTimeout(timer);
+            timer = 0;
+            state = null;
+        },
+    };
+}
+
 // ── Spec 041 (research R53, FR-053) — editor options ─────────────────────────────────────────────────────
 
 // Spec 043 (research R12, FR-017): the fonts Settings › Editor offers, by the names EditorSettings.FontName gives.
@@ -118,6 +140,29 @@ export function writingAssistantOptOut(cm) {
 export function editorAccessibleName(tabName) {
     const name = typeof tabName === 'string' ? tabName.trim() : '';
     return name ? `SQL query editor — ${name}` : 'SQL query editor';
+}
+
+/**
+ * PR #262 review (TH11): the words of CodeMirror's Find and replace panel in the app's sentence case (its buttons read
+ * 'next', 'previous', 'all', 'match case', 'regexp', 'by word', 'replace all'). The keys are CodeMirror's own phrase
+ * strings, exactly as its search panel asks for them; 'close' is also the lint panel's and 'go' the Go to line box's.
+ */
+export const SEARCH_PHRASES = Object.freeze({
+    'next': 'Next',
+    'previous': 'Previous',
+    'all': 'Select all',
+    'match case': 'Match case',
+    'regexp': 'Regular expression',
+    'by word': 'Whole word',
+    'replace': 'Replace',
+    'replace all': 'Replace all',
+    'close': 'Close',
+    'go': 'Go',
+});
+
+/** The extension that hands CodeMirror the app's words (SEARCH_PHRASES). */
+export function searchPhrases(cm) {
+    return cm.state.EditorState.phrases.of(SEARCH_PHRASES);
 }
 
 /** The content attributes that name the editor for assistive technology (pure; `cm` is the bundle). */
@@ -241,13 +286,68 @@ export const DOT_MEMBER_TRIGGER = /(?:[A-Za-z_\]"][\w$]*|\]|")\.$/;
  * keeps typing, so it only counts at the position the request was made (`explicitAt`). Read as "answer anyway", the
  * flag listed the table's columns after a `)` and Enter, meant to start the next line, inserted the first of them
  * (`(o.CustomerID = 1)OrderID`; UI scan 2026-11-03, T1).
+ *
+ * PR #262 review (IT5): `inLiteral` (literalAtCaret) rules every request out, Ctrl+Space included: inside a string
+ * literal or a comment there is nothing to complete, and an accepted item would be written into the user's text.
  */
-export function completionWanted(kind, lineUpToCaret, { hasWord, explicit, explicitAt, pos }) {
+export function completionWanted(kind, lineUpToCaret, { hasWord, explicit, explicitAt, pos, inLiteral }) {
+    if (inLiteral === true) return false;
     if (endsStatement(lineUpToCaret)) return false;
     if (hasWord) return true;
     if (postKeywordTrigger(kind).test(lineUpToCaret)) return true;
     if (DOT_MEMBER_TRIGGER.test(lineUpToCaret)) return true;
     return explicit === true && explicitAt === pos;
+}
+
+// PR #262 review (IT5): how long a completion request waits for the syntax tree to reach the caret before it goes on without one.
+const LITERAL_TREE_WAIT_MS = 20;
+
+/** A string literal's opening: a single quote, after at most two prefix letters (N'…', E'…', B'…', X'…'). */
+const STRING_LITERAL_OPENING = /^[A-Za-z]{0,2}'/;
+
+/**
+ * PR #262 review (IT5) — pure: whether a caret `offset` characters into the syntax node `node` is inside a string literal
+ * or a comment. `node` is `{ name, start, end, length }`: the node's name in the editor's SQL grammar, its first characters
+ * (at least three), its last two, and its length. Inside is: past the opening quote, up to the closing one; a literal with
+ * no closing quote yet (every literal while it is typed) also at its very end. A line comment runs to the end of its line,
+ * an open block comment to its end. A quoted name ("…", […]) is not a literal here, because names are completed inside
+ * their quotes, and neither is a dollar-quoted body ($$ … $$), which holds SQL.
+ */
+export function caretInLiteral(node, offset) {
+    if (!node || !(offset > 0)) return false;
+    const { name, start = '', end = '', length = 0 } = node;
+    if (name === 'LineComment') return true;
+    if (name === 'BlockComment') return offset < length || !(length >= 4 && end === '*/');
+    if (name !== 'String') return false;
+    const opening = STRING_LITERAL_OPENING.exec(start);
+    if (!opening || offset < opening[0].length) return false;
+    if (offset < length) return true;
+    return !(length > opening[0].length && end.endsWith("'"));   // not closed yet: its end is still inside it
+}
+
+/**
+ * PR #262 review (IT5): whether `pos` in `state` is inside a string literal or a comment (caretInLiteral), read from the
+ * editor's own syntax tree — the one that colours the text. The engine cannot say it: its lexer does not see a literal
+ * without its closing quote as a literal, and a literal has none the whole time it is typed, so `SELECT 'abc fro` offered
+ * FROM and Tab wrote it into the text. With no tree (no language, or the parse has not reached the caret in time) nothing
+ * is ruled out and the text rules decide as before.
+ */
+export function literalAtCaret(cm, state, pos) {
+    try {
+        const lang = cm.language;
+        const tree = (typeof lang.ensureSyntaxTree === 'function' && lang.ensureSyntaxTree(state, pos, LITERAL_TREE_WAIT_MS))
+            || lang.syntaxTree(state);
+        if (!tree || tree.length < pos) return false;
+        const node = tree.resolveInner(pos, -1);
+        if (!node || node.from >= pos) return false;
+        const doc = state.doc;
+        return caretInLiteral({
+            name: node.name,
+            start: doc.sliceString(node.from, Math.min(node.to, node.from + 4)),
+            end: doc.sliceString(Math.max(node.from, node.to - 2), node.to),
+            length: node.to - node.from,
+        }, pos - node.from);
+    } catch { return false; /* never let the check break completion */ }
 }
 
 // ── Spec 030 — expand "SELECT *" on Tab (SQL Prompt parity) ──────────────────────────────────────────────
@@ -642,19 +742,12 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
     let explicitAt = -1;
 
     // Spec 041 (R65, FR-083): the caret for the status bar ("Ln 1, Col 12"), throttled to one report per 100 ms.
-    let caretTimer = 0;
-    let caretState = null;
-    const reportCaret = (state) => {
-        caretState = state;
-        if (caretTimer) return;
-        caretTimer = setTimeout(() => {
-            caretTimer = 0;
-            const pos = caretPosition(caretState.doc, caretState.selection.main.head);
-            dotNetRef.invokeMethodAsync('OnSelectionChangedFromJs', pos.line, pos.column).catch(() => { /* page gone */ });
-        }, 100);
-    };
+    const caret = createCaretReporter(pos =>
+        dotNetRef?.invokeMethodAsync('OnSelectionChangedFromJs', pos.line, pos.column).catch(() => { /* page gone */ }));
+    const reportCaret = caret.report;
 
     const updateListener = cm.view.EditorView.updateListener.of((update) => {
+        if (!_instances.has(hostElementId)) return;
         if (dotNetRef && (update.selectionSet || update.docChanged)) reportCaret(update.state);
         if (!update.docChanged || !dotNetRef) return;
 
@@ -725,7 +818,11 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
         // A `;` ends the statement (the popup never opens on it, and a session already open ends with it); otherwise a
         // word, a clause word + space or a member dot wants the list, and the explicit flag only at the position it was
         // requested — not inherited through `)`, a space after an identifier, or anything else typed since.
-        if (!completionWanted(kind, lineUpToCaret, { hasWord: wordValid, explicit: context.explicit, explicitAt, pos: context.pos })) return null;
+        // PR #262 review (IT5): and never inside a string literal or a comment, closed or still being typed.
+        if (!completionWanted(kind, lineUpToCaret, {
+            hasWord: wordValid, explicit: context.explicit, explicitAt, pos: context.pos,
+            inLiteral: literalAtCaret(cm, context.state, context.pos),
+        })) return null;
 
         try {
             // Pass the LIVE document text so the offline smart GROUP BY action parses what the
@@ -1226,6 +1323,7 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
     // Spec 043 (R6): kept on the instance, so every query tab's state is built with the same extensions (switchTab).
     const extensions = [
         writingAssistantOptOut(cm),   // Spec 043 (FR-036): Grammarly and LanguageTool stay out of the SQL
+        searchPhrases(cm),            // PR #262 review (TH11): Find and replace in sentence case
         nameCompartment.of(editorNameAttributes(cm, options && options.tabName)),
         wrapCompartment.of(optionExt.wrap),
         tabCompartment.of(optionExt.tab),
@@ -1281,12 +1379,40 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
 
     const disposeLintKeyboard = installLintKeyboard(view, hostElementId);
     _instances.set(hostElementId, {
-        hostElementId, view, cm, dotNetRef, ghost, wrapCompartment, tabCompartment, dialectCompartment, nameCompartment, disposeLintKeyboard, kind: options && options.dialect,
+        hostElementId, view, cm, dotNetRef, ghost, wrapCompartment, tabCompartment, dialectCompartment, nameCompartment, disposeLintKeyboard, disposeCaret: caret.dispose, kind: options && options.dialect,
         // UI scan 2026-11-03 (W4): a tab shown by showTab reports its own caret; setState raises no update.
         reportCaret,
         // Spec 043 (R6): the query tabs. The view shows `currentTab`; every other tab's state waits in `tabs`.
         extensions, optionExt, tabs: new Map(), currentTab: (options && options.tabId) || null,
     });
+}
+
+/**
+ * PR #262 review (TH7): CodeMirror hides its whole gutter strip from assistive technology (aria-hidden="true" on
+ * .cm-gutters), and a finding's marker, made a tab stop below, was focusable content inside a hidden subtree (axe
+ * aria-hidden-focus, serious): a screen reader user tabs onto something they are told is not there. For a strip that
+ * holds the lint gutter the hiding moves from the strip to its other gutters (line numbers, folding), one by one.
+ * Returns whether anything changed; a strip already done, or one with no lint gutter, is left alone.
+ */
+export function exposeLintGutter(strip) {
+    if (!strip || strip.getAttribute('aria-hidden') !== 'true') return false;
+    const gutters = Array.from(strip.children || []);
+    if (!gutters.some(g => g.classList.contains('cm-gutter-lint'))) return false;
+    strip.removeAttribute('aria-hidden');
+    for (const gutter of gutters) {
+        if (!gutter.classList.contains('cm-gutter-lint')) gutter.setAttribute('aria-hidden', 'true');
+    }
+    return true;
+}
+
+/**
+ * A finding's gutter marker as a tab stop with a name. PR #262 review (TH7): and the role that may carry one —
+ * aria-label is not allowed on a div with no role.
+ */
+export function nameLintMarker(marker) {
+    marker.tabIndex = 0;
+    marker.setAttribute('role', 'img');
+    marker.setAttribute('aria-label', 'SQL diagnostics');
 }
 
 // CodeMirror's lint gutter opens its own tooltip on mouseover. Give its markers the same
@@ -1300,10 +1426,9 @@ function installLintKeyboard(view, hostElementId) {
         window.dispatchEvent(new MouseEvent('mousemove', { clientX: -100, clientY: -100 }));
     };
     const decorate = () => {
-        for (const marker of view.dom.querySelectorAll('.cm-lint-marker')) {
-            marker.tabIndex = 0;
-            marker.setAttribute('aria-label', 'SQL diagnostics');
-        }
+        // CodeMirror builds the gutter strip again for every state it is handed (a query tab switch), hidden again.
+        for (const strip of view.dom.querySelectorAll('.cm-gutters[aria-hidden="true"]')) exposeLintGutter(strip);
+        for (const marker of view.dom.querySelectorAll('.cm-lint-marker')) nameLintMarker(marker);
         const tip = view.dom.querySelector('.cm-tooltip-lint');
         if (focused && tip) {
             tip.id = `${hostElementId}-lint-help`;
@@ -1907,10 +2032,12 @@ export function setSelection(hostElementId, anchor, head) {
     inst.view.dispatch({ selection: { anchor, head } });
 }
 
-/** Dispose the editor and free the DotNetObjectReference. */
+/** Dispose the editor; its Blazor component owns and releases the DotNetObjectReference. */
 export function dispose(hostElementId) {
     const inst = _instances.get(hostElementId);
     if (!inst) return;
+    _instances.delete(hostElementId);
+    inst.disposeCaret?.();
     // Spec 028 (M6) US5: cancel any pending ghost-text debounce so it can't fire requestGhost
     // on a destroyed view / disposed DotNetObjectReference, and supersede any in-flight response.
     if (inst.ghost) {
@@ -1921,8 +2048,4 @@ export function dispose(hostElementId) {
     if (host && host._akmlPeek) { host._akmlPeek.remove(); host._akmlPeek = null; }
     inst.disposeLintKeyboard?.();
     inst.view.destroy();
-    if (inst.dotNetRef && typeof inst.dotNetRef.dispose === 'function') {
-        inst.dotNetRef.dispose();
-    }
-    _instances.delete(hostElementId);
 }

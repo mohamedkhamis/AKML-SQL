@@ -1,0 +1,2 @@
+SELEC 1;
+DROP TABLE orders;

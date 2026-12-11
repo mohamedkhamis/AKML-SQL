@@ -18,10 +18,12 @@ namespace AkmlSql.Web.Services;
 /// <para>
 /// Each provider is described by a wire "profile" — a request-body shape, an auth scheme, and
 /// an SSE delta parser. The OpenAI-compatible shape covers OpenAI / Azure / Gemini / Ollama /
-/// LM Studio; Anthropic uses its native Messages contract. Only providers whose APIs permit
-/// cross-origin browser calls are reachable (verified by a live fetch test): Anthropic,
-/// Gemini, Ollama, LM Studio. OpenAI and Azure are CORS-blocked and are surfaced as
-/// not-available-browser-direct (FR-013 / Reconciliation 3).
+/// LM Studio / custom endpoints; Anthropic uses its native Messages contract. Only providers whose
+/// APIs permit cross-origin browser calls are reachable (verified by a live fetch test): Anthropic,
+/// Gemini, Ollama, LM Studio, and a custom OpenAI-compatible endpoint whose server allows it (every
+/// service in <see cref="AkmlSql.Core.Config.AiProviderTemplates"/> does, checked 2026-12-06).
+/// OpenAI and Azure are CORS-blocked and are surfaced as not-available-browser-direct
+/// (FR-013 / Reconciliation 3).
 /// </para>
 /// </summary>
 public interface IAiClientFactory
@@ -116,7 +118,9 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
 {
     /// <summary>
     /// Hard-coded origin allow-list. Patterns suffixed with <c>*</c> match by prefix (Azure,
-    /// where the subdomain is user-supplied).
+    /// where the subdomain is user-supplied). A custom endpoint is the user's own choice of server,
+    /// so it has no list: any https origin, and http on this computer only
+    /// (<see cref="AiProviders.IsCustomOriginAllowed"/>).
     /// </summary>
     private static readonly Dictionary<string, string[]> AllowList = new(StringComparer.Ordinal)
     {
@@ -135,15 +139,19 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     /// </summary>
     private static readonly HashSet<string> BrowserDirect = new(StringComparer.Ordinal)
     {
-        "anthropic", "gemini", "ollama", "lmstudio",
+        "anthropic", "gemini", "ollama", "lmstudio", AiProviders.Custom,
     };
 
     private readonly IAiKeyVault _vault;
     private readonly HttpClient _http;
     private readonly IDiagnosticsRingBuffer _diagnostics;
+    private readonly ITeamAccount? _team;
 
-    public AiClientFactory(IAiKeyVault vault, HttpClient http, IDiagnosticsRingBuffer diagnostics)
+    /// <param name="team">Spec 048 (FR-025): in Team mode a user without ai.use sends nothing to any provider; every call is
+    /// refused here (<see cref="AiNotPermittedException"/>), whatever asked for it.</param>
+    public AiClientFactory(IAiKeyVault vault, HttpClient http, IDiagnosticsRingBuffer diagnostics, ITeamAccount? team = null)
     {
+        _team = team;
         _vault = vault ?? throw new ArgumentNullException(nameof(vault));
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
@@ -153,6 +161,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
 
     public bool IsOriginAllowed(string providerId, string origin)
     {
+        if (providerId == AiProviders.Custom) return AiProviders.IsCustomOriginAllowed(origin);
         if (!AllowList.TryGetValue(providerId, out var allowed)) return false;
         foreach (var pattern in allowed)
         {
@@ -187,7 +196,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
 
         if (!response.IsSuccessStatusCode)
         {
-            throw ProviderFailure(provider, response, respBody);
+            throw ProviderFailure(provider, config.Endpoint, response, respBody);
         }
 
         return IsAnthropic(provider) ? AnthropicWire.ExtractText(respBody) : OpenAiWire.ExtractText(respBody);
@@ -212,7 +221,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
         if (!response.IsSuccessStatusCode)
         {
             var errBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            throw ProviderFailure(provider, response, errBody);
+            throw ProviderFailure(provider, config.Endpoint, response, errBody);
         }
 
         using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -233,10 +242,12 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     /// the body, which can echo the prompt, the schema or a key (it used to be appended to the exception message, shown in
     /// the chat and persisted with the diagnostics).
     /// </summary>
-    private HttpRequestException ProviderFailure(string providerId, HttpResponseMessage response, string? body)
+    /// <param name="endpoint">The agent's endpoint: a custom one of a known service names that service ("Groq rejected the API key").</param>
+    private HttpRequestException ProviderFailure(string providerId, string? endpoint, HttpResponseMessage response, string? body)
     {
         var code = AiErrorText.ExtractCode(body);
-        var message = AiErrorText.ForStatus(providerId, response.StatusCode, code);
+        var service = AkmlSql.Core.Config.AiProviderTemplates.Label(providerId, endpoint, AkmlSql.Core.Config.AiProviderIds.DisplayName(providerId));
+        var message = AiErrorText.ForStatus(providerId, response.StatusCode, code, service);
         _diagnostics.Log(DiagnosticLevel.Warn, "ai", message);
         return new HttpRequestException(message, inner: null, statusCode: response.StatusCode);
     }
@@ -248,6 +259,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     /// </summary>
     private async Task<(AiProviderConfig Config, string EndpointUrl)> GateAsync(string agentId)
     {
+        AiPermission.Demand(_team);
         var config = await _vault.GetConfigAsync(agentId).ConfigureAwait(false);
         var providerId = config?.ProviderId ?? agentId;
         if (!IsBrowserDirectCapable(providerId))
@@ -319,20 +331,22 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     public async Task<AiConnectionTestResult> TestAsync(AiProviderConfig config, string? apiKeyPlain, CancellationToken ct)
     {
         if (config == null) throw new ArgumentNullException(nameof(config));
+        if (!AiPermission.Allows(_team)) return new AiConnectionTestResult(false, AiPermission.NotPermittedText, 0);
         var providerId = config.ProviderId ?? string.Empty;
         if (providerId.Length == 0) return new AiConnectionTestResult(false, "Choose a provider first.", 0);
         if (string.IsNullOrWhiteSpace(config.Model)) return new AiConnectionTestResult(false, "Enter a model first.", 0);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        string? endpointUrl = null;
         try
         {
             if (!IsBrowserDirectCapable(providerId)) throw new ProviderNotBrowserDirectException(providerId);
-            var endpointUrl = GateEndpoint(config);
+            endpointUrl = GateEndpoint(config);
 
-            // A stored key is used only while it still belongs to this provider.
+            // A stored key is used only while it still belongs to this provider (and, for a custom endpoint, its server).
             var stored = string.IsNullOrEmpty(config.Id) ? null : await _vault.GetConfigAsync(config.Id).ConfigureAwait(false);
             var useStored = string.IsNullOrEmpty(apiKeyPlain) && stored is { HasKey: true }
-                            && string.Equals(stored.ProviderId, providerId, StringComparison.Ordinal);
+                            && AiProviders.KeyFollows(stored.ProviderId, stored.Endpoint, providerId, config.Endpoint);
             var probe = new AiProviderConfig
             {
                 Id = useStored ? config.Id : string.Empty,
@@ -354,14 +368,19 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
             var body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
             sw.Stop();
             if (!response.IsSuccessStatusCode)
-                return new AiConnectionTestResult(false, ProviderFailure(providerId, response, body).Message, 0);
+                return new AiConnectionTestResult(false, ProviderFailure(providerId, config.Endpoint, response, body).Message, 0);
 
             var latency = (int)Math.Max(1, sw.ElapsedMilliseconds);
             return new AiConnectionTestResult(true,
                 $"Connected — {config.Model.Trim()} answered in {latency.ToString(System.Globalization.CultureInfo.InvariantCulture)} ms.", latency);
         }
         catch (ProviderNotBrowserDirectException ex) { return new AiConnectionTestResult(false, ex.Message, 0); }
-        catch (UnauthorizedOriginException) { return new AiConnectionTestResult(false, "The endpoint is not one this provider may use from the browser. Check the Endpoint.", 0); }
+        catch (UnauthorizedOriginException)
+        {
+            return new AiConnectionTestResult(false, providerId == AiProviders.Custom
+                ? "Use an https:// endpoint. A plain http:// endpoint works only for a server on this computer."
+                : "The endpoint is not one this provider may use from the browser. Check the Endpoint.", 0);
+        }
         catch (InvalidOperationException ex) { return new AiConnectionTestResult(false, ex.Message, 0); }
         catch (UriFormatException) { return new AiConnectionTestResult(false, "The endpoint is not a valid URL.", 0); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -371,29 +390,21 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
         catch (HttpRequestException)
         {
             // A browser fetch that never reached the server: wrong endpoint, the local server is
-            // not running, or the provider refused the cross-origin call.
-            _diagnostics.Log(DiagnosticLevel.Warn, "ai", $"Test connection to '{providerId}' could not reach the endpoint.");
+            // not running, the provider refused the cross-origin call, or this page's own
+            // Content-Security-Policy refused it (an AKML SQL Web install older than the provider).
+            // The message names the server tried, so a wrong endpoint shows at a glance.
+            var where = endpointUrl != null ? AiClientFactory.ExtractOrigin(endpointUrl) : "the provider";
+            _diagnostics.Log(DiagnosticLevel.Warn, "ai", $"Test connection to '{providerId}' could not reach {where}.");
             return new AiConnectionTestResult(false,
-                "Could not reach the provider. Check the endpoint and that the service is running (and, for a local server, that it allows this page's origin).", 0);
+                $"Could not reach {where}. Check the endpoint and that the service is running (and, for a local server, that it allows this page's origin). " +
+                "If the browser's console reports a Content-Security-Policy refusal, update AKML SQL Web: this install does not allow that server yet.", 0);
         }
     }
 
     private static bool IsAnthropic(string providerId) => string.Equals(providerId, "anthropic", StringComparison.Ordinal);
 
-    private static string ResolveEndpoint(AiProviderConfig config)
-    {
-        if (!string.IsNullOrEmpty(config.Endpoint)) return config.Endpoint;
-        return config.ProviderId switch
-        {
-            "openai" => "https://api.openai.com/v1/chat/completions",
-            "anthropic" => "https://api.anthropic.com/v1/messages",
-            "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            "ollama" => "http://localhost:11434/v1/chat/completions",
-            "lmstudio" => "http://localhost:1234/v1/chat/completions",
-            _ => throw new InvalidOperationException(
-                $"Provider '{config.ProviderId}' requires an explicit endpoint."),
-        };
-    }
+    private static string ResolveEndpoint(AiProviderConfig config) =>
+        AiProviders.ChatCompletionsUrl(config.ProviderId, config.Endpoint);
 
     internal static string ExtractOrigin(string url)
     {
@@ -402,7 +413,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     }
 }
 
-/// <summary>OpenAI-compatible wire (OpenAI / Azure / Gemini / Ollama / LM Studio).</summary>
+/// <summary>OpenAI-compatible wire (OpenAI / Azure / Gemini / Ollama / LM Studio / custom endpoints).</summary>
 internal static class OpenAiWire
 {
     public static object BuildBody(AiProviderConfig config, AiChatRequest request, bool stream)

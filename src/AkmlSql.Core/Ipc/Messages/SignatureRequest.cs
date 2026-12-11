@@ -3,7 +3,7 @@ using MessagePack;
 namespace AkmlSql.Core.Ipc.Messages
 {
     [MessagePackObject]
-    public class SignatureRequest
+    public class SignatureRequest : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;

@@ -1,0 +1,7 @@
+@page "/signin"
+@inject NavigationManager Nav
+
+@* TeamGate renders the sign-in and password-change forms. Once it admits the routed page, enter the workspace. *@
+@code {
+    protected override void OnInitialized() => Nav.NavigateTo("editor", replace: true);
+}

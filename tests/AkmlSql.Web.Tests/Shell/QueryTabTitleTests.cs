@@ -39,7 +39,7 @@ public sealed class QueryTabTitleTests
 
         var title = EditorPage.TabTitle("SQLQuery1", session, new[] { Row("c2", server: "sql02") });
 
-        Assert.StartsWith("SQLQuery1 — localhost.Sales (not saved)", title);
+        Assert.StartsWith("SQLQuery1 — localhost.Sales (connection not saved)", title);
         Assert.Equal("c1", session.Binding!.SavedConnectionId);
         Assert.Equal("localhost", session.Binding.Server);
     }
@@ -47,7 +47,7 @@ public sealed class QueryTabTitleTests
     [Fact]
     public void A_connection_that_was_never_saved_says_not_saved()
     {
-        Assert.StartsWith("SQLQuery1 — localhost.Sales (not saved)", EditorPage.TabTitle("SQLQuery1", Connected(null), Array.Empty<SavedSqlConnection>()));
+        Assert.StartsWith("SQLQuery1 — localhost.Sales (connection not saved)", EditorPage.TabTitle("SQLQuery1", Connected(null), Array.Empty<SavedSqlConnection>()));
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed class QueryTabTitleTests
         // "Local Sales" (the tab's row) was deleted; "Local master" is the same server and sign-in, another database.
         var title = EditorPage.TabTitle("SQLQuery1", Connected("local-sales"), new[] { Row("local-master", database: "master") });
 
-        Assert.Contains("(not saved)", title);
+        Assert.Contains("(connection not saved)", title);
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public sealed class QueryTabTitleTests
         changed.WindowsAuth = false;
         changed.Login = "app";
 
-        Assert.Contains("(not saved)", EditorPage.TabTitle("SQLQuery1", Connected("c1"), new[] { changed }));
+        Assert.Contains("(connection not saved)", EditorPage.TabTitle("SQLQuery1", Connected("c1"), new[] { changed }));
     }
 
     [Fact]
@@ -101,7 +101,7 @@ public sealed class QueryTabTitleTests
     {
         var session = new SqlSessionState { Binding = new ConnectionBinding { SavedConnectionId = "gone", Server = "sql02", Database = "Ops" } };
 
-        Assert.StartsWith("Ops report — sql02.Ops (not connected) (not saved)", EditorPage.TabTitle("Ops report", session, Array.Empty<SavedSqlConnection>()));
+        Assert.StartsWith("Ops report — sql02.Ops (not connected) (connection not saved)", EditorPage.TabTitle("Ops report", session, Array.Empty<SavedSqlConnection>()));
     }
 
     [Fact]

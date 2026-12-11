@@ -418,14 +418,17 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(ListBoxItem), 1),
             };
 
-        /// <summary>The provider's display name ("Anthropic", "Kimi (Moonshot)"), or "Not set".</summary>
+        /// <summary>
+        /// The provider's display name ("Anthropic", "Kimi (Moonshot)"), the service's name for a
+        /// custom endpoint of a known one ("Groq", 2026-12 templates), or "Not set".
+        /// </summary>
         internal static string ProviderLabel(AiAgent agent)
         {
             var id = AiProviderIds.Normalize(agent.Provider);
             if (id.Length == 0) return string.IsNullOrEmpty(agent.Provider) ? "Not set" : agent.Provider;
             foreach (var (display, providerId) in AiAssistancePage.Providers)
             {
-                if (providerId == id) return display;
+                if (providerId == id) return AiProviderTemplates.Label(id, agent.Endpoint, display);
             }
             return agent.Provider ?? id;
         }

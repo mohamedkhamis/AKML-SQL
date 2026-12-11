@@ -63,6 +63,13 @@ namespace AkmlSql.Engine
         public Execution.SessionConnectionRegistry? SessionConnections { get; init; }
 
         /// <summary>
+        /// Spec 048: Team mode and the saved-queries library (the Team store, its secrets and its state). Null in contexts that
+        /// serve neither (most unit tests); <c>EngineHost</c> builds one for every engine and passes it to
+        /// <see cref="EngineComposition.Build"/>.
+        /// </summary>
+        public Team.TeamServices? Team { get; init; }
+
+        /// <summary>
         /// Returns the cached <see cref="AppSettings"/>. Calls <see cref="SettingsLoader"/> exactly once
         /// on first invocation; subsequent calls return the same instance until
         /// <see cref="InvalidateSettings"/> is called. Thread-safe via the internal lock.

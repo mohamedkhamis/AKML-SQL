@@ -23,11 +23,21 @@ namespace AkmlSql.Engine.Execution
         private readonly SessionConnectionRegistry _registry;
         private readonly Func<string, DatabaseKind> _kindOf;
         private readonly PgApplyRunner _postgresRunner = new();
+        private readonly AkmlSql.Engine.Team.Statements.IStatementGate? _gate;
+        private readonly AkmlSql.Engine.Team.TeamServices? _team;
+        private readonly ExecutionAudit? _audit;
 
         /// <param name="kindOf">Spec 042: the kind of server a session is connected to; a PostgreSQL session's edits are written by
         /// <see cref="PgApplyRunner"/>. Null means every session is SQL Server.</param>
-        public ApplyChangesHandler(SessionConnectionRegistry registry, Func<string, DatabaseKind>? kindOf = null)
+        /// <param name="gate">Spec 048 (T107): in Team mode, editing needs grid.edit and run.data on the session's connection.</param>
+        /// <param name="team">Spec 048: the Team services of a web engine — the audit entry of each Apply, and the allowed
+        /// databases of the shared connection its session is on. Null checks and records nothing.</param>
+        public ApplyChangesHandler(SessionConnectionRegistry registry, Func<string, DatabaseKind>? kindOf = null,
+            AkmlSql.Engine.Team.Statements.IStatementGate? gate = null, AkmlSql.Engine.Team.TeamServices? team = null)
         {
+            _team = team;
+            _audit = team == null ? null : new ExecutionAudit(team);
+            _gate = gate;
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             _kindOf = kindOf ?? (_ => DatabaseKind.SqlServer);
         }
@@ -36,6 +46,28 @@ namespace AkmlSql.Engine.Execution
             RpcMessage request,
             Func<string, (string? ConnectionString, string? DatabaseName)> sessionLookup,
             CancellationToken ct)
+        {
+            // Review of PR #262 (GA1): the entry is written before the edits run, as a statement's is (research R16), so an Apply
+            // nobody could record does not run; it is completed once afterwards. R33: a completion that cannot be written
+            // never replaces the reply of edits that are already committed.
+            long auditId = 0;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var reply = await HandleCoreAsync(request, sessionLookup, ct,
+                (req, connection, database) => auditId = _audit?.BeginApply(req, connection, database) ?? 0).ConfigureAwait(false);
+            if (auditId > 0 && reply?.Payload != null)
+            {
+                var payload = reply.Payload;
+                ExecutionAudit.AfterTheRun("ApplyChanges", auditId,
+                    () => _audit!.CompleteApply(auditId, MessagePackSerializer.Deserialize<ApplyChangesResult>(payload), sw.ElapsedMilliseconds));
+            }
+            return reply;
+        }
+
+        private async Task<RpcMessage?> HandleCoreAsync(
+            RpcMessage request,
+            Func<string, (string? ConnectionString, string? DatabaseName)> sessionLookup,
+            CancellationToken ct,
+            Action<ApplyChangesRequest, string, string?> begin)
         {
             try
             {
@@ -54,8 +86,16 @@ namespace AkmlSql.Engine.Execution
                 if (!ConnectionStamp.Allows(req.ConnectionStamp, kind, connStr))
                     return Respond(request.RequestId, Err(ExecuteStatus.Error, ConnectionStamp.StaleMessage));
 
+                if (_gate?.CheckApply(req.SessionId, runsOn: connStr) is { } notPermitted)
+                    return Respond(request.RequestId, Err(ExecuteStatus.Error, notPermitted));
+
+                if (CheckSharedDatabase(req) is { } notAllowed)
+                    return Respond(request.RequestId, Err(ExecuteStatus.Error, notAllowed));
+
                 if (req.Edits.Length == 0)
                     return Respond(request.RequestId, new ApplyChangesResult { Status = ExecuteStatus.Ok, Results = Array.Empty<CrudEditResult>() });
+
+                begin(req, connStr!, sessionLookup(req.SessionId).DatabaseName);
 
                 if (kind == DatabaseKind.PostgreSql)
                     return await ApplyPostgresAsync(request.RequestId, req, connStr!, ct).ConfigureAwait(false);
@@ -86,6 +126,16 @@ namespace AkmlSql.Engine.Execution
                 return Respond(request.RequestId, Err(ExecuteStatus.Error, ex.Message));
             }
         }
+
+        /// <summary>
+        /// Review of PR #262 (GA1), spec 048 (FR-027, statement-classes.md §5): the grid names the database of its table
+        /// (<see cref="ApplyChangesRequest.BaseCatalog"/>: where a set was read from) and the edits are written with a three-part
+        /// name. On a shared connection that database must be one the connection allows, and the grant must still be held —
+        /// what Execute, <c>USE</c> and the database selector check. With no database named the edits go to the one the
+        /// session is in, which those already keep inside the list. Null: allowed, or nothing to check.
+        /// </summary>
+        private string? CheckSharedDatabase(ApplyChangesRequest req) =>
+            AkmlSql.Engine.Team.Connections.TeamConnections.SharedDatabaseRefusal(_team?.Context, req.SessionId, req.BaseCatalog);
 
         /// <summary>Spec 042 (T141): the edits of a PostgreSQL session, on its persistent connection under the same gate as its queries.</summary>
         private async Task<RpcMessage?> ApplyPostgresAsync(int requestId, ApplyChangesRequest req, string connStr, CancellationToken ct)
@@ -169,6 +219,10 @@ namespace AkmlSql.Engine.Execution
                             // SET NOCOUNT ON (which ExecuteNonQuery's return value is NOT — it yields -1).
                             var countScalar = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
                             int affected = (countScalar is null or DBNull) ? 0 : Convert.ToInt32(countScalar);
+                            // Live QA cycle 2 (H3): the key still matches but a fetched value no longer does — another user
+                            // changed the row in between. Say so instead of reporting a key problem.
+                            if (affected == 0 && edit.Op == CrudOp.Update && edit.OriginalCells is { Length: > 0 })
+                                throw new InvalidOperationException(CrudTexts.RowChanged);
                             if (affected != 1)
                             {
                                 // A keyed UPDATE/DELETE must touch EXACTLY one row. Any other count means
@@ -179,7 +233,15 @@ namespace AkmlSql.Engine.Execution
                                     $"This {opName} affected {affected} row(s); expected exactly 1 " +
                                     "(the key did not identify a single row).");
                             }
-                            results[i] = new CrudEditResult { Index = i, Ok = true, RowsAffected = affected };
+                            // Code review of PR #262: the stored row, as PostgreSQL's RETURNING gives it, so a value a trigger
+                            // changed reaches the grid and the next edit of the cell is not refused as "changed".
+                            string?[]? stored = null;
+                            if (edit.Op == CrudOp.Update)
+                            {
+                                await using var rowRead = CrudWriteGenerator.BuildUpdateReadBack(req, edit, conn, tx);
+                                if (rowRead != null) stored = await ReadSingleRowAsync(rowRead, ct).ConfigureAwait(false);
+                            }
+                            results[i] = new CrudEditResult { Index = i, Ok = true, RowsAffected = affected, Row = stored };
                         }
                     }
                     catch (Exception ex)
@@ -243,6 +305,17 @@ namespace AkmlSql.Engine.Execution
             var identity = cmd.Parameters[InsertReadBack.IdentityParameter].Value;
             string? newId = identity is null or DBNull ? null : SqlScalarEncoder.Encode(identity);
             return new CrudEditResult { Index = index, Ok = true, RowsAffected = 1, NewIdentity = newId, Row = row };
+        }
+
+        /// <summary>The one row a read-back selects, cells encoded as a result set carries them; null for none or several (a
+        /// trigger moved the key; the grid then keeps what it sent).</summary>
+        private static async Task<string?[]?> ReadSingleRowAsync(SqlCommand cmd, CancellationToken ct)
+        {
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return null;
+            var row = new string?[reader.FieldCount];
+            for (int c = 0; c < reader.FieldCount; c++) row[c] = ResultSetReader.EncodeCellAsFetched(reader, c);
+            return await reader.ReadAsync(ct).ConfigureAwait(false) ? null : row;
         }
 
         private static async Task SafeRollbackAsync(SqlTransaction? tx)

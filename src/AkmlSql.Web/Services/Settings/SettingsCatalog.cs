@@ -27,6 +27,38 @@ public static class SettingsCatalog
     public const string SchemaCache = "schema-cache";
     public const string Diagnostics = "diagnostics";
 
+    // Spec 048 (contracts/web-ui.md §4): shown only when they apply, so they are not in Sections.
+    public const string Account = "account";
+    public const string TeamMode = "team";
+
+    /// <summary>
+    /// Spec 048: Account (Team mode on) and Team mode (the engine can run it and it is off). They carry no searchable rows:
+    /// what they hold is about who you are, not a preference.
+    /// </summary>
+    public static IReadOnlyList<SettingsSectionInfo> TeamSections { get; } = new[]
+    {
+        new SettingsSectionInfo(Account, "Account"),
+        new SettingsSectionInfo(TeamMode, "Team mode"),
+    };
+
+    /// <summary>The sections the Settings page lists, in order: Account first with Team mode on, Team mode last while it is off.</summary>
+    public static IReadOnlyList<SettingsSectionInfo> Visible(bool teamOn, bool teamSupported)
+    {
+        var list = new List<SettingsSectionInfo>();
+        if (teamOn) list.Add(TeamSections[0]);
+        list.AddRange(Sections);
+        if (teamSupported && !teamOn) list.Add(TeamSections[1]);
+        return list;
+    }
+
+    /// <summary>A route among <paramref name="visible"/>; anything else is the first of them.</summary>
+    public static SettingsSectionInfo Resolve(string? route, IReadOnlyList<SettingsSectionInfo> visible)
+    {
+        if (string.IsNullOrWhiteSpace(route)) return Resolve(route);
+        var id = Aliases.TryGetValue(route, out var alias) ? alias : route;
+        return visible.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)) ?? Resolve(route);
+    }
+
     public static IReadOnlyList<SettingsSectionInfo> Sections { get; } = new[]
     {
         new SettingsSectionInfo(General, "General"),

@@ -9,7 +9,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// snapshot is stale.
     /// </summary>
     [MessagePackObject]
-    public sealed class SchemaChecksumResponse
+    public sealed class SchemaChecksumResponse : ISessionScoped
     {
         /// <summary>Echoed from the request.</summary>
         [Key(0)] public string SessionId { get; set; } = string.Empty;

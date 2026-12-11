@@ -340,7 +340,7 @@ public sealed class ResultsGridCommitValidationTests : IDisposable
 
         cut.Find("[data-testid=results-apply]").Click();
 
-        cut.WaitForAssertion(() => Assert.Equal("Row 2, qty: " + error, ApplyMessage(cut)));
+        cut.WaitForAssertion(() => Assert.Equal("Row 2, qty: " + error + " " + Shared.ResultSetGrid.NothingSavedNote, ApplyMessage(cut)));
         Assert.Equal(error, cut.Find("[data-testid=results-cell-invalid-1-2]").GetAttribute("title"));
         Assert.Equal(error, Cell(cut, 1, 2).GetAttribute("title"));
         Assert.Contains("akml-cell-invalid", Cell(cut, 1, 2).ClassName);
@@ -364,7 +364,7 @@ public sealed class ResultsGridCommitValidationTests : IDisposable
 
         cut.Find("[data-testid=results-apply]").Click();
 
-        cut.WaitForAssertion(() => Assert.Equal("Row 1, qty: " + error, ApplyMessage(cut)));
+        cut.WaitForAssertion(() => Assert.Equal("Row 1, qty: " + error + " " + Shared.ResultSetGrid.NothingSavedNote, ApplyMessage(cut)));
         Assert.Equal(error, cut.Find("[data-testid=results-cell-invalid-0-2]").GetAttribute("title"));
     }
 
@@ -379,7 +379,7 @@ public sealed class ResultsGridCommitValidationTests : IDisposable
 
         cut.Find("[data-testid=results-apply]").Click();
 
-        cut.WaitForAssertion(() => Assert.Equal("Row 1: " + error, ApplyMessage(cut)));
+        cut.WaitForAssertion(() => Assert.Equal("Row 1: " + error + " " + Shared.ResultSetGrid.NothingSavedNote, ApplyMessage(cut)));
         Assert.Empty(cut.FindAll("[data-testid^=results-cell-invalid-]"));
     }
 
@@ -395,7 +395,7 @@ public sealed class ResultsGridCommitValidationTests : IDisposable
 
         cut.Find("[data-testid=results-apply]").Click();
 
-        cut.WaitForAssertion(() => Assert.Equal("Row 3, qty: " + error, ApplyMessage(cut)));
+        cut.WaitForAssertion(() => Assert.Equal("Row 3, qty: " + error + " " + Shared.ResultSetGrid.NothingSavedNote, ApplyMessage(cut)));
         Assert.Equal(error, cut.Find("[data-testid=results-cell-invalid-2-2]").GetAttribute("title"));
     }
 
@@ -410,7 +410,7 @@ public sealed class ResultsGridCommitValidationTests : IDisposable
 
         cut.Find("[data-testid=results-apply]").Click();
 
-        cut.WaitForAssertion(() => Assert.Equal("New row 1, qty: " + error, ApplyMessage(cut)));
+        cut.WaitForAssertion(() => Assert.Equal("New row 1, qty: " + error + " " + Shared.ResultSetGrid.NothingSavedNote, ApplyMessage(cut)));
         Assert.Equal(error, cut.Find("[data-testid=results-insert-invalid-0-2]").GetAttribute("title"));
         Assert.False(ApplyDisabled(cut));
     }

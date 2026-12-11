@@ -1,0 +1,25 @@
+@*
+    Spec 048 (T082): shows ILibraryDialogs' current question — the save dialog or the conflict dialog — one at a time.
+    Mounted once in MainLayout, like DialogHost; position:fixed through the shared scrim.
+*@
+@using AkmlSql.Web.Services
+@implements IDisposable
+@inject ILibraryDialogs Dialogs
+
+@switch (Dialogs.Current)
+{
+    case LibrarySaveQuestion save:
+        <LibrarySaveDialog @key="save" Question="save" OnDone="@(answer => Dialogs.Complete(save, answer))" />
+        break;
+    case LibraryConflictQuestion conflict:
+        <LibraryConflictDialog @key="conflict" Question="conflict" OnDone="@(choice => Dialogs.Complete(conflict, choice))" />
+        break;
+}
+
+@code {
+    protected override void OnInitialized() => Dialogs.Changed += OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Dialogs.Changed -= OnChanged;
+}

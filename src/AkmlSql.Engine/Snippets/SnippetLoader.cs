@@ -86,6 +86,10 @@ public class SnippetLoader
 
     public void SaveSnippet(Snippet snippet, string directoryPath)
     {
+        var shortcode = snippet.Metadata.Shortcode;
+        if (string.IsNullOrWhiteSpace(shortcode) || shortcode.Length > 160 || shortcode is "." or ".." ||
+            Path.GetFileName(shortcode) != shortcode || shortcode.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new ArgumentException("A snippet shortcode cannot contain a path.");
         Directory.CreateDirectory(directoryPath);
         var fileName = $"{snippet.Metadata.Shortcode}.akmlsnippet";
         var filePath = Path.Combine(directoryPath, fileName);

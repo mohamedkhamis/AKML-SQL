@@ -25,6 +25,8 @@ public interface IAnalysisSettingsStore
 
     /// <summary>Spec 041: forget the cached record, so the next read sees what another tab saved.</summary>
     Task ReloadAsync();
+
+    event Action? Changed { add { } remove { } }
 }
 
 /// <summary>
@@ -63,6 +65,7 @@ public sealed class ProblemsFilter
 
 internal sealed class AnalysisSettingsStore : IAnalysisSettingsStore
 {
+    public event Action? Changed;
     private const string Key = "current";
     private readonly IIndexedDbAdapter _store;
     private WebAnalysisSettings? _cached;
@@ -104,6 +107,7 @@ internal sealed class AnalysisSettingsStore : IAnalysisSettingsStore
         _cached = settings;
         await _store.SetAsync(StoreNames.AnalysisSettings, Key,
             JsonSerializer.Serialize(settings)).ConfigureAwait(false);
+        Changed?.Invoke();
     }
 
     public async Task ResetAsync()
@@ -111,6 +115,7 @@ internal sealed class AnalysisSettingsStore : IAnalysisSettingsStore
         // The analysisSettings store is shared (current, executionSettings, editorSettings): delete our key only.
         await _store.DeleteAsync(StoreNames.AnalysisSettings, Key).ConfigureAwait(false);
         _cached = new WebAnalysisSettings();
+        Changed?.Invoke();
     }
 
     public Task ReloadAsync()

@@ -1,5 +1,5 @@
 {
-    "generatedAt":  "2026-11-25T10:32:24Z",
+    "generatedAt":  "2026-12-10T09:59:57Z",
     "docs":  {
                  "analysis-rules.md":  {
                                            "added":  "2026-03-24",
@@ -7,7 +7,7 @@
                                        },
                  "configuration.md":  {
                                           "added":  "2026-03-24",
-                                          "updated":  "2026-11-22"
+                                          "updated":  "2026-12-01"
                                       },
                  "formatting.md":  {
                                        "added":  "2026-03-24",
@@ -19,15 +19,15 @@
                                              },
                  "topics/ai-assistance.md":  {
                                                  "added":  "2026-08-29",
-                                                 "updated":  "2026-10-07"
+                                                 "updated":  "2026-12-06"
                                              },
                  "topics/browser-setup.md":  {
                                                  "added":  "2026-10-22",
-                                                 "updated":  "2026-11-23"
+                                                 "updated":  "2026-12-01"
                                              },
                  "topics/connecting.md":  {
                                               "added":  "2026-08-29",
-                                              "updated":  "2026-11-23"
+                                              "updated":  "2026-12-01"
                                           },
                  "topics/formatting.md":  {
                                               "added":  "2026-08-29",
@@ -43,7 +43,7 @@
                                             },
                  "topics/options.md":  {
                                            "added":  "2026-10-01",
-                                           "updated":  "2026-11-04"
+                                           "updated":  "2026-12-06"
                                        },
                  "topics/refactoring.md":  {
                                                "added":  "2026-08-29",
@@ -55,15 +55,19 @@
                                         },
                  "topics/sql-history.md":  {
                                                "added":  "2026-08-29",
-                                               "updated":  "2026-10-14"
+                                               "updated":  "2026-12-01"
                                            },
                  "topics/static-analysis.md":  {
                                                    "added":  "2026-08-29",
                                                    "updated":  "2026-10-07"
                                                },
+                 "topics/team-mode.md":  {
+                                             "added":  "2026-12-01",
+                                             "updated":  "2026-12-03"
+                                         },
                  "topics/troubleshooting.md":  {
                                                    "added":  "2026-08-29",
-                                                   "updated":  "2026-11-23"
+                                                   "updated":  "2026-12-01"
                                                }
              }
 }

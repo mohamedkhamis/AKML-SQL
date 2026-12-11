@@ -79,6 +79,23 @@ public sealed class EngineManifestScriptTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rewriting_keeps_an_existing_boolean_team_mode(bool enabled)
+    {
+        var root = NewRoot();
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "akml-engine.json"), JsonSerializer.Serialize(new { manifestVersion = 1, bridgePort = 59417, scheme = "ws", teamMode = enabled }));
+            Assert.Equal(0, Run("-WebRoot", root, "-Port", "59419", "-Scheme", "wss").ExitCode);
+            using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "akml-engine.json")));
+            Assert.Equal(enabled, document.RootElement.GetProperty("teamMode").GetBoolean());
+            Assert.Equal(59419, document.RootElement.GetProperty("bridgePort").GetInt32());
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public void A_missing_web_root_is_refused()
     {

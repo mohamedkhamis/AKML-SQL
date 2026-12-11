@@ -60,7 +60,7 @@ public sealed class CliFixture : IAsyncLifetime
         // dotnet build is fast when nothing changed (timestamps-based).
         var result = await CliRunner.RunAsync(
             exe:       "dotnet",
-            args:      ["build", projPath, "-c", "Debug", "--nologo", "-v", "q"],
+            args:      ["build", projPath, "-c", "Debug", "--nologo", "-v", "q", "-nr:false"],
             timeoutMs: 600_000); // 10 minutes
 
         if (result.ExitCode != 0)

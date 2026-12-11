@@ -117,6 +117,13 @@ public sealed class QueryTab
 /// names, and their persistence (<see cref="IEditorSessionStore"/>, store <c>editorTabs</c>). A singleton: History opens a
 /// query in a new tab while the editor page is not on screen, and the page shows it when it next opens.
 /// </summary>
+/// <summary>Spec 048 (US2): the connection a tab opened from the library starts on — <see cref="Binding"/>, or none when null.</summary>
+public sealed record TabConnection(ConnectionBinding? Binding)
+{
+    /// <summary>The tab opens without a connection.</summary>
+    public static TabConnection None { get; } = new((ConnectionBinding?)null);
+}
+
 public interface IQueryTabs
 {
     /// <summary>The most tabs open at once (FR-013): each costs the engine a session and a connection.</summary>
@@ -162,7 +169,12 @@ public interface IQueryTabs
     /// active; <paramref name="autorun"/> runs it once connected, only on a connection of <paramref name="autorunKind"/> (a
     /// <see cref="DatabaseKind"/> number) when one is given. Null at <see cref="MaxTabs"/>.
     /// </summary>
-    Task<QueryTab?> OpenInNewTabAsync(string text, string? name, bool autorun, int? autorunKind = null);
+    /// <remarks>
+    /// Spec 048 (US2): <paramref name="link"/> links the tab to the saved query it opens. <paramref name="connection"/> null opens
+    /// it on the active tab's connection, as History does; otherwise on <see cref="TabConnection.Binding"/>, or on none.
+    /// </remarks>
+    Task<QueryTab?> OpenInNewTabAsync(string text, string? name, bool autorun, int? autorunKind = null,
+        LibraryLink? link = null, TabConnection? connection = null);
 
     /// <summary>Save a tab's record (debounced): text, document, engine session id, binding, autorun.</summary>
     Task PersistAsync(QueryTab tab);
@@ -191,9 +203,11 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
     private readonly HashSet<string> _closedHere = new();
     private readonly HashSet<string> _addedHere = new();
 
+    /// <param name="team">Spec 048 (US5): tells which tabs lost a shared connection an administrator took away.</param>
     public QueryTabs(IEditorSessionStore store, ISqlConnectionService sql, IDialogService dialogs, INotificationService notifications, IFileDownloader downloader,
-        IWorkspaceStatus? status = null, ISessionLeases? leases = null)
+        IWorkspaceStatus? status = null, ISessionLeases? leases = null, ITeamConnections? team = null)
     {
+        if (team != null) team.Revoked += OnConnectionRevoked;
         _status = status;
         _leases = leases ?? NoSessionLeases.Instance;
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -204,6 +218,19 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
     }
 
     public IReadOnlyList<QueryTab> Tabs => _tabs.Where(t => !t.IsClosing).ToList();
+
+    /// <summary>
+    /// Spec 048 (T129, FR-030): an administrator removed a grant or a connection these tabs used. The engine has already closed
+    /// their sessions; each tab shows disconnected with the text and does not reconnect by itself.
+    /// </summary>
+    internal void OnConnectionRevoked(string text, IReadOnlyList<string> sessionIds)
+    {
+        var hit = _tabs.Where(t => sessionIds.Contains(t.Session.SessionId, StringComparer.Ordinal)).ToList();
+        if (hit.Count == 0) return;
+        foreach (var tab in hit) _sql.MarkConnectionRevoked(tab.Session, text);
+        _notifications.Notify(text, NotificationKind.Warning);
+        Changed?.Invoke();
+    }
 
     public QueryTab? Active { get; private set; }
 
@@ -435,8 +462,10 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
         if (AtTabLimit) return null;
         var tab = await AddAsync(inheritFrom?.Session.Binding, text ?? string.Empty, name).ConfigureAwait(false);
         // Spec 043 follow-up: as SSMS's New Query, the tab opens on the connection that is open — the engine takes the password
-        // from that tab's session, so a SQL login or a PostgreSQL password is not asked for again.
-        if (inheritFrom?.Session is { IsConnected: true } source) tab.Session.CopyPasswordFrom = source.SessionId;
+        // from that tab's session, so a SQL login or a PostgreSQL password is not asked for again. Review of PR #262 (R04): a
+        // tab on a shared connection of Team mode has no password to give (the engine signed in for it and refuses the copy);
+        // the new tab inherits its binding, and so connects by the shared connection's id, under the same grant.
+        if (inheritFrom?.Session is { IsConnected: true, SharedConnectionId: null } source) tab.Session.CopyPasswordFrom = source.SessionId;
         Activate(tab);
         await SaveSetAsync().ConfigureAwait(false);
         Changed?.Invoke();
@@ -528,11 +557,14 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
         return _leases.ReleaseAsync(tab.Session.SessionId);
     }
 
-    public async Task<QueryTab?> OpenInNewTabAsync(string text, string? name, bool autorun, int? autorunKind = null)
+    public async Task<QueryTab?> OpenInNewTabAsync(string text, string? name, bool autorun, int? autorunKind = null,
+        LibraryLink? link = null, TabConnection? connection = null)
     {
         await LoadAsync().ConfigureAwait(false);
         QueryTab? tab;
-        if (Active is { IsEmpty: true, IsExecuting: false, GridHasPendingEdits: false } reuse)
+        // Spec 048: a tab that must open on a connection of its own (or on none) reuses the empty tab only while it has none.
+        bool reusable = connection == null || Active is { Session: { IsConnected: false, Binding: null } };
+        if (reusable && Active is { IsEmpty: true, IsExecuting: false, GridHasPendingEdits: false } reuse)
         {
             tab = reuse;
             tab.Text = text ?? string.Empty;
@@ -540,6 +572,18 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
             // A new document: the old one's findings and error mark do not belong to it.
             tab.Findings = null;
             tab.ErrorMark = null;
+            if (connection?.Binding is { } bind) tab.Session.Restore(bind.Clone(), disconnectedByUser: false);
+        }
+        else if (connection != null)
+        {
+            if (AtTabLimit)
+            {
+                _notifications.Notify(LimitText + ".", NotificationKind.Info);
+                return null;
+            }
+            tab = await AddAsync(connection.Binding, text ?? string.Empty, name).ConfigureAwait(false);
+            Activate(tab);
+            await SaveSetAsync().ConfigureAwait(false);
         }
         else
         {
@@ -550,6 +594,7 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
                 return null;
             }
         }
+        if (link != null) await tab.Document.LinkAsync(link, name ?? tab.Document.Name, tab.Text).ConfigureAwait(false);
         tab.AutorunPending = autorun;
         tab.AutorunKind = autorun ? autorunKind : null;
         tab.AutorunSql = autorun ? tab.Text : null;
@@ -580,6 +625,9 @@ internal sealed class QueryTabs : IQueryTabs, IDefaultNameCounter
             DisconnectedByUser = tab.Session.DisconnectedByUser,
             ImportedFromKey = tab.ImportedFromKey,
             ImportedTextHash = tab.ImportedTextHash,
+            LibraryQueryId = tab.Document.Library?.QueryId,
+            LibraryVersion = tab.Document.Library?.Version ?? 0,
+            LibraryFolderId = tab.Document.Library?.FolderId,
         });
     }
 

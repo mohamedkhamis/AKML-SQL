@@ -18,7 +18,10 @@
     var prompt = _entry.Prompt;
     var title = prompt?.Title ?? confirm?.Title ?? string.Empty;
     var message = prompt?.Message ?? confirm?.Message ?? string.Empty;
-    var invalid = _entry.Kind == DialogKind.Prompt && _error != null;
+    // UI review 2026-12-03, TV7: a value that cannot be confirmed keeps the button off from the start, but the box is
+    // marked invalid (red border, aria-invalid, the message) only once the user has typed or tried. New folder opened red.
+    var blocked = _entry.Kind == DialogKind.Prompt && _error != null;
+    var invalid = blocked && _touched;
 
     <div class="akml-scrim" data-testid="dialog-scrim">
         <div @ref="_panel" class="akml-dialog" role="dialog" aria-modal="true" tabindex="-1"
@@ -49,7 +52,7 @@
                                aria-describedby="@(invalid ? "akml-dialog-error" : null)"
                                @oninput="OnInput" @onkeydown="OnInputKeyDownAsync" />
                     </label>
-                    @if (invalid && _touched)
+                    @if (invalid)
                     {
                         <p class="akml-field-error" id="akml-dialog-error" role="alert" data-testid="dialog-error">@_error</p>
                     }
@@ -69,7 +72,7 @@
                 }
                 <button @ref="_ok" type="button" data-testid="@(confirm?.ConfirmTestId ?? "dialog-confirm")"
                         class="akml-btn @(confirm is { Destructive: true } ? "akml-btn--danger" : "akml-btn--primary")"
-                        disabled="@invalid" title="@(invalid ? _error : null)" @onclick="ConfirmAsync">@(_entry.Kind == DialogKind.Alert ? "OK" : prompt?.ConfirmLabel ?? confirm?.ConfirmLabel ?? "OK")</button>
+                        disabled="@blocked" title="@(blocked ? _error : null)" @onclick="ConfirmAsync">@(_entry.Kind == DialogKind.Alert ? "OK" : prompt?.ConfirmLabel ?? confirm?.ConfirmLabel ?? "OK")</button>
             </div>
         </div>
     </div>
@@ -126,8 +129,12 @@
 
     private async Task OnInputKeyDownAsync(KeyboardEventArgs e)
     {
-        // Enter confirms a valid prompt from its input — the only place Enter acts.
-        if (e.Key == "Enter" && _error == null) await ConfirmAsync();
+        // Enter confirms a valid prompt from its input — the only place Enter acts. On a value that is not valid it
+        // confirms nothing and shows why (ConfirmAsync marks the box as tried).
+        // UI review 2026-12-03, IT1 = PS3 = TV7: not an auto-repeat (a prompt opened by Enter on a button gets that key's
+        // repeats while it is held) and not the Enter that ends an IME composition. The key's default is cancelled in
+        // the browser (akml-ui.js suppressEnterDefault), so the press cannot also act on the control that gets focus back.
+        if (e.Key == "Enter" && !e.Repeat && !e.IsComposing) await ConfirmAsync();
     }
 
     private async Task OnKeyDownAsync(KeyboardEventArgs e)
@@ -189,13 +196,15 @@
             if (_openPending && _entry != null)
             {
                 _openPending = false;
+                var kind = _entry.Kind;   // read before the awaits: the dialog can close while they run
                 if (_ui != null)
                 {
                     await _ui.InvokeVoidAsync("stashFocus", ".akml-dialog");
                     await _ui.InvokeVoidAsync("trapTab", _panel);
+                    if (kind == DialogKind.Prompt) await _ui.InvokeVoidAsync("suppressEnterDefault", _input);
                 }
                 // Cancel first (the safe default); a prompt's input; an alert's only button.
-                var target = _entry.Kind switch
+                var target = kind switch
                 {
                     DialogKind.Prompt => _input,
                     DialogKind.Alert => _ok,

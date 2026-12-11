@@ -1,0 +1,108 @@
+@*
+    Spec 048 (T068, contracts/web-ui.md §4, research R23, amendment A2): Settings › Team mode, shown while the engine can run
+    Team mode and it is off. From a browser on the AKML server, the turn-on form; elsewhere, where to do it instead. The
+    first time sets up the owner and the backup passphrase; later times need only the owner's password.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@inject ITeamAccount Team
+@inject ITeamAdminClient Admin
+
+<div class="akml-team-section" data-testid="team-section">
+    <p data-testid="team-state">@StateText</p>
+
+    @if (!Team.CanManageTeamHere)
+    {
+        <p class="akml-hint" data-testid="team-enable-unavailable">Turn on Team mode from a browser on the AKML server itself, or with the support tool.</p>
+    }
+    else
+    {
+        <form class="akml-team-form" data-testid="team-enable-form" @onsubmit="EnableAsync" @onsubmit:preventDefault="true">
+            @if (FirstTime)
+            {
+                <label class="akml-field"><span class="akml-field-label">Owner username</span>
+                    <input class="akml-input" data-testid="team-owner-username" autocomplete="username" @bind="_username" @bind:event="oninput" /></label>
+                <label class="akml-field"><span class="akml-field-label">Display name</span>
+                    <input class="akml-input" data-testid="team-owner-display" @bind="_display" @bind:event="oninput" /></label>
+                <label class="akml-field"><span class="akml-field-label">Password</span>
+                    <input class="akml-input" type="password" data-testid="team-owner-password" autocomplete="new-password" @bind="_password" @bind:event="oninput" /></label>
+                <label class="akml-field"><span class="akml-field-label">Confirm password</span>
+                    <input class="akml-input" type="password" data-testid="team-owner-password-confirm" autocomplete="new-password" @bind="_passwordConfirm" @bind:event="oninput" /></label>
+                <label class="akml-field"><span class="akml-field-label">Backup passphrase</span>
+                    <input class="akml-input" type="password" data-testid="team-passphrase" autocomplete="off" @bind="_passphrase" @bind:event="oninput" /></label>
+                <label class="akml-field"><span class="akml-field-label">Confirm backup passphrase</span>
+                    <input class="akml-input" type="password" data-testid="team-passphrase-confirm" autocomplete="off" @bind="_passphraseConfirm" @bind:event="oninput" /></label>
+                <p class="akml-hint">Without the passphrase, a backup can't be read. Keep it somewhere safe.</p>
+            }
+            else
+            {
+                <label class="akml-field"><span class="akml-field-label">Owner password (@(_status?.OwnerUsername ?? "owner"))</span>
+                    <input class="akml-input" type="password" data-testid="team-owner-password" autocomplete="current-password" @bind="_password" @bind:event="oninput" /></label>
+            }
+
+            <p class="akml-team-warning" data-testid="team-enable-warning">Browsers paired with this AKML server will be disconnected and must sign in. Running statements get 30 seconds to finish.</p>
+
+            @if (_problems.Count > 0)
+            {
+                <ul class="akml-field-error" role="alert" data-testid="team-enable-problems">
+                    @foreach (var p in _problems) { <li>@p</li> }
+                </ul>
+            }
+
+            <button type="submit" class="akml-btn akml-btn--primary" data-testid="team-enable" disabled="@_busy">@(_busy ? "Turning on…" : "Turn on Team mode")</button>
+        </form>
+    }
+</div>
+
+<style>
+    .akml-team-form { display: grid; gap: var(--akml-scalar-spacing-s); max-width: 420px; }
+    .akml-team-warning { color: var(--akml-text-secondary); }
+</style>
+
+@code {
+    private TeamStatusResponse? _status;
+    private string _username = string.Empty;
+    private string _display = string.Empty;
+    private string _password = string.Empty;
+    private string _passwordConfirm = string.Empty;
+    private string _passphrase = string.Empty;
+    private string _passphraseConfirm = string.Empty;
+    private List<string> _problems = new();
+    private bool _busy;
+
+    private bool FirstTime => _status?.State != TeamStates.Off;
+
+    private string StateText => _status?.State switch
+    {
+        TeamStates.Off => "Team mode is off. Turning it on again needs the owner's password.",
+        _ => "Team mode is off: this server has one user, its owner. Turn it on to give each person an account of their own.",
+    };
+
+    protected override async Task OnInitializedAsync() => _status = await Admin.TeamStatusAsync();
+
+    private async Task EnableAsync()
+    {
+        if (_busy) return;
+        _problems = new List<string>();
+        if (FirstTime && _password != _passwordConfirm) _problems.Add("The passwords don't match.");
+        if (FirstTime && _passphrase != _passphraseConfirm) _problems.Add("The passphrases don't match.");
+        if (_problems.Count > 0) return;
+
+        _busy = true;
+        try
+        {
+            var reply = await Team.EnableTeamModeAsync(new TeamEnableRequest
+            {
+                OwnerUsername = FirstTime ? _username : null,
+                OwnerDisplayName = FirstTime ? _display : null,
+                OwnerPassword = _password,
+                BackupPassphrase = FirstTime ? _passphrase : null,
+            });
+            if (!reply.Ok) _problems = reply.Problems.Length > 0 ? reply.Problems.ToList() : new List<string> { reply.Message ?? "Team mode was not turned on." };
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

@@ -99,13 +99,18 @@ namespace AkmlSql.Engine
                 var settings = ConfigManager.Load();
                 var bridgeAuth = BuildBridgeAuth(settings.Bridge);
 
+                // Spec 048: an SSMS-started engine keeps only the owner's saved-queries library in its Team store (under the
+                // user's app data); it never offers Team mode. Building the services creates nothing on disk.
+                using var team = Team.TeamServices.Create(Team.TeamStoreLocator.Resolve(null), webMode: false);
+                team.StartLibraryPurge(TimeSpan.FromDays(1));
+
                 // Spec 022 (M0 closure). The composition root builds services, context and
                 // router; the transport (T027) implements IRpcTransport -- it owns only pipe
                 // lifecycle + frame I/O and forwards each decoded message to the router via the
                 // RequestReceived event. Spec 026 FR-013a: the LAN-mode handshake handler (wired
                 // to a live PairingService + BearerTokenStore) is supplied here; loopback / no-bridge
                 // passes null and the registry falls back to the parameterless auto-accept handler.
-                var composition = EngineComposition.Build(bridgeAuth.Handshake, bridgeAuth.Tokens);
+                var composition = EngineComposition.Build(bridgeAuth.Handshake, bridgeAuth.Tokens, team);
 
                 // Spec 026 (M4 closure) FR-008: in LAN mode, persist the minted PIN to
                 // %CommonAppData%/AKML SQL Web/pairing-pin.txt so the installer's Web_PostInstall
@@ -204,8 +209,15 @@ namespace AkmlSql.Engine
                 // falls back to (or creates) the per-user IDE-plugin config.
                 var settings = ConfigManager.Load(configPath!);
 
+                var bridgeAuth = BuildBridgeAuth(settings.Bridge);
+                // Spec 048 (T062): the web-mode engine hosts Team mode; its store sits beside the config (research R2). It exists
+                // before the transport, whose gate asks it whether a browser must sign in.
+                using var team = Team.TeamServices.Create(
+                    Team.TeamStoreLocator.Resolve(configPath), webMode: true, bridgeAuth.Tokens, bridgeAuth.Pairing);
+
                 // FR-013a guard (LAN without cert) throws here and is caught below -> exit 2.
-                wsTransport = BuildWebSocketTransport(settings.Bridge, serveWebEdition: true, configPath: configPath);
+                wsTransport = BuildWebSocketTransport(settings.Bridge, serveWebEdition: true, configPath: configPath,
+                    requireSignIn: () => team.Mode.IsOn, localAddresses: Team.Access.LocalAddresses.FromEnvironment());
                 if (wsTransport == null)
                 {
                     Log.Fatal(
@@ -215,19 +227,35 @@ namespace AkmlSql.Engine
                     return 2;
                 }
 
-                var bridgeAuth = BuildBridgeAuth(settings.Bridge);
-                var composition = EngineComposition.Build(bridgeAuth.Handshake, bridgeAuth.Tokens);
+                var composition = EngineComposition.Build(bridgeAuth.Handshake, bridgeAuth.Tokens, team);
 
                 // FR-008: persist the minted PIN so the installer's Web_PostInstall can surface it
-                // (identical wiring to RunAsync's LAN path).
+                // (identical wiring to RunAsync's LAN path). Spec 048 (research R5): while Team mode is on the file says
+                // sign-in is required, and no PIN is ever published.
                 if (bridgeAuth.Pairing != null)
                 {
                     var pinFile = new Pairing.PairingPinFile(Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                         "AKML SQL Web", "pairing-pin.txt"));
-                    bridgeAuth.Pairing.PinChanged += (_, pin) => pinFile.Publish(pin);
-                    pinFile.Publish(bridgeAuth.Pairing.CurrentPin);
+                    team.PinFile = pinFile;
+                    bridgeAuth.Pairing.PinChanged += (_, pin) =>
+                    {
+                        if (team.Mode.IsOn) pinFile.PublishTeamText();
+                        else pinFile.Publish(pin);
+                    };
+                    team.PublishPairingFile();
                 }
+
+                // Spec 048 (T062): the page manifest says whether this engine's page shows the sign-in gate; the sessions are
+                // swept and flushed, and changes the support tool makes are noticed within 5 s (research R22).
+                // A turn-on the support tool made while the engine was stopped revokes the pairings here (research R5).
+                if (team.Mode.IsOn) bridgeAuth.Tokens?.RevokeAll();
+                team.PageManifest = Team.PageManifest.ForThisEngine();
+                team.PageManifest.Update(team.Mode.IsOn);
+                team.Sessions.StartBackground(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(60));
+                await team.Mode.StartPollingAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                team.StartLibraryPurge(TimeSpan.FromDays(1));
+                Log.Information("Team mode: {State}", team.Mode.State);
 
                 async Task<RpcMessage?> RouteAsync(RpcMessage msg, CancellationToken ct)
                 {
@@ -239,6 +267,7 @@ namespace AkmlSql.Engine
 
                 wsTransport.RequestReceived += RouteAsync;
                 await wsTransport.StartAsync(token).ConfigureAwait(false);
+                team.Backups.Start(settings.Bridge.WebRoot);
                 Log.Information("Web edition bridge listening. Awaiting connections.");
 
                 // Run until the service is stopped / cancelled.
@@ -283,7 +312,10 @@ namespace AkmlSql.Engine
         /// or the config section is absent — preserving IDE-plugin-only behaviour. Exposed
         /// <c>internal</c> for <c>EngineHostTests</c>.
         /// </summary>
-        internal static WebSocketTransport? BuildWebSocketTransport(BridgeOptions bridge, bool serveWebEdition = false, string? configPath = null)
+        /// <param name="requireSignIn">Spec 048: true while Team mode is on (the transport's sign-in gate).</param>
+        /// <param name="localAddresses">Spec 048 (R23): tells whether a browser runs on this computer.</param>
+        internal static WebSocketTransport? BuildWebSocketTransport(BridgeOptions bridge, bool serveWebEdition = false, string? configPath = null,
+            Func<bool>? requireSignIn = null, Team.Access.ILocalAddresses? localAddresses = null)
         {
             if (bridge == null || !bridge.Enabled)
             {
@@ -302,6 +334,8 @@ namespace AkmlSql.Engine
                 WebRoot = serveWebEdition ? bridge.WebRoot : null,
                 ConfigFilePath = serveWebEdition ? configPath : null,
                 WindowsSignInAsBrowserUser = bridge.WindowsSignInAsBrowserUser,
+                RequireSignIn = requireSignIn,
+                LocalAddresses = localAddresses,
             };
             return new WebSocketTransport(options);
         }

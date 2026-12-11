@@ -11,6 +11,8 @@
 @using AkmlSql.Formatting.Profiles
 @using AkmlSql.Formatting.SqlPrompt
 @using AkmlSql.Web.Services
+@using AkmlSql.Core.Team
+@using AkmlSql.Core.Ipc.Messages
 @using Microsoft.AspNetCore.Components.Forms
 @using Microsoft.JSInterop
 @implements IAsyncDisposable
@@ -71,6 +73,7 @@
                             data-testid="style-row" data-style="@s.Name"
                             @onclick="() => ClickStyleAsync(s.Id)">
                         <span class="akml-styles-name">@s.Name</span>
+                        @if (s.Source == "team") { <span class="akml-styles-badge">Team</span> }
                         @if (s.Id == _activeId)
                         {
                             <span class="akml-styles-badge active" title="Used by the editor's Format command">active</span>
@@ -123,7 +126,7 @@
                         <span class="akml-styles-dirty" data-testid="style-dirty">unsaved changes</span>
                     }
                     <span class="akml-styles-spacer"></span>
-                    <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" disabled="@(!_dirty && _selectedId != null)" title="@(!_dirty && _selectedId != null ? "No unsaved changes to save" : null)" data-testid="style-save">Save</button>
+                    <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" disabled="@(Selected?.IsReadOnly == true || (!_dirty && _selectedId != null))" title="@(Selected?.IsReadOnly == true ? "Team styles are read-only. Save as makes your own copy." : !_dirty && _selectedId != null ? "No unsaved changes to save" : null)" data-testid="style-save">Save</button>
                     <button class="akml-btn" @onclick="SaveAsAsync" data-testid="style-saveas">Save as…</button>
                     @if (_dirty)
                     {
@@ -134,7 +137,7 @@
                         <button class="akml-btn" @onclick="SetActiveAsync" data-testid="style-set-active">Use in editor</button>
                     }
                     <button class="akml-btn" @onclick="ExportAsync" data-testid="style-export">Export .json</button>
-                    @if (Selected is { } sel && sel.Origin != ProfileOrigin.BuiltIn)
+                    @if (Selected is { IsReadOnly: false } sel && sel.Origin != ProfileOrigin.BuiltIn)
                     {
                         <button class="akml-btn" @onclick="RenameAsync" data-testid="style-rename">Rename</button>
                         <button class="akml-btn akml-btn--destructive" @onclick="DeleteAsync" data-testid="style-delete">Delete</button>
@@ -143,7 +146,15 @@
                     {
                         <button class="akml-btn" @onclick="ResetAsync" data-testid="style-reset">Reset to built-in</button>
                     }
+                    @if (CanPublish && Selected is { } published)
+                    {
+                        if (published.Source == "team" || _publishedStyles.Contains(published.Name))
+                        { <button type="button" class="akml-btn" data-testid="style-unpublish" @onclick="() => PublishAsync(true)">Remove from team</button> }
+                        if (published.Source != "team" && published.Origin != ProfileOrigin.BuiltIn)
+                        { <button type="button" class="akml-btn" data-testid="style-publish" @onclick="() => PublishAsync(false)">Publish to team</button> }
+                    }
                 </div>
+                @if (Selected?.IsReadOnly == true) { <p class="akml-hint">Team styles are read-only. Save as makes your own copy.</p> }
 
                 @if (Selected is { IsSqlPromptStyle: false, IsSummary: false } || (Selected?.IsSummary == true && !_documentIsSqlPrompt))
                 {
@@ -154,7 +165,8 @@
                 }
 
                 <div class="akml-styles-split">
-                    <div class="akml-styles-options" data-testid="options-@_sectionId">
+                    <div class="akml-styles-options @(Selected?.IsReadOnly == true ? "is-readonly" : null)" data-testid="options-@_sectionId"
+                         tabindex="0" role="region" aria-label="Style options">
                         @{ var current = SqlPromptOptionCatalog.Sections.First(x => x.Id == _sectionId); }
                         @* Spec 047 (WEB-009): the headings follow the page's h1 (they were h3/h4: axe heading-order). *@
                         <h2>@current.Label</h2>
@@ -198,7 +210,7 @@
                                         }
                                         @if (changed)
                                         {
-                                            <button type="button" class="akml-option-reset" title="Back to SQL Prompt's default (@DefaultLabel(option))"
+                                            <button type="button" class="akml-option-reset" disabled="@(Selected?.IsReadOnly == true)" title="Back to SQL Prompt's default (@DefaultLabel(option))"
                                                     aria-label="@($"Reset {option.Label} to SQL Prompt's default")"
                                                     data-testid="reset-@option.Path" @onclick="() => Change(option, option.Default)"><Icon Name="rotate-ccw" Size="12" /></button>
                                         }
@@ -255,13 +267,19 @@
     .akml-styles-where { color: var(--akml-text-secondary); font-size: 12px; }
     .akml-styles-spacer { flex: 1 1 auto; }
     .akml-styles-status { margin: 0; padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m); color: var(--akml-status-info); }
-    .akml-styles-status.error { color: var(--akml-status-danger); }
+    /* UI review 2026-12-03 (TH4, PS12): the readable danger text colour; the fill read 4.41:1 on the panel. */
+    .akml-styles-status.error { color: var(--akml-statustext-danger); }
     .akml-styles-body { flex: 1 1 auto; display: grid; grid-template-columns: 220px 190px 1fr; min-height: 0; }
     .akml-styles-list, .akml-styles-tree { display: flex; flex-direction: column; overflow: auto; background-color: var(--akml-surface-panel); border-right: 1px solid var(--akml-border-default); }
     .akml-styles-group, .akml-styles-category { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) 2px; color: var(--akml-text-secondary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
     .akml-styles-row, .akml-styles-page { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: transparent; border: 0; color: inherit; font: inherit; padding: 5px var(--akml-scalar-spacing-m); cursor: pointer; }
     .akml-styles-row:hover, .akml-styles-page:hover { background-color: var(--akml-surface-hover); }
     .akml-styles-row.selected, .akml-styles-page.selected { background-color: var(--akml-surface-hover); box-shadow: inset 3px 0 0 var(--akml-accent-primary); }
+    /* UI review 2026-12-03 (PS2, TH2): high contrast fills hover and selection with CanvasText, so the row's text (and its
+       badges, which inherit it) inverts, as the Settings navigation does; it was black on black. */
+    [data-akml-theme="high-contrast"] .akml-styles-row.selected, [data-akml-theme="high-contrast"] .akml-styles-row:hover,
+    [data-akml-theme="high-contrast"] .akml-styles-page.selected, [data-akml-theme="high-contrast"] .akml-styles-page:hover { color: var(--akml-text-onaccent); }
+    [data-akml-theme="high-contrast"] .akml-styles-row.selected, [data-akml-theme="high-contrast"] .akml-styles-page.selected { box-shadow: none; }
     .akml-styles-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .akml-styles-badge { font-size: 10px; padding: 0 5px; border-radius: 8px; border: 1px solid var(--akml-border-default); color: var(--akml-text-secondary); }
     .akml-styles-badge.active { color: var(--akml-text-onaccent); background-color: var(--akml-accent-primary); border-color: transparent; }
@@ -276,7 +294,7 @@
     .akml-styles-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
     .akml-styles-toolbar { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); border-bottom: 1px solid var(--akml-border-default); flex-wrap: wrap; }
     .akml-styles-title { font-size: 14px; }
-    .akml-styles-dirty { color: var(--akml-status-warning); font-size: 12px; }
+    .akml-styles-dirty { color: var(--akml-statustext-warning); font-size: 12px; }   /* UI review 2026-12-03 (TH4) */
     .akml-styles-notice { margin: 0; padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m); color: var(--akml-text-secondary); background-color: var(--akml-surface-panel); border-bottom: 1px solid var(--akml-border-subtle); }
     .akml-styles-split { flex: 1 1 auto; display: grid; grid-template-columns: minmax(300px, 420px) 1fr; min-height: 0; }
     .akml-styles-options { overflow: auto; padding: 0 var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-m); border-right: 1px solid var(--akml-border-default); }
@@ -285,8 +303,10 @@
     .akml-option { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--akml-border-subtle); }
     .akml-option.changed .akml-option-label { font-weight: 600; }
     .akml-option.disabled { opacity: 0.55; }
+    .akml-styles-options.is-readonly .akml-option.disabled { opacity: 1; }
     .akml-option-control { display: flex; align-items: center; gap: 4px; }
-    .akml-option-control select, .akml-option-control input[type=number] { background-color: var(--akml-surface-input); color: var(--akml-text-primary); border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); padding: 2px 4px; font: inherit; max-width: 230px; }
+    /* UI review 2026-12-03 (TH5): controls are outlined with the 3:1 control border. */
+    .akml-option-control select, .akml-option-control input[type=number] { background-color: var(--akml-surface-input); color: var(--akml-text-primary); border: 1px solid var(--akml-border-control); border-radius: var(--akml-scalar-radius-xs); padding: 2px 4px; font: inherit; max-width: 230px; }
     .akml-option-control input[type=number] { width: 72px; }
     .akml-option-reset { background: transparent; border: 0; color: var(--akml-text-secondary); cursor: pointer; font-size: 14px; }
     .akml-option-help { grid-column: 1 / span 2; color: var(--akml-text-secondary); font-size: 11px; }
@@ -295,10 +315,17 @@
     .akml-styles-preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
     .akml-preview-tabs { padding: 0 var(--akml-scalar-spacing-m); }
     .akml-preview-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-    .akml-preview-input { margin: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m) 0; min-height: 90px; resize: vertical; font-family: var(--akml-editor-font-family, var(--akml-type-editor-family)); font-size: var(--akml-editor-font-size, var(--akml-type-editor-size)); line-height: var(--akml-type-editor-line-height); background-color: var(--akml-surface-input); color: var(--akml-text-primary); border: 1px solid var(--akml-border-default); }
+    .akml-preview-input { margin: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m) 0; min-height: 90px; resize: vertical; font-family: var(--akml-editor-font-family, var(--akml-type-editor-family)); font-size: var(--akml-editor-font-size, var(--akml-type-editor-size)); line-height: var(--akml-type-editor-line-height); background-color: var(--akml-surface-input); color: var(--akml-text-primary); border: 1px solid var(--akml-border-control); }
+    .akml-preview-input::placeholder { color: var(--akml-text-inputplaceholder); opacity: 1; }
     .akml-preview-output { flex: 1 1 auto; margin: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m); padding: var(--akml-scalar-spacing-s); overflow: auto; font-family: var(--akml-editor-font-family, var(--akml-type-editor-family)); font-size: var(--akml-editor-font-size, var(--akml-type-editor-size)); line-height: var(--akml-type-editor-line-height); background-color: var(--akml-surface-input); border: 1px solid var(--akml-border-default); tab-size: @_tabSize; white-space: pre; }
     .akml-preview-output .moved { background-color: color-mix(in srgb, var(--akml-accent-primary) 22%, transparent); }
     .akml-preview-status { padding: 0 var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-s); color: var(--akml-text-secondary); font-size: 12px; }
+    /* UI review 2026-12-03 (PS10): below 1280 px the options and the preview no longer fit side by side (at 1024 the
+       preview kept 146 px, about ten characters a line, and cut its own tab strip): the preview goes under the options. */
+    @@media (max-width: 1279px) {
+        .akml-styles-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+        .akml-styles-options { border-right: 0; border-bottom: 1px solid var(--akml-border-default); }
+    }
     @@media (max-width: 900px) {
         /* minmax(0, 1fr), not 1fr: a 1fr track never shrinks below its widest content (a long
            preview line, a style name), so the one-column layout was wider than the phone. */
@@ -312,6 +339,16 @@
 </style>
 
 @code {
+    private ITeamAccount? Team => Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+    private bool CanPublish => Team is { IsTeamOn: true } && Team.HasPermission(TeamPermissions.TeamPublish);
+    private readonly HashSet<string> _publishedStyles = new(StringComparer.OrdinalIgnoreCase);
+    private async Task PublishAsync(bool remove)
+    {
+        if (!CanPublish || Selected is not { } item || Services.GetService(typeof(ITeamAdminClient)) is not ITeamAdminClient admin) return;
+        var result = await admin.ContentAsync(new() { Action = remove ? TeamContentActions.UnpublishStyle : TeamContentActions.PublishStyle, Name = item.Name });
+        SetStatus(result.Ok ? remove ? "Removed from team." : "Published to team." : result.Message ?? "The style could not be published.", !result.Ok);
+        await ReloadAsync();
+    }
     private const long MaxImportBytes = 1024 * 1024;
 
     // Razor drops a literal line break inside <pre>; each preview line carries its own.
@@ -358,6 +395,12 @@
     {
         _styles = await Store.ListAsync();
         _activeId = await Store.GetActiveIdAsync();
+        _publishedStyles.Clear();
+        if (CanPublish && Services.GetService(typeof(ITeamAdminClient)) is ITeamAdminClient admin)
+        {
+            var content = await admin.ContentAsync(new());
+            if (content.Ok) _publishedStyles.UnionWith(content.Styles);
+        }
     }
 
     private IEnumerable<(string Title, List<ProfileRecord> Styles)> Groups()
@@ -365,6 +408,13 @@
         var browserBuiltIn = _styles.Where(s => s.Location == ProfileLocation.Browser && s.Origin == ProfileOrigin.BuiltIn).ToList();
         var browserMine = _styles.Where(s => s.Location == ProfileLocation.Browser && s.Origin != ProfileOrigin.BuiltIn).ToList();
         var engine = _styles.Where(s => s.Location == ProfileLocation.Engine).ToList();
+        if (Team?.IsTeamOn == true)
+        {
+            yield return ("Mine", browserMine.Concat(engine.Where(s => s.Source != "team" && s.Origin != ProfileOrigin.BuiltIn)).ToList());
+            yield return ("Team", engine.Where(s => s.Source == "team").ToList());
+            yield return ("Built-in", browserBuiltIn.Concat(engine.Where(s => s.Origin == ProfileOrigin.BuiltIn && !browserBuiltIn.Any(b => b.Name == s.Name))).ToList());
+            yield break;
+        }
         if (engine.Count > 0) yield return (Store.EngineStylesGroupName, engine);   // spec 041 (FR-063): truthful
         if (browserBuiltIn.Count > 0) yield return ("Built-in", browserBuiltIn);
         if (browserMine.Count > 0) yield return ("In this browser", browserMine);
@@ -441,20 +491,30 @@
 
     private void Change(SqlPromptOption option, string value)
     {
-        if (_document == null) return;
+        if (_document == null || Selected?.IsReadOnly == true) return;
         try
         {
             _document.Set(option.Path, value);
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            SetStatus(ex.Message, error: true);
+            // UI review 2026-12-03 (PS12): plain words; the exception text named the option's path and, in the trimmed
+            // build, an unresolved resource key ("Arg_ParamName_Name").
+            SetStatus(RefusedValueMessage(option, value), error: true);
             return;
         }
         _dirty = _saved == null || !_document.FormatsLike(_saved) || _document.Name != _saved.Name;
         SetStatus(null);
         RenderPreview(markChanges: true);
     }
+
+    /// <summary>UI review 2026-12-03 (PS12): what the status line says when an option refuses a value.</summary>
+    internal static string RefusedValueMessage(SqlPromptOption option, string value) =>
+        option.Kind == SqlPromptOptionKind.Integer
+            ? option is { Min: int min, Max: int max }
+                ? $"{option.Label} needs a whole number from {min:N0} to {max:N0}."
+                : $"{option.Label} needs a whole number."
+            : $"{option.Label} cannot be set to “{value}”.";
 
     private async Task ChangeNumberAsync(SqlPromptOption option, string typed)
     {
@@ -473,7 +533,7 @@
         Change(option, e.Value is true || string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase) ? "true" : "false");
 
     private bool IsEnabled(SqlPromptOption option) =>
-        option.EnabledWhen is not { } gate || _document!.Get(gate.Path) == gate.Value;
+        Selected?.IsReadOnly != true && (option.EnabledWhen is not { } gate || _document!.Get(gate.Path) == gate.Value);
 
     private static string Id(SqlPromptOption option) => "opt-" + option.Path.Replace('.', '-');
 

@@ -1,0 +1,99 @@
+@*
+    UI review 2026-12-03 (PS9) — a whole-number setting. A value it cannot take (nothing, a decimal, text, or one under
+    its minimum) is refused with a message under the box that names the setting, its range and the value that stays,
+    and the box goes back to that saved value. A value over the maximum is saved as the maximum (the page's existing
+    rule, said by the save's notification). Before, the box kept a typed 0 with no word while 1,000 stayed saved.
+*@
+@using System.Globalization
+
+<input id="@InputId" type="number" class="akml-input" min="@Min" max="@Max" step="@Step"
+       value="@(_shown ?? Value.ToString(CultureInfo.InvariantCulture))"
+       aria-describedby="@DescribedByText" data-testid="@TestId" @onchange="OnChangeAsync" />
+@if (Unit != null && ShowUnit)
+{
+    <span class="akml-settings-status">@Unit</span>
+}
+@if (_error != null)
+{
+    <span class="akml-field-error akml-setting-number-error" id="@ErrorId" role="alert"
+          data-testid="@(TestId == null ? null : TestId + "-error")">@_error</span>
+}
+
+@code {
+    /// <summary>The input's id (a SettingRow's <c>ControlId</c> when it sits in one).</summary>
+    [Parameter, EditorRequired] public string InputId { get; set; } = string.Empty;
+
+    /// <summary>The saved value.</summary>
+    [Parameter] public int Value { get; set; }
+
+    [Parameter] public int Min { get; set; } = 1;
+
+    /// <summary>The largest value; null when there is none.</summary>
+    [Parameter] public int? Max { get; set; }
+
+    [Parameter] public int? Step { get; set; }
+
+    /// <summary>The setting's name, as the message starts ("Default row limit needs …").</summary>
+    [Parameter, EditorRequired] public string Name { get; set; } = string.Empty;
+
+    /// <summary>The unit written after the box and after the value that stays ("rows", "seconds", "ms").</summary>
+    [Parameter] public string? Unit { get; set; }
+
+    /// <summary>False when the label already names the unit ("Wait after typing (ms)"): the message still says it.</summary>
+    [Parameter] public bool ShowUnit { get; set; } = true;
+
+    /// <summary>The help line's id, when there is one.</summary>
+    [Parameter] public string? DescribedBy { get; set; }
+
+    [Parameter] public string? TestId { get; set; }
+
+    /// <summary>Saves an accepted value (already within Min..Max).</summary>
+    [Parameter] public EventCallback<int> OnSave { get; set; }
+
+    private string? _error;
+
+    // The text the box shows for one render while it goes back to the saved value: Blazor sends the value attribute only
+    // when it changes, so the typed text is rendered once and then replaced (the Format styles page does the same).
+    private string? _shown;
+
+    private string ErrorId => InputId + "-error";
+
+    private string? DescribedByText =>
+        string.Join(" ", new[] { DescribedBy, _error != null ? ErrorId : null }.Where(s => !string.IsNullOrEmpty(s))) is { Length: > 0 } ids ? ids : null;
+
+    private string RangeText => Max is int max
+        ? $"from {Min.ToString("N0", CultureInfo.InvariantCulture)} to {max.ToString("N0", CultureInfo.InvariantCulture)}"
+        : $"of at least {Min.ToString("N0", CultureInfo.InvariantCulture)}";
+
+    private async Task OnChangeAsync(ChangeEventArgs e)
+    {
+        var typed = e.Value?.ToString() ?? string.Empty;
+        if (!int.TryParse(typed, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var v) || v < Min)
+        {
+            var unit = Unit == null ? string.Empty : " " + Unit;
+            _error = $"{Name} needs a whole number {RangeText}. It stays {Value.ToString("N0", CultureInfo.InvariantCulture)}{unit}.";
+            await ShowSavedAsync(typed);
+            return;
+        }
+        if (Max is int top && v > top) v = top;
+        _error = null;
+        await OnSave.InvokeAsync(v);
+        if (typed != Value.ToString(CultureInfo.InvariantCulture)) await ShowSavedAsync(typed);
+    }
+
+    // One render with the typed text, then OnAfterRender puts the saved value back. (A Task.Yield between the two renders
+    // was not enough: when the save re-rendered the parent in the same batch, the second render never came.)
+    private Task ShowSavedAsync(string typed)
+    {
+        _shown = typed;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (_shown == null) return;
+        _shown = null;
+        StateHasChanged();
+    }
+}

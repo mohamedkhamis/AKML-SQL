@@ -1,4 +1,8 @@
 using AkmlSql.Web.E2E.Tests.Harness;
+using System.Diagnostics;
+using AkmlSql.Core.Ipc;
+using AkmlSql.Core.Ipc.Messages;
+using MessagePack;
 using Microsoft.Playwright;
 using Xunit;
 using Xunit.Abstractions;
@@ -13,6 +17,36 @@ namespace AkmlSql.Web.E2E.Tests;
 /// </summary>
 public sealed class WildcardExpansionTests(ITestOutputHelper output)
 {
+    private void TraceCompletions(IPage page) => page.WebSocket += (_, socket) =>
+    {
+        socket.FrameSent += (_, frame) =>
+        {
+            if (frame.Binary == null) return;
+            var message = MessagePackSerializer.Deserialize<RpcMessage>(frame.Binary);
+            if (message.MessageType == MessageTypes.RequestCompletion)
+            {
+                var request = MessagePackSerializer.Deserialize<CompletionRequest>(message.Payload);
+                output.WriteLine($"Completion request {message.RequestId}: cursor {request.CursorOffset}, session {request.SessionId}.");
+            }
+            if (message.MessageType == MessageTypes.DocumentChanged)
+            {
+                var document = MessagePackSerializer.Deserialize<DocumentChange>(message.Payload);
+                output.WriteLine($"Document: {document.FullText?.Length} characters, session {document.SessionId}.");
+            }
+        };
+        socket.FrameReceived += (_, frame) =>
+        {
+            if (frame.Binary == null) return;
+            var message = MessagePackSerializer.Deserialize<RpcMessage>(frame.Binary);
+            if (message.MessageType == MessageTypes.CompletionResult)
+                output.WriteLine($"Completion response {message.RequestId}: {MessagePackSerializer.Deserialize<CompletionResponse>(message.Payload).Items.Length} items.");
+            if (message.MessageType == MessageTypes.SchemaPhaseBResponse)
+            {
+                var response = MessagePackSerializer.Deserialize<SchemaPhaseBResponse>(message.Payload);
+                output.WriteLine($"Schema: {response.Checksum}, {response.PhaseB?.Length} bytes, connected {response.HasConnection}.");
+            }
+        };
+    };
     private const string Script = "USE [Northwind]\n\n        SELECT    * FROM dbo.Customers;";
     private const string AfterStar = " FROM dbo.Customers;";   // ArrowLeft this many times from the end: the caret is just after '*'
 
@@ -28,6 +62,25 @@ public sealed class WildcardExpansionTests(ITestOutputHelper output)
         for (int i = 0; i < lefts; i++) await page.Keyboard.PressAsync("ArrowLeft");
     }
 
+    private static async Task WaitForColumnsAsync(IPage page, string text)
+    {
+        var watch = Stopwatch.StartNew();
+        while (!await page.EvaluateAsync<bool>("""
+            async text => {
+                const db = await import('/js/akml-indexeddb.js');
+                if (!(await db.list('editorTabs')).some(row => row.key.startsWith('tab:') && JSON.parse(row.value).DocumentText === text)) return false;
+                return (await db.list('schemaEntries')).some(row => {
+                    const schema = JSON.parse(row.value);
+                    return schema.DatabaseName === 'Northwind' && schema.PhaseB?.length > 0;
+                });
+            }
+            """, text))
+        {
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(45), "The editor text and column metadata did not become ready.");
+            await Task.Delay(100);
+        }
+    }
+
     [SkippableTheory]
     [InlineData(0, "just after the star")]
     [InlineData(1, "just before the star")]
@@ -36,7 +89,7 @@ public sealed class WildcardExpansionTests(ITestOutputHelper output)
         await using var s = await WebAppFixture.WithSqlOrSkipAsync(output, database: "Northwind");
         var page = s.Page;
         await s.SetEditorTextAsync(Script);
-        await page.WaitForTimeoutAsync(2_500);   // the schema of Northwind
+        await WaitForColumnsAsync(page, Script);
         await CaretFromEndAsync(page, AfterStar.Length + extraLeft);
 
         await page.Keyboard.PressAsync("Tab");
@@ -53,10 +106,10 @@ public sealed class WildcardExpansionTests(ITestOutputHelper output)
     [SkippableFact]
     public async Task Tab_in_an_open_column_list_inserts_the_highlighted_column_and_the_list_reads_like_SQL_Prompts()
     {
-        await using var s = await WebAppFixture.WithSqlOrSkipAsync(output, database: "Northwind");
+        await using var s = await WebAppFixture.WithSqlOrSkipAsync(output, database: "Northwind", configurePage: TraceCompletions);
         var page = s.Page;
         await s.SetEditorTextAsync("SELECT c. FROM dbo.Customers AS c;");
-        await page.WaitForTimeoutAsync(2_500);
+        await WaitForColumnsAsync(page, "SELECT c. FROM dbo.Customers AS c;");
         await Content(page).ClickAsync();
         await page.Keyboard.PressAsync("Control+Home");
         for (int i = 0; i < "SELECT c.".Length; i++) await page.Keyboard.PressAsync("ArrowRight");
@@ -102,7 +155,7 @@ public sealed class WildcardExpansionTests(ITestOutputHelper output)
         await using var s = await WebAppFixture.WithSqlOrSkipAsync(output, database: "Northwind");
         var page = s.Page;
         await s.SetEditorTextAsync(typed);
-        await page.WaitForTimeoutAsync(2_500);   // the schema of Northwind
+        await WaitForColumnsAsync(page, typed);
         await CaretFromEndAsync(page, 0);
         await page.Keyboard.PressAsync("Control+Space");
         var list = page.Locator(".cm-tooltip-autocomplete");

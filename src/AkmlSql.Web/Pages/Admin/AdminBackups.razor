@@ -1,0 +1,192 @@
+@page "/admin/backups"
+@*
+    Spec 048 (Phase 11, contracts/web-ui.md §10): Administration › Backups — status, passphrase, folder, Back up now and the list.
+    UI review 2026-12-03 (TA11, R53): each action's result or refusal is shown beside the control that caused it, styled as
+    a status or an error; a refused folder keeps what was typed; the passphrase says it needs 12 characters. TA13: times are
+    UTC, year first, and say so. TV15: the caption reads with the table, sizes are in KB or MB, kinds are words.
+*@
+@using System.Globalization
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject ITeamAdminClient Admin
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+
+<AdminPage PageId="backups" Title="Backups" @ref="_frame">
+    @if (_status is { } status)
+    {
+        <div data-testid="admin-backup-status" role="status">
+            <dl class="akml-admin-facts">
+                <dt>Last success</dt><dd>@AdminTime.StampWithZone(status.LastSuccessUtc)</dd>
+                <dt>Last failure</dt><dd>@AdminTime.StampWithZone(status.LastFailureUtc) @status.LastError</dd>
+                <dt>Next due</dt><dd>@AdminTime.StampWithZone(status.NextDueUtc)</dd>
+            </dl>
+        </div>
+        <div class="akml-backup-settings">
+            <form class="akml-admin-form" @onsubmit="SavePassphraseAsync" @onsubmit:preventDefault>
+                <label class="akml-field"><span class="akml-field-label">Backup passphrase (@(status.HasPassphrase ? "set" : "not set"))</span>
+                    <input type="password" class="akml-input" data-testid="admin-backup-passphrase" @bind="_passphrase" @bind:event="oninput" minlength="12" autocomplete="new-password"
+                           aria-describedby="admin-backup-passphrase-length admin-backup-passphrase-note" />
+                </label>
+                <p class="akml-hint" id="admin-backup-passphrase-length" data-testid="admin-backup-passphrase-length">At least 12 characters.</p>
+                <p class="akml-hint" id="admin-backup-passphrase-note" data-testid="admin-backup-passphrase-note">Without the passphrase, a backup can't be read. Keep it somewhere safe.</p>
+                <button type="submit" class="akml-btn" data-testid="admin-backup-passphrase-save" disabled="@(_busy || _passphrase.Length < 12)">Set passphrase</button>
+                @Message(Area.Passphrase, "admin-backup-passphrase-message")
+            </form>
+            <form class="akml-admin-form" @onsubmit="SaveFolderAsync" @onsubmit:preventDefault>
+                <label class="akml-field"><span class="akml-field-label">Backup folder on the server</span>
+                    <input class="akml-input" data-testid="admin-backup-folder" @bind="_folder" aria-invalid="@(_area == Area.Folder && _isError ? "true" : null)"
+                           aria-describedby="@(_area == Area.Folder ? "admin-backup-folder-message" : null)" /></label>
+                <button type="submit" class="akml-btn" data-testid="admin-backup-folder-save" disabled="@_busy">Save folder</button>
+                @Message(Area.Folder, "admin-backup-folder-message")
+            </form>
+        </div>
+        <div class="akml-admin-stack">
+            <div class="akml-page-actions">
+                <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-backup-now" @onclick="BackUpNowAsync" disabled="@(_busy || !status.HasPassphrase)">Back up now</button>
+                <button type="button" class="akml-btn" data-testid="admin-backup-refresh" @onclick="RefreshAsync" disabled="@_busy">Refresh</button>
+            </div>
+            @Message(Area.Actions, "admin-backup-message")
+        </div>
+        <p class="akml-hint">Backups run daily after 02:00 on the server. The newest 14 backups are kept.</p>
+        <table class="akml-table akml-table--stack" data-testid="admin-backup-list">
+            <caption>Available backups</caption>
+            <thead><tr><th scope="col">Name</th><th scope="col">Created (@AdminTime.Zone)</th><th scope="col">Kind</th><th scope="col">Size</th><th scope="col">Download</th></tr></thead>
+            <tbody>@foreach (var file in _files)
+            {
+                <tr><td data-label="Name" class="akml-admin-break">@file.Name</td><td data-label="Created (@AdminTime.Zone)" class="akml-admin-nowrap">@AdminTime.Stamp(file.CreatedUtc)</td><td data-label="Kind">@Kind(file.Kind)</td><td data-label="Size" class="akml-admin-nowrap">@Size(file.SizeBytes)</td>
+                    <td class="akml-table-actions"><button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-backup-download-{file.Name}")" aria-label="@($"Download {file.Name}")" @onclick="() => DownloadAsync(file)" disabled="@_busy">Download</button></td></tr>
+            }</tbody>
+        </table>
+        <p>Restore on the server with <code>AkmlSql.Engine.exe team restore --file &quot;&lt;backup.akmlbackup&gt;&quot;</code>. Enter the passphrase when prompted. Everything after the backup date, including audit entries, will be lost.</p>
+    }
+    else
+    {
+        @Message(Area.Actions, "admin-backup-message")
+    }
+</AdminPage>
+
+<style>
+    .akml-backup-settings { display: grid; gap: var(--akml-scalar-spacing-l); max-width: 640px; }
+    .akml-backup-settings .akml-input { max-width: 100%; box-sizing: border-box; }
+</style>
+
+@code {
+    /// <summary>Where a result is shown: beside the control that caused it.</summary>
+    private enum Area { None, Passphrase, Folder, Actions }
+
+    private AdminPage? _frame;
+    private BackupStatusDto? _status;
+    private BackupFileDto[] _files = Array.Empty<BackupFileDto>();
+    private string _passphrase = "", _folder = "";
+    private string? _message;
+    private Area _area;
+    private bool _isError;
+    private bool _busy;
+    private IJSObjectReference? _module;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "backups")) await RefreshAsync();
+    }
+
+    private RenderFragment Message(Area area, string testId) => builder =>
+    {
+        if (_message == null || _area != area) return;
+        builder.OpenElement(0, "p");
+        builder.AddAttribute(1, "id", testId);
+        builder.AddAttribute(2, "class", _isError ? "akml-field-error" : "akml-admin-status");
+        builder.AddAttribute(3, "role", _isError ? "alert" : "status");
+        builder.AddAttribute(4, "data-testid", testId);
+        builder.AddContent(5, _message);
+        builder.CloseElement();
+    };
+
+    private static string Kind(string? kind) =>
+        string.IsNullOrEmpty(kind) ? string.Empty : char.ToUpperInvariant(kind[0]) + kind[1..];
+
+    /// <summary>34,997 bytes reads "34.2 KB"; the exact count stays in the downloaded file.</summary>
+    internal static string Size(long bytes) => bytes switch
+    {
+        < 1024 => bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes",
+        < 1024 * 1024 => (bytes / 1024d).ToString("0.0", CultureInfo.InvariantCulture) + " KB",
+        _ => (bytes / (1024d * 1024d)).ToString("0.0", CultureInfo.InvariantCulture) + " MB",
+    };
+
+    private void Show(Area area, string? message, bool isError)
+    {
+        _area = message == null ? Area.None : area;
+        _message = message;
+        _isError = isError;
+    }
+
+    private void Accept(BackupResponse response, bool keepFolder)
+    {
+        if (response.Status is { } status)
+        {
+            _status = status;
+            // A refused folder keeps what was typed, so it can be corrected (TA11).
+            if (!keepFolder) _folder = status.Folder;
+            _frame?.SetBackupStatus(status);
+        }
+    }
+
+    private async Task ActAsync(BackupRequest request, Area area, bool list = false)
+    {
+        if (_busy) return;
+        _busy = true; Show(Area.None, null, false);
+        try
+        {
+            var response = await Admin.BackupsAsync(request);
+            Accept(response, keepFolder: !response.Ok && request.Action == BackupActions.SetFolder);
+            if (response.Ok && list) _files = response.Backups;
+            var done = !response.Ok ? null : request.Action switch
+            {
+                BackupActions.BackupNow => "Backup made.",
+                BackupActions.SetPassphrase => "Backup passphrase set.",
+                BackupActions.SetFolder => "Backup folder saved.",
+                _ => null,
+            };
+            Show(area, response.Ok ? done ?? response.Message : response.Message ?? "The server refused this. Try again.", !response.Ok);
+        }
+        finally { _busy = false; }
+    }
+
+    private Task RefreshAsync() => ActAsync(new() { Action = BackupActions.List }, Area.Actions, list: true);
+    private Task SaveFolderAsync() => ActAsync(new() { Action = BackupActions.SetFolder, Folder = _folder }, Area.Folder, list: true);
+    private Task BackUpNowAsync() => ActAsync(new() { Action = BackupActions.BackupNow }, Area.Actions, list: true);
+    private async Task SavePassphraseAsync()
+    {
+        if (_busy) return;
+        var phrase = _passphrase; _passphrase = "";
+        await ActAsync(new() { Action = BackupActions.SetPassphrase, Passphrase = phrase }, Area.Passphrase);
+    }
+    private async Task DownloadAsync(BackupFileDto file)
+    {
+        if (_busy) return;
+        _busy = true; Show(Area.None, null, false);
+        try
+        {
+            var chunks = new List<byte[]>(); long offset = 0;
+            do
+            {
+                var response = await Admin.BackupsAsync(new() { Action = BackupActions.Download, BackupName = file.Name, Offset = offset, Length = 4 * 1024 * 1024 });
+                if (!response.Ok || response.Chunk is not { Length: > 0 and <= 4 * 1024 * 1024 } bytes || response.TotalLength != file.SizeBytes || bytes.Length > file.SizeBytes - offset)
+                    throw new InvalidOperationException("Incomplete backup download.");
+                chunks.Add(bytes); offset += bytes.Length;
+            } while (offset < file.SizeBytes);
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-download.js");
+            await _module.InvokeVoidAsync("downloadBytes", file.Name, chunks.ToArray());
+        }
+        catch (Exception) { Show(Area.Actions, "The backup could not be downloaded. Refresh the list and try again.", true); }
+        finally { _busy = false; }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        _passphrase = "";
+        if (_module != null) { try { await _module.DisposeAsync(); } catch (JSDisconnectedException) { } }
+    }
+}

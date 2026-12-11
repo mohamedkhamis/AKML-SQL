@@ -7,7 +7,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell -> Engine as MessageType 61 (FindReferences).
     /// </summary>
     [MessagePackObject]
-    public class FindReferencesRequest
+    public class FindReferencesRequest : ISessionScoped
     {
         /// <summary>Session identifier to look up the active connection.</summary>
         [Key(0)]

@@ -21,14 +21,9 @@
 
 <div class="akml-chat">
     <div class="akml-chat-header">
-        <h3>AI chat</h3>
-        @if (!_hasProvider)
-        {
-            <span class="akml-chat-no-provider">
-                No AI provider configured. <a href="settings/ai-assistance">Add one in Settings</a>.
-            </span>
-        }
-        else
+        @* UI review 2026-12-03 (TH7): h2 — the panel heading follows the page's h1 (axe heading-order). *@
+        <h2>AI chat</h2>
+        @if (_hasProvider)
         {
             @if (_conversation.Turns.Count > 0)
             {
@@ -41,7 +36,16 @@
         }
     </div>
 
-    @if (_hasProvider)
+    @if (!_hasProvider)
+    {
+        @* UI review 2026-12-03 (IT8, TH10): the shared empty state the Actions tab shows, with the same title. Before, an
+           orange sentence (3.25:1 in light) sat in the header and squeezed the heading onto two lines. *@
+        <div class="akml-empty" data-testid="chat-no-agent">
+            <p class="akml-empty-title">No AI agent configured</p>
+            <p>Add an agent to chat about your SQL. <a href="settings/ai-assistance">Add one in Settings</a>.</p>
+        </div>
+    }
+    else
     {
         <div class="akml-chat-log" @ref="_log">
             @if (_conversation.Turns.Count == 0)
@@ -141,7 +145,9 @@
 <style>
     .akml-chat { display: flex; flex-direction: column; height: 100%; padding: var(--akml-scalar-spacing-m); }
     .akml-chat-header { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); margin-bottom: var(--akml-scalar-spacing-s); }
-    .akml-chat-no-provider { color: var(--akml-status-warning); }
+    .akml-chat-header h2 { flex: none; margin: 1em 0; font-size: 1.17em; white-space: nowrap; }
+    /* UI review 2026-12-03 (TH7): a link inside a sentence is underlined (axe link-in-text-block). */
+    .akml-chat .akml-empty a { text-decoration: underline; }
     .akml-chat-log {
         flex: 1 1 auto;
         overflow-y: auto;
@@ -223,8 +229,9 @@
     /* Spec 046 (FR-034): a plainly stated line between turns; not a turn, never saved. */
     .akml-chat-notice { color: var(--akml-text-secondary); font-style: italic; font-size: 11px; margin: 0 0 var(--akml-scalar-spacing-s); }
     .akml-chat-composer-footer { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); margin-top: var(--akml-scalar-spacing-xs); }
-    .akml-chat-error { color: var(--akml-status-danger); }
-    .akml-chat-incomplete { margin: var(--akml-scalar-spacing-xs) 0 0; color: var(--akml-status-warning); font-style: italic; }
+    /* UI review 2026-12-03 (TH4): the readable status text colours, not the fills. */
+    .akml-chat-error { color: var(--akml-statustext-danger); }
+    .akml-chat-incomplete { margin: var(--akml-scalar-spacing-xs) 0 0; color: var(--akml-statustext-warning); font-style: italic; }
     .akml-chat-composer {
         display: flex;
         gap: var(--akml-scalar-spacing-s);

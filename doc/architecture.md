@@ -1,5 +1,38 @@
 # AKML SQL — Architecture Overview
 
+## Team mode in the web engine
+
+The `--web` composition owns TeamServices: accounts/roles, permissions, sessions, shared and personal connections,
+saved-query libraries, per-user history/content/preferences, audit and backup services. Named-pipe SSMS callers
+retain the desktop composition; its owner library uses the same library store without Team administration handlers.
+
+```mermaid
+flowchart LR
+    Browser[Browser: sign-in gate and per-account storage] --> WS[Authenticated WebSocket transport]
+    WS --> Guard[Access guard and session ownership]
+    Guard --> Router[Shared RPC router]
+    Router --> Team[Team services and SQLite stores]
+    Router --> Statements[Statement permission check]
+    Statements --> DB[SQL Server or PostgreSQL]
+    Team --> Audit[Append-only audit]
+    Team --> Backup[Encrypted snapshot and offline restore]
+```
+
+A handshake with a valid Team session restores the account; otherwise the pre-authentication gate permits only
+handshake and sign-in. The router then checks the account's permissions and ownership of engine sessions. Statement
+permissions are intersected with shared-connection grants before execution; a refused statement refuses the whole
+script. Shared passwords are resolved on the engine. AI provider calls originating directly in the browser retain
+their browser-side boundary.
+
+The Team folder sits beside the web engine's config: `team.db` contains accounts, roles/grants, sessions, queries,
+versions, preferences and policy; `audit.db` contains audit events; `history.db` contains per-user history. `users/`
+contains private styles/snippets, `shared/` contains published content, and `keys/` contains locally protected keys.
+History and backup initialization leave a never-used Team folder absent. Atomic encrypted backups contain online
+SQLite copies, files and the master key; CLI restore rewraps that key for the destination machine.
+
+See [Team mode](topics/team-mode.md), [configuration](configuration.md), [deployment](deployment.md) and the
+[security model](m3-security.md).
+
 ## 1. High-Level Component Map
 
 ```

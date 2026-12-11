@@ -128,20 +128,56 @@
     .akml-editor .cm-textfield {
         background-color: var(--akml-surface-input);
         color: var(--akml-text-primary);
-        border: 1px solid var(--akml-border-default);
+        border: 1px solid var(--akml-border-control);
         border-radius: var(--akml-scalar-radius-xs);
     }
-    .akml-editor .cm-textfield::placeholder { color: var(--akml-text-placeholder); }
+    .akml-editor .cm-textfield::placeholder { color: var(--akml-text-inputplaceholder); opacity: 1; }
     .akml-editor .cm-button,
     .akml-editor .cm-button:active {
         background-image: none;
         background-color: var(--akml-surface-panel);
         color: var(--akml-text-primary);
-        border: 1px solid var(--akml-border-strong);
+        border: 1px solid var(--akml-border-control);
         border-radius: var(--akml-scalar-radius-xs);
     }
     .akml-editor .cm-button:hover { background-color: var(--akml-surface-hover); }
     [data-akml-theme="high-contrast"] .akml-editor .cm-button:hover { color: var(--akml-text-onaccent); }
+    /* PR #262 review (TH11): Find and replace (Ctrl+F) in the app's own controls. CodeMirror's panel drew 9px Arial pills
+       and a 7px close mark; here it takes the chrome font and size, the height and padding of .akml-btn / .akml-input, the
+       control border (--akml-border-control, as .akml-input), and a close button the size of an icon button. Its words are sentence case
+       through SEARCH_PHRASES in akml-editor.js. */
+    .akml-editor .cm-panel.cm-search {
+        padding: var(--akml-scalar-spacing-xs) 40px var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
+        font-family: var(--akml-type-chrome-family);
+        font-size: var(--akml-type-chrome-size);
+    }
+    .akml-editor .cm-panel.cm-search .cm-textfield,
+    .akml-editor .cm-panel.cm-search .cm-button {
+        min-height: 28px;
+        padding: 0 var(--akml-scalar-spacing-s);
+        font-family: inherit;
+        font-size: inherit;
+        line-height: 1.2;
+    }
+    .akml-editor .cm-panel.cm-search .cm-button { cursor: pointer; }
+    .akml-editor .cm-panel.cm-search label { font-size: inherit; }
+    .akml-editor .cm-panel.cm-search input[type="checkbox"] { accent-color: var(--akml-accent-primary); vertical-align: -2px; }
+    .akml-editor .cm-panel.cm-search [name="close"] {
+        top: var(--akml-scalar-spacing-xs);
+        right: var(--akml-scalar-spacing-xs);
+        width: 28px;
+        height: 28px;
+        font-family: inherit;
+        font-size: 18px;
+        line-height: 1;
+        color: var(--akml-text-primary);
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: var(--akml-scalar-radius-xs);
+        cursor: pointer;
+    }
+    .akml-editor .cm-panel.cm-search [name="close"]:hover { background-color: var(--akml-surface-hover); }
+    [data-akml-theme="high-contrast"] .akml-editor .cm-panel.cm-search [name="close"]:hover { color: var(--akml-text-onaccent); }
     .cm-tooltip.cm-tooltip-lint {
         font-family: var(--akml-type-chrome-family);
         font-size: 12px;
@@ -151,7 +187,9 @@
     .cm-tooltip-lint .cm-diagnostic-warning { border-left: 4px solid var(--akml-status-warning); }
     .cm-tooltip-lint .cm-diagnostic-info { border-left: 4px solid var(--akml-status-info); }
     .cm-tooltip-lint .cm-diagnostic-hint { border-left: 4px solid var(--akml-text-secondary); }
-    .cm-tooltip-lint .cm-diagnosticSource { color: var(--akml-text-secondary); font-size: 11px; }
+    /* PR #262 review (IT10): CodeMirror draws the source label at 70% opacity, which took the 11px "Code analysis" under
+       4.5:1 in every theme (2.86:1 in high contrast). The secondary text colour is its emphasis; the opacity goes. */
+    .cm-tooltip-lint .cm-diagnosticSource { color: var(--akml-text-secondary); font-size: 11px; opacity: 1; }
 
     /* Spec 030 (web Phase 1) — quick-info hover + signature tooltip content. */
     .akml-qi-tooltip, .akml-sig-tooltip {

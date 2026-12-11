@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
 using AkmlSql.Formatting.Profiles;
 using AkmlSql.Formatting.SqlPrompt;
 
@@ -76,6 +77,13 @@ public interface IProfileStore
     event Action? StylesChanged;
 
     /// <summary>
+    /// Spec 048 (review R15): raised when the active style was chosen or reset, the one Format value that follows the
+    /// account (R18). Unlike <see cref="StylesChanged"/> it is never raised because the engine came or went, so the
+    /// settings synchronization can tell the user's change from a reconnect.
+    /// </summary>
+    event Action? ActiveStyleChanged { add { } remove { } }
+
+    /// <summary>
     /// The style as a SQL Prompt document — what the style editor edits. A style written in
     /// AKML's own model comes back as its closest SQL Prompt reading.
     /// </summary>
@@ -105,6 +113,8 @@ public interface IProfileStore
 /// interface (can user delete? edit? export?).</summary>
 public sealed record ProfileRecord(string Id, string Name, ProfileOrigin Origin, FormattingProfile Profile)
 {
+    public string? Source { get; init; }
+    public bool IsReadOnly { get; init; }
     /// <summary>Where the style is kept: this browser, or the paired engine (shared with SSMS).</summary>
     public ProfileLocation Location { get; init; } = ProfileLocation.Browser;
 
@@ -138,6 +148,8 @@ internal sealed class ProfileStore : IProfileStore
 
     private readonly IIndexedDbAdapter _store;
     private readonly IEngineBridge? _bridge;
+    private bool IsTeam => _bridge?.TeamMode == TeamStates.On;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> _teamIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ProfileRecord> _builtIns;
 
     public ProfileStore(IIndexedDbAdapter store) : this(store, null) { }
@@ -151,6 +163,7 @@ internal sealed class ProfileStore : IProfileStore
     }
 
     public event Action? StylesChanged;
+    public event Action? ActiveStyleChanged;
 
     public string EngineStylesGroupName => EngineStylesGroupNameFor(_bridge?.EngineHostKind);
 
@@ -196,16 +209,27 @@ internal sealed class ProfileStore : IProfileStore
                 : builtIn);
         }
         output.AddRange(user.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase));
-        output.AddRange(await ListEngineAsync().ConfigureAwait(false));
+        var engine = await ListEngineAsync().ConfigureAwait(false);
+        if (IsTeam)
+        {
+            for (var i = 0; i < output.Count; i++)
+                if (output[i].Origin == ProfileOrigin.BuiltIn && engine.FirstOrDefault(e => e.Name == output[i].Name && e.IsCustomizedBuiltIn) is { } custom)
+                    output[i] = custom with { Id = output[i].Id };
+            output.AddRange(engine.Where(e => !(e.Origin == ProfileOrigin.BuiltIn && output.Any(b => b.Origin == ProfileOrigin.BuiltIn && b.Name == e.Name))).ToArray());
+        }
+        else output.AddRange(engine);
         return output;
     }
 
     public async Task<ProfileRecord?> GetAsync(string id)
     {
         if (string.IsNullOrEmpty(id)) return null;
+        if (IsTeam && _teamIds.TryGetValue(id, out var engineId)) return await GetEngineAsync(engineId).ConfigureAwait(false);
         if (id.StartsWith(EnginePrefix, StringComparison.Ordinal)) return await GetEngineAsync(id).ConfigureAwait(false);
         if (_builtIns.TryGetValue(id, out var builtIn))
         {
+            if (IsTeam && await GetEngineAsync(EnginePrefix + builtIn.Name).ConfigureAwait(false) is { IsCustomizedBuiltIn: true } custom)
+                return custom with { Id = id };
             var edited = SafeDeserialize(await _store.GetAsync(StoreNames.Profiles, OverridePrefix + id).ConfigureAwait(false));
             return edited == null
                 ? builtIn
@@ -215,18 +239,28 @@ internal sealed class ProfileStore : IProfileStore
         return record == null ? null : ToRecord(id, record);
     }
 
-    public Task SaveAsync(string id, FormattingProfile profile)
+    public async Task SaveAsync(string id, FormattingProfile profile)
     {
         if (string.IsNullOrEmpty(id)) throw new ArgumentException("id is required.", nameof(id));
         if (id.StartsWith("builtin.", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Built-in profile ids are read-only.");
         }
-        return PutBrowserAsync(id, profile, ProfileOrigin.User);
+        if (IsTeam)
+        {
+            if (string.IsNullOrWhiteSpace(profile.Metadata.Name)) profile.Metadata.Name = id.StartsWith(EnginePrefix, StringComparison.Ordinal) ? EngineName(id) : id;
+            var response = await SendAsync<ProfileSaveRequest,ProfileSaveResponse>(MessageTypes.ProfileSave,
+                new() { Name = profile.Metadata.Name, ProfileJson = ProfileSerializer.Serialize(profile) }).ConfigureAwait(false);
+            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The style could not be saved.");
+            _teamIds[id] = EnginePrefix + profile.Metadata.Name;
+            StylesChanged?.Invoke(); return;
+        }
+        await PutBrowserAsync(id, profile, ProfileOrigin.User).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(string id)
     {
+        if (IsTeam && _teamIds.TryGetValue(id, out var engineId)) id = engineId;
         if (id.StartsWith("builtin.", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Built-in profile ids cannot be deleted.");
@@ -263,13 +297,16 @@ internal sealed class ProfileStore : IProfileStore
     // Format always show the same style.
     public async Task SetActiveIdAsync(string id)
     {
+        if (IsTeam && id != null && _teamIds.TryGetValue(id, out var engineId)) id = engineId;
         await _store.SetAsync(StoreNames.Profiles, ActiveIdKey, id ?? DefaultActiveId).ConfigureAwait(false);
+        ActiveStyleChanged?.Invoke();
         StylesChanged?.Invoke();
     }
 
     public async Task ResetActiveAsync()
     {
         await _store.DeleteAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false);
+        ActiveStyleChanged?.Invoke();
         StylesChanged?.Invoke();
     }
 
@@ -339,8 +376,9 @@ internal sealed class ProfileStore : IProfileStore
         {
             // An edited copy shadows the built-in, exactly as SSMS does it.
             document.Name = builtIn.Name;
-            saved = await SaveBrowserAsync(OverridePrefix + id, document, builtIn.Profile, ProfileOrigin.BuiltIn).ConfigureAwait(false)
-                with { Id = id, IsCustomizedBuiltIn = true };
+            saved = IsTeam
+                ? (await SaveEngineAsync(document, builtIn.Profile).ConfigureAwait(false)) with { Id = id, IsCustomizedBuiltIn = true }
+                : (await SaveBrowserAsync(OverridePrefix + id, document, builtIn.Profile, ProfileOrigin.BuiltIn).ConfigureAwait(false)) with { Id = id, IsCustomizedBuiltIn = true };
         }
         else
         {
@@ -396,6 +434,11 @@ internal sealed class ProfileStore : IProfileStore
         {
             var response = await SendAsync<ProfileResetRequest, ProfileResetResponse>(
                 MessageTypes.ProfileReset, new ProfileResetRequest { Name = EngineName(id) }).ConfigureAwait(false);
+            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The engine could not reset the style.");
+        }
+        else if (IsTeam && _builtIns.TryGetValue(id, out var builtIn))
+        {
+            var response = await SendAsync<ProfileResetRequest,ProfileResetResponse>(MessageTypes.ProfileReset, new() { Name = builtIn.Name }).ConfigureAwait(false);
             if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The engine could not reset the style.");
         }
         else if (_builtIns.ContainsKey(id))
@@ -483,6 +526,8 @@ internal sealed class ProfileStore : IProfileStore
                         IsCustomizedBuiltIn = p.IsCustomizedBuiltIn,
                         IsSqlPromptStyle = p.IsSqlPromptStyle,
                         IsSummary = true,
+                        Source = p.Source,
+                        IsReadOnly = p.IsReadOnly,
                     };
                 })
                 .ToList();
@@ -517,6 +562,8 @@ internal sealed class ProfileStore : IProfileStore
             Location = ProfileLocation.Engine,
             IsCustomizedBuiltIn = response.IsCustomizedBuiltIn,
             IsSqlPromptStyle = response.IsSqlPromptStyle,
+            Source = response.Source,
+            IsReadOnly = response.IsReadOnly,
         };
     }
 

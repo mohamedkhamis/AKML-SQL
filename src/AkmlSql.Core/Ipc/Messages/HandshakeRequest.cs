@@ -35,5 +35,11 @@ namespace AkmlSql.Core.Ipc.Messages
         /// socket is the page then). Engines that advertise only <c>session.copy.v1</c> ignore it.
         /// </summary>
         [Key(6)] public string? ClientInstanceId { get; set; }
+
+        /// <summary>
+        /// Spec 048 (team.v1): the raw Team-mode session token from an earlier sign-in, kept wrapped in the browser. A Team-mode
+        /// engine answers <see cref="HandshakeStatus.SignInRequired"/> when it is missing, expired or ended. Older engines ignore it.
+        /// </summary>
+        [Key(7)] public string? SessionToken { get; set; }
     }
 }

@@ -8,7 +8,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell → Engine as <see cref="MessageTypes.FindInvalidObjects"/> (90).
     /// </summary>
     [MessagePackObject]
-    public class FindInvalidObjectsRequest
+    public class FindInvalidObjectsRequest : ISessionScoped
     {
         /// <summary>Session id used to look up the active connection.</summary>
         [Key(0)]
