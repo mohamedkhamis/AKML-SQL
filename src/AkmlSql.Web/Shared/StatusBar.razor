@@ -89,12 +89,15 @@
             }
             else
             {
-                <button type="button" class="akml-btn akml-btn--compact"
-                        @onclick="RetryEngineAsync" data-testid="engine-retry">
-                    @RetryLabel
-                </button>
+                @RetryButton
             }
         </span>
+    }
+    else if (_localFailure == null && Bridge.IsReconnecting)
+    {
+        @* UI test 2026-12-29, CN-9: after a link drop the bridge dials by itself, whatever the pill says ("Cached" with the schema
+           of the database in this browser). *@
+        <span class="akml-status-issue" data-testid="engine-dialling">@RetryButton</span>
     }
 
     @* Spec 047 (WEB-001): why "Use this computer's engine" did not pair, with the address it tried and the way on. *@
@@ -125,7 +128,8 @@
     <span class="akml-status-spacer"></span>
     @if (RowsText is { } rows)
     {
-        <span class="akml-status-text akml-status-rows" data-testid="status-rows">@rows</span>
+        <span class="akml-status-text akml-status-rows" data-testid="status-rows"
+              title="@(Workspace is { Phase: not ExecutionPhase.Running } ? Workspace.MoreRows : null)">@rows</span>
     }
     @* Spec 041 (R65, FR-083): the caret, as SSMS's status bar shows it. *@
     @if (Workspace != null)
@@ -143,7 +147,7 @@
     <button type="button" class="akml-status-conn" @onclick="@(() => ConnManager.Open())"
             aria-label="Manage database connection" title="@ConnTooltip" data-testid="status-connection">
         <span class="akml-status-conn-icon"><Icon Name="plug" Size="12" /></span>
-        <span>@ConnLabel</span>
+        <span dir="auto">@ConnLabel</span>
     </button>
     @* Who the connection signs in as, as SSMS's status bar shows it: the login, or for Windows authentication the Windows user
        the engine signs in as (the browser's own user on the engine's computer; owner request 2026-11-23). *@
@@ -291,8 +295,9 @@
     }
     .akml-status-conn-icon { display: inline-flex; }
 
-    /* A phone: the bar wraps onto a second line rather than squeezing its buttons into each other. */
-    @@media (max-width: 600px) {
+    /* A phone or a tablet: the bar wraps onto a second line rather than squeezing its buttons into each other, or making the
+       page wider than the window (UI test 2026-12-29, GR-14: 835 px at 768). */
+    @@media (max-width: 900px) {
         .akml-status { flex-wrap: wrap; row-gap: 2px; }
         .akml-status-spacer { display: none; }
     }
@@ -321,7 +326,7 @@
         _ => null,
     };
 
-    /// <summary>"16 rows · 87 ms" after a run; the elapsed time (hh:mm:ss) while one runs.</summary>
+    /// <summary>"16 rows · 87 ms" after a run ("1,000 rows, more exist · 87 ms" when a result was cut); the elapsed time (hh:mm:ss) while one runs.</summary>
     private string? RowsText
     {
         get
@@ -331,7 +336,7 @@
             if (w.Phase == ExecutionPhase.Running)
                 return TimeSpan.FromMilliseconds(w.ElapsedMs).ToString(@"hh\:mm\:ss", System.Globalization.CultureInfo.InvariantCulture);
             var inv = System.Globalization.CultureInfo.InvariantCulture;
-            return $"{w.RowCount.ToString("N0", inv)} row{(w.RowCount == 1 ? "" : "s")} · {w.ElapsedMs.ToString("N0", inv)} ms";
+            return $"{w.RowCount.ToString("N0", inv)} row{(w.RowCount == 1 ? "" : "s")}{(w.MoreRows == null ? "" : ", more exist")} · {w.ElapsedMs.ToString("N0", inv)} ms";
         }
     }
 
@@ -405,6 +410,14 @@
             TimeSpan.FromSeconds(1));
     }
 
+    private RenderFragment RetryButton => __builder =>
+    {
+        <button type="button" class="akml-btn akml-btn--compact"
+                @onclick="RetryEngineAsync" data-testid="engine-retry">
+            @RetryLabel
+        </button>
+    };
+
     /// <summary>
     /// The label doubles as the countdown, so one control answers both "when will it try again?"
     /// and "can I make it try now?" — a separate timer readout would be noise in a status bar.
@@ -414,7 +427,8 @@
         get
         {
             if (_retrying) return "Retrying…";
-            var next = AutoConnect.LastFailure?.NextAttemptAt;
+            if (Bridge.IsReconnecting && _state == Availability.Reconnecting) return "Retry";   // the words beside it count
+            var next = Bridge.IsReconnecting ? Bridge.NextRetryAt : AutoConnect.LastFailure?.NextAttemptAt;
             if (next is null) return "Retry";
             var secs = (int)Math.Ceiling((next.Value - DateTimeOffset.UtcNow).TotalSeconds);
             return secs > 1 ? $"Retry ({secs}s)" : "Retry";
@@ -507,6 +521,8 @@
         AutoConnect.FailureChanged += OnFailureChanged;
         SchemaSync.ChecksumDrifted += OnChecksumDrifted;
         SqlConn.StateChanged += OnSqlConnChanged;
+        _team = Services.GetService<ITeamConnections>();
+        if (_team != null) _team.Changed += OnTeamListChanged;
         _countdownTimer = new System.Threading.Timer(_ => TickCountdown(), null,
             System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         if (Workspace != null)
@@ -680,6 +696,10 @@
 
     private void TickCountdown() => InvokeAsync(StateHasChanged);
 
+    private ITeamConnections? _team;
+
+    private void OnTeamListChanged() => _ = InvokeAsync(StateHasChanged);
+
     // SQL-connection indicator: reflects ISqlConnectionService (the SQL session), distinct from the
     // bridge/cache pill above. Clicking opens the connection manager. Spec 032: the pill itself
     // now also depends on the SQL session (Live vs BridgeOnly) — recompute, don't just repaint.
@@ -691,14 +711,16 @@
     });
 
     private string ConnLabel => !SqlConn.IsConnected ? "Connect"
-        : SharedName is { } shared ? $"{shared} · {SqlConn.Database}"
+        : IsShared ? $"{SharedName ?? "Shared connection"} · {SqlConn.Database}"
         : $"{SqlConn.Server}/{SqlConn.Database}";
 
-    /// <summary>Live QA cycle 2 (L10): a shared connection is known to its users by its name, not by the server behind it.</summary>
+    private bool IsShared => SqlConn.ActiveSession?.SharedConnectionId != null;
+
+    /// <summary>Live QA cycle 2 (L10): a shared connection is known to its users by its name, not by the server behind it.
+    /// UI test 2026-12-29, CB-3: null until the list of them was read; the server is not named in its place.</summary>
     private string? SharedName =>
         SqlConn.ActiveSession?.SharedConnectionId is { } id
-        && Services.GetService(typeof(ITeamConnections)) is ITeamConnections team
-        && team.FindShared(id) is { } summary && !string.IsNullOrWhiteSpace(summary.Name)
+        && _team?.FindShared(id) is { } summary && !string.IsNullOrWhiteSpace(summary.Name)
             ? summary.Name
             : null;
 
@@ -744,7 +766,10 @@
     }
 
     private string ConnTooltip => SqlConn.IsConnected
-        ? $"Connected to {SqlConn.Server} / {SqlConn.Database} — click to manage connections"
+        ? !IsShared ? $"Connected to {SqlConn.Server} / {SqlConn.Database} — click to manage connections"
+            : SharedName is { } shared ? $"Connected to {shared} ({SqlConn.Server} / {SqlConn.Database}) — click to manage connections"
+            : $"Connected to a shared connection / {SqlConn.Database} — click to manage connections"
+        : SqlConn.ActiveSession?.RevokedText is { Length: > 0 } why ? $"Not connected. {why} Click to connect to a database."   // UI test, CN-5
         : "Not connected — click to connect to a database";
 
     private string PillLabel => _state switch
@@ -828,6 +853,7 @@
         AutoConnect.FailureChanged -= OnFailureChanged;
         SchemaSync.ChecksumDrifted -= OnChecksumDrifted;
         SqlConn.StateChanged -= OnSqlConnChanged;
+        if (_team != null) _team.Changed -= OnTeamListChanged;
         _countdownTimer?.Dispose();
         if (_workspace != null) _workspace.Changed -= OnWorkspaceChanged;
         _elapsedTimer?.Dispose();

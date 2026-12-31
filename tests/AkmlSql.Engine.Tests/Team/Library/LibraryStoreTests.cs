@@ -322,6 +322,122 @@ public sealed class LibraryStoreTests : IDisposable
         Assert.Equal("SELECT 'other window';", _library.GetVersion(_ana, null, query.Id, 2).Versions.Single().SqlText);
     }
 
+    /// <summary>UI test 2026-12-29, LQ-10: every Ctrl+S on unchanged text pushed a real version out of the 100 that are kept.</summary>
+    [Fact]
+    public void A_save_that_changes_nothing_adds_no_version_whatever_version_it_started_from()
+    {
+        var query = Act(_ana, new LibraryActionRequest
+        {
+            Action = LibraryActions.SaveAs, Name = "Orders", Description = "Daily", SqlText = "SELECT 1;", ConnectionRef = "personal:nw", Database = "Northwind",
+        }).Query!;
+        Act(_ana, new LibraryActionRequest { Action = LibraryActions.Save, QueryId = query.Id, SqlText = "SELECT 2;", BaseVersion = 1 });
+        var written = _library.Get(_ana, null, query.Id).Query!;
+        _kit.Advance(TimeSpan.FromMinutes(5));
+
+        // The text alone (Ctrl+S), everything repeated, and the same text again from the version before (its reply was lost).
+        foreach (var same in new[]
+        {
+            new LibraryActionRequest { BaseVersion = 2 },
+            new LibraryActionRequest { BaseVersion = 2, Name = " Orders ", Description = "Daily", ConnectionRef = "personal:nw", Database = "Northwind", Kind = ConnectionKinds.SqlServer },
+            new LibraryActionRequest { BaseVersion = 1 },
+        })
+        {
+            same.Action = LibraryActions.Save;
+            same.QueryId = query.Id;
+            same.SqlText = "SELECT 2;";
+            var saved = Act(_ana, same);
+            Assert.True(saved.Ok, saved.Message);
+            Assert.Equal((2, written.ModifiedUtc), (saved.Query!.Version, saved.Query.ModifiedUtc));
+        }
+        Assert.Equal(new[] { 2, 1 }, _library.Versions(_ana, null, query.Id).Versions.Select(v => v.Version));
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("description")]
+    [InlineData("no description")]
+    [InlineData("connection")]
+    [InlineData("database")]
+    [InlineData("kind")]
+    [InlineData("case of the text")]
+    public void A_save_that_changes_anything_adds_a_version(string what)
+    {
+        var query = Act(_ana, new LibraryActionRequest
+        {
+            Action = LibraryActions.SaveAs, Name = "Orders", Description = "Daily", SqlText = "SELECT 1;", ConnectionRef = "personal:nw", Database = "Northwind",
+        }).Query!;
+        var save = new LibraryActionRequest { Action = LibraryActions.Save, QueryId = query.Id, SqlText = "SELECT 1;", BaseVersion = 1 };
+        switch (what)
+        {
+            case "name": save.Name = "Orders by day"; break;
+            case "description": save.Description = "Weekly"; break;
+            case "no description": save.Description = ""; break;
+            case "connection": save.ConnectionRef = "personal:other"; break;
+            case "database": save.Database = "Sales"; break;
+            case "kind": save.Kind = ConnectionKinds.PostgreSql; break;
+            default: save.SqlText = "select 1;"; break;
+        }
+
+        Assert.Equal(2, Act(_ana, save).Query!.Version);
+    }
+
+    /// <summary>The browser hands every text back with LF: an imported file got a version that changed only its line ends.</summary>
+    [Fact]
+    public void Line_ends_alone_are_not_a_change_and_the_stored_text_keeps_its_own()
+    {
+        var query = SaveAs(_ana, "Imported", "SELECT 1;\r\nSELECT 2;\r\n");
+
+        var saved = Act(_ana, new LibraryActionRequest { Action = LibraryActions.Save, QueryId = query.Id, SqlText = "SELECT 1;\nSELECT 2;\n", BaseVersion = 1 });
+
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Equal(1, saved.Query!.Version);
+        Assert.Equal("SELECT 1;\r\nSELECT 2;\r\n", _library.Get(_ana, null, query.Id).Query!.SqlText);
+        // One line end less is a change.
+        Assert.Equal(2, Act(_ana, new LibraryActionRequest { Action = LibraryActions.Save, QueryId = query.Id, SqlText = "SELECT 1;\nSELECT 2;", BaseVersion = 1 }).Query!.Version);
+    }
+
+    [Fact]
+    public void A_duplicate_of_a_query_with_a_long_name_still_ends_in_copy()
+    {
+        var query = SaveAs(_ana, new string('x', 200), "SELECT 1;");
+
+        var copy = Act(_ana, new LibraryActionRequest { Action = LibraryActions.Duplicate, QueryId = query.Id }).Query!;
+
+        Assert.Equal(new string('x', 193) + " (copy)", copy.Name);
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, LQ-12: a person's own query in a deleted branch was "deleted, or you no longer have access to it".
+    /// Recently deleted lists the top folder of the branch only, so the sentence names that one.
+    /// </summary>
+    [Fact]
+    public void A_save_or_a_read_of_a_deleted_query_says_where_it_can_be_restored_while_it_can()
+    {
+        var year = Act(_ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, Name = "Year" }).Folder!;
+        var march = Act(_ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, Name = "March", FolderId = year.Id }).Folder!;
+        var nested = Act(_ana, new LibraryActionRequest { Action = LibraryActions.SaveAs, Name = "Sales", FolderId = march.Id, SqlText = "SELECT 1;" }).Query!;
+        var alone = SaveAs(_ana, "Alone", "SELECT 1;");
+        Assert.True(Act(_ana, new LibraryActionRequest { Action = LibraryActions.Delete, QueryId = alone.Id }).Ok);
+        Assert.True(Act(_ana, new LibraryActionRequest { Action = LibraryActions.DeleteFolder, FolderId = year.Id }).Ok);
+        void Says(LibraryCaller who, string id, string sentence)
+        {
+            var saved = Act(who, new LibraryActionRequest { Action = LibraryActions.Save, QueryId = id, SqlText = "SELECT 2;", BaseVersion = 1 });
+            Assert.Equal((LibraryStatuses.NotFound, sentence), (saved.Status, saved.Message));
+            Assert.Equal((false, sentence), (_library.Get(who, null, id).Ok, _library.Get(who, null, id).Message));
+        }
+
+        Says(_ana, alone.Id, "This saved query was deleted. You can restore it from Recently deleted on the Saved queries page.");
+        Says(_ana, nested.Id, "This saved query was deleted, and so was the folder Year it was in. You can restore the folder from Recently deleted on the Saved queries page.");
+        // Nothing is told to somebody else, nor to a reviewer.
+        Says(_ben, alone.Id, LibraryTexts.NotFound);
+        Says(_ben, nested.Id, LibraryTexts.NotFound);
+        Assert.Equal(LibraryTexts.NotFound, _library.Get(_reviewer, _ana.UserId, alone.Id).Message);
+
+        _kit.Advance(LibraryStore.DeletedKeptFor + TimeSpan.FromMinutes(1));
+        Says(_ana, alone.Id, LibraryTexts.NotFound);
+        Says(_ana, nested.Id, LibraryTexts.NotFound);
+    }
+
     [Fact]
     public void Versions_are_capped_at_100_the_oldest_dropped()
     {
@@ -334,6 +450,10 @@ public sealed class LibraryStoreTests : IDisposable
         Assert.Equal(100, versions.Length);
         Assert.Equal(105, versions.First().Version);
         Assert.Equal(6, versions.Last().Version);
+        // The query is there: only the version is gone.
+        Assert.Equal(LibraryTexts.VersionNotFound, _library.GetVersion(_ana, null, query.Id, 5).Message);
+        Assert.Equal(LibraryTexts.VersionNotFound,
+            Act(_ana, new LibraryActionRequest { Action = LibraryActions.RestoreVersion, QueryId = query.Id, Version = 5 }).Message);
     }
 
     [Fact]
@@ -424,6 +544,73 @@ public sealed class LibraryStoreTests : IDisposable
     }
 
     // --- limits and import ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// UI test 2026-12-29, LQ-14: Recently deleted lists a deleted folder alone, so its row says what goes with it: everything
+    /// below it, also a query deleted from it before, which is on no list any more.
+    /// </summary>
+    [Fact]
+    public void A_deleted_folder_says_how_much_goes_with_it()
+    {
+        var bin = Act(_ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, Name = "Bin" }).Folder!;
+        var inside = Act(_ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, Name = "Inside", FolderId = bin.Id }).Folder!;
+        var empty = Act(_ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, Name = "Empty" }).Folder!;
+        var early = SaveAs(_ana, "Early", "SELECT 1;", bin.Id);
+        SaveAs(_ana, "Late", "SELECT 2;", bin.Id);
+        SaveAs(_ana, "Deep", "SELECT 3;", inside.Id);
+        Assert.Null(Assert.Single(_library.Tree(_ana, null).Folders, f => f.Id == bin.Id).QueryCount);
+        Act(_ana, new LibraryActionRequest { Action = LibraryActions.Delete, QueryId = early.Id });
+        _kit.Advance(TimeSpan.FromMinutes(1));
+        Act(_ana, new LibraryActionRequest { Action = LibraryActions.DeleteFolder, FolderId = bin.Id });
+        Act(_ana, new LibraryActionRequest { Action = LibraryActions.DeleteFolder, FolderId = empty.Id });
+
+        var deleted = _library.Deleted(_ana, null);
+
+        Assert.Empty(deleted.Queries);
+        Assert.Equal(new[] { ("Bin", (int?)3, (int?)1, (int?)1), ("Empty", 0, 0, 0) },
+            deleted.Folders.Select(f => (f.Name, f.QueryCount, f.SubfolderCount, f.DeletedEarlierCount)));
+        Assert.Equal(3, _library.Deleted(_reviewer, _ana.UserId).Folders.Single(f => f.Id == bin.Id).QueryCount);
+    }
+
+    /// <summary>UI test 2026-12-29, LQ-20: the text can be read before Restore or Delete permanently, and the row says when it was deleted.</summary>
+    [Fact]
+    public void A_query_in_recently_deleted_can_be_read_by_those_who_see_it_there()
+    {
+        var gone = SaveAs(_ana, "Gone", "SELECT 'gone';");
+        var folder = Act(_ana, new LibraryActionRequest { Action = LibraryActions.CreateFolder, Name = "Old" }).Folder!;
+        var inFolder = SaveAs(_ana, "Inside", "SELECT 1;", folder.Id);
+        var live = SaveAs(_ana, "Live", "SELECT 1;");
+        _kit.Advance(TimeSpan.FromDays(2));
+        Act(_ana, new LibraryActionRequest { Action = LibraryActions.Delete, QueryId = gone.Id });
+        Act(_ana, new LibraryActionRequest { Action = LibraryActions.DeleteFolder, FolderId = folder.Id });
+
+        Assert.Equal(_kit.Now, Assert.Single(_library.Deleted(_ana, null).Queries).DeletedUtc);
+        var read = _library.GetDeleted(_ana, null, gone.Id);
+        Assert.True(read.Ok, read.Message);
+        Assert.Equal(("SELECT 'gone';", (DateTimeOffset?)_kit.Now), (read.Query!.SqlText, read.Query.DeletedUtc));
+        Assert.False(_library.Get(_ana, null, gone.Id).Ok);   // Open and Save still find it gone
+
+        // Not what the list does not show: a live query, one that went with its folder, somebody else's.
+        void NotThere(LibraryCaller who, string? forUser, string id)
+        {
+            var reply = _library.GetDeleted(who, forUser, id);
+            Assert.Equal((false, "This query is no longer in Recently deleted."), (reply.Ok, reply.Message));
+            Assert.Null(reply.Query);
+        }
+        NotThere(_ana, null, live.Id);
+        NotThere(_ana, null, inFolder.Id);
+        NotThere(_ana, null, "nothing");
+        NotThere(_ben, null, gone.Id);
+        NotThere(_ben, _ana.UserId, gone.Id);
+        NotThere(_reviewer, null, gone.Id);
+
+        Assert.Empty(_audit.Of(AuditEvents.ReviewQuery));
+        Assert.Equal("SELECT 'gone';", _library.GetDeleted(_reviewer, _ana.UserId, gone.Id).Query!.SqlText);
+        Assert.Equal("query:" + gone.Id, Assert.Single(_audit.Of(AuditEvents.ReviewQuery)).Target);
+
+        _kit.Advance(LibraryStore.DeletedKeptFor);
+        NotThere(_ana, null, gone.Id);
+    }
 
     [Fact]
     public void Text_over_10_MB_in_characters_or_utf8_bytes_is_refused()
@@ -529,6 +716,76 @@ public sealed class LibraryStoreTests : IDisposable
         var hit = Assert.Single(_library.Search(_ana, null, "reorder", 0, 50).Queries);
         Assert.Contains("reorder", hit.Excerpt, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(_library.Search(_ana, null, "nothing-like-this", 0, 50).Queries);
+    }
+
+    /// <summary>UI test 2026-12-29, LQ-6: Enter in "Open saved query…" opens the first match, so a query of exactly that name leads, before
+    /// those whose text is full of the word.</summary>
+    [Theory]
+    [InlineData("Orders", "Orders")]
+    [InlineData("Orders", " orders ")]
+    [InlineData("Übersicht", "übersicht")]   // SQLite's NOCASE knows only A to Z
+    [InlineData("Отчёт", "ОТЧЁТ")]
+    public void Search_puts_the_query_of_that_name_first(string name, string typed)
+    {
+        SaveAs(_ana, name + " by month", $"{name} {name}");
+        SaveAs(_ana, "Late", $"SELECT * FROM {name} -- {name}");
+        SaveAs(_ana, name, "SELECT OrderID, CustomerID, ShipName, ShipCity FROM dbo.Sales WHERE CustomerID IS NOT NULL AND ShipCity IS NOT NULL ORDER BY ShipCity, ShipName;");
+
+        Assert.Equal(name, _library.Search(_ana, null, typed, 0, 1).Queries.Single().Name);
+        Assert.Equal(3, _library.Search(_ana, null, typed, 0, 50).Queries.Length);
+    }
+
+    /// <summary>UI test 2026-12-29, LQ-2: the excerpt cost grew with the square of the hits in one text, so a data script made a
+    /// search for a common word unanswerable (1.6 MB: 5 to 6 s; 3 MB: no answer in 25 s), for everyone who sees its folder.</summary>
+    [Fact]
+    public void A_large_script_full_of_the_word_does_not_hold_the_search_up()
+    {
+        var script = string.Concat(Enumerable.Range(0, 60_000).Select(i =>
+            $"INSERT INTO dbo.Orders (OrderID, CustomerID, Freight) VALUES ({10000 + i}, 'ALFKI', {i % 97}.5);\n"));
+        Assert.True(script.Length > 4_000_000);
+        SaveAs(_ana, "Data script", script);
+        SaveAs(_ana, "Small", "INSERT INTO dbo.Small VALUES (1);");
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var reply = _library.Search(_ana, null, "insert", 0, 200);
+        clock.Stop();
+
+        Assert.Equal(2, reply.Total);
+        var hit = reply.Queries.Single(q => q.Name == "Data script");
+        Assert.StartsWith("INSERT INTO dbo.Orders", hit.Excerpt);
+        Assert.True(hit.Excerpt!.Length < 300, hit.Excerpt);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"search took {clock.ElapsedMilliseconds} ms");
+    }
+
+    [Theory]
+    [InlineData("reorder", "SELECT * FROM dbo.Inventory WHERE quantity < reorder_level;", "reorder_level")]
+    [InlineData("customer region", "SELECT customer FROM a; SELECT x, y, z, w, v, u, t, s, r, q FROM b; SELECT customer, region FROM c;", "customer, region")]
+    [InlineData("order_id", "SELECT an_order, order_id FROM dbo.Sales;", "order_id")]
+    [InlineData("cafe", "SELECT * FROM dbo.Places WHERE name = N'Café Central';", "Café Central")]
+    [InlineData("عميل", "SELECT 1 AS n; -- كل عميل جديد", "عميل")]
+    public void The_excerpt_shows_the_place_the_words_were_found(string search, string sql, string shown)
+    {
+        SaveAs(_ana, "Report", sql);
+
+        var hit = Assert.Single(_library.Search(_ana, null, search, 0, 50).Queries);
+
+        Assert.Contains(shown, hit.Excerpt);
+    }
+
+    [Fact]
+    public void The_excerpt_is_a_few_words_marked_where_it_was_cut_and_comes_from_what_matched()
+    {
+        SaveAs(_ana, "Long", string.Join(" ", Enumerable.Range(0, 500).Select(i => "col" + i)) + " needle " + string.Join(" ", Enumerable.Range(500, 500).Select(i => "col" + i)));
+        SaveAs(_ana, "Blob", "SELECT 0x" + new string('A', 100_000) + " AS haystack;");
+        Act(_ana, new LibraryActionRequest { Action = LibraryActions.SaveAs, Name = "Monthly", Description = "Finance close checklist", SqlText = "SELECT 1;" });
+
+        var cut = Assert.Single(_library.Search(_ana, null, "needle", 0, 50).Queries).Excerpt!;
+        Assert.StartsWith("…col49", cut);
+        Assert.EndsWith("…", cut);
+        Assert.Contains(" needle col500 ", cut);
+        Assert.InRange(Assert.Single(_library.Search(_ana, null, "haystack", 0, 50).Queries).Excerpt!.Length, 10, 300);
+        Assert.Equal("Finance close checklist", Assert.Single(_library.Search(_ana, null, "finance", 0, 50).Queries).Excerpt);
+        Assert.Equal("Long", Assert.Single(_library.Search(_ana, null, "long", 0, 50).Queries).Excerpt);
     }
 
     [Fact]

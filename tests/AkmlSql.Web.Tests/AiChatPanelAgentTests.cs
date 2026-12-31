@@ -1,5 +1,6 @@
 using AkmlSql.Web.Services;
 using AkmlSql.Web.Shared;
+using AkmlSql.Web.Tests.Shell;
 using Bunit;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
@@ -89,6 +90,23 @@ public sealed class AiChatPanelAgentTests : BunitContext
         var notice = Assert.Single(cut.FindAll("[data-testid='chat-notice']"));
         Assert.Equal($"Now answering with {GeminiLabel}.", notice.TextContent.Trim());
         Assert.Null(_history.Saved);   // a notice is not a turn
+    }
+
+    // UI test 2026-12-29, VA-2: the scan of NameDirectionTests cannot see a name that comes through a string.
+    [Fact]
+    public async Task An_Arabic_agent_name_takes_its_direction_from_its_own_letters()
+    {
+        _vault.Configs[1].DisplayName = NameText.Arabic;
+        _client.Gate = new TaskCompletionSource();
+        var cut = Render<AiChatPanel>();
+        await cut.Find("select[data-testid='chat-agent-select']").ChangeAsync(new ChangeEventArgs { Value = "a2" });
+        Send(cut, "Explain sys.databases");
+
+        cut.WaitForAssertion(() => Assert.Contains($"Asking {NameText.Arabic}", cut.Find(".akml-chat-thinking").TextContent));
+        Assert.Contains(NameText.Arabic, cut.Find("[data-testid='chat-notice']").TextContent);
+        Assert.Contains(NameText.Arabic, cut.Find(".akml-chat-role-assistant .akml-chat-role-label").TextContent);
+        NameText.AssertFollowsItsOwnDirection(cut);
+        _client.Gate.SetResult();
     }
 
     [Fact]

@@ -47,6 +47,32 @@ public static partial class BackupArchive
         return ParseHeader(bytes);
     }
 
+    /// <summary>
+    /// UI test 2026-12-29, CC-3: whether the file is all there, without a passphrase. The lengths of the chunks must lead exactly
+    /// to the end of the file. They are not secret, and nothing about the passphrase follows from them.
+    /// </summary>
+    /// <exception cref="DamagedBackupException">The header can be read and the chunks behind it are cut off or damaged.</exception>
+    public static void CheckLayout(Stream input)
+    {
+        ReadHeader(input);
+        try
+        {
+            for (var final = false; !final;)
+            {
+                var count = ReadLength(input);
+                var end = input.Position + count + 16;
+                final = end == input.Length;
+                if (count is < 0 or > ChunkSize || end > input.Length || (!final && count != ChunkSize)) throw new DamagedBackupException();
+                input.Position = end;
+            }
+        }
+        catch (EndOfStreamException ex) { throw new DamagedBackupException(ex); }
+    }
+
+    /// <summary>What a damaged file throws. A disk that cannot be read or is full is not among them.</summary>
+    private static bool IsDamage(Exception ex) =>
+        ex is InvalidDataException or CryptographicException or EndOfStreamException or OverflowException or JsonException or FormatException;
+
     private static BackupHeader ParseHeader(byte[] bytes)
     {
         var header = JsonSerializer.Deserialize<BackupHeader>(bytes, Json) ?? throw new InvalidDataException("Missing backup header.");
@@ -60,6 +86,7 @@ public static partial class BackupArchive
     }
 
     /// <summary>Output is untrusted until this method returns: callers use a private encrypted spool, never a live store.</summary>
+    /// <exception cref="DamagedBackupException">The first chunk opened, so the passphrase is right, and the rest does not.</exception>
     public static BackupHeader Decrypt(Stream input, Stream output, string passphrase)
     {
         var magic = new byte[8]; input.ReadExactly(magic);
@@ -69,7 +96,7 @@ public static partial class BackupArchive
         var bytes = new byte[length]; input.ReadExactly(bytes); var header = ParseHeader(bytes);
         var key = BackupKeyStore.DeriveKey(passphrase, Convert.FromBase64String(header.Kdf.Salt), header.Kdf.Iterations);
         var prefix = Convert.FromBase64String(header.Cipher.NoncePrefix); var hash = HeaderHash(bytes);
-        var cipher = new byte[ChunkSize]; var plain = new byte[ChunkSize]; var tag = new byte[16]; uint index = 0;
+        var cipher = new byte[ChunkSize]; var plain = new byte[ChunkSize]; var tag = new byte[16]; uint index = 0; var opened = false;
         try
         {
             using var aes = new AesGcm(key, 16); var final = false;
@@ -79,7 +106,14 @@ public static partial class BackupArchive
                 if (count is < 0 or > ChunkSize) throw new InvalidDataException("Invalid backup chunk.");
                 input.ReadExactly(cipher.AsSpan(0, count)); input.ReadExactly(tag);
                 final = input.Position == input.Length;
-                aes.Decrypt(Nonce(prefix, index), cipher.AsSpan(0, count), tag, plain.AsSpan(0, count), Aad(hash, final));
+                try { aes.Decrypt(Nonce(prefix, index), cipher.AsSpan(0, count), tag, plain.AsSpan(0, count), Aad(hash, final)); }
+                catch (AuthenticationTagMismatchException) when (index == 0)
+                {
+                    // Cut off right behind the first chunk, or with something behind the only one: it opens as what it was written as.
+                    aes.Decrypt(Nonce(prefix, index), cipher.AsSpan(0, count), tag, plain.AsSpan(0, count), Aad(hash, !final));
+                    throw new DamagedBackupException();
+                }
+                opened = true;
                 output.Write(plain, 0, count); CryptographicOperations.ZeroMemory(plain);
                 if (!final && count != ChunkSize) throw new InvalidDataException("Short non-final backup chunk.");
                 if (!final) index = checked(index + 1);
@@ -87,6 +121,7 @@ public static partial class BackupArchive
             if (!final) throw new InvalidDataException("Missing final backup chunk.");
             return header;
         }
+        catch (Exception ex) when (opened && IsDamage(ex)) { throw new DamagedBackupException(ex); }
         finally { CryptographicOperations.ZeroMemory(key); CryptographicOperations.ZeroMemory(plain); }
     }
 

@@ -59,7 +59,7 @@ namespace AkmlSql.Core.Text
             var name = (type ?? SqlTypeName.Parse(null)).MatchName;
             // An empty binary value is "0x" in SSMS, not an empty string.
             if (wire.Length == 0 && !IsBinary(name, clrHint)) return new DisplayValue(string.Empty, isEmptyString: true);
-            if (EngineCutIndicator.IsIndicator(wire)) return new DisplayValue(wire, isEngineCut: true);
+            if (EngineCutIndicator.IsOnlyTheSize(wire, type)) return new DisplayValue(wire, isEngineCut: true);
 
             if (IsBinary(name, clrHint)) return BinaryText(wire, fullText);
 
@@ -94,9 +94,10 @@ namespace AkmlSql.Core.Text
             }
         }
 
-        /// <summary>A binary column by its declared name (<see cref="SqlTypeName.IsBinaryType"/>), else by the CLR hint.</summary>
+        /// <summary>A binary column by its CLR hint, which alone tells SQL Server's geography (bytes) from PostGIS's (text; UI test
+        /// 2026-12-29, PO-1), else by its declared name (<see cref="SqlTypeName.IsBinaryType"/>).</summary>
         private static bool IsBinary(string name, int clrHint) =>
-            name.Length == 0 ? clrHint == ClrTypeHint.Binary : SqlTypeName.IsBinaryType(name);
+            clrHint == ClrTypeHint.Binary || SqlTypeName.IsBinaryType(name);
 
         private static string DateOnly(string wire)
         {

@@ -39,6 +39,9 @@ namespace AkmlSql.Core.Ipc.Messages
         public const string Versions = "versions";
         public const string GetVersion = "getVersion";
         public const string Deleted = "deleted";
+
+        /// <summary>The text of a query in Recently deleted (UI test 2026-12-29, LQ-20), for those that list shows it to.</summary>
+        public const string GetDeleted = "getDeleted";
     }
 
     public static class LibraryConnectionRefs
@@ -89,6 +92,18 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(5)] public string Access { get; set; } = FolderAccessLevels.Owner;
 
         [Key(6)] public DateTimeOffset? DeletedUtc { get; set; }
+
+        /// <summary>
+        /// <c>deleted</c> only (UI test 2026-12-29, LQ-14): the queries that go with the folder when it is removed for good, in its
+        /// subfolders too, whenever they were deleted. Null from an engine that does not count.
+        /// </summary>
+        [Key(7)] public int? QueryCount { get; set; }
+
+        /// <summary><c>deleted</c> only: the folders below it.</summary>
+        [Key(8)] public int? SubfolderCount { get; set; }
+
+        /// <summary><c>deleted</c> only: how many of <see cref="QueryCount"/> were deleted before the folder was.</summary>
+        [Key(9)] public int? DeletedEarlierCount { get; set; }
     }
 
     public static class FolderKinds
@@ -136,9 +151,12 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>The asking account can still use the linked connection.</summary>
         [Key(11)] public bool ConnectionUsable { get; set; }
+
+        /// <summary>When it went to Recently deleted; null for a live query. Key 12 is the text in <see cref="QueryDto"/>.</summary>
+        [Key(13)] public DateTimeOffset? DeletedUtc { get; set; }
     }
 
-    /// <summary>A whole saved query: the header fields (keys 0–11) and the text.</summary>
+    /// <summary>A whole saved query: the header fields (keys 0–11 and 13) and the text.</summary>
     [MessagePackObject]
     public class QueryDto
     {
@@ -167,6 +185,8 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(11)] public bool ConnectionUsable { get; set; }
 
         [Key(12)] public string SqlText { get; set; } = string.Empty;
+
+        [Key(13)] public DateTimeOffset? DeletedUtc { get; set; }
     }
 
     [MessagePackObject]
@@ -295,6 +315,12 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(1)] public string FolderId { get; set; } = string.Empty;
 
         [Key(2)] public FolderGrantDto[] Grants { get; set; } = Array.Empty<FolderGrantDto>();
+
+        /// <summary>
+        /// <c>set</c>: the <see cref="FolderGrantsResponse.GrantsVersion"/> the change was made from; the list is kept as it is
+        /// when it changed since. Null, as a page from before this key sends: no check.
+        /// </summary>
+        [Key(3)] public string? GrantsVersion { get; set; }
     }
 
     [MessagePackObject]
@@ -318,5 +344,11 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(1)] public FolderGrantDto[] Grants { get; set; } = Array.Empty<FolderGrantDto>();
 
         [Key(2)] public string? Message { get; set; }
+
+        /// <summary>Which list <see cref="Grants"/> is, to send back with a change of it. Null from engines before this key.</summary>
+        [Key(3)] public string? GrantsVersion { get; set; }
+
+        /// <summary><c>set</c> was refused because the list changed since the version it named; nothing was saved.</summary>
+        [Key(4)] public bool Conflict { get; set; }
     }
 }

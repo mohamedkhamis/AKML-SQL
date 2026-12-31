@@ -76,6 +76,16 @@ public static class TeamAccessMap
     /// <summary>The rule for <paramref name="messageType"/>, or null when it has none (and is therefore refused).</summary>
     public static TeamAccessRule? For(int messageType) => Rules.TryGetValue(messageType, out var rule) ? rule : null;
 
+    /// <summary>
+    /// UI test 2026-12-29, SI-21: what a page nobody touches sends on its own — the schema check every 30 seconds with the reads
+    /// that follow it, and settings, account and connection reads after a notice or a retry. It does not count as activity; a
+    /// person at the page is told by the requests they make and by <c>Ping</c>, which the page sends for keys and clicks. What a page
+    /// reads anew after a notice needs no entry here (CD-4: <c>BridgeConnection.IsReadingAfterNotice</c>).
+    /// </summary>
+    public static bool IsSentByThePageItself(int messageType) => messageType is MessageTypes.SchemaChecksumRequest
+        or MessageTypes.SchemaPhaseARequest or MessageTypes.SchemaPhaseBRequest or MessageTypes.PreferencesRequest or MessageTypes.AccountGetRequest
+        or MessageTypes.ConnectionsListRequest;
+
     private static Dictionary<int, TeamAccessRule> Build()
     {
         var s = TeamAccessRule.SignedIn;

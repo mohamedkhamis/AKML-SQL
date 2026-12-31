@@ -217,6 +217,21 @@ namespace AkmlSql.Core.Config
             return t != null && t.Id != "custom" && !t.IsLocal ? t.Name : providerLabel;
         }
 
+        /// <summary>
+        /// What a message calls the service an agent talks to: a known service's or a provider's own
+        /// name ("Groq", "Kimi (Moonshot)"); for a custom endpoint nobody knows, the agent's name, else
+        /// the server ("localhost:8000") — never the id "custom" (UI test 2026-12-29, SS-8).
+        /// </summary>
+        public static string ServiceName(string? providerId, string? endpoint, string? agentName = null)
+        {
+            var provider = AiProviderIds.Normalize(providerId);
+            var display = AiProviderIds.DisplayName(provider);
+            var label = Label(provider, endpoint, display);
+            if (provider != AiProviderIds.Custom || label != display) return label;
+            if (!string.IsNullOrWhiteSpace(agentName)) return agentName!.Trim();
+            return Uri.TryCreate(endpoint?.Trim(), UriKind.Absolute, out var uri) && uri.Authority.Length > 0 ? uri.Authority : display;
+        }
+
         /// <summary>The first-party cloud providers whose endpoint box stays empty (their standard endpoint is used).</summary>
         internal static bool UsesStandardEndpoint(string providerId) =>
             providerId == AiProviderIds.Anthropic || providerId == AiProviderIds.OpenAI ||

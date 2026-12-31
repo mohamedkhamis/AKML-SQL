@@ -1,0 +1,135 @@
+@*
+    UI test 2026-12-29, SI-21 (contracts/web-ui.md §2): with Team mode on, a session that nobody uses ends after the policy's idle
+    time. This tells the engine that somebody is at the page, also when what they do asks the engine nothing, and shows the engine's
+    warning a minute before the end until somebody is, in this window or another one of the session. It renders nothing.
+*@
+@using AkmlSql.Core.Ipc
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@using MessagePack
+@implements IAsyncDisposable
+@inject IServiceProvider Services
+@inject IEngineBridge Bridge
+@inject INotificationService Notifications
+@inject IJSRuntime JS
+
+@code {
+    // Optional, as in AccountMenu: pages and tests built without Team mode have no account service.
+    private ITeamAccount? Team;
+    private DotNetObjectReference<IdleWatch>? _self;
+    private IJSObjectReference? _module, _watch;
+    private bool _watching, _disposed;
+    private int? _warning;
+    private bool _untold;   // somebody was here while the link was down
+
+    protected override void OnInitialized()
+    {
+        Team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        if (Team == null) return;
+        Team.Changed += OnChanged;
+        Bridge.StateChanged += OnState;
+        Bridge.NotificationReceived += OnNotice;
+    }
+
+    private bool SignedIn => Team is { IsTeamOn: true, Account: not null };
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // SI-14: loaded with the workspace, whatever its page needs, because it notes that somebody works here (cameAfterWork).
+        if (firstRender) await LoadUiAsync();
+        if (_watching || !SignedIn) return;
+        _watching = true;
+        try
+        {
+            _self = DotNetObjectReference.Create(this);
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-idle.js");
+            if (_module != null) _watch = await _module.InvokeAsync<IJSObjectReference>("watchActivity", _self);
+            if (_disposed) await StopAsync();
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is going away */ }
+    }
+
+    private async Task LoadUiAsync()
+    {
+        try
+        {
+            var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (ui != null) await ui.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is going away */ }
+    }
+
+    /// <summary>Somebody pressed a key or clicked (at most every 30 seconds): the engine keeps the session.</summary>
+    [JSInvokable]
+    public async Task OnActivityAsync()
+    {
+        DismissWarning();
+        if (!SignedIn) return;
+        // The engine does not count the page's own reconnect, so what was done meanwhile is told when the link is back.
+        _untold = Bridge.State != BridgeState.Open;
+        if (_untold) return;
+        try
+        {
+            await Bridge.SendAsync<EngineStatusInfo, EngineStatusInfo>(MessageTypes.Ping, new EngineStatusInfo(), CancellationToken.None);
+        }
+        // While a password change is due the engine refuses it, but has counted it. Without a link it is told later.
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException) { _untold = Bridge.State != BridgeState.Open; }
+    }
+
+    private void OnNotice(RpcMessage message)
+    {
+        if (message.MessageType != MessageTypes.AccountNotice || message.Payload == null) return;
+        AccountNoticeMessage notice;
+        try { notice = MessagePackSerializer.Deserialize<AccountNoticeMessage>(message.Payload); }
+        catch (MessagePackSerializationException) { return; }
+        if (notice.Kind == AccountNoticeKinds.IdleCleared) DismissWarning();
+        if (notice.Kind != AccountNoticeKinds.IdleWarning || string.IsNullOrWhiteSpace(notice.Text)) return;
+        DismissWarning();   // one at a time
+        Notifications.NotifyUntilDismissed(notice.Text, NotificationKind.Warning);
+        _warning = Notifications.Visible.LastOrDefault(n => n.Text == notice.Text)?.Id;
+    }
+
+    private void OnState(BridgeState state)
+    {
+        // Signed out, or the link went and with it what the engine said: it warns again when the page is back.
+        if (state != BridgeState.Open) DismissWarning();
+        else if (_untold) _ = InvokeAsync(OnActivityAsync);
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void DismissWarning()
+    {
+        if (_warning is not { } id) return;
+        _warning = null;
+        Notifications.Dismiss(id);
+    }
+
+    private async Task StopAsync()
+    {
+        try
+        {
+            if (_watch != null)
+            {
+                await _watch.InvokeVoidAsync("dispose");
+                await _watch.DisposeAsync();
+            }
+            if (_module != null) await _module.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+        _self?.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (Team != null)
+        {
+            Team.Changed -= OnChanged;
+            Bridge.StateChanged -= OnState;
+            Bridge.NotificationReceived -= OnNotice;
+        }
+        DismissWarning();
+        await StopAsync();
+    }
+}

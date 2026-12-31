@@ -63,6 +63,66 @@ public sealed class ResultsPaneComponentTests : IDisposable
         Assert.NotNull(cut.Find("[data-testid=results-pane]"));
     }
 
+    // UI test 2026-12-29, CN-5: why the connection is gone stays readable in the pane, with or without a result, on every tab.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_connection_that_was_taken_away_is_named_until_the_tab_connects_again(bool hasResult)
+    {
+        var session = new SqlSessionState("tab-1") { RevokedText = "Your access to Sales (prod) was removed." };
+        var cut = _ctx.Render<ResultsPaneComponent>(p => p
+            .Add(x => x.Result, hasResult ? Sets(GridTestHost.EditableSet()) : null).Add(x => x.Session, session));
+
+        Assert.Equal("Disconnected. Your access to Sales (prod) was removed.", cut.Find("[data-testid=results-connection-lost]").TextContent.Trim());
+        if (hasResult) Assert.Equal(ResultsPaneComponent.LostReason, cut.FindComponent<ResultSetGrid>().Instance.FrozenReason);
+
+        session.RevokedText = null;
+        session.IsConnected = true;
+        cut.Render(p => p.Add(x => x.Session, session));
+
+        Assert.Empty(cut.FindAll("[data-testid=results-connection-lost]"));
+        if (hasResult) Assert.Null(cut.FindComponent<ResultSetGrid>().Instance.FrozenReason);
+    }
+
+    /// <summary>UI test 2026-12-29, RT-13: the line over the grid said to run the query again, and that discards the changes. Connecting is enough.</summary>
+    [Fact]
+    public void With_changes_waiting_a_lost_connection_says_how_to_keep_them()
+    {
+        var session = new SqlSessionState("tab-1") { IsConnected = true };
+        var cut = _ctx.Render<ResultsPaneComponent>(p => p.Add(x => x.Result, Sets(GridTestHost.EditableSet(), GridTestHost.EditableSet())).Add(x => x.Session, session));
+        cut.FindComponents<ResultSetGrid>()[0].Find("[data-testid=results-cell-0-1]").DoubleClick();
+        cut.Find("[data-testid=results-cell-input]").Change("changed");
+
+        session.IsConnected = false;
+        session.RevokedText = "Your access to Sales (prod) was removed.";
+        cut.Render(p => p.Add(x => x.Session, session));
+
+        var grids = cut.FindComponents<ResultSetGrid>();
+        Assert.Equal(ResultsPaneComponent.LostWithChangesReason, grids[0].Instance.FrozenReason);
+        Assert.Equal(ResultsPaneComponent.LostReason, grids[1].Instance.FrozenReason);
+
+        grids[0].Find("[data-testid=results-discard-0]").Click();
+
+        cut.WaitForAssertion(() => Assert.Equal(ResultsPaneComponent.LostReason, cut.FindComponents<ResultSetGrid>()[0].Instance.FrozenReason));
+    }
+
+    // UI test 2026-12-29 (final check): with the run it stopped, the reason stood twice, one line above the other.
+    [Theory]
+    [InlineData(ResultsPaneComponent.MessagesTab, "An administrator changed Reports.", false)]
+    [InlineData(ResultsPaneComponent.MessagesTab, null, true)]                      // the messages do not say it
+    [InlineData(ResultsPaneComponent.MessagesTab, "The server restarted.", true)]   // nor here
+    [InlineData(ResultsPaneComponent.ResultsTab, "An administrator changed Reports.", true)]
+    public void The_reason_is_not_repeated_above_the_messages_that_give_it(string tab, string? stopped, bool shown)
+    {
+        const string reason = "An administrator changed Reports.";
+        var cut = _ctx.Render<ResultsPaneComponent>(p => p
+            .Add(x => x.Result, new ExecuteQueryResult { Status = ExecuteStatus.Cancelled, StoppedReason = stopped }).Add(x => x.ActiveTab, tab)
+            .Add(x => x.Session, new SqlSessionState("tab-1") { RevokedText = reason }));
+
+        Assert.Equal(shown ? 1 : 0, cut.FindAll("[data-testid=results-connection-lost]").Count);
+        Assert.Equal(stopped == reason, cut.Find("[data-testid=results-panel-messages]").TextContent.Contains(reason));
+    }
+
     /// <summary>Review WEB-08: the old grids are not just dimmed while a query runs — they take no edit, because the new
     /// result would replace them (and their pending edits) without asking.</summary>
     [Fact]
@@ -126,8 +186,30 @@ public sealed class ResultsPaneComponentTests : IDisposable
         var running = cut.Find("[data-testid=results-running]");
         Assert.Contains("00:00:03", running.TextContent);
         Assert.Contains("Cancel stops the running statement.", running.TextContent);   // spec 043: the engine reads it mid-run (R3)
-        Assert.Contains("akml-results-stale", cut.Find("[data-testid=results-content]").ClassName);
+        Assert.NotEmpty(cut.FindAll("[data-testid=results-panel-results] .akml-results-stale"));
         Assert.Equal("true", cut.Find("[data-testid=results-pane]").GetAttribute("aria-busy"));
+
+        // UI test 2026-12-29, FS-4: the line was the same after Cancel was pressed.
+        cut.Render(p => p.Add(x => x.IsCancelling, true));
+        running = cut.Find("[data-testid=results-running]");
+        Assert.Contains("Cancelling 00:00:03", running.TextContent);
+        Assert.Contains("Waiting for the server.", running.TextContent);
+        Assert.DoesNotContain("Cancel stops", running.TextContent);
+        Assert.DoesNotContain("Executing", running.TextContent);
+    }
+
+    /// <summary>UI test 2026-12-29 (VA-7): the whole pane faded, the Problems of the current text and the note about the run included.</summary>
+    [Fact]
+    public void While_running_only_the_old_rows_are_marked_stale()
+    {
+        _status.Begin();
+
+        var cut = Render(Sets(GridTestHost.ReadOnlySet()), running: true);
+
+        var stale = cut.FindAll(".akml-results-stale");
+        Assert.NotEmpty(stale);
+        Assert.All(stale, e => Assert.Equal("results-panel-results", e.Closest("[role=tabpanel]")?.GetAttribute("data-testid")));
+        Assert.Empty(Render(Sets(GridTestHost.ReadOnlySet())).FindAll(".akml-results-stale"));
     }
 
     [Fact]
@@ -211,6 +293,30 @@ public sealed class ResultsPaneComponentTests : IDisposable
         cut.WaitForAssertion(() => Assert.Equal(1, cut.Instance.PendingEditCount));
         Assert.NotNull(cut.Find("[data-testid=results-discard-1]"));
         Assert.Equal("second", cut.Find("[data-testid=results-set-1] [data-testid=results-cell-1-1]").TextContent.Trim());
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29 (found by the last testers): Blazor hands over a component reference only when the component is created. A run
+    /// that returned another number of sets made a new list, without the grids that stayed: their pending changes counted as none, and the
+    /// next run, a closed tab or a reload threw them away without the question.
+    /// </summary>
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(1, 2)]
+    [InlineData(3, 2)]
+    public void Pending_changes_count_after_a_run_with_another_number_of_sets(int before, int after)
+    {
+        static ExecuteQueryResult Editable(int count) => Sets(Enumerable.Range(0, count).Select(_ => GridTestHost.EditableSet()).ToArray());
+        var cut = Render(Editable(before));
+
+        cut.Render(p => p.Add(x => x.Result, Editable(after)));
+        for (int i = 0; i < after; i++)
+        {
+            cut.Find($"[data-testid=results-set-{i}] [data-testid=results-cell-0-1]").DoubleClick();
+            cut.Find($"[data-testid=results-set-{i}] [data-testid=results-cell-input]").Change("changed");
+            Assert.True(cut.Instance.HasPendingEdits);
+            Assert.Equal(i + 1, cut.Instance.PendingEditCount);
+        }
     }
 
     [Fact]

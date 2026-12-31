@@ -86,6 +86,53 @@ public sealed class ReviewRegressionTests(ITestOutputHelper output)
         await Assertions.Expect(page.Locator(".cm-content")).ToHaveTextAsync("SELECT 'unsaved review work';");
     }
 
+    // UI test 2026-12-29, GR-1: Re-execute ran the query on whatever database was open. It asks, and runs it where it ran.
+    [SkippableFact]
+    public async Task Re_execute_runs_the_query_on_the_database_it_ran_on_and_not_on_the_open_one()
+    {
+        await using var s = await WebAppFixture.WithSqlOrSkipAsync(output);
+        var page = s.Page;
+        await s.ExecuteAsync("SELECT DB_NAME() AS review_place;");
+        await page.GetByTestId("db-selector").ClickAsync();
+        await page.GetByTestId("db-selector-list").GetByText("master", new() { Exact = true }).ClickAsync();
+        await Assertions.Expect(page.GetByTestId("db-selector")).ToContainTextAsync("master", new() { Timeout = 30_000 });
+
+        await page.GetByTestId("nav-history").ClickAsync();
+        var row = page.GetByTestId("history-row").First;
+        await row.WaitForAsync(new() { Timeout = 30_000 });
+        await row.ClickAsync();
+        await page.GetByTestId("history-reexecute").ClickAsync();
+        var question = page.Locator("[data-dialog-id='history-reexecute-place']");
+        await Assertions.Expect(question).ToContainTextAsync("tempdb");
+        await Assertions.Expect(question).ToContainTextAsync("master");
+        await page.GetByTestId("dialog-confirm").ClickAsync();
+
+        await Assertions.Expect(page.GetByTestId("results-pane").GetByTestId("results-cell-0-0")).ToHaveTextAsync("tempdb", new() { Timeout = 30_000 });
+        await page.GetByTestId("doc-tab").First.ClickAsync();
+        await Assertions.Expect(page.GetByTestId("db-selector")).ToContainTextAsync("master");
+    }
+
+    // UI test 2026-12-29, GR-1: a script that ends with USE was kept in History with the database it ended in, and started there.
+    [SkippableFact]
+    public async Task A_script_that_ends_with_USE_is_kept_with_the_database_it_started_in()
+    {
+        await using var s = await WebAppFixture.WithSqlOrSkipAsync(output);
+        var page = s.Page;
+        await s.ExecuteAsync("SELECT DB_NAME() AS review_start;\nGO\nUSE master;");
+        await Assertions.Expect(page.GetByTestId("db-selector")).ToContainTextAsync("master", new() { Timeout = 30_000 });
+
+        await page.GetByTestId("nav-history").ClickAsync();
+        var row = page.GetByTestId("history-row").First;
+        await row.WaitForAsync(new() { Timeout = 30_000 });
+        await Assertions.Expect(row).ToContainTextAsync("tempdb");
+        await row.ClickAsync();
+        await page.GetByTestId("history-reexecute").ClickAsync();
+        var question = page.Locator("[data-dialog-id='history-reexecute-place']");
+        await Assertions.Expect(question).ToContainTextAsync("USE");
+        await page.GetByTestId("dialog-alternate").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("db-selector")).ToContainTextAsync("tempdb", new() { Timeout = 30_000 });
+    }
+
     [SkippableFact]
     public async Task Windows_1252_open_and_dotted_save_name_round_trip()
     {

@@ -1,4 +1,9 @@
 @page "/admin/folders"
+@*
+    Spec 048 (contracts/web-ui.md §10): Administration › Shared folders — every shared folder, its owner and who has access to it.
+    UI test 2026-12-29: a folder opens in Saved queries from here (LQ-29); after a refusal the list is read again, and a folder
+    that someone else deleted leaves with its dialog.
+*@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
 @using AkmlSql.Web.Services
@@ -6,39 +11,58 @@
 @using AkmlSql.Web.Shared.Library
 @inject ILibraryService Library
 @inject ITeamAdminClient Admin
-@inject IServiceProvider Services
+@inject INotificationService Notifications
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
-<AdminPage PageId="folders" Title="Shared folders">
+<AdminPage PageId="folders" Title="Shared folders" OnAvailable="OpenAsync">
     <p class="akml-hint">Shared folders and their owners. Subfolders inherit access from their shared root.</p>
-    @if (_message != null)
-    { <p class="akml-field-error" role="alert">@_message</p> }
+    <div @ref="_content">
+    <ListState Loaded="_loaded" Error="@_loadError" IsEmpty="_folders.Length == 0" OnRetry="LoadAsync" TestId="admin-folders">
+    <Empty>
+        @* UI review 2026-12-03, TA15: the empty state said what is missing but not where shared folders are made. *@
+        <p class="akml-hint akml-admin-folders-empty" data-testid="admin-folders-empty">No shared folders yet. Create one in Saved queries with New shared folder, then choose who has access here or there. <a href="saved-queries" data-testid="admin-folders-open-library">Open Saved queries</a></p>
+    </Empty>
+    <ChildContent>
     <table class="akml-table akml-table--stack" data-testid="admin-folders">
-        <thead><tr><th scope="col">Folder</th><th scope="col">Owner</th><th scope="col">Grants</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr></thead>
+        <thead><tr><th scope="col">Folder</th><th scope="col">Owner</th><th scope="col">Who has access</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr></thead>
         <tbody>
             @foreach (var root in _folders)
             {
                 var folder = root;
-                <tr data-testid="@($"admin-folder-row-{folder.Id}")">
-                    <td data-label="Folder">@folder.Name</td><td data-label="Owner">@UserName(folder.OwnerUserId)</td>
-                    <td data-label="Grants">@GrantSummary(folder.Id)</td>
+                <tr @key="folder.Id" data-testid="@($"admin-folder-row-{folder.Id}")">
+                    <td data-label="Folder"><span class="akml-folder-name" dir="auto">@folder.Name</span></td><td data-label="Owner"><span dir="auto">@UserName(folder.OwnerUserId)</span></td>
+                    <td data-label="Who has access">@GrantSummary(folder.Id)</td>
                     <td class="akml-table-actions"><div class="akml-admin-row-actions">
-                        <a class="akml-btn akml-btn--compact" href="saved-queries">Open Saved queries</a>
+                        <a class="akml-btn akml-btn--compact" href="@($"saved-queries?folder={Uri.EscapeDataString(folder.Id)}")" data-testid="admin-folder-open"
+                           aria-label="@($"Open in Saved queries: {folder.Name}")">Open in Saved queries</a>
                         @if (folder.Access == FolderAccessLevels.Owner)
-                        { <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-folder-access" @onclick="() => _editing = folder">Who has access</button> }
+                        { <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-folder-access" aria-label="@($"Who has access to {folder.Name}")" @onclick="() => _editing = folder">Who has access</button> }
                     </div></td>
                 </tr>
             }
         </tbody>
     </table>
-    @if (_folders.Length == 0)
+    </ChildContent>
+    </ListState>
+    </div>
+
+    @* Inside the page: it goes with it when the permission is taken away. *@
+    @if (_editing is { } editing)
     {
-        @* UI review 2026-12-03, TA15: the empty state said what is missing but not where shared folders are made. *@
-        <p class="akml-hint" data-testid="admin-folders-empty">No shared folders yet. Create one in Saved queries with New shared folder, then choose who has access here or there. <a href="saved-queries" data-testid="admin-folders-open-library">Open Saved queries</a></p>
+        <FolderGrantsEditor @key="editing.Id" Folder="editing" OnSaved="@((string? also) => SavedAsync(editing, also))"
+                            OnRefused="() => RefusedAsync(editing)" OnCancel="() => _editing = null" />
     }
 </AdminPage>
 
-@if (_editing is { } editing)
-{ <FolderGrantsEditor Folder="editing" OnSaved="SavedAsync" OnCancel="() => _editing = null" /> }
+<style>
+    /* A link inside a sentence is underlined: by colour alone it had 1.46:1 to the text around it, in high contrast 1.07:1
+       (axe link-in-text-block, UI test 2026-12-29). */
+    .akml-admin-folders-empty a { text-decoration: underline; }
+    /* A long name without spaces breaks: it made the table wider than the page, and Who has access was out of sight. The width
+       keeps an ordinary one in whole words. */
+    .akml-folder-name { display: inline-block; min-width: 14ch; overflow-wrap: anywhere; }
+</style>
 
 @code {
     private FolderDto[] _folders = Array.Empty<FolderDto>();
@@ -46,33 +70,120 @@
     private RoleDto[] _roles = Array.Empty<RoleDto>();
     private readonly Dictionary<string, FolderGrantDto[]> _grants = new();
     private FolderDto? _editing;
-    private string? _message;
+    private bool _loaded;
+    private string? _loadError;
+    private int _load;
+    private ElementReference _content;
+    private string? _focusNear;
+    private IJSObjectReference? _ui;
 
-    protected override async Task OnInitializedAsync()
+    /// <summary>The page is shown: when it opens, and when a permission taken away is given back. A dialog that went with the page
+    /// does not come back with it.</summary>
+    private Task OpenAsync()
     {
-        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "folders")) return;
-        await LoadAsync();
+        _editing = null;
+        return LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync() => _loadError = await ReadAsync() ?? _loadError;
+
+    /// <summary>Reads the folders and who has access; answers why the folders could not be read, and then leaves what is there as it
+    /// is. When only the access to one of them could not be read, that is in <see cref="_loadError"/>.</summary>
+    private async Task<string?> ReadAsync()
     {
+        var load = ++_load;
+        var names = Admin.DirectoryAsync();
         var tree = await Library.TreeAsync();
-        if (!tree.Ok) { _message = tree.Message ?? "The shared folders could not be read."; return; }
-        var directory = await Admin.DirectoryAsync();
+        var directory = await names;
+        if (load != _load) return _loadError;   // a later read is on its way
+        if (!tree.Ok) return tree.Message ?? "The shared folders could not be read.";
+        // Without the directory every owner and grant would be shown as an internal id.
+        if (!directory.WasRead()) return "The names of the folders' owners could not be read.";
+        var folders = tree.Folders.Where(f => f.Kind == FolderKinds.Shared && f.ParentId == null).ToArray();
+        var owned = folders.Where(f => f.Access == FolderAccessLevels.Owner).ToArray();
+        var replies = await Task.WhenAll(owned.Select(f => Library.GrantsAsync(new() { FolderId = f.Id })));
+        if (load != _load) return _loadError;
         _users = directory.Users;
         _roles = directory.Roles;
-        _folders = tree.Folders.Where(f => f.Kind == FolderKinds.Shared && f.ParentId == null).ToArray();
+        Show(folders);
         _grants.Clear();
-        foreach (var folder in _folders.Where(f => f.Access == FolderAccessLevels.Owner))
+        _loadError = null;
+        for (var i = 0; i < owned.Length; i++)
         {
-            var reply = await Library.GrantsAsync(new() { FolderId = folder.Id });
-            if (reply.Ok) _grants[folder.Id] = reply.Grants;
-            else _message = reply.Message;
+            if (replies[i].Ok) _grants[owned[i].Id] = replies[i].Grants;
+            else _loadError = replies[i].Message ?? $"Who has access to {owned[i].Name} could not be read.";
         }
+        _loaded = true;
+        return null;
+    }
+
+    /// <summary>Puts a list on screen. When a row has gone, the focus that was in it goes to the row that took its place, to the one
+    /// before it, or to what is left of the page.</summary>
+    private void Show(FolderDto[] folders)
+    {
+        bool Stays(FolderDto f) => folders.Any(n => n.Id == f.Id);
+        var gone = Array.FindLastIndex(_folders, f => !Stays(f));
+        if (gone >= 0)
+        {
+            var near = _folders.Skip(gone + 1).FirstOrDefault(Stays) ?? _folders.Take(gone).LastOrDefault(Stays);
+            _focusNear = near == null ? "a" : $"[data-testid='admin-folder-row-{near.Id}'] a";
+        }
+        _folders = folders;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusNear is not { } near || _editing != null) return;
+        _focusNear = null;
+        try
+        {
+            _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await _ui.InvokeVoidAsync("focusIfLost", _content, near);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is closing */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ui == null) return;
+        try { await _ui.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
     }
 
     private string UserName(string id) => _users.FirstOrDefault(u => u.Id == id) is { } user ? $"{user.DisplayName} ({user.Username})" : id;
-    private string GrantSummary(string id) => !_grants.TryGetValue(id, out var grants) ? "—" : grants.Length == 0 ? "Owner and administrators" :
-        string.Join(", ", grants.Select(g => $"{(g.PrincipalType == PrincipalTypes.User ? UserName(g.PrincipalId) : _roles.FirstOrDefault(r => r.Id == g.PrincipalId)?.Name ?? g.PrincipalId)}: {g.Access}"));
-    private async Task SavedAsync() { _editing = null; await LoadAsync(); }
+    private string PrincipalName(FolderGrantDto grant) => grant.PrincipalType == PrincipalTypes.User
+        ? UserName(grant.PrincipalId)
+        : _roles.FirstOrDefault(r => r.Id == grant.PrincipalId)?.Name ?? grant.PrincipalId;
+
+    /// <summary>"Analysts: view, Ana (ana): edit", each name with the direction of its own letters (UI test 2026-12-29, VA-2).</summary>
+    private RenderFragment GrantSummary(string id) => __builder =>
+    {
+        if (!_grants.TryGetValue(id, out var grants)) { @("—") return; }
+        if (grants.Length == 0) { @("Owner and administrators") return; }
+        for (var i = 0; i < grants.Length; i++)
+        {
+            if (i > 0) { @(", ") }<span dir="auto">@PrincipalName(grants[i])</span>@($": {grants[i].Access}")
+        }
+    };
+
+    /// <summary>The dialog closed itself, if it was still open.</summary>
+    private async Task SavedAsync(FolderDto folder, string? also)
+    {
+        Notifications.Notify($"Saved who has access to {folder.Name}.{(also == null ? null : " " + also)}", NotificationKind.Success);
+        await LoadAsync();
+    }
+
+    /// <summary>The dialog was refused something: the list on screen may be out of date, and the folder may be gone (as a connection
+    /// since AD-10).</summary>
+    private async Task RefusedAsync(FolderDto folder)
+    {
+        if (await ReadAsync() is { } unread)
+        {
+            _loadError = unread;   // so that the list is read again when the connection is back (CC-2)
+            return;
+        }
+        if (_folders.Any(f => f.Id == folder.Id)) return;
+        if (_editing?.Id == folder.Id) _editing = null;
+        Notifications.NotifyUntilDismissed($"The shared folder {folder.Name} was deleted meanwhile, or you no longer have access to it.", NotificationKind.Warning);
+    }
 }

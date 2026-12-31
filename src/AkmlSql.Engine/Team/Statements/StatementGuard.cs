@@ -13,7 +13,8 @@ namespace AkmlSql.Engine.Team.Statements;
 /// <param name="BatchIndex">The GO batch (0 for PostgreSQL and for an unreadable script).</param>
 /// <param name="BatchLine">The line within the batch (what a T-SQL Messages line carries).</param>
 /// <param name="Line">The line in the script (what a PostgreSQL Messages line carries, and the text says).</param>
-public sealed record StatementRefusal(int BatchIndex, int BatchLine, int Line, string Text, string? MissingClass, string Verb);
+/// <param name="Column">The column of a parse error (1-based); 0 when there is none.</param>
+public sealed record StatementRefusal(int BatchIndex, int BatchLine, int Line, string Text, string? MissingClass, string Verb, int Column = 0);
 
 /// <summary>Spec 048 (T105–T107): the check Execute and Apply make before anything runs.</summary>
 public interface IStatementGate
@@ -106,7 +107,7 @@ public sealed class StatementGuard : IStatementGate
                 refusals.Add(new StatementRefusal(0, 0, 0, StatementRefusalTexts.Unclassifiable, StatementClasses.Admin, string.Empty));
             foreach (var error in classification.SyntaxErrors.Take(MaxSyntaxErrors))
                 refusals.Add(new StatementRefusal(0, error.Line, error.Line,
-                    StatementRefusalTexts.SyntaxError(error.Line, error.Column, error.Message), StatementClasses.Admin, string.Empty));
+                    StatementRefusalTexts.SyntaxError(error.Line, error.Column, error.Message), StatementClasses.Admin, string.Empty, error.Column));
         }
         else
         {
@@ -135,29 +136,38 @@ public sealed class StatementGuard : IStatementGate
                     refusals.Add(new StatementRefusal(statement.BatchIndex, statement.BatchLine, statement.Line, databaseRefusal, null, statement.Verb));
                     continue;
                 }
-                var missing = StatementClassification.Order(classes).FirstOrDefault(c => !effective.Contains(c, StringComparer.Ordinal));
-                if (missing == null) continue;
-                // Live QA cycle 2 (M3): when only a reach outside the database list made it administration, say so by name.
-                if (missing == StatementClasses.Admin && reached != null)
-                {
-                    refusals.Add(new StatementRefusal(statement.BatchIndex, statement.BatchLine, statement.Line,
-                        StatementRefusalTexts.DatabaseReached(statement.Line, statement.Verb, reached, ConnectionName(session!), allowedDatabases!),
-                        missing, statement.Verb));
-                    continue;
-                }
-                // …and name what made it administration or a schema change when the verb alone doesn't (dynamic SQL, sp_rename).
-                var verb = statement.Reason != null && missing is StatementClasses.Admin or StatementClasses.Schema
-                    ? $"{statement.Verb} ({statement.Reason})"
-                    : statement.Verb;
-                var text = level != null && role.Contains(missing, StringComparer.Ordinal)
-                    ? StatementRefusalTexts.NotOnConnection(statement.Line, verb, ConnectionName(session!), level)
-                    : StatementRefusalTexts.MissingPermission(statement.Line, verb, missing);
-                refusals.Add(new StatementRefusal(statement.BatchIndex, statement.BatchLine, statement.Line, text, missing, statement.Verb));
+                var missing = StatementClassification.Order(classes).Where(c => !effective.Contains(c, StringComparer.Ordinal)).ToList();
+                if (missing.Count == 0) continue;
+                refusals.Add(new StatementRefusal(statement.BatchIndex, statement.BatchLine, statement.Line,
+                    TextFor(statement, missing, reached), missing[0], statement.Verb));
             }
         }
 
         if (refusals.Count > 0) Audit(userId, session, sql, kind, refusals);
         return refusals;
+
+        // UI test 2026-12-29, ER-1: everything that is missing at once. With one of several named, the next run was refused for another.
+        string TextFor(ClassifiedStatement statement, List<string> missing, string? reached)
+        {
+            // Live QA cycle 2 (M3): when only a reach outside the database list made it administration, say so by name.
+            var outside = reached != null && missing.Contains(StatementClasses.Admin);
+            var permissions = outside ? missing.Where(c => c != StatementClasses.Admin).ToList() : missing;
+            if (permissions.Count == 0)
+                return StatementRefusalTexts.DatabaseReached(statement.Line, statement.Verb, reached!, ConnectionName(session!), allowedDatabases!);
+
+            var verb = StatementRefusalTexts.WritingVerb(statement.Verb, statement.Classes);
+            // …and name what made it administration or a schema change when the verb alone doesn't (dynamic SQL, sp_rename).
+            if (statement.Reason != null && permissions.Any(c => c is StatementClasses.Admin or StatementClasses.Schema)) verb += $" ({statement.Reason})";
+            var also = outside ? StatementRefusalTexts.AlsoReaches(reached!, ConnectionName(session!), allowedDatabases!)
+                : missing.Count == 1 && missing[0] == StatementClasses.Data ? statement.Hint : null;
+
+            var lacking = permissions.Where(c => !role.Contains(c, StringComparer.Ordinal)).ToList();
+            if (lacking.Count == 0) return StatementRefusalTexts.NotOnConnection(statement.Line, verb, ConnectionName(session!), level!, also);
+            // Its level too, whatever the role lacks: with only the permissions granted the next run was refused for the level.
+            if (level != null && permissions.Any(c => !GrantLevels.ClassesOf(level).Contains(c, StringComparer.Ordinal)))
+                also = StatementRefusalTexts.AlsoNotOnConnection(ConnectionName(session!), level) + (also == null ? null : " " + also);
+            return StatementRefusalTexts.MissingPermissions(statement.Line, verb, lacking, also);
+        }
     }
 
     public string? CheckApply(string sessionId, string? runsOn = null)
@@ -190,13 +200,16 @@ public sealed class StatementGuard : IStatementGate
     {
         var text = sql ?? string.Empty;
         var shortened = text.Length > MaxAuditedText;
+        // UI test 2026-12-29, AD-19: named as a run on this connection is, so a filter by the name finds the refusal too.
+        var (connection, server, database) = AkmlSql.Engine.Execution.ExecutionAudit.PlaceOf(_team, session, session?.ConnectionString, session?.DatabaseName);
         _team.Audit.Write(new AuditEvent
         {
             Event = AuditEvents.StatementRefused,
             Outcome = AuditOutcomes.Refused,
             UserId = userId,
-            ConnectionName = session?.SharedConnectionId,
-            Database = session?.DatabaseName,
+            ConnectionName = connection,
+            Server = server,
+            Database = database,
             StatementText = shortened ? text[..MaxAuditedText] : text,
             // The sanitizer reads the text with this server's quoting rules (review R09/R28).
             StatementKind = kind,

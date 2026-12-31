@@ -329,11 +329,107 @@ public class AccessGuardTests
         Assert.Equal(new[] { "access" }, order);
     }
 
+    // UI test 2026-12-29, SI-21: they are checked like every request, but nobody has to be there for them.
+    [Theory]
+    [InlineData(MessageTypes.SchemaChecksumRequest, false)]
+    [InlineData(MessageTypes.SchemaPhaseARequest, false)]
+    [InlineData(MessageTypes.SchemaPhaseBRequest, false)]
+    [InlineData(MessageTypes.PreferencesRequest, false)]
+    [InlineData(MessageTypes.AccountGetRequest, false)]
+    [InlineData(MessageTypes.ConnectionsListRequest, false)]   // after permissionsChanged: an administrator is active, not this page
+    [InlineData(MessageTypes.SchemaRefreshRequest, true)]
+    [InlineData(MessageTypes.Ping, true)]
+    [InlineData(MessageTypes.ExecuteQuery, true)]
+    public void Requests_the_page_sends_by_itself_are_no_activity(int type, bool activity)
+    {
+        _permissions.Users["user-alice"] = new UserAccess(new HashSet<string>(TeamPermissions.All), MustChangePassword: false);
+
+        Assert.Null(Guard().Check(new RpcMessage { MessageType = type, RequestId = 1 }));
+        Assert.Equal(activity, Assert.Single(_sessions.Activity));
+
+        _sessions.Valid.Clear();
+        Assert.NotNull(Guard().Check(new RpcMessage { MessageType = type, RequestId = 2 }));
+    }
+
+    /// <summary>UI test 2026-12-29, SI-21: only the first seconds of a page's own reconnect are no activity, and Ping always is.</summary>
+    [Theory]
+    [InlineData(null, MessageTypes.ProfileList, true)]
+    [InlineData(0, MessageTypes.ProfileList, false)]
+    [InlineData(0, MessageTypes.Ping, true)]
+    [InlineData(16, MessageTypes.ProfileList, true)]
+    public void The_reads_of_a_reconnect_are_no_activity(int? secondsAgo, int type, bool counts)
+    {
+        using (AkmlSql.Engine.Pairing.BridgeConnection.Set("socket-1"))
+        {
+            if (secondsAgo is { } s) AkmlSql.Engine.Pairing.BridgeConnection.SetReconnected(TimeSpan.FromSeconds(s));
+
+            Assert.Null(Guard().Check(Request(type)));
+
+            Assert.Equal(counts, Assert.Single(_sessions.Activity));
+        }
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, CD-4: an administrator who changed a role gave every session of its holders another idle period, by what
+    /// their open pages read anew (the backup state, the list of roles). A person at the page is told by Ping.
+    /// </summary>
+    [Theory]
+    [InlineData(MessageTypes.BackupRequest, false)]
+    [InlineData(MessageTypes.RoleAdminRequest, false)]
+    [InlineData(MessageTypes.ProfileList, false)]
+    [InlineData(MessageTypes.Ping, true)]
+    public void What_a_page_reads_after_a_notice_is_no_activity(int type, bool counts)
+    {
+        _permissions.Users["user-alice"] = new UserAccess(new HashSet<string>(TeamPermissions.All), MustChangePassword: false);
+        using (AkmlSql.Engine.Pairing.BridgeConnection.Set("socket-1"))
+        {
+            AkmlSql.Engine.Pairing.BridgeConnection.SetPrincipal(new TeamPrincipal("cd4", "cd4-session"));
+            AkmlSql.Engine.Pairing.BridgeConnection.SetNotifier(_ =>
+            {
+                Guard().Check(Request(type));   // the page can answer before the send has returned
+                return Task.CompletedTask;
+            });
+
+            Assert.Equal(1, new TeamNotifier().PermissionsChanged("cd4"));
+            Guard().Check(Request(type));
+            Assert.Equal(new[] { counts, counts }, _sessions.Activity);
+
+            _sessions.Activity.Clear();
+            AkmlSql.Engine.Pairing.BridgeConnection.SetNotified(TimeSpan.FromSeconds(16));
+            Guard().Check(Request(type));
+            Assert.Equal(new[] { true }, _sessions.Activity);
+        }
+    }
+
+    /// <summary>CD-4: the warning before the idle end brings a person back, and what they do then counts, also from a page without Ping.</summary>
+    [Fact]
+    public void After_the_idle_warning_a_request_counts()
+    {
+        using (AkmlSql.Engine.Pairing.BridgeConnection.Set("socket-1"))
+        {
+            AkmlSql.Engine.Pairing.BridgeConnection.SetPrincipal(new TeamPrincipal("cd4", "cd4-session-2"));
+            AkmlSql.Engine.Pairing.BridgeConnection.SetNotifier(_ => Task.CompletedTask);
+
+            Assert.Equal(1, AkmlSql.Engine.Pairing.BridgeConnection.NotifySignInSession("cd4-session-2", TeamNotifier.Frame(AccountNoticeKinds.IdleWarning, "soon")));
+            Guard().Check(Request(MessageTypes.ProfileList));
+
+            Assert.Equal(new[] { true }, _sessions.Activity);
+        }
+    }
+
     private sealed class FakeSessions : ISignInSessionCheck
     {
         public HashSet<string> Valid { get; } = new();
 
         public Dictionary<string, string> EndReasons { get; } = new();
+
+        public List<bool> Activity { get; } = new();
+
+        public SignInSessionCheck Check(string sessionId, string userId, bool isActivity)
+        {
+            Activity.Add(isActivity);
+            return Check(sessionId, userId);
+        }
 
         public SignInSessionCheck Check(string sessionId, string userId) =>
             Valid.Contains(sessionId)

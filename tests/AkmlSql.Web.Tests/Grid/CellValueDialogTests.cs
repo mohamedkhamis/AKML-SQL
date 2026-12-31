@@ -18,10 +18,10 @@ public sealed class CellValueDialogTests : IDisposable
 
     public void Dispose() => _ctx.Dispose();
 
-    private IRenderedComponent<CellValueDialog> Render(string value, bool cut = false, bool? allowsNull = true, bool binary = false, Action? onClose = null) =>
+    private IRenderedComponent<CellValueDialog> Render(string value, bool cut = false, bool? allowsNull = true, bool binary = false, Action? onClose = null, string type = "nvarchar(max)") =>
         _ctx.Render<CellValueDialog>(p => p
             .Add(x => x.ColumnName, "notes")
-            .Add(x => x.DeclaredType, "nvarchar(max)")
+            .Add(x => x.DeclaredType, type)
             .Add(x => x.AllowsNull, allowsNull)
             .Add(x => x.Value, value)
             .Add(x => x.IsEngineCut, cut)
@@ -82,10 +82,19 @@ public sealed class CellValueDialogTests : IDisposable
     [Fact]
     public void An_engine_cut_binary_value_suggests_SUBSTRING()
     {
-        var cut = Render("[binary 2000000 bytes]", cut: true, binary: true);
+        var cut = Render("[binary 2000000 bytes]", cut: true, binary: true, type: "varbinary(max)");
 
         Assert.Equal("2,000,000 bytes", cut.Find("[data-testid=results-view-value-size]").TextContent);
         Assert.Contains("SUBSTRING([notes], 1, 8000)", cut.Find("[data-testid=results-view-value-cut]").TextContent);
+    }
+
+    /// <summary>UI test 2026-12-29, PO-1: SQL Server has no SUBSTRING of a geography, only of its bytes.</summary>
+    [Fact]
+    public void An_engine_cut_shape_suggests_a_part_of_its_bytes()
+    {
+        var cut = Render("[binary 2000000 bytes]", cut: true, binary: true, type: "geography");
+
+        Assert.Contains("SUBSTRING(CONVERT(varbinary(max), [notes]), 1, 8000)", cut.Find("[data-testid=results-view-value-cut]").TextContent);
     }
 
     [Fact]

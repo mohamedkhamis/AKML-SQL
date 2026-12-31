@@ -132,7 +132,7 @@ public class TeamAccessMapRatchetTests
     private static bool IsReplyOrNotice(string name) =>
         name.EndsWith("Result", StringComparison.Ordinal)
         || name.EndsWith("Response", StringComparison.Ordinal)
-        || name is "Pong" or "Error" or "SchemaRefreshComplete" or "AccountNotice";
+        || name is "Pong" or "Error" or "SchemaRefreshComplete" or "AccountNotice" or "AnswerComing";
 
     private static string Describe(int type)
     {

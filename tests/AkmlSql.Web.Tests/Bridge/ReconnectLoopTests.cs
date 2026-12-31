@@ -98,6 +98,50 @@ public sealed class ReconnectLoopTests
         await bridge.DisconnectAsync();
     }
 
+    /// <summary>A socket that answers the handshake and is closed at once: the page takes the answer after it has seen the close.</summary>
+    private sealed class ClosesAfterTheHandshake(FakeBridgeWebSocket inner) : IBridgeWebSocket
+    {
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _received;
+        public BridgeWebSocketState State => inner.State;   // as the browser's: it learns of a close from the receive loop
+        public Task ConnectAsync(string url, CancellationToken ct) => inner.ConnectAsync(url, ct);
+        public Task SendAsync(byte[] frame, CancellationToken ct) => inner.SendAsync(frame, ct);
+        public Task<byte[]?> ReceiveAsync(CancellationToken ct) => _received++ == 0 ? inner.ReceiveAsync(ct) : Task.FromResult<byte[]?>(null);
+        public Task<string?> GetBrowserLabelAsync() => Task.FromResult<string?>(null);
+        public ValueTask DisposeAsync() { _closed.TrySetResult(); return inner.DisposeAsync(); }
+    }
+
+    /// <summary>UI test 2026-12-29, GR-6: the engine went away right after it had answered the handshake. The page then called the link
+    /// "Live" for good: nothing dialled again, and every request failed.</summary>
+    [Fact]
+    public async Task A_link_that_ends_while_the_handshake_is_read_is_no_open_link()
+    {
+        for (int i = 0; i < 50; i++)   // which of the two the page sees first differs from run to run
+        {
+            var diag = new DiagnosticsRingBuffer(new InMemoryIndexedDbAdapter());
+            await using var bridge = new EngineBridge(() => new ClosesAfterTheHandshake(OkHandshakeSocket()), diag, null, null, ZeroJitter);
+
+            try { await bridge.ConnectAsync(LocalhostConnection(), null, null, CancellationToken.None); }
+            catch (InvalidOperationException) { }
+
+            var state = BridgeState.Open;   // "Live" for good is the fault; for a moment it is right, also on the next try
+            for (int look = 0; look < 150 && state == BridgeState.Open; look++) { await Task.Delay(20); state = bridge.State; }
+            Assert.NotEqual(BridgeState.Open, state);
+        }
+    }
+
+    [Fact]
+    public async Task A_request_that_cannot_be_sent_says_that_it_was_not()
+    {
+        var socket = OkHandshakeSocket();
+        await using var bridge = BuildBridge(new Queue<FakeBridgeWebSocket>(new[] { socket, OkHandshakeSocket() }), out _, out _);
+        await bridge.ConnectAsync(LocalhostConnection(), null, null, CancellationToken.None);
+        socket.FailSends = true;
+
+        await Assert.ThrowsAsync<RequestNotSentException>(() =>
+            bridge.SendAsync<ApplyChangesRequest, ApplyChangesResult>(MessageTypes.ApplyChanges, new ApplyChangesRequest(), CancellationToken.None));
+    }
+
     [Fact]
     public async Task RetrySucceedsRestoresOpen()
     {
@@ -303,6 +347,118 @@ public sealed class ReconnectLoopTests
         Assert.Empty(response.Items ?? Array.Empty<CompletionItem>());
 
         await bridge.DisconnectAsync();
+    }
+
+    /// <summary>UI test 2026-12-29, CN-9: Try now makes the attempt that was seconds away, and nobody else has to dial.</summary>
+    [Fact]
+    public async Task RetryNow_cuts_the_wait_short_and_the_loop_says_when_it_tries_next()
+    {
+        var first = OkHandshakeSocket();
+        var queue = new Queue<FakeBridgeWebSocket>(new[] { first, OkHandshakeSocket() });
+        var bridge = BuildBridge(queue, out _, out _, jitter: (_, __) => TimeSpan.FromMinutes(5));
+        await bridge.ConnectAsync(LocalhostConnection(), null, null, CancellationToken.None);
+        Assert.False(bridge.IsReconnecting);
+
+        await first.DisposeAsync();
+        await WaitAsync(() => bridge.IsReconnecting && bridge.NextRetryAt != null);
+        Assert.True(bridge.NextRetryAt > DateTimeOffset.UtcNow.AddMinutes(4));
+
+        bridge.RetryNow();
+
+        await WaitForStateAsync(bridge, BridgeState.Open, TimeSpan.FromSeconds(3));
+        Assert.Equal(BridgeState.Open, bridge.State);
+        await WaitAsync(() => !bridge.IsReconnecting);
+        Assert.Null(bridge.NextRetryAt);
+        await bridge.DisconnectAsync();
+    }
+
+    /// <summary>CN-9: a failed attempt says Failed for a moment; the bridge is still the one that dials.</summary>
+    [Fact]
+    public async Task Between_two_attempts_the_bridge_still_says_that_it_is_reconnecting()
+    {
+        var first = OkHandshakeSocket();
+        var queue = new Queue<FakeBridgeWebSocket>(new[] { first, new FakeBridgeWebSocket(_ => throw new InvalidOperationException("down")), OkHandshakeSocket() });
+        var bridge = BuildBridge(queue, out _, out _);
+        await bridge.ConnectAsync(LocalhostConnection(), null, null, CancellationToken.None);
+        var seen = new List<(BridgeState State, bool Dials)>();
+        bridge.StateChanged += s => seen.Add((s, bridge.IsReconnecting));
+
+        await first.DisposeAsync();
+        await WaitForStateAsync(bridge, BridgeState.Reconnecting, TimeSpan.FromSeconds(1));
+        await WaitForStateAsync(bridge, BridgeState.Open, TimeSpan.FromSeconds(5));
+
+        Assert.Equal(BridgeState.Open, bridge.State);
+        Assert.Contains((BridgeState.Failed, true), seen);
+        Assert.DoesNotContain(seen.Where(s => s.State == BridgeState.Failed), s => !s.Dials);
+        await bridge.DisconnectAsync();
+    }
+
+    /// <summary>CN-9: a server that takes the connection and never answers held the page on "connecting" for good.</summary>
+    [Fact]
+    public async Task A_handshake_without_an_answer_ends_as_failed()
+    {
+        var bridge = BuildBridge(new Queue<FakeBridgeWebSocket>(new[] { new FakeBridgeWebSocket(_ => null) }), out _, out _);
+        using var attempt = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => bridge.ConnectAsync(LocalhostConnection(), null, null, attempt.Token));
+
+        Assert.Equal(BridgeState.Failed, bridge.State);
+        Assert.False(bridge.IsReconnecting);
+    }
+
+    /// <summary>CN-9: an attempt at another engine (Settings › Connections) that fails while the lost one is dialled does not
+    /// send the loop to that other engine.</summary>
+    [Fact]
+    public async Task The_loop_keeps_dialling_the_engine_that_was_lost()
+    {
+        var first = OkHandshakeSocket();
+        var queue = new Queue<FakeBridgeWebSocket>(new[] { first, new FakeBridgeWebSocket(_ => throw new InvalidOperationException("down")), OkHandshakeSocket() });
+        var bridge = BuildBridge(queue, out _, out _, jitter: (_, __) => TimeSpan.FromMinutes(5));
+        var lost = LocalhostConnection();
+        await bridge.ConnectAsync(lost, null, null, CancellationToken.None);
+        await first.DisposeAsync();
+        await WaitAsync(() => bridge.NextRetryAt != null);
+
+        var other = new EngineConnection { Id = "c2", Name = "Other", Host = "127.0.0.1", Port = 5099, IsLocalhost = true };
+        await Assert.ThrowsAnyAsync<Exception>(() => bridge.ConnectAsync(other, null, null, CancellationToken.None));
+        bridge.RetryNow();
+
+        await WaitForStateAsync(bridge, BridgeState.Open, TimeSpan.FromSeconds(3));
+        Assert.Equal(BridgeState.Open, bridge.State);
+        Assert.Same(lost, bridge.ConnectedEngine);
+        await bridge.DisconnectAsync();
+    }
+
+    /// <summary>CN-9: the loop closed the socket of an engine the person was adding at that moment.</summary>
+    [Fact]
+    public async Task The_loop_does_not_cut_an_attempt_at_another_engine_short()
+    {
+        var first = OkHandshakeSocket();
+        var silent = new FakeBridgeWebSocket(_ => null);
+        var queue = new Queue<FakeBridgeWebSocket>(new[] { first, silent, OkHandshakeSocket() });
+        var bridge = BuildBridge(queue, out _, out _, jitter: (_, __) => TimeSpan.FromMilliseconds(500));   // a second to start the other attempt in
+        await bridge.ConnectAsync(LocalhostConnection(), null, null, CancellationToken.None);
+        await first.DisposeAsync();
+        await WaitAsync(() => bridge.NextRetryAt != null);
+
+        var other = new EngineConnection { Id = "c2", Name = "Other", Host = "127.0.0.1", Port = 5099, IsLocalhost = true };
+        using var stop = new CancellationTokenSource();
+        var attempt = bridge.ConnectAsync(other, null, null, stop.Token);
+        await Task.Delay(2500);
+        Assert.False(attempt.IsCompleted);
+        Assert.Single(queue);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => attempt);
+
+        await WaitForStateAsync(bridge, BridgeState.Open, TimeSpan.FromSeconds(5));   // and then it goes on with its own
+        Assert.Equal(BridgeState.Open, bridge.State);
+        await bridge.DisconnectAsync();
+    }
+
+    private static async Task WaitAsync(Func<bool> done)
+    {
+        for (var i = 0; i < 150 && !done(); i++) await Task.Delay(20);
+        Assert.True(done());
     }
 
     private static async Task WaitForStateAsync(IEngineBridge bridge, BridgeState target, TimeSpan timeout)

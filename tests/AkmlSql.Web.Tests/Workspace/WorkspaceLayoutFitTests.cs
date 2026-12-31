@@ -133,6 +133,22 @@ public sealed class WorkspaceLayoutFitTests
         Assert.Equal(new WorkspaceFold(SchemaFolded: true, AiFolded: true), WorkspaceLayout.Fold(both, 1100, Limits, keep: WorkspacePanel.Ai));
     }
 
+    /// <summary>UI test 2026-12-29 (GR-14): at 768 px the editor column stayed 920 px wide, so Apply and Discard were outside the window.</summary>
+    [Theory]
+    [InlineData(768, false, false, 768 - 24 - 24)]         // both folded: the whole window but the two strips
+    [InlineData(1024, true, false, 1024 - 180 - 6 - 24)]   // the Schema panel opened by hand, at its minimum
+    [InlineData(1280, false, true, 1280 - 24 - 360 - 6)]   // the AI panel opened by hand
+    [InlineData(1100, false, false, 920)]                  // room enough: the editor's own minimum (SC-003)
+    [InlineData(1600, true, true, 920)]
+    [InlineData(200, false, false, 240)]                   // narrower than that the page scrolls as a whole
+    [InlineData(0, false, false, 0)]                       // not measured yet
+    public void The_editor_gives_way_when_there_is_nothing_left_to_fold(int width, bool schema, bool ai, int expected)
+    {
+        var fitted = WorkspaceLayout.Fit(WorkspaceLayout.Default with { AiVisible = true }, width, 700, Limits);
+
+        Assert.Equal(expected, WorkspaceLayout.EditorMinimum(fitted, schema, ai, width, Limits));
+    }
+
     [Fact]
     public void Folding_never_changes_the_layout()
     {

@@ -64,4 +64,29 @@ public class EngineCutIndicatorTests
         Assert.True(EngineCutIndicator.IsIndicator("[text 70000 chars]"));
         Assert.True(EngineCutIndicator.IsIndicator("[binary 70000 bytes]"));
     }
+
+    /// <summary>UI test 2026-12-29, GR-4: a stored text that reads like a size was taken for one, whatever its column could hold.</summary>
+    [Theory]
+    [InlineData("[text 70000 chars]", "nvarchar(max)", true)]
+    [InlineData("[text 70000 chars]", "varchar(max)", true)]
+    [InlineData("[text 70000 chars]", "ntext", true)]
+    [InlineData("[text 70000 chars]", "xml", true)]
+    [InlineData("[text 70000 chars]", "text", true)]
+    [InlineData("[text 70000 chars]", "nvarchar", true)]                       // an older engine names no length
+    [InlineData("[text 70000 chars]", "", true)]
+    [InlineData("[text 70000 chars]", "character varying(100000)", true)]
+    [InlineData("[text 70000 chars]", "character varying", true)]
+    [InlineData("[text 70000 chars]", "text[]", true)]
+    [InlineData("[binary 70000 bytes]", "varbinary(max)", true)]
+    [InlineData("[binary 70000 bytes]", "image", true)]
+    [InlineData("[text 65536 chars]", "nvarchar(max)", false)]                 // sent whole
+    [InlineData("[text 70000 chars]", "nvarchar(50)", false)]
+    [InlineData("[text 70000 chars]", "varchar(8000)", false)]
+    [InlineData("[text 70000 chars]", "sql_variant", false)]
+    [InlineData("[text 70000 chars]", "character varying(50)", false)]
+    [InlineData("[binary 70000 bytes]", "nvarchar(max)", false)]
+    [InlineData("[text 70000 chars]!", "nvarchar(max)", false)]
+    [InlineData(null, "nvarchar(max)", false)]
+    public void A_size_counts_only_where_a_value_that_long_fits(string? value, string type, bool expected) =>
+        Assert.Equal(expected, EngineCutIndicator.IsOnlyTheSize(value, SqlTypeName.Parse(type)));
 }

@@ -15,6 +15,7 @@ import { wrap, unwrap, _resetForTests } from '../../../src/AkmlSql.Web/wwwroot/j
 let records;          // the keyMaterial store's contents
 let connections;      // every connection opened
 let writeQueue;       // readwrite transactions run in order
+let full;             // the disk is full: 'throw' refuses the write at once, 'abort' aborts its transaction
 
 function fakeIndexedDb() {
     return {
@@ -45,6 +46,11 @@ function transaction(mode) {
             await new Promise(r => setTimeout(r, 1));   // let other work interleave
             op();
         }
+        if (full === 'abort' && mode === 'readwrite') {
+            tx.error = new DOMException('Quota.', 'QuotaExceededError');
+            tx.onabort?.();
+            return;
+        }
         tx.oncomplete?.();
     };
     const start = () => {
@@ -65,6 +71,7 @@ function transaction(mode) {
             return req;
         },
         add(value, key) {
+            if (full === 'throw') throw new DOMException('Quota.', 'QuotaExceededError');
             const req = { onsuccess: null };
             pending.push(() => {
                 assert.ok(!records.has(key), 'add() over an existing key would abort the transaction');
@@ -81,6 +88,7 @@ beforeEach(() => {
     records = new Map();
     connections = [];
     writeQueue = Promise.resolve();
+    full = null;
     globalThis.indexedDB = fakeIndexedDb();
     _resetForTests();
 });
@@ -142,3 +150,14 @@ test('without a secure context nothing is stored and the reason is given', async
         else delete globalThis.isSecureContext;
     }
 });
+
+// UI test 2026-12-29, FS-1: the first secret of a browser needs the key stored. Refused, nobody was told, and a sign-in waited for ever.
+for (const how of ['throw', 'abort']) {
+    test(`a key that a full disk refuses (${how}) fails with the name of the error, and the next try can work`, async () => {
+        full = how;
+        await assert.rejects(wrap('secret', 'aad'), /^Error: QuotaExceededError: /);
+        full = null;
+        const kept = await wrap('secret', 'aad');
+        assert.equal(await unwrap(kept.ciphertext, kept.iv, kept.aad), 'secret');
+    });
+}

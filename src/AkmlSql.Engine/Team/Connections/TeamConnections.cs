@@ -200,21 +200,36 @@ public sealed class TeamConnections
     /// <param name="userIds">Only sessions of these users; null for all.</param>
     public IReadOnlyList<string> Recheck(string? connectionId = null, IReadOnlyCollection<string>? userIds = null)
     {
+        // One after another: each reads the store after its own change, so the last to run writes the newest level.
+        lock (_recheck) return RecheckCore(connectionId, userIds);
+    }
+
+    private readonly object _recheck = new();
+
+    private IReadOnlyList<string> RecheckCore(string? connectionId, IReadOnlyCollection<string>? userIds)
+    {
         if (_team.Context is not { } ctx) return Array.Empty<string>();
         var revoked = new List<string>();
         var notices = new Dictionary<(string User, string Message), List<string>>();
-        var levels = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
         var definitions = new Dictionary<string, string?>(StringComparer.Ordinal);
 
-        foreach (var session in ctx.Sessions.AllSessionsForEngine())
+        bool Concerns(SessionState s) => s is { SharedConnectionId: { } on, OwnerUserId: { } by, IsConnected: true }
+            && (connectionId == null || on == connectionId) && (userIds == null || userIds.Contains(by));
+        var concerned = ctx.Sessions.AllSessionsForEngine().Where(Concerns).ToList();
+        if (concerned.Count == 0) return revoked;
+        // UI test 2026-12-29, LE-1: read once for everybody. Opening the store for each person took a second for every 80 signed in.
+        var owners = concerned.Select(s => s.OwnerUserId!).Distinct(StringComparer.Ordinal).ToList();
+        var levels = Shared.LevelsFor(owners);
+        _team.Permissions.Preload(owners);
+        var records = new Dictionary<string, SharedConnectionRecord?>(StringComparer.Ordinal);
+
+        foreach (var session in concerned)
         {
             if (session.SharedConnectionId is not { } sharedId || session.OwnerUserId is not { } owner) continue;
-            if (!session.IsConnected) continue;
-            if (connectionId != null && sharedId != connectionId) continue;
-            if (userIds != null && !userIds.Contains(owner)) continue;
+            if (!Concerns(session)) continue;   // closed or moved to another connection meanwhile
 
             if (!levels.TryGetValue(owner, out var held)) levels[owner] = held = Shared.LevelsFor(owner);
-            var record = Shared.Get(sharedId);
+            if (!records.TryGetValue(sharedId, out var record)) records[sharedId] = record = Shared.Get(sharedId);
             var level = record != null && held.TryGetValue(sharedId, out var l) ? l : null;
             // Code review of PR #262: a session with no database yet (a connect in progress, a re-key that cleared it) is in no
             // database the list excludes — as StatementGuard.CurrentDatabaseRefusal reads it; it was disconnected as "not allowed".
@@ -227,11 +242,11 @@ public sealed class TeamConnections
             {
                 var name = record?.Name ?? session.SharedConnectionName ?? "a shared connection";
                 var database = session.DatabaseName;
-                CloseEngineSession(ctx, session.SessionId);
-                revoked.Add(session.SessionId);
                 var reason = changed ? ConnectionTexts.Changed(name)
                     : excludedDatabase && level != null ? ConnectionTexts.DatabaseNotAllowed(name, database, record!.AllowedDatabases)
                     : ConnectionTexts.Revoked(name);
+                CloseEngineSession(ctx, session.SessionId, reason);
+                revoked.Add(session.SessionId);
                 if (!notices.TryGetValue((owner, reason), out var list)) notices[(owner, reason)] = list = new List<string>();
                 list.Add(session.SessionId);
                 continue;
@@ -251,7 +266,8 @@ public sealed class TeamConnections
                     reopen = true;
                 }
             });
-            if (reopen) ctx.SessionConnections?.Dispose(session.SessionId);   // the next run opens with the new option
+            // the next run opens with the new option
+            if (reopen) ctx.SessionConnections?.Dispose(session.SessionId, ConnectionTexts.AccessChanged(session.SharedConnectionName ?? "this connection"));
         }
 
         foreach (var ((user, reason), sessions) in notices)
@@ -268,14 +284,15 @@ public sealed class TeamConnections
     /// cancelled), and, code review of PR #262, no schema or database list either. Left behind, SchemaPhaseA/B, completion and
     /// quick info kept serving the revoked connection's table and column names.
     /// </summary>
-    internal static void CloseEngineSession(RpcContext ctx, string sessionId)
+    /// <param name="reason">What a run this stops tells its user (UI test 2026-12-29, AD-17); null: that its connection was closed.</param>
+    internal static void CloseEngineSession(RpcContext ctx, string sessionId, string? reason = null)
     {
         ctx.Sessions.DisconnectForEngine(sessionId);
         DatabaseProvider.InvalidateSession(sessionId);
         ctx.SchemaCache.RemoveSession(sessionId);
         if (ctx.SessionConnections is { } connections)
         {
-            _ = connections.CloseAsync(sessionId, CloseWait, CancellationToken.None).ContinueWith(
+            _ = connections.CloseAsync(sessionId, CloseWait, CancellationToken.None, reason).ContinueWith(
                 t => Log.Warning(t.Exception, "Team: closing engine session {Session} failed", sessionId),
                 TaskContinuationOptions.OnlyOnFaulted);
         }

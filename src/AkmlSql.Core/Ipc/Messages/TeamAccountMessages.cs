@@ -96,6 +96,12 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(1)] public string[] Problems { get; set; } = Array.Empty<string>();
 
         [Key(2)] public string? Message { get; set; }
+
+        /// <summary>
+        /// The refusal is about the current password (missing, wrong, or too many wrong ones), not the new one: the page marks
+        /// that box. False from older engines.
+        /// </summary>
+        [Key(3)] public bool CurrentPasswordRefused { get; set; }
     }
 
     /// <summary>Web → Engine (239): sign-in sessions of the account, or of another account (users.manage).</summary>
@@ -199,12 +205,25 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(2)] public string[] SessionIds { get; set; } = Array.Empty<string>();
     }
 
+    /// <summary>Engine → Web notification (278, request id 0): how big the next frame is. Classic mode sends it too.</summary>
+    [MessagePackObject]
+    public class AnswerComingMessage
+    {
+        [Key(0)] public int Bytes { get; set; }
+    }
+
     /// <summary>Values of <see cref="AccountNoticeMessage.Kind"/>.</summary>
     public static class AccountNoticeKinds
     {
         public const string PermissionsChanged = "permissionsChanged";
         public const string ConnectionRevoked = "connectionRevoked";
         public const string SessionEnding = "sessionEnding";
+
+        /// <summary>UI test 2026-12-29, SI-21: the receiving browser's session goes idle in about a minute; <c>Text</c> says so.</summary>
+        public const string IdleWarning = "idleWarning";
+
+        /// <summary>Somebody used the warned session again, in this window or another one: the warning is over.</summary>
+        public const string IdleCleared = "idleCleared";
     }
 
     /// <summary>Team-mode states (<c>team_state.state</c>; <c>HandshakeResponse.TeamMode</c>).</summary>

@@ -54,10 +54,12 @@ public sealed class PreferencesSyncTests
         using var doc = JsonDocument.Parse(request.Json!);
         Assert.Equal(22, doc.RootElement.GetProperty("sections").GetProperty("editor").GetProperty("fontSize").GetInt32());
         Assert.Equal(Sections, doc.RootElement.GetProperty("sections").EnumerateObject().Select(p => p.Name));
+        await host.Queries.SetAsync(new() { MaxRows = 17 }); clock.Advance(TimeSpan.FromSeconds(2));
         await host.Queries.ResetAsync(); clock.Advance(TimeSpan.FromSeconds(2));
-        Assert.Equal(2, admin.PreferenceRequests.Count(r => r.Action == "set"));
-        await host.Analysis.ResetAsync(); clock.Advance(TimeSpan.FromSeconds(2));
         Assert.Equal(3, admin.PreferenceRequests.Count(r => r.Action == "set"));
+        await host.Analysis.SetAsync(new() { Enabled = false }); clock.Advance(TimeSpan.FromSeconds(2));
+        await host.Analysis.ResetAsync(); clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(5, admin.PreferenceRequests.Count(r => r.Action == "set"));
     }
     [Fact]
     public async Task Starting_again_does_not_reapply_the_same_version_or_attach_duplicate_subscriptions()
@@ -250,10 +252,10 @@ public sealed class PreferencesSyncTests
         Assert.Equal(24, (await host.Editor.GetAsync()).FontSize);
     }
 
-    // TM11, guard for R15: the account changed elsewhere after this browser's unsent change was based on it. The page does not
-    // write its old document over the newer one; it takes the account's, so the browsers agree again.
+    // TM11 and R15, as changed by the UI test of 2026-12-29 (ST-1): the account changed elsewhere after this browser's unsent
+    // change was made. The next page sends that change alone, not its old document (PreferencesMergeTests: what the account keeps).
     [Fact]
-    public async Task A_change_left_unsent_by_a_reload_gives_way_to_a_newer_account_document()
+    public async Task A_change_left_unsent_by_a_reload_is_sent_alone_when_the_account_moved()
     {
         var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
         var stamp = clock.GetUtcNow(); var fontSize = 20;
@@ -261,7 +263,7 @@ public sealed class PreferencesSyncTests
         using (var page = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock))
         {
             await page.StartAsync();
-            await host.Editor.SetAsync(new() { FontSize = 22 });
+            await host.Editor.SetAsync(new() { FontSize = 20, WordWrap = true });
         }
         clock.Advance(TimeSpan.FromMinutes(1));
         stamp = clock.GetUtcNow(); fontSize = 30;   // another browser saved since
@@ -270,14 +272,16 @@ public sealed class PreferencesSyncTests
         await next.StartAsync();
         clock.Advance(TimeSpan.FromMinutes(1));
 
-        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+        var request = Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal("{\"editor\":{\"wordWrap\":true}}", request.Patch);
+        Assert.Equal(30, PushedFontSize(request));
         Assert.Equal(30, (await host.Editor.GetAsync()).FontSize);
     }
 
-    // TM11, guard: a browser that never read the account (its first read failed, so it has no stamp) and changed a setting
-    // does not, after a reload, push its document over an account that has one.
+    // TM11, guard, as changed by ST-1: a browser that never read the account (its first read failed, so it has no stamp) and
+    // changed a setting sends, after a reload, that setting and nothing else of its own.
     [Fact]
-    public async Task A_change_made_before_the_account_was_ever_read_does_not_overwrite_the_account_after_a_reload()
+    public async Task A_change_made_before_the_account_was_ever_read_is_sent_alone_after_a_reload()
     {
         var host = new SettingsStoresHost(); var clock = new ManualPreferenceTime(); var admin = new FakeTeamAdminClient();
         var reachable = false;
@@ -286,7 +290,7 @@ public sealed class PreferencesSyncTests
         using (var page = new PreferencesSync(admin, host.Portability, host.Db, host.Theme, host.Editor, host.Queries, host.Analysis, host.Profiles, clock))
         {
             await page.StartAsync();
-            await host.Editor.SetAsync(new() { FontSize = 22 });
+            await host.Editor.SetAsync(new() { WordWrap = true });
         }
         reachable = true;
 
@@ -294,7 +298,8 @@ public sealed class PreferencesSyncTests
         await next.StartAsync();
         clock.Advance(TimeSpan.FromMinutes(1));
 
-        Assert.DoesNotContain(admin.PreferenceRequests, r => r.Action == "set");
+        var request = Assert.Single(admin.PreferenceRequests, r => r.Action == "set");
+        Assert.Equal("{\"editor\":{\"wordWrap\":true}}", request.Patch);
         Assert.Equal(20, (await host.Editor.GetAsync()).FontSize);
     }
 

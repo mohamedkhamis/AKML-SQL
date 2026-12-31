@@ -68,17 +68,19 @@ namespace AkmlSql.Engine.Execution
         /// <param name="readBack">Review round 3: with a read-back key, an INSERT instead writes its key into a table variable and
         /// selects the stored row by it after the triggers ran (<see cref="InsertReadBack.BuildKeyedInsert"/>); its identity comes
         /// back in the <see cref="InsertReadBack.IdentityParameter"/> output parameter.</param>
+        /// <param name="variants">An UPDATE writes these cells with the type they hold (<see cref="VariantTypes"/>).</param>
         /// <exception cref="InvalidOperationException">
         /// Thrown for a keyless UPDATE/DELETE, or an empty table name — the
         /// handler converts this into a per-edit error rather than emitting unsafe SQL.
         /// </exception>
-        public static SqlCommand BuildCommand(
+        internal static SqlCommand BuildCommand(
             ApplyChangesRequest req,
             CrudEditDto edit,
             SqlConnection connection,
             SqlTransaction? transaction,
             bool returnInserted = false,
-            InsertReadBack? readBack = null)
+            InsertReadBack? readBack = null,
+            IReadOnlyDictionary<string, VariantTypes.Value>? variants = null)
         {
             if (string.IsNullOrWhiteSpace(req.BaseTable))
                 throw new InvalidOperationException("Cannot build a CRUD command without a base table name.");
@@ -91,7 +93,7 @@ namespace AkmlSql.Engine.Execution
             switch (edit.Op)
             {
                 case CrudOp.Update:
-                    BuildUpdate(cmd, table, edit);
+                    BuildUpdate(cmd, table, edit, variants);
                     break;
                 case CrudOp.Insert:
                     if (readBack is { Key.Count: > 0 } && req.ReturnColumns is { Length: > 0 })
@@ -110,12 +112,13 @@ namespace AkmlSql.Engine.Execution
             return cmd;
         }
 
-        private static void BuildUpdate(SqlCommand cmd, string table, CrudEditDto edit)
+        private static void BuildUpdate(SqlCommand cmd, string table, CrudEditDto edit, IReadOnlyDictionary<string, VariantTypes.Value>? variants)
         {
             if (edit.KeyCells.Length == 0)
                 throw new InvalidOperationException("Refusing to UPDATE without a key column (would update the whole table).");
             if (edit.SetCells.Length == 0)
                 throw new InvalidOperationException("UPDATE has no columns to set.");
+            RefuseTextAroundASize(edit);
 
             var sb = new StringBuilder();
             sb.Append("UPDATE ").Append(table).Append(" SET ");
@@ -124,8 +127,13 @@ namespace AkmlSql.Engine.Execution
             {
                 if (i > 0) sb.Append(", ");
                 var pName = "@p" + i;
-                sb.Append(QuoteName(edit.SetCells[i].BaseColumnName)).Append(" = ").Append(pName);
-                cmd.Parameters.Add(MakeParameter(pName, edit.SetCells[i]));
+                sb.Append(QuoteName(edit.SetCells[i].BaseColumnName)).Append(" = ");
+                if (variants != null && variants.TryGetValue(edit.SetCells[i].BaseColumnName, out var variant))
+                {
+                    sb.Append(variant.SqlFor(pName));
+                    cmd.Parameters.Add(variant.Parameter(pName));
+                }
+                else sb.Append(Written(cmd, pName, edit.SetCells[i]));
             }
 
             AppendWhereKeys(sb, cmd, edit.KeyCells);
@@ -159,10 +167,8 @@ namespace AkmlSql.Engine.Execution
             for (int i = 0; i < edit.SetCells.Length; i++)
             {
                 if (i > 0) { cols.Append(", "); vals.Append(", "); }
-                var pName = "@p" + i;
                 cols.Append(QuoteName(edit.SetCells[i].BaseColumnName));
-                vals.Append(pName);
-                cmd.Parameters.Add(MakeParameter(pName, edit.SetCells[i]));
+                vals.Append(Written(cmd, "@p" + i, edit.SetCells[i]));
             }
 
             // SELECT SCOPE_IDENTITY() lets the handler echo the new identity back to the grid.
@@ -185,10 +191,8 @@ namespace AkmlSql.Engine.Execution
                 for (int i = 0; i < edit.SetCells.Length; i++)
                 {
                     if (i > 0) { cols.Append(", "); vals.Append(", "); }
-                    var pName = "@p" + i;
                     cols.Append(QuoteName(edit.SetCells[i].BaseColumnName));
-                    vals.Append(pName);
-                    cmd.Parameters.Add(MakeParameter(pName, edit.SetCells[i]));
+                    vals.Append(Written(cmd, "@p" + i, edit.SetCells[i]));
                 }
                 insert = "INSERT INTO " + table + " (" + cols + ")";
                 rest = " VALUES (" + vals + ")";
@@ -212,6 +216,40 @@ namespace AkmlSql.Engine.Execution
             cmd.CommandText = sb.ToString();
         }
 
+        /// <summary>
+        /// Adds the parameter of a cell to write and returns its SQL. UI test 2026-12-29, PO-1: SQL Server stores any bytes in a
+        /// hierarchyid column and fails only when somebody reads the value, so they pass through its text form, which refuses bytes that
+        /// are none. A CLR type of the database may do the same and is not known here: only NULL is written to it.
+        /// </summary>
+        private static string Written(SqlCommand cmd, string name, CrudCellDto cell)
+        {
+            var declared = DeclaredType(cell);
+            if ((SqlDbType)cell.ProviderType == SqlDbType.Udt && cell.Value != null && !IsSystemClrType(declared))
+                throw new CrudCellException(cell.BaseColumnName, CrudTexts.TypeOfTheDatabase(declared.Length == 0 ? "a CLR type" : declared));
+            cmd.Parameters.Add(MakeParameter(name, cell));
+            return declared == "hierarchyid" ? "CONVERT(hierarchyid, CONVERT(hierarchyid, " + name + ").ToString())" : name;
+        }
+
+        private static bool IsSystemClrType(string declared) => declared is "hierarchyid" or "geography" or "geometry";
+
+        /// <summary>
+        /// PO-1: the words for a write that failed because SQL Server could not read the bytes of a hierarchyid, geography or geometry (error 6522, whose
+        /// message is a .NET stack); names the cell when only one can be meant. Null for any other failure.
+        /// </summary>
+        public static Exception? InvalidClrValue(CrudEditDto edit, Exception failure)
+        {
+            if (failure is not SqlException { Number: 6522 } sql) return null;
+            var lines = sql.Message.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            var typed = edit.SetCells.Where(cell => cell.Value != null && IsSystemClrType(DeclaredType(cell))
+                && lines[0].Contains('"' + DeclaredType(cell) + '"', StringComparison.Ordinal)).ToArray();
+            if (typed.Length == 0) return null;
+            // "System.FormatException: 24204: The spatial reference identifier (SRID) is not valid. …"
+            var reason = lines.Length < 2 ? string.Empty
+                : System.Text.RegularExpressions.Regex.Replace(lines[1], @"^[\w.]+Exception: (\d+: )?", string.Empty);
+            var text = CrudTexts.InvalidClrValue(DeclaredType(typed[0]), reason);
+            return typed.Length == 1 ? new CrudCellException(typed[0].BaseColumnName, text, sql) : new InvalidOperationException(text, sql);
+        }
+
         private static void AppendWhereKeys(StringBuilder sb, SqlCommand cmd, IReadOnlyList<CrudCellDto> keys)
         {
             sb.Append(" WHERE ");
@@ -227,19 +265,19 @@ namespace AkmlSql.Engine.Execution
                 else
                 {
                     sb.Append(QuoteName(keys[i].BaseColumnName)).Append(" = ").Append(kName);
-                    cmd.Parameters.Add(MakeParameter(kName, keys[i]));
+                    cmd.Parameters.Add(MakeParameter(kName, keys[i], compared: true));
                 }
             }
         }
 
         /// <summary>
         /// Live QA cycle 2 (H3): the row must still hold the values the grid fetched for the columns being set, so a change
-        /// another user applied in between is not silently overwritten (0 rows → <see cref="CrudTexts.RowChanged"/>). Types SQL
-        /// Server cannot compare with <c>=</c> (text, ntext, image, xml, CLR types, sql_variant) are not compared.
+        /// another user applied in between is not silently overwritten (0 rows → <see cref="CrudTexts.RowChanged"/>).
+        /// <see cref="ComparedAs"/> says how a column is compared; one SQL Server cannot compare is left out, unless it was NULL
+        /// (<see cref="BuildOriginalsRead"/> compares it).
         /// <para>Code review of PR #262: a cell the result set carried only as its size (<c>[text N chars]</c>,
         /// <c>[binary N bytes]</c>) was compared as if that were the value, so the edit never matched. The grid never had the
-        /// value: only its size is compared, where <c>DATALENGTH</c> gives it exactly (binary, and Unicode text at two bytes a
-        /// character); otherwise the cell is not compared.</para>
+        /// value: only its size is compared (<see cref="AsStoredLength"/>).</para>
         /// </summary>
         private static void AppendWhereOriginals(StringBuilder sb, SqlCommand cmd, IReadOnlyList<CrudCellDto>? originals)
         {
@@ -247,36 +285,137 @@ namespace AkmlSql.Engine.Execution
             for (int i = 0; i < originals.Count; i++)
             {
                 var cell = originals[i];
-                if (AkmlSql.Core.Text.EngineCutIndicator.TryParse(cell.Value, out var cut, out var size))
-                {
-                    if (CutLength(cut, size, cell.ProviderType) is { } bytes)
-                        sb.Append(" AND DATALENGTH(").Append(QuoteName(cell.BaseColumnName)).Append(") = ")
-                          .Append(bytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    continue;
-                }
-                if (!IsComparable(cell.ProviderType)) continue;
-                var column = QuoteName(cell.BaseColumnName);
                 if (cell.Value is null)
                 {
-                    sb.Append(" AND ").Append(column).Append(" IS NULL");
+                    sb.Append(" AND ").Append(QuoteName(cell.BaseColumnName)).Append(" IS NULL");
                     continue;
                 }
+                if (IsOnlyTheSize(cell, out var cut, out var size))
+                {
+                    if (AsStoredLength(cell, cut, size) is { } length) sb.Append(" AND ").Append(length);
+                    continue;
+                }
+                if (ComparedAs(cell) is not { } compared) continue;
                 var oName = "@o" + i;
-                sb.Append(" AND ").Append(column).Append(" = ").Append(oName);
-                cmd.Parameters.Add(MakeParameter(oName, cell));
+                sb.Append(" AND ").Append(compared).Append(" = ").Append(ByItsBytes(cell) ? SameBytes(oName) : oName);
+                cmd.Parameters.Add(MakeParameter(oName, cell, compared: true));
             }
         }
 
-        /// <summary>The stored size in bytes of a value the result set carried only as its size, when the type makes it exact.</summary>
-        internal static long? CutLength(AkmlSql.Core.Text.EngineCutKind cut, long size, int providerType)
+        /// <summary>
+        /// UI test 2026-12-29, GR-5: the fetched cells the UPDATE's WHERE cannot compare (xml, json, vector, sql_variant and CLR types,
+        /// a long xml value sent as its size), read again from the row and locked until the transaction ends. The caller encodes them
+        /// as the result set did and compares the texts, so another user's change is noticed there too and no difference in how
+        /// SQL Server writes such a value can pass for one. Null when there is none.
+        /// </summary>
+        public static SqlCommand? BuildOriginalsRead(ApplyChangesRequest req, CrudEditDto edit, SqlConnection connection, SqlTransaction? transaction,
+            out IReadOnlyList<CrudCellDto> cells)
         {
-            if (!Enum.IsDefined(typeof(SqlDbType), providerType)) return null;
-            var type = (SqlDbType)providerType;
-            if (cut == AkmlSql.Core.Text.EngineCutKind.Binary && type is SqlDbType.VarBinary or SqlDbType.Binary or SqlDbType.Image)
-                return size;
-            if (cut == AkmlSql.Core.Text.EngineCutKind.Text && type is SqlDbType.NVarChar or SqlDbType.NChar or SqlDbType.NText)
-                return size * 2;
-            return null;
+            cells = edit.Op != CrudOp.Update || edit.OriginalCells == null || edit.KeyCells.Length == 0
+                ? Array.Empty<CrudCellDto>()
+                : edit.OriginalCells.Where(cell => cell.Value is not null
+                    && (IsOnlyTheSize(cell, out var cut, out var size) ? AsStoredLength(cell, cut, size) : ComparedAs(cell)) is null).ToArray();
+            return cells.Count == 0 ? null : BuildRowRead(req, edit, connection, transaction, cells.Select(cell => QuoteName(cell.BaseColumnName)));
+        }
+
+        /// <summary>Reads expressions from the row an edit is about to write, locked until the transaction ends.</summary>
+        internal static SqlCommand BuildRowRead(ApplyChangesRequest req, CrudEditDto edit, SqlConnection connection, SqlTransaction? transaction,
+            IEnumerable<string> expressions)
+        {
+            var cmd = connection.CreateCommand();
+            cmd.CommandTimeout = ApplyCommandTimeoutSeconds;
+            if (transaction != null) cmd.Transaction = transaction;
+            var sb = new StringBuilder("SELECT ").Append(string.Join(", ", expressions)).Append(" FROM ").Append(BuildQualifiedTable(req.BaseCatalog, req.BaseSchema, req.BaseTable)).Append(" WITH (UPDLOCK)");
+            AppendWhereKeys(sb, cmd, edit.KeyCells);
+            sb.Append(';');
+            cmd.CommandText = sb.ToString();
+            return cmd;
+        }
+
+        /// <summary>The cell holds the size the result set sent in place of a value too long for it. A shorter "size", or one in a
+        /// column too short for such a value, is a text somebody stored.</summary>
+        private static bool IsOnlyTheSize(CrudCellDto cell, out AkmlSql.Core.Text.EngineCutKind cut, out long size) =>
+            AkmlSql.Core.Text.EngineCutIndicator.TryParse(cell.Value, out cut, out size)
+            && AkmlSql.Core.Text.EngineCutIndicator.IsOnlyTheSize(cell.Value, AkmlSql.Core.Text.SqlTypeName.Parse(cell.TypeName));
+
+        /// <summary>
+        /// UI test 2026-12-29, GR-11 and GR-4: a cell fetched only as its size is edited as "[text 70000 chars]", and what was typed
+        /// around that would replace the value. Refused while the start or the end of the size is still there; a whole new value and
+        /// NULL are written.
+        /// </summary>
+        private static void RefuseTextAroundASize(CrudEditDto edit)
+        {
+            foreach (var original in edit.OriginalCells ?? Array.Empty<CrudCellDto>())
+            {
+                if (!IsOnlyTheSize(original, out var cut, out var size)) continue;
+                var typed = edit.SetCells.FirstOrDefault(set => string.Equals(set.BaseColumnName, original.BaseColumnName, StringComparison.OrdinalIgnoreCase))?.Value;
+                if (typed == null) continue;
+                var shown = original.Value!;
+                var digits = shown.IndexOf(' ') + 1;   // "[text 7" and "70000 chars]"
+                if (typed.Contains(shown[..(digits + 1)], StringComparison.Ordinal) || typed.Contains(shown[digits..], StringComparison.Ordinal))
+                    throw new CrudCellException(original.BaseColumnName, CrudTexts.OnlyTheSize(shown));
+            }
+        }
+
+        /// <summary>
+        /// The column's declared type (<c>datetime</c>, <c>varchar</c>), or empty when the client sent none. UI test 2026-12-29,
+        /// GR-3, GR-5 and GR-11: <see cref="CrudCellDto.ProviderType"/> is read off the CLR type, so a <c>datetime</c> column says
+        /// DateTime2, and <c>varchar</c>, <c>text</c>, <c>xml</c> and <c>sql_variant</c> all say NVarChar. What a comparison needs
+        /// is only in the declared type.
+        /// </summary>
+        private static string DeclaredType(CrudCellDto cell) => AkmlSql.Core.Text.SqlTypeName.Parse(cell.TypeName).BaseName;
+
+        /// <summary>
+        /// The left side of <c>… = @oN</c> for a fetched value: the column, or for image, which has no <c>=</c>, the column
+        /// converted to the type that replaced it. Text is compared by its UTF-16 bytes: with the column's collation another user's
+        /// change of "Smith" to "SMITH", or of a space at the end, would be no change, and be overwritten. Null when SQL Server cannot compare it: xml, json, vector and CLR types
+        /// have no <c>=</c> either, and the text of a sql_variant does not say which type the value had.
+        /// </summary>
+        private static string? ComparedAs(CrudCellDto cell)
+        {
+            var column = QuoteName(cell.BaseColumnName);
+            var declared = DeclaredType(cell);
+            switch (declared)
+            {
+                case "text" or "ntext":
+                    return ByItsBytes(cell) ? SameBytes(column) : "CONVERT(nvarchar(max), " + column + ")";
+                case "image":
+                    return "CONVERT(varbinary(max), " + column + ")";
+                case "xml" or "json" or "vector" or "sql_variant" or "geography" or "geometry" or "hierarchyid":
+                    return null;
+                default:
+                    // A dotted name is a CLR type of its own (database.schema.type).
+                    return declared.Contains('.') || !IsComparable(cell.ProviderType) ? null : ByItsBytes(cell) ? SameBytes(column) : column;
+            }
+        }
+
+        /// <summary>A text, unless it holds U+FFFD: the wire puts that for half a surrogate pair, whose bytes the grid never had.</summary>
+        private static bool ByItsBytes(CrudCellDto cell) =>
+            (SqlDbType)cell.ProviderType is SqlDbType.NVarChar or SqlDbType.VarChar or SqlDbType.NChar or SqlDbType.Char or SqlDbType.Text or SqlDbType.NText
+            && cell.Value?.Contains('\uFFFD') != true;
+
+        private static string SameBytes(string text) => "CONVERT(varbinary(max), CONVERT(nvarchar(max), " + text + "))";
+
+        /// <summary>
+        /// The condition that a value carried only as its size still has that size; null when the type does not make it exact. Text
+        /// is counted in UTF-16 characters, so a varchar or text column is measured as nvarchar: its own bytes per character
+        /// depend on the collation.
+        /// </summary>
+        private static string? AsStoredLength(CrudCellDto cell, AkmlSql.Core.Text.EngineCutKind cut, long size)
+        {
+            var column = QuoteName(cell.BaseColumnName);
+            var declared = DeclaredType(cell);
+            if (declared.Length == 0 && Enum.IsDefined(typeof(SqlDbType), cell.ProviderType))
+                declared = ((SqlDbType)cell.ProviderType).ToString().ToLowerInvariant();
+            var (measured, bytes) = (cut, declared) switch
+            {
+                (AkmlSql.Core.Text.EngineCutKind.Binary, "varbinary" or "binary" or "image") => (column, size),
+                (AkmlSql.Core.Text.EngineCutKind.Text, "nvarchar" or "nchar" or "ntext") => (column, size * 2),
+                (AkmlSql.Core.Text.EngineCutKind.Text, "varchar" or "char" or "text") => ("CONVERT(nvarchar(max), " + column + ")", size * 2),
+                _ => (null, 0L),
+            };
+            return measured == null ? null
+                : "DATALENGTH(" + measured + ") = " + bytes.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
         /// <summary>
@@ -301,13 +440,16 @@ namespace AkmlSql.Engine.Execution
             return cmd;
         }
 
-        /// <summary>Whether a column of this type can be compared with <c>=</c> in a WHERE.</summary>
-        internal static bool IsComparable(int providerType) =>
+        /// <summary>Whether a parameter of this type can be compared with <c>=</c> in a WHERE.</summary>
+        private static bool IsComparable(int providerType) =>
             Enum.IsDefined(typeof(SqlDbType), providerType)
             && (SqlDbType)providerType is not (SqlDbType.Text or SqlDbType.NText or SqlDbType.Image or SqlDbType.Xml
                 or SqlDbType.Udt or SqlDbType.Structured or SqlDbType.Variant);
 
-        private static SqlParameter MakeParameter(string name, CrudCellDto cell)
+        /// <param name="compared">The value stands in a WHERE. A <c>datetime</c> column is then compared as datetime: SQL Server
+        /// (compatibility level 130 and up) widens it to datetime2 as 36.8266667, which is never the 36.827 the grid was given
+        /// (UI test 2026-12-29, GR-3).</param>
+        private static SqlParameter MakeParameter(string name, CrudCellDto cell, bool compared = false)
         {
             // ProviderType is fully client-supplied (the bridge peer is a WASM browser). Reject a
             // bogus/tampered enum value with a clear per-edit error rather than casting to an undefined
@@ -317,6 +459,8 @@ namespace AkmlSql.Engine.Execution
                     $"Column '{cell.BaseColumnName}' carried an invalid SQL type code ({cell.ProviderType}).");
 
             var sqlDbType = (SqlDbType)cell.ProviderType;
+            if (sqlDbType == SqlDbType.Udt) sqlDbType = SqlDbType.VarBinary;   // PO-1: its bytes; SQL Server converts them
+            if (compared && sqlDbType == SqlDbType.DateTime2 && DeclaredType(cell) == "datetime") sqlDbType = SqlDbType.DateTime;
             object value;
             try
             {

@@ -38,17 +38,7 @@ namespace AkmlSql.Shell.Shared.Ui
         {
             try
             {
-                var hwnd = new WindowInteropHelper(window).Handle;
-                var source = PresentationSource.FromVisual(window);
-                if (hwnd == IntPtr.Zero || source?.CompositionTarget == null || window.WindowState != WindowState.Normal) return;
-                var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
-                if (!GetMonitorInfo(MonitorFromWindow(hwnd, DefaultToNearest), ref info)) return;
-
-                // The work area in device pixels → the window's DIPs.
-                var toDip = source.CompositionTarget.TransformFromDevice;
-                var topLeft = toDip.Transform(new Point(info.Work.Left, info.Work.Top));
-                var bottomRight = toDip.Transform(new Point(info.Work.Right, info.Work.Bottom));
-                var work = new System.Windows.Rect(topLeft, bottomRight);
+                if (!(WorkAreaOf(window) is { } work)) return;
 
                 if (window.ActualWidth > work.Width) window.Width = work.Width;
                 if (window.ActualHeight > work.Height) window.Height = work.Height;
@@ -63,6 +53,46 @@ namespace AkmlSql.Shell.Shared.Ui
             {
                 // Best effort: the window stays where Windows put it.
             }
+        }
+
+        /// <summary>
+        /// For a window that sizes itself to its content (UI test 2026-12-29, SS-5): limits its height to
+        /// its monitor's work area, and moves it up when it grew past the bottom edge.
+        /// </summary>
+        internal static void FitHeight(Window window)
+        {
+            try
+            {
+                if (!(WorkAreaOf(window) is { } work)) return;
+                window.MaxHeight = Math.Max(work.Height, window.MinHeight);
+                var height = Math.Min(window.ActualHeight, work.Height);
+                if (window.Top + height > work.Bottom) window.Top = Math.Max(work.Top, work.Bottom - height);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException || ex is InvalidOperationException)
+            {
+                // Best effort, as above.
+            }
+        }
+
+        /// <summary>Test seam, per thread: the work area to use instead of the monitor's.</summary>
+        [ThreadStatic]
+        internal static System.Windows.Rect? WorkAreaForTests;
+
+        /// <summary>The work area of the monitor <paramref name="window"/> is on, in its DIPs; null when it cannot be told.</summary>
+        private static System.Windows.Rect? WorkAreaOf(Window window)
+        {
+            if (WorkAreaForTests != null) return WorkAreaForTests;
+            var hwnd = new WindowInteropHelper(window).Handle;
+            var source = PresentationSource.FromVisual(window);
+            if (hwnd == IntPtr.Zero || source?.CompositionTarget == null || window.WindowState != WindowState.Normal) return null;
+            var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            if (!GetMonitorInfo(MonitorFromWindow(hwnd, DefaultToNearest), ref info)) return null;
+
+            // The work area in device pixels → the window's DIPs.
+            var toDip = source.CompositionTarget.TransformFromDevice;
+            return new System.Windows.Rect(
+                toDip.Transform(new Point(info.Work.Left, info.Work.Top)),
+                toDip.Transform(new Point(info.Work.Right, info.Work.Bottom)));
         }
     }
 }

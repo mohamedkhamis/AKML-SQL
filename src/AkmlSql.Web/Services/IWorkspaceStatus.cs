@@ -19,7 +19,7 @@ public enum ExecutionPhase
 /// <summary>
 /// Spec 041 (research R41, X8) — the one place the editor page reports what is happening, read by the
 /// results pane's running indicator and the status bar's segments (FR-027, FR-083): the execution phase
-/// and outcome, rows and time, the caret, and the document's name and modified state. Replaces the
+/// and outcome, rows and time, the caret and the last action's message. Replaces the
 /// editor toolbar's free-text status line for execution.
 /// </summary>
 public interface IWorkspaceStatus
@@ -39,6 +39,9 @@ public interface IWorkspaceStatus
     /// <summary>Rows returned across every result set, or rows affected when there was no set.</summary>
     long RowCount { get; }
 
+    /// <summary>UI test 2026-12-29, ER-2: a result of the last run was cut: which, why, and what to do; null when every row is there.</summary>
+    string? MoreRows => null;
+
     /// <summary>The status-bar outcome text: "Executing query…", "Query executed successfully.",
     /// "Query completed with errors." or "Query was cancelled by user."; null before the first execution.</summary>
     string? Outcome { get; }
@@ -49,39 +52,15 @@ public interface IWorkspaceStatus
 
     int CaretColumn { get; }
 
-    string DocumentName { get; }
-
-    bool IsModified { get; }
-
     event Action? Changed;
-
-    void Begin();
-
-    void Complete(ExecuteQueryResult result);
-
-    /// <summary>The execution ended without a result (the engine connection dropped, no reply).</summary>
-    void Fail(string message);
 
     void SetCaret(int line, int column);
 
-    void SetDocument(string name, bool modified);
-
-    /// <summary>
-    /// The last result the editor page showed and what produced it. The page is created again on every visit (Editor →
-    /// History → Editor), so it keeps the result here and shows it again instead of an empty results pane; null before the first.
-    /// </summary>
-    WorkspaceResult? LastResult { get; }
-
-    void KeepResult(WorkspaceResult result);
-
     /// <summary>
     /// Forget the last execution's outcome (phase, rows, time) - the connection changed, so "196 rows · 28 ms" and "Query executed
-    /// successfully." describe another server. The kept result stays: the page shows it as from an earlier connection.
+    /// successfully." describe another server.
     /// </summary>
     void ClearOutcome();
-
-    /// <summary>Spec 043 (T036): the run as shown now — phase, start, time, rows, error — for a query tab to keep.</summary>
-    RunSnapshot Snapshot();
 
     /// <summary>Spec 043 (T036): show a query tab's run: the active tab's, on activation and whenever its run changes.</summary>
     void Show(RunSnapshot run);
@@ -114,9 +93,11 @@ public interface IWorkspaceStatus
 /// tab's, so a switch shows that tab's outcome and rows (FR-005) and a run finishing in another tab changes nothing on screen.
 /// </summary>
 /// <param name="ElapsedMs">The run's time once it ended (while running, the status counts up from <paramref name="StartedAt"/>).</param>
-/// <param name="Outcome">Spec 047 (WEB-005): words that replace the phase's ("Parse failed: 1 syntax error."); null for a run.</param>
+/// <param name="Outcome">Spec 047 (WEB-005): words that replace the phase's ("Parse failed: 1 syntax error.", "Cancelling query…"); null for
+/// any other run.</param>
+/// <param name="MoreRows">ER-2: which result was cut, why, and what to do; null when none was.</param>
 public sealed record RunSnapshot(ExecutionPhase Phase, DateTimeOffset? StartedAt, long ElapsedMs, long RowCount, string? ErrorMessage,
-    string? Outcome = null)
+    string? Outcome = null, string? MoreRows = null)
 {
     /// <summary>No run yet (or its outcome was cleared).</summary>
     public static RunSnapshot Idle { get; } = new(ExecutionPhase.Idle, null, 0, 0, null);
@@ -142,7 +123,10 @@ public sealed record RunSnapshot(ExecutionPhase Phase, DateTimeOffset? StartedAt
         var outcome = !AkmlSql.Core.Team.StatementRefusalTexts.IsRefusal(result) ? null
             : (result.MessageDetails ?? Array.Empty<ExecuteMessageDto>()).Any(m => m.Kind == ExecuteMessageKind.Error
                 && AkmlSql.Core.Team.StatementRefusalTexts.IsSyntaxText(m.Text)) ? NotRunSyntax : NotRunPermission;
-        return new(phase, startedAt, result.ElapsedMs, rows, phase == ExecutionPhase.Succeeded ? null : result.ErrorMessage, outcome);
+        // UI test 2026-12-29, AD-17: the engine stopped it; the reason is the error (the outcome's tooltip) and in Messages.
+        if (phase == ExecutionPhase.Cancelled && !string.IsNullOrEmpty(result.StoppedReason)) outcome = WorkspaceStatus.StoppedText;
+        return new(phase, startedAt, result.ElapsedMs, rows, phase == ExecutionPhase.Succeeded ? null : result.ErrorMessage, outcome,
+            AkmlSql.Web.Shared.Grid.ResultsFooterText.CappedRun(sets));
     }
 
     /// <summary>Spec 048: the status bar's outcome for a script the user's role may not run.</summary>
@@ -152,24 +136,31 @@ public sealed record RunSnapshot(ExecutionPhase Phase, DateTimeOffset? StartedAt
     public const string NotRunSyntax = "Not run: syntax error";
 }
 
-/// <summary>A result as the editor page showed it: the reply, the connection generation it was read under, where the executed text
-/// began in the document (errors map their lines from it) and the text that ran. The open results tab is kept by the layout store.</summary>
-public sealed record WorkspaceResult(ExecuteQueryResult Result, int ConnectionGeneration, int StartLine, int StartColumn, string Sql);
-
 /// <summary>The app's <see cref="IWorkspaceStatus"/> (one per browser tab).</summary>
 public sealed class WorkspaceStatus : IWorkspaceStatus
 {
     public const string RunningText = "Executing query…";
+
+    /// <summary>UI test 2026-12-29, FS-4: Cancel was pressed, and the server has not ended the statement yet.</summary>
+    public const string CancellingText = "Cancelling query…";
     public const string SucceededText = "Query executed successfully.";
     public const string FailedText = "Query completed with errors.";
 
     /// <summary>SSMS's words for a run the user cancelled; the Messages tab says the same (MessagesView).</summary>
     public const string CancelledText = "Query was cancelled by user.";
 
+    /// <summary>A run the engine stopped because its connection was taken away or changed (AD-17).</summary>
+    public const string StoppedText = "Query was stopped.";
+
     /// <summary>Spec 047 (WEB-005): what Parse found, said in its own words (a run keeps <see cref="FailedText"/>).</summary>
     public const string ParseFailedOne = "Parse failed: 1 syntax error.";
     public const string ParseFailedMany = "Parse failed: {0} syntax errors.";
     public const string ParseSucceeded = "Parse succeeded.";
+
+    /// <summary>UI test 2026-12-29, ER-7: no syntax error was found, and the script was not checked to its end either.</summary>
+    public const string NotParsed = "Not parsed: see Messages.";
+    public const string ParseCancelled = "Parse was cancelled by user.";
+    public const string ParseStopped = "Parse was stopped.";
 
     private readonly Func<DateTimeOffset> _clock;
     private long _elapsedMs;
@@ -194,11 +185,14 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
 
     public long RowCount { get; private set; }
 
-    // Spec 047 (WEB-005): the words of a finished Parse; null for every run.
+    public string? MoreRows { get; private set; }
+
+    // Spec 047 (WEB-005): the words of a finished Parse, or of a run that is being cancelled; null for every other run.
     private string? _outcome;
 
-    public string? Outcome => Phase == ExecutionPhase.Running ? RunningText : _outcome ?? Phase switch
+    public string? Outcome => _outcome ?? Phase switch
     {
+        ExecutionPhase.Running => RunningText,
         ExecutionPhase.Succeeded => SucceededText,
         ExecutionPhase.Failed => FailedText,
         ExecutionPhase.Cancelled => CancelledText,
@@ -210,10 +204,6 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
     public int CaretLine { get; private set; } = 1;
 
     public int CaretColumn { get; private set; } = 1;
-
-    public string DocumentName { get; private set; } = string.Empty;
-
-    public bool IsModified { get; private set; }
 
     /// <summary>How long the status bar shows an action's <see cref="Notice"/>.</summary>
     public static readonly TimeSpan NoticeLifetime = TimeSpan.FromSeconds(12);
@@ -234,34 +224,6 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         Changed?.Invoke();
     }
 
-    public void Begin()
-    {
-        Phase = ExecutionPhase.Running;
-        StartedAt = _clock();
-        _elapsedMs = 0;
-        RowCount = 0;
-        ErrorMessage = null;
-        _outcome = null;
-        // A run's outcome takes over the status bar; "Formatted." from before it would describe an older moment.
-        Notice = null;
-        NoticeAt = null;
-        NoticeIsError = false;
-        Changed?.Invoke();
-    }
-
-    public void Complete(ExecuteQueryResult result)
-    {
-        var run = RunSnapshot.Of(result, StartedAt);
-        RowCount = run.RowCount;
-        _elapsedMs = run.ElapsedMs;
-        Phase = run.Phase;
-        ErrorMessage = run.ErrorMessage;
-        _outcome = run.Outcome;
-        Changed?.Invoke();
-    }
-
-    public RunSnapshot Snapshot() => new(Phase, StartedAt, Phase == ExecutionPhase.Running ? 0 : _elapsedMs, RowCount, ErrorMessage, _outcome);
-
     public void Show(RunSnapshot run)
     {
         run ??= RunSnapshot.Idle;
@@ -269,10 +231,11 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         StartedAt = run.StartedAt;
         _elapsedMs = run.ElapsedMs;
         RowCount = run.RowCount;
+        MoreRows = run.MoreRows;
         ErrorMessage = run.ErrorMessage;
         _outcome = run.Outcome;
-        // Every query tab's run starts here (Editor.BeginRun), not in Begin(): a run that starts after the last action's message
-        // replaces it, as Begin() does. Showing a tab whose run began earlier (on activation), or a finished run, keeps it.
+        // Every query tab's run starts here (Editor.BeginRun): a run that starts after the last action's message replaces it.
+        // Showing a tab whose run began earlier (on activation), or a finished run, keeps it.
         // Installed run on 1.26.1123.1213: "Already formatted: nothing to change." stayed beside a new run for its whole 12 s.
         if (run.Phase == ExecutionPhase.Running && run.StartedAt is { } started && NoticeAt is { } noticed && started >= noticed)
         {
@@ -280,15 +243,6 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
             NoticeAt = null;
             NoticeIsError = false;
         }
-        Changed?.Invoke();
-    }
-
-    public void Fail(string message)
-    {
-        _elapsedMs = ElapsedMs;
-        Phase = ExecutionPhase.Failed;
-        ErrorMessage = message;
-        _outcome = null;
         Changed?.Invoke();
     }
 
@@ -300,19 +254,6 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         Changed?.Invoke();
     }
 
-    public void SetDocument(string name, bool modified)
-    {
-        name ??= string.Empty;
-        if (name == DocumentName && modified == IsModified) return;
-        DocumentName = name;
-        IsModified = modified;
-        Changed?.Invoke();
-    }
-
-    public WorkspaceResult? LastResult { get; private set; }
-
-    public void KeepResult(WorkspaceResult result) => LastResult = result ?? throw new ArgumentNullException(nameof(result));
-
     public void ClearOutcome()
     {
         if (Phase is ExecutionPhase.Idle or ExecutionPhase.Running) return;      // a run in flight reports its own outcome
@@ -320,6 +261,7 @@ public sealed class WorkspaceStatus : IWorkspaceStatus
         StartedAt = null;
         _elapsedMs = 0;
         RowCount = 0;
+        MoreRows = null;
         ErrorMessage = null;
         _outcome = null;
         Changed?.Invoke();

@@ -46,12 +46,33 @@ public sealed class LiveQaCycle2SmallFixesTests : IDisposable
     [Theory]
     [InlineData("statement.refused", "Statement refused")]
     [InlineData("grid.applied", "Grid edits applied")]
-    [InlineData("sign_in", "Signed in")]
+    [InlineData("sign_in", "Sign-in")]
     [InlineData("connection.grants_changed", "Connection access changed")]
+    [InlineData("backup.passphrase_changed", "Backup passphrase changed")]
+    [InlineData("backup.folder_changed", "Backup folder changed")]
     [InlineData("something.new", "something.new")]
     public void Audit_events_read_in_words_and_an_unknown_id_as_it_is(string id, string label)
     {
         Assert.Equal(label, AuditLabels.Event(id));
+    }
+
+    // UI test 2026-12-29, AD-21: a failed attempt read "Signed in".
+    [Theory]
+    [InlineData("sign_in", "succeeded", "Sign-in")]
+    [InlineData("sign_in", "failed", "Sign-in failed")]
+    [InlineData("sign_in", "refused", "Sign-in failed")]
+    [InlineData("password.changed", "failed", "Password change failed")]
+    [InlineData("team.enabled", "failed", "Turning on Team mode failed")]
+    [InlineData("statement.run", "failed", "Statement run")]
+    [InlineData("support.unlock", "failed", "support.unlock (failed)")]
+    [InlineData("user.deleted", "refused", "User deleted (refused)")]
+    [InlineData("grid.applied", "timed_out", "Grid edits applied (timed out)")]
+    [InlineData("statement.refused", "refused", "Statement refused")]
+    [InlineData("backup.failed", "failed", "Backup failed")]
+    [InlineData("statement.run", "cancelled", "Statement run")]
+    public void An_event_that_did_not_happen_does_not_read_as_if_it_did(string id, string outcome, string label)
+    {
+        Assert.Equal(label, AuditLabels.Event(id, outcome));
     }
 
     [Fact]

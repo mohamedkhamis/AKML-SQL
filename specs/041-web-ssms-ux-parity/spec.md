@@ -428,7 +428,9 @@ from the toolbar; read the status bar; trigger an analyser finding and see it in
 - The user hides every panel including results, then executes a query: results return
   automatically; the edge strip is always reachable.
 - The window becomes narrower than the editor's minimum width: the page scrolls
-  horizontally as a whole rather than hiding the toolbar's Execute control.
+  horizontally as a whole rather than hiding the toolbar's Execute control. *(As built after the UI test of 2026-12-29,
+  GR-14: with both side panels folded the editor gives way first, down to 240 px, and the toolbar and the status bar wrap; only
+  a window narrower than that scrolls.)*
 - A remembered layout from an older version has values the new layout does not recognise:
   the default layout is used and the stale values are discarded without an error.
 - Browser zoom at 150 %: splitters, edge strips and column edges remain hit-able.

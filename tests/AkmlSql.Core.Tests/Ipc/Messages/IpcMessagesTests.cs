@@ -682,9 +682,11 @@ namespace AkmlSql.Core.Tests.Ipc.Messages
             Assert.False(r.FormatOnExpand);
             Assert.Equal(string.Empty, r.ProfileName);
             Assert.Equal(string.Empty, r.ClipboardText);
+            Assert.Equal(string.Empty, r.SnippetId);
 
             r.SessionId = "s"; r.Shortcode = "sel"; r.CursorOffset = 3;
-            r.SelectedText = "txt"; r.FormatOnExpand = true; r.ProfileName = "P"; r.ClipboardText = "c";
+            r.SelectedText = "txt"; r.FormatOnExpand = true; r.ProfileName = "P"; r.ClipboardText = "c"; r.SnippetId = "id";
+            Assert.Equal("id", MessagePack.MessagePackSerializer.Deserialize<SnippetExpandRequest>(MessagePack.MessagePackSerializer.Serialize(r)).SnippetId);
             Assert.Equal("s", r.SessionId);
             Assert.Equal("sel", r.Shortcode);
             Assert.Equal(3, r.CursorOffset);

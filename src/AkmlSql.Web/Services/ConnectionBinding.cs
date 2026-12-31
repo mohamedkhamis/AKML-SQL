@@ -103,6 +103,20 @@ public sealed class ConnectionBinding
         PersonalConnectionId: PersonalConnectionId,
         PersonalRowVersion: PersonalRowVersion);
 
+    /// <summary>
+    /// UI test 2026-12-29, CN-3: takes the version, and whether the engine remembers the password, of the user's own connection
+    /// this is, as it is saved now. False when there is nothing new, or when it is another connection now (its server, sign-in or
+    /// security changed): a tab never moves to that one by itself.
+    /// </summary>
+    internal bool FollowSaved(SavedSqlConnection saved)
+    {
+        if (PersonalConnectionId == null || saved.PersonalConnectionId != PersonalConnectionId || !SameConnectionAs(saved)) return false;
+        if (PersonalRowVersion == saved.RowVersion && RememberPassword == saved.RememberPassword) return false;
+        PersonalRowVersion = saved.RowVersion;
+        RememberPassword = saved.RememberPassword;
+        return true;
+    }
+
     /// <summary>A copy, so a tab never shares its binding object with another (New query inherits a copy).</summary>
     public ConnectionBinding Clone() => (ConnectionBinding)MemberwiseClone();
 

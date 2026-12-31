@@ -17,11 +17,15 @@ public sealed class ThemeServiceTests
     {
         public List<ThemeMode> Applied { get; } = new();
         public int Forgets { get; private set; }
+        public ThemeMode? Mirror { get; set; }
         public Task ApplyAsync(ThemeMode mode)
         {
             Applied.Add(mode);
+            Mirror = mode;
             return Task.CompletedTask;
         }
+
+        public Task<ThemeMode?> RememberedAsync() => Task.FromResult(Mirror);
 
         public Task ForgetAsync()
         {
@@ -105,6 +109,90 @@ public sealed class ThemeServiceTests
         await service.SetAsync(ThemeMode.Dark);
 
         Assert.Equal(2, fired);
+    }
+
+    // ── UI test 2026-12-29, SI-15 — the sign-in page keeps the theme this browser showed last ──────
+
+    private const string Engine = "engine-1";
+    private readonly InMemoryIndexedDbAdapter _db = new();
+    private readonly RecordingApplier _browser = new();
+
+    /// <summary>A page load: which database is used is chosen first, then the theme is read from it.</summary>
+    private async Task<(ThemeService Theme, BrowserUserData Data)> LoadPageAsync()
+    {
+        var connections = new Bridge.FakeConnectionStore();
+        await connections.AddAsync(new EngineConnection { Id = Engine, Name = "Server" });
+        await connections.SetActiveIdAsync(Engine);
+        var data = new BrowserUserData(_db, connections, new InMemoryWebCryptoWrapper());
+        await data.InitializeAsync();
+        var theme = new ThemeService(_db, _browser, data);
+        await theme.InitializeAsync();
+        return (theme, data);
+    }
+
+    private async Task<(ThemeService Theme, BrowserUserData Data)> SignInAsync(string user)
+    {
+        var (_, data) = await LoadPageAsync();
+        await data.SaveSignInAsync(Engine, user, user, "token-" + user);
+        return await LoadPageAsync();
+    }
+
+    [Theory]
+    [InlineData(ThemeMode.HighContrast)]
+    [InlineData(ThemeMode.Dark)]
+    public async Task The_sign_in_page_keeps_the_theme_of_the_person_who_signed_out(ThemeMode mode)
+    {
+        var (theme, data) = await SignInAsync("keeper");
+        await theme.SetAsync(mode);
+        await data.ClearSignInAsync();
+
+        for (var reload = 0; reload < 2; reload++)
+        {
+            (theme, data) = await LoadPageAsync();
+            Assert.Null(data.UserDatabase);
+            Assert.Equal(mode, theme.Current);
+            Assert.Equal(mode, _browser.Mirror);
+        }
+        Assert.Null(await _db.GetAsync(StoreNames.ThemePreference, "current"));   // shown only: not a choice for this browser's shared data
+    }
+
+    [Fact]
+    public async Task The_next_person_gets_the_theme_of_their_own_account()
+    {
+        var (theme, data) = await SignInAsync("keeper");
+        await theme.SetAsync(ThemeMode.HighContrast);
+        await data.ClearSignInAsync();
+
+        (theme, data) = await SignInAsync("dev");
+        Assert.Equal(ThemeMode.System, theme.Current);
+        await data.ClearSignInAsync();
+        (theme, data) = await SignInAsync("keeper");
+
+        Assert.Equal(ThemeMode.HighContrast, theme.Current);
+    }
+
+    [Fact]
+    public async Task Removing_this_browsers_data_removes_the_theme_as_well()
+    {
+        var (theme, data) = await SignInAsync("keeper");
+        await theme.SetAsync(ThemeMode.HighContrast);
+        await data.ClearSignInAsync();
+        await data.RemoveThisBrowsersDataAsync();
+
+        (theme, _) = await LoadPageAsync();
+
+        Assert.Equal(ThemeMode.System, theme.Current);
+        Assert.Equal(ThemeMode.System, _browser.Mirror);
+    }
+
+    [Fact]
+    public async Task Without_team_mode_the_stored_choice_counts_not_the_mirror()
+    {
+        _browser.Mirror = ThemeMode.Dark;
+
+        var (theme, _) = await LoadPageAsync();
+
+        Assert.Equal(ThemeMode.System, theme.Current);
     }
 
     // ── Spec 041 (T131, research R47, R54) — Restore defaults ──────────────────────────────────

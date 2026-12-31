@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AkmlSql.Web.Services.Settings;
+using Microsoft.JSInterop;
 
 namespace AkmlSql.Web.Services;
 
@@ -108,6 +110,11 @@ public sealed class SavedSqlConnection
     /// <summary>The databases a shared connection is limited to; empty when it is not.</summary>
     public string[] AllowedDatabases { get; set; } = Array.Empty<string>();
 
+    /// <summary>Whether a shared connection lets a tab use <paramref name="database"/>; compared as the server compares names.</summary>
+    internal bool AllowsDatabase(string? database) =>
+        AllowedDatabases.Length == 0 || string.IsNullOrWhiteSpace(database) || AllowedDatabases.Contains(database.Trim(),
+            Kind == AkmlSql.Core.DatabaseKind.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+
     /// <summary>A shared connection that signs in with the AKML server's Windows account.</summary>
     public bool UsesEngineWindowsAccount { get; set; }
 
@@ -135,12 +142,15 @@ internal sealed class SavedSqlConnectionStore : ISavedSqlConnectionStore
 {
     private const string ActiveIdKey = "_active";
     private readonly IIndexedDbAdapter _store;
+    private readonly IIndexedDbAdapter _settings;
     private readonly IBrowserStorageState? _storage;
 
     /// <param name="storage">Spec 047 (WEB-003): asked once to keep the browser's data, after the first saved connection.</param>
-    public SavedSqlConnectionStore(IIndexedDbAdapter store, IBrowserStorageState? storage = null)
+    /// <param name="settings">UI test 2026-12-29, CA-4: keeps which connection was used last, also while the browser stores nothing.</param>
+    public SavedSqlConnectionStore(IIndexedDbAdapter store, IBrowserStorageState? storage = null, IIndexedDbAdapter? settings = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _settings = settings ?? _store;
         _storage = storage;
     }
 
@@ -175,8 +185,7 @@ internal sealed class SavedSqlConnectionStore : ISavedSqlConnectionStore
         }
 
         ValidateConnection(connection);
-        await _store.SetAsync(StoreNames.SavedSqlConnections, connection.Id, JsonSerializer.Serialize(connection))
-            .ConfigureAwait(false);
+        await WriteAsync(connection).ConfigureAwait(false);
         BrowserStorageRequest.Ask(_storage);   // spec 047 (WEB-003): never fails the save
     }
 
@@ -189,8 +198,13 @@ internal sealed class SavedSqlConnectionStore : ISavedSqlConnectionStore
             throw new InvalidOperationException($"Saved connection '{connection.Id}' does not exist.");
         }
         ValidateConnection(connection);
-        await _store.SetAsync(StoreNames.SavedSqlConnections, connection.Id, JsonSerializer.Serialize(connection))
-            .ConfigureAwait(false);
+        await WriteAsync(connection).ConfigureAwait(false);
+    }
+
+    private async Task WriteAsync(SavedSqlConnection connection)
+    {
+        try { await _store.SetAsync(StoreNames.SavedSqlConnections, connection.Id, JsonSerializer.Serialize(connection)).ConfigureAwait(false); }
+        catch (JSException ex) { throw new InvalidOperationException(SettingsStorage.NotStoredText($"“{connection.Name}”", ex), ex); }
     }
 
     public async Task RemoveAsync(string id)
@@ -205,14 +219,14 @@ internal sealed class SavedSqlConnectionStore : ISavedSqlConnectionStore
 
     public async Task<string?> GetActiveIdAsync()
     {
-        var v = await _store.GetAsync(StoreNames.SavedSqlConnections, ActiveIdKey).ConfigureAwait(false);
+        var v = await _settings.GetAsync(StoreNames.SavedSqlConnections, ActiveIdKey).ConfigureAwait(false);
         return string.IsNullOrEmpty(v) ? null : v;
     }
 
     public Task SetActiveIdAsync(string? id) =>
         string.IsNullOrEmpty(id)
-            ? _store.DeleteAsync(StoreNames.SavedSqlConnections, ActiveIdKey)
-            : _store.SetAsync(StoreNames.SavedSqlConnections, ActiveIdKey, id);
+            ? _settings.DeleteAsync(StoreNames.SavedSqlConnections, ActiveIdKey)
+            : _settings.SetAsync(StoreNames.SavedSqlConnections, ActiveIdKey, id);
 
     private static void ValidateConnection(SavedSqlConnection c)
     {

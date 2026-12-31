@@ -6,7 +6,7 @@
 // WITHOUT a version — asking for its own (lower) version would fail with a VersionError.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { openDb, DB_VERSION, STORES, _resetForTests } from '../../../src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js';
+import { openDb, probe, DB_VERSION, STORES, _resetForTests } from '../../../src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js';
 
 let opens;
 let created;
@@ -72,4 +72,35 @@ test('after another tab upgrades, the connection is closed, forgotten and reopen
     assert.notEqual(second, first, 'the closed connection is not reused');
     assert.equal(opens.length, 2);
     assert.deepEqual(opens[1].args, ['AkmlSqlWeb'], 'no version: the database is newer than this tab');
+});
+
+// UI test 2026-12-29, CN-20: the start-up question, whether this browser stores data for this address.
+test('probe finds nothing wrong, and the first read uses the connection it opened', async () => {
+    assert.equal(await probe(), null);
+    await openDb();
+    assert.equal(opens.length, 1);
+});
+
+test('probe names why the database does not open: a throw, an error event, another tab, no IndexedDB at all', async () => {
+    globalThis.indexedDB = { open() { throw new DOMException('denied', 'SecurityError'); } };
+    assert.deepEqual(await probe(), { name: 'SecurityError', message: 'denied' });
+
+    const opening = (event, error) => ({
+        open() {
+            const req = { error };
+            queueMicrotask(() => req[event]());
+            return req;
+        },
+    });
+    _resetForTests();
+    globalThis.indexedDB = opening('onerror', new DOMException('no mutations', 'InvalidStateError'));
+    assert.deepEqual(await probe(), { name: 'InvalidStateError', message: 'no mutations' });
+
+    _resetForTests();
+    globalThis.indexedDB = opening('onblocked');
+    assert.equal((await probe()).name, 'UpgradeBlocked');
+
+    _resetForTests();
+    globalThis.indexedDB = undefined;
+    assert.equal((await probe()).name, 'TypeError');
 });

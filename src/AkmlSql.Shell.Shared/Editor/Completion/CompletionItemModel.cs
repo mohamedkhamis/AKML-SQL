@@ -117,31 +117,6 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         }
 
         /// <summary>
-        /// UI scan 2026-11-03 (S1) — whether a dot typed after <paramref name="typedWord"/> may commit
-        /// this item. False when the typed word is the OWNER part of this item's qualified name ("dbo"
-        /// for "dbo.Orders") and not the item's own name: the user is qualifying, not choosing, and a
-        /// commit would turn "dbo." into "dbo.Orders.". The owner is read from the engine's
-        /// <see cref="SourceObject"/> (unbracketed "schema.object"), falling back to the display text —
-        /// never from <see cref="InsertText"/>, which may be bracketed ("[dbo].[Orders]").
-        /// </summary>
-        public bool ShouldCommitBeforeDot(string typedWord)
-        {
-            if (string.IsNullOrEmpty(typedWord) || IsExactMatch(typedWord))
-                return true;
-
-            // Both owners count: the engine's source object ("dbo" of "dbo.Products") and the shown one ("p" of
-            // "p.UnitPrice" for an alias-qualified column) — the user may be qualifying by either.
-            return !IsOwnerOf(SourceObject, typedWord) && !IsOwnerOf(DisplayText, typedWord);
-        }
-
-        private static bool IsOwnerOf(string? qualified, string typedWord)
-        {
-            if (string.IsNullOrEmpty(qualified)) return false;
-            int dot = qualified.IndexOf('.');
-            return dot > 0 && string.Equals(qualified.Substring(0, dot), typedWord, StringComparison.OrdinalIgnoreCase);
-        }
-
-        /// <summary>
         /// CamelCase / underscore boundary matching.
         /// Extracts initials from word boundaries and checks if filter matches.
         /// Examples: "PC" → ProductCategory, "gco" → GetCustomerOrders, "sc" → sys_columns

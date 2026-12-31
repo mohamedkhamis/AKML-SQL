@@ -179,6 +179,8 @@ namespace AkmlSql.Shell.Shared.Commands
                 timeoutMs: 10000);
             if (full?.Success == true && full.FullSqlText != null) newest.SqlText = full.FullSqlText;
 
+            if (HistoryQueryOpener.IsPostgreSql(newest)) (newest.Server, newest.Database) = (null, null);
+
             OpenFromHistory(newest);
 
             // Open now — awaited, so a second Ctrl+Shift+T finds the next closed query, not this one again.

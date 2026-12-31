@@ -52,6 +52,33 @@ public sealed class SharedConnectionStoreTests : IDisposable
     }
 
     /// <summary>
+    /// UI test 2026-12-29 (AD-17): the page says whom a change disconnects, and the certificate box of a server on the engine's own
+    /// computer disconnects nobody. Only the engine knows its machine name; it reads a server name as its connection strings do.
+    /// </summary>
+    [Fact]
+    public void A_definition_says_whether_its_server_is_the_engines_own_computer()
+    {
+        var name = Environment.MachineName;
+        foreach (var (server, kind, here) in new[]
+                 {
+                     (name.ToLowerInvariant(), ConnectionKinds.SqlServer, true), (name + "\\SQLEXPRESS", ConnectionKinds.SqlServer, true),
+                     ("tcp:127.0.0.1,1433", ConnectionKinds.SqlServer, true), ("np:.", ConnectionKinds.SqlServer, true), ("lpc:localhost", ConnectionKinds.SqlServer, true),
+                     (name + ".example", ConnectionKinds.SqlServer, false), ("sql01", ConnectionKinds.SqlServer, false),
+                     ("localhost", ConnectionKinds.PostgreSql, false),   // PostgreSQL checks what the TLS mode says everywhere
+                 })
+        {
+            var dto = Sales("On " + server + kind);
+            (dto.Server, dto.Kind, dto.OnEngineComputer) = (server, kind, !here);   // what a browser sends is not read
+            var stored = Store.Create(dto, Secret).Connection!;
+
+            Assert.True(here == stored.ToDto().OnEngineComputer, server);
+            if (kind != ConnectionKinds.SqlServer) continue;
+            var text = TeamConnectionStrings.SqlServer(server, null, "Sales", "login", "p", stored.Options);
+            Assert.Equal(here, new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(text).TrustServerCertificate);
+        }
+    }
+
+    /// <summary>
     /// Review of R31 (2026-12-03): without an id the store read every row and answered with the first, so a form or a request
     /// without an id stood for whichever connection came first (its stored password for Test, its record as the "before" of
     /// an update, a delete that reported success).
@@ -139,6 +166,19 @@ public sealed class SharedConnectionStoreTests : IDisposable
         var parsed = new Npgsql.NpgsqlConnectionStringBuilder(text);
         Assert.Equal(expected, parsed.SslMode);
         Assert.Equal(path, parsed.RootCertificate);
+    }
+
+    /// <summary>UI test 2026-12-29 (CN-16): the people of Team mode know an AKML server, not an engine machine.</summary>
+    [Fact]
+    public void A_refused_certificate_path_names_the_AKML_server()
+    {
+        var options = new ConnectionOptions(SslMode: "verify-ca", RootCertificatePath: @"..\root.crt");
+
+        var refused = ConnectionOptions.ValidatePostgreSql(options.ToJson());
+        var thrown = Assert.Throws<ArgumentException>(() => TeamConnectionStrings.PostgreSql("pg01", 5432, "sales", "ana", null, options));
+
+        Assert.Contains("on the AKML server", refused);
+        Assert.Equal(refused, thrown.Message);
     }
 
     [Fact]

@@ -99,6 +99,7 @@ namespace AkmlSql.Engine.Handlers.Handshake
             var response = team != null && team.Mode.IsOn && Negotiate(request, out var chosen)
                 ? HandleTeam(request, ctx!, team, chosen)
                 : HandleClassic(request, ctx);
+            if (response.Status == HandshakeStatus.Ok) response.InstanceId = EngineIdentity.InstanceId;
 
             if (team != null)
             {
@@ -123,10 +124,11 @@ namespace AkmlSql.Engine.Handlers.Handshake
         private HandshakeResponse HandleTeam(HandshakeRequest request, RpcContext ctx, AkmlSql.Engine.Team.TeamServices team, int chosen)
         {
             var capabilities = Capabilities.For(SafeSettings(ctx), team: true, library: true);
-            var session = team.Sessions.Validate(request.SessionToken);
+            var session = team.Sessions.Validate(request.SessionToken, request.ClientInstanceId, out var reconnected);
             var user = session == null ? null : team.Accounts.Get(session.UserId);
             if (session == null || user == null || !user.IsActive)
             {
+                BridgeConnection.SetSignInPage(request.ClientInstanceId);
                 var text = string.IsNullOrEmpty(request.SessionToken)
                     ? Team.TeamDtos.SignInToContinueText
                     : Team.TeamDtos.EndedText(session == null ? team.Sessions.WhyNotValid(request.SessionToken) : "disabled");
@@ -145,6 +147,7 @@ namespace AkmlSql.Engine.Handlers.Handshake
             BridgeConnection.Adopt(request.ClientInstanceId);
             BridgeConnection.SetPrincipal(new TeamPrincipal(user.Id, session.SessionId));
             BridgeConnection.SetAuthenticated(true);
+            if (reconnected) BridgeConnection.SetReconnected();   // SI-21: nor do the reads that follow count as activity
             return new HandshakeResponse
             {
                 Status = HandshakeStatus.Ok,

@@ -29,9 +29,10 @@
             {
                 <span class="akml-results-running" data-testid="results-running" role="status">
                     <Icon Name="loader-circle" Size="14" Class="akml-spin" />
-                    <span>Executing @ElapsedText</span>
-                    @* Spec 043 (review of US1): the engine answers a page's requests side by side (R3), so Cancel reaches a running statement. *@
-                    <span class="akml-results-running-note">Cancel stops the running statement.</span>
+                    <span>@(IsCancelling ? "Cancelling" : "Executing") @ElapsedText</span>
+                    @* Spec 043 (review of US1): the engine answers a page's requests side by side (R3), so Cancel reaches a running statement.
+                       UI test 2026-12-29, FS-4: until the server has ended it (a rollback takes its time) the page says that it was asked to. *@
+                    <span class="akml-results-running-note">@(IsCancelling ? "Waiting for the server." : "Cancel stops the running statement.")</span>
                 </span>
             }
             else if (Result != null)
@@ -52,7 +53,14 @@
         </div>
     }
 
-    <div class="akml-results-content @(IsRunning ? "akml-results-stale" : null)" data-testid="results-content">
+    @* UI test 2026-12-29, CN-5: why the tab lost its shared connection, on every tab of the pane until it connects again. Not right
+       above the messages of the run that it stopped: they say it in the same words. *@
+    @if (LostText is { } lost && (ActiveTab != MessagesTab || Result?.StoppedReason != lost))
+    {
+        <div class="akml-results-warning" role="note" data-testid="results-connection-lost">Disconnected. @lost</div>
+    }
+
+    <div class="akml-results-content" data-testid="results-content">
         <div class="akml-results-panel" role="tabpanel" id="@TabStrip.PanelId(IdPrefix, ResultsTab)"
              aria-labelledby="@TabStrip.TabId(IdPrefix, ResultsTab)" data-testid="results-panel-results"
              hidden="@(ActiveTab != ResultsTab)">
@@ -83,7 +91,7 @@
                         }
                     </nav>
                 }
-                <div class="akml-results-sets">
+                <div class="akml-results-sets @(IsRunning ? "akml-results-stale" : null)">
                     @for (int i = 0; i < Sets.Length; i++)
                     {
                         var n = i;
@@ -99,10 +107,10 @@
                             {
                                 <h2 class="akml-results-set-header akml-visually-hidden" data-testid="@($"results-set-header-{n}")">@SetHeader(n, set)</h2>
                             }
-                            <ResultSetGrid @ref="_grids[n]" Set="set" SetIndex="n" OnApplied="OnApplied" OnApplyFailed="OnApplyFailed"
-                                           FrozenReason="@(IsRunning ? RunningReason : FrozenReason)" ConnectionStamp="@Result?.ConnectionStamp"
-                                           IdPrefix="@GridIdPrefix(n)" Session="Session"
-                                           OnPendingEditsChanged="OnGridPendingEditsChanged"
+                            <ResultSetGrid @ref="_grids[n]" Set="set" SetIndex="n" OneOfSeveral="@(Sets.Length > 1)" OnApplied="OnApplied" OnApplyFailed="OnApplyFailed"
+                                           FrozenReason="@(IsRunning ? RunningReason : LostText != null ? LostReasonOf(_grids[n]) : FrozenReason)" ConnectionStamp="@Result?.ConnectionStamp"
+                                           IdPrefix="@GridIdPrefix(n)" Session="Session" OnReconnect="OnReconnect" BeforeApply="BeforeApply"
+                                           OnPendingEditsChanged="OnGridPendingEditsChanged" OnEditsDiscarded="@((count, why) => OnEditsDiscarded(n, count, why))"
                                            DocumentName="@DocumentName" FallbackCatalog="@Result?.CurrentDatabase" ShowColumnTypes="ShowColumnTypes"
                                            RetainLineBreaksOnCopy="RetainLineBreaksOnCopy"
                                            ApplyTestIdSuffix="@(Sets.Length > 1 ? $"-{n}" : null)" />
@@ -177,11 +185,25 @@
     /// <summary>A query is running: the indicator shows and the previous results are marked stale.</summary>
     [Parameter] public bool IsRunning { get; set; }
 
+    /// <summary>Cancel was pressed for the query that is running.</summary>
+    [Parameter] public bool IsCancelling { get; set; }
+
     /// <summary>
     /// Review finding WEB-01: why the shown results can no longer be edited (they were read through an earlier connection);
     /// null when they can. While a query runs the grids are frozen anyway (WEB-08): the new result replaces them.
     /// </summary>
     [Parameter] public string? FrozenReason { get; set; }
+
+    /// <summary>What the engine said when an administrator took the tab's connection away; null while it is connected.</summary>
+    private string? LostText => Session is { IsConnected: false, RevokedText: { Length: > 0 } text } ? text : null;
+
+    internal const string LostReason = "To edit these rows, connect and run the query again.";
+
+    // UI test 2026-12-29, RT-13: with changes waiting, the advice above threw them away; to connect again is enough (GR-7).
+    internal const string LostWithChangesReason =
+        "Your changes are still here. Connect to the same connection again, then press Apply. Running the query again discards them.";
+
+    private static string LostReasonOf(ResultSetGrid? grid) => grid?.HasPendingEdits == true ? LostWithChangesReason : LostReason;
 
     internal const string RunningReason = "A query is running. These results can't be changed until it finishes.";
 
@@ -240,8 +262,14 @@
     /// <summary>A set's Apply succeeded (the page may re-run the query), with its confirmation (UI review 2026-12-03, EG1).</summary>
     [Parameter] public EventCallback<string> OnApplied { get; set; }
 
-    /// <summary>A set's Apply was rejected, with the grid's message (UI review 2026-12-03, EG11).</summary>
-    [Parameter] public EventCallback<string> OnApplyFailed { get; set; }
+    /// <summary>A set's Apply failed, with the grid's message and what is known about the changes (UI review 2026-12-03, EG11).</summary>
+    [Parameter] public EventCallback<Grid.GridApplyFailure> OnApplyFailed { get; set; }
+
+    /// <summary>UI test 2026-12-29, GR-7: opens the tab's lost connection again for an Apply (<see cref="ResultSetGrid.OnReconnect"/>).</summary>
+    [Parameter] public Func<Task<bool>>? OnReconnect { get; set; }
+
+    /// <summary>GR-7: asked before a set's changes are sent (<see cref="ResultSetGrid.BeforeApply"/>).</summary>
+    [Parameter] public Func<Task<bool>>? BeforeApply { get; set; }
 
     [Parameter] public string? DocumentName { get; set; }
     [Parameter] public bool ShowColumnTypes { get; set; }
@@ -262,8 +290,18 @@
     /// <summary>The pending changes of every set together.</summary>
     public int PendingEditCount => _grids.Sum(g => g?.PendingEditCount ?? 0);
 
+    /// <summary>Keeps the value typed in a cell that is still open, so that it counts (<see cref="ResultSetGrid.FinishEditingAsync"/>).</summary>
+    public async Task FinishEditingAsync()
+    {
+        foreach (var grid in _grids.ToArray())
+            if (grid != null) await grid.FinishEditingAsync();
+    }
+
     /// <summary>A set's Apply is waiting for the engine: a new run must wait for it (WEB-08).</summary>
     public bool IsApplying => _grids.Any(g => g?.IsApplying == true);
+
+    /// <summary>GR-6: pending changes of a set may already be saved (its Apply got no answer).</summary>
+    public bool IsApplyOutcomeUnknown => _grids.Any(g => g is { HasPendingEdits: true, IsApplyOutcomeUnknown: true });
 
     private IReadOnlyList<TabItem> Tabs => new[]
     {
@@ -305,11 +343,40 @@
         }
     }
 
+    // UI test 2026-12-29, CN-5: every grid drops its own edits when the access goes; one message says how many they are together
+    // (each grid's sent the same words, and only the last was seen). It goes with the result it is about.
+    private readonly Dictionary<int, int> _discarded = new();   // by result set, as the note above each grid says
+    private string? _discardedNote;
+    private ExecuteQueryResult? _discardedOf;
+
+    private void OnEditsDiscarded(int set, int count, string why)
+    {
+        ClearDiscardedNote();
+        _discardedOf = Result;
+        _discarded[set] = count;
+        _discardedNote = (_discarded.Count == 1 ? "This result is" : "These results are") + $" now read-only ({why}). "
+            + ResultSetGrid.DiscardedText(_discarded.Values.Sum());
+        Services.GetService<INotificationService>()?.NotifyUntilDismissed(_discardedNote, NotificationKind.Warning);
+    }
+
+    private void ClearDiscardedNote()
+    {
+        if (_discardedNote is { } note) Services.GetService<INotificationService>()?.Dismiss(note);
+        _discardedNote = null;
+    }
+
     protected override void OnParametersSet()
     {
+        if (_discarded.Count > 0 && !ReferenceEquals(_discardedOf, Result))
+        {
+            _discarded.Clear();
+            ClearDiscardedNote();
+        }
+        // Resized, never made anew: Blazor hands over a reference only when a grid is created, and a grid that stays for the next result
+        // keeps its place here. Without it its pending changes counted as none, and nobody was asked before they went.
         int n = Sets.Length;
-        if (_grids.Length != n) _grids = new ResultSetGrid?[n];
-        if (_sections.Length != n) _sections = new ElementReference[n];
+        if (_grids.Length != n) Array.Resize(ref _grids, n);
+        if (_sections.Length != n) Array.Resize(ref _sections, n);
         // A hidden pane does not tick; it shows the right time again when its tab becomes active.
         _elapsedTimer?.Change(IsRunning && IsActive ? TimeSpan.FromSeconds(1) : System.Threading.Timeout.InfiniteTimeSpan, TimeSpan.FromSeconds(1));
     }

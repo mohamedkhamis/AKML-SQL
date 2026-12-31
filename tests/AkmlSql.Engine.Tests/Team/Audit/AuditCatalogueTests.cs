@@ -117,6 +117,21 @@ public sealed class AuditCatalogueTests : IDisposable
         finally { await _h.Engine.Context.SessionConnections!.DisposeAllAsync(); }
     }
 
+    /// <summary>UI test 2026-12-29, GR-6: when the connection drops during the commit, the changes may have been saved. Activity said
+    /// "Failed", while the page of the person who applied them said that nobody knows.</summary>
+    [Theory]
+    [InlineData(ExecuteStatus.Disconnected, AuditOutcomes.Unknown)]
+    [InlineData(ExecuteStatus.Error, AuditOutcomes.Failed)]
+    [InlineData(ExecuteStatus.Ok, AuditOutcomes.Succeeded)]
+    public void Grid_edits_whose_commit_was_lost_are_recorded_with_an_unknown_outcome(int status, string outcome)
+    {
+        var id = _h.Team.Audit.Write(new() { Event = AuditEvents.GridApplied, Outcome = AuditOutcomes.Started, Target = "dbo.Orders" });
+
+        new AkmlSql.Engine.Execution.ExecutionAudit(_h.Team).CompleteApply(id, new ApplyChangesResult { Status = status }, 5);
+
+        Assert.Equal(outcome, Assert.Single(Read().Entries, e => e.Event == AuditEvents.GridApplied).Outcome);
+    }
+
     [Fact]
     public void Execution_and_grid_attempts_are_persisted_once_and_parse_is_excluded()
     {
@@ -221,6 +236,9 @@ public sealed class AuditCatalogueTests : IDisposable
         var export = Read(new() { ForExport = true, Limit = 1000 });
         Assert.DoesNotContain(export.Entries, e => e.Event == AuditEvents.AuditExported);
         Assert.Single(Read().Entries.Where(e => e.Event == AuditEvents.AuditExported));
+        // UI test 2026-12-29, AD-21: the record of an export has every filter it was made with.
+        Read(new() { ForExport = true, FailedOnly = true });
+        Assert.Contains("\"FailedOnly\":true", Read().Entries.First(e => e.Event == AuditEvents.AuditExported).Details);
         var (_, analyst, _) = _h.SignedInUser("not-admin", BuiltInRoles.Analyst);
         Assert.Throws<TeamEngineHarness.RefusedException>(() => Reply<AuditSearchRequest,AuditSearchResponse>(MessageTypes.AuditSearchRequest, new(), analyst));
         Once(AuditEvents.StatementRefused, () => _h.Send<ExecuteQueryRequest,ExecuteQueryResult>(analyst, MessageTypes.ExecuteQuery,
@@ -281,6 +299,34 @@ public sealed class AuditCatalogueTests : IDisposable
         Once(AuditEvents.BackupFailed, () => Assert.False(Reply<BackupRequest,BackupResponse>(MessageTypes.BackupRequest,
             new() { Action = BackupActions.BackupNow }).Ok), AuditOutcomes.Failed);
         Assert.Contains("Set a backup passphrase", Read().Entries.Single(e => e.Event == AuditEvents.BackupFailed).Details);
+    }
+
+    /// <summary>UI test 2026-12-29, AD-18: who sent the backups elsewhere, or put them under another passphrase, could not be found out.</summary>
+    [Fact]
+    public void A_changed_backup_passphrase_or_folder_is_recorded_and_the_passphrase_itself_never_is()
+    {
+        BackupResponse Backup(BackupRequest r) => Reply<BackupRequest,BackupResponse>(MessageTypes.BackupRequest, r);
+        const string phrase = "a passphrase only this test knows";
+        Once(AuditEvents.BackupPassphraseChanged, () => Assert.True(Backup(new() { Action = BackupActions.SetPassphrase, Passphrase = phrase }).Ok));
+        using (var details = System.Text.Json.JsonDocument.Parse(Read().Entries.Single(e => e.Event == AuditEvents.BackupPassphraseChanged).Details!))
+            Assert.True(details.RootElement.GetProperty("hadPassphrase").GetBoolean());
+        Assert.DoesNotContain(phrase, System.Text.Json.JsonSerializer.Serialize(Read().Entries));
+
+        var before = Backup(new()).Status!.Folder;
+        var folder = Path.Combine(_h.Kit.Folder, "elsewhere");
+        Once(AuditEvents.BackupFolderChanged, () => Assert.True(Backup(new() { Action = BackupActions.SetFolder, Folder = folder }).Ok));
+        using (var details = System.Text.Json.JsonDocument.Parse(Read().Entries.Single(e => e.Event == AuditEvents.BackupFolderChanged).Details!))
+        {
+            Assert.Equal(before, details.RootElement.GetProperty("before").GetProperty("folder").GetString());
+            Assert.Equal(folder, details.RootElement.GetProperty("after").GetProperty("folder").GetString());
+        }
+
+        // Nothing changed: the same folder again, a refused folder, a passphrase that is too short.
+        Assert.True(Backup(new() { Action = BackupActions.SetFolder, Folder = folder + Path.DirectorySeparatorChar }).Ok);
+        Assert.False(Backup(new() { Action = BackupActions.SetFolder, Folder = "relative" }).Ok);
+        Assert.False(Backup(new() { Action = BackupActions.SetPassphrase, Passphrase = "short" }).Ok);
+        Assert.Single(Read().Entries, e => e.Event == AuditEvents.BackupFolderChanged);
+        Assert.Single(Read().Entries, e => e.Event == AuditEvents.BackupPassphraseChanged);
     }
 
     [Fact]

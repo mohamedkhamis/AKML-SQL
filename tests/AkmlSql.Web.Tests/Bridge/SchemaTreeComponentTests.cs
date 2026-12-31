@@ -180,6 +180,27 @@ public sealed class SchemaTreeComponentTests : BunitContext
         Assert.False(instance.IsExpanded(Db + "/dbo/Tables/Order"));
     }
 
+    /// <summary>UI test 2026-12-29, CB-4: "1 minutes ago".</summary>
+    [Theory]
+    [InlineData(1.5, "1 minute ago")]
+    [InlineData(61, "1 hour ago")]
+    [InlineData(125, "2 hours ago")]
+    public async Task The_stale_badge_counts_in_the_right_number(double minutes, string said)
+    {
+        await SeedAsync(new SchemaSnapshot
+        {
+            ServerCanonicalIdentity = Server,
+            DatabaseName = Db,
+            PhaseA = PhasePayload(Db, new SchemaPhaseSchema { Name = "dbo" }),
+            FetchedAt = DateTimeOffset.UtcNow - TimeSpan.FromMinutes(minutes),
+        });
+        BridgeFake.SetState(BridgeState.Disconnected);
+
+        var cut = Render<SchemaTreeComponent>(p => p.Add(c => c.ServerCanonicalIdentity, Server).Add(c => c.DatabaseName, Db));
+
+        Assert.EndsWith(said, cut.Find("[data-testid='schema-tree-stale']").TextContent.Trim());
+    }
+
     [Fact]
     public async Task StaleBadgeAppearsWhenDisconnected()
     {

@@ -26,7 +26,7 @@ public sealed record ConnectionOptions(bool Encrypt = true, bool TrustServerCert
             if (options == null) return "Invalid PostgreSQL connection options.";
             AkmlSql.Core.Connections.PgConnectionString.DriverSslMode(options.SslMode);
             if (!string.IsNullOrWhiteSpace(options.RootCertificatePath) && !AkmlSql.Engine.PostgreSql.PgTargetGuard.IsLocalCanonicalPath(options.RootCertificatePath))
-                return AkmlSql.Engine.PostgreSql.PgTargetGuard.CertificatePathRefused;
+                return AkmlSql.Engine.PostgreSql.PgTargetGuard.TeamCertificatePathRefused;
             return null;
         }
         catch (JsonException) { return "Invalid PostgreSQL connection options."; }
@@ -51,6 +51,7 @@ public sealed record SharedConnectionRecord(
         Id = Id, Name = Name, Kind = Kind, Server = Server, Port = Port, DefaultDatabase = DefaultDatabase,
         AllowedDatabases = AllowedDatabases.ToArray(), AuthMode = AuthMode, Login = Login, HasPassword = HasPassword,
         Options = Options.ToJson(), RowVersion = (int)RowVersion,
+        OnEngineComputer = Kind == ConnectionKinds.SqlServer && TeamConnectionStrings.OnEngineComputer(Server),
     };
 }
 
@@ -61,7 +62,7 @@ public sealed record ConnectionResult(bool Ok, IReadOnlyList<string> Problems, b
 
     public static ConnectionResult Refused(params string[] problems) => new(false, problems, false, null);
 
-    public static ConnectionResult ConflictResult() => new(false, new[] { ConnectionTexts.Conflict }, true, null);
+    public static ConnectionResult ConflictResult(string text = ConnectionTexts.Conflict) => new(false, new[] { text }, true, null);
 
     public string? Message => Problems.Count > 0 ? Problems[0] : null;
 }
@@ -82,6 +83,11 @@ public static class ConnectionTexts
     public const string UnknownKind = "Choose SQL Server or PostgreSQL.";
     public const string NotFound = "The connection was not found.";
     public const string Conflict = "Someone else changed this connection. Reload it and try again.";
+
+    /// <summary>UI test 2026-12-29, AD-8: the list of who can use a connection is saved whole, from the list that was read.</summary>
+    public const string GrantsConflict =
+        "Who can use this connection was changed after you opened this list, so nothing was saved. " +
+        "Load the current list, then make your change again.";
     public const string NotGranted = "This shared connection is not available to you.";
     public const string NeedsPersonal = "You don't have permission to add your own connections. Ask an administrator.";
 
@@ -102,6 +108,9 @@ public static class ConnectionTexts
     /// <summary>Code review of PR #262: the definition the session was opened with changed (server, login, authentication,
     /// TLS options or password); it is reconnected with the new one by connecting again.</summary>
     public static string Changed(string name) => $"An administrator changed {name}. Connect again to use it.";
+
+    /// <summary>UI test 2026-12-29, AD-17: what a run stopped by a change of the level says; the connection stays usable.</summary>
+    public static string AccessChanged(string name) => $"Your access to {name} changed while it ran.";
 }
 
 /// <summary>
@@ -249,8 +258,9 @@ public sealed class SharedConnectionStore
         return ReadGrants(conn, null, connectionId);
     }
 
-    /// <summary>Replaces a connection's grants. Unknown principals and levels are refused.</summary>
-    public ConnectionResult SetGrants(string connectionId, IEnumerable<ConnectionGrantDto> grants)
+    /// <summary>Replaces a connection's grants. Unknown principals and levels are refused, and so is a change made from another
+    /// list than the stored one, when <paramref name="opened"/> names it (<see cref="GrantList"/>).</summary>
+    public ConnectionResult SetGrants(string connectionId, IEnumerable<ConnectionGrantDto> grants, string? opened = null)
     {
         var list = (grants ?? Array.Empty<ConnectionGrantDto>()).ToList();
         foreach (var g in list)
@@ -258,9 +268,12 @@ public sealed class SharedConnectionStore
             if (g.PrincipalType is not (PrincipalTypes.Role or PrincipalTypes.User)) return ConnectionResult.Refused("Grant to a role or a user.");
             if (!GrantLevels.IsKnown(g.Level)) return ConnectionResult.Refused("Choose read only, read and change data, or full access.");
         }
+        list = list.GroupBy(g => (g.PrincipalType, g.PrincipalId)).Select(x => x.Last()).ToList();
         using var conn = _store.Open();
         using var tx = conn.BeginTransaction();
         if (!Read(conn, tx, connectionId).Any()) return ConnectionResult.Refused(ConnectionTexts.NotFound);
+        if (GrantList.ChangedSince(opened, GrantList.Version(ReadGrants(conn, tx, connectionId)), GrantList.Version(list)))
+            return ConnectionResult.ConflictResult(ConnectionTexts.GrantsConflict);
         foreach (var g in list)
         {
             var table = g.PrincipalType == PrincipalTypes.Role ? "roles" : "users";
@@ -268,7 +281,7 @@ public sealed class SharedConnectionStore
                 return ConnectionResult.Refused(g.PrincipalType == PrincipalTypes.Role ? "The role was not found." : "The user was not found.");
         }
         TeamStore.Exec(conn, "DELETE FROM connection_grants WHERE connection_id = $c", tx, ("$c", connectionId));
-        foreach (var g in list.GroupBy(g => (g.PrincipalType, g.PrincipalId)).Select(x => x.Last()))
+        foreach (var g in list)
             TeamStore.Exec(conn, "INSERT INTO connection_grants (connection_id, principal_type, principal_id, level) VALUES ($c, $t, $p, $l)", tx,
                 ("$c", connectionId), ("$t", g.PrincipalType), ("$p", g.PrincipalId), ("$l", g.Level));
         tx.Commit();
@@ -281,6 +294,13 @@ public sealed class SharedConnectionStore
     {
         using var conn = _store.Open();
         return LevelsFor(conn, null, userId);
+    }
+
+    /// <summary>The same for several users, read in one opening of the store (UI test 2026-12-29, LE-1).</summary>
+    internal Dictionary<string, IReadOnlyDictionary<string, string>> LevelsFor(IEnumerable<string> userIds)
+    {
+        using var conn = _store.Open();
+        return userIds.Distinct(StringComparer.Ordinal).ToDictionary(id => id, id => LevelsFor(conn, null, id), StringComparer.Ordinal);
     }
 
     internal static IReadOnlyDictionary<string, string> LevelsFor(SqliteConnection conn, SqliteTransaction? tx, string userId)
@@ -299,6 +319,23 @@ public sealed class SharedConnectionStore
             list.Add(reader.GetString(1));
         }
         return levels.ToDictionary(kv => kv.Key, kv => GrantLevels.MostGenerous(kv.Value)!, StringComparer.Ordinal);
+    }
+
+    /// <summary>The accounts that are not deleted and hold a grant on the connection, their own or a role's: everyone for whom
+    /// <see cref="LevelsFor(string)"/> has it, in one query (UI test 2026-12-29, LE-1: asked account by account it took 13 s with 330).</summary>
+    public IReadOnlyList<string> HoldersOf(string connectionId)
+    {
+        using var conn = _store.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText =
+            "SELECT u.id FROM users u WHERE u.status <> 'deleted' AND EXISTS (SELECT 1 FROM connection_grants g WHERE g.connection_id = $c AND (" +
+            "(g.principal_type = 'user' AND g.principal_id = u.id) " +
+            "OR (g.principal_type = 'role' AND g.principal_id IN (SELECT role_id FROM user_roles WHERE user_id = u.id))))";
+        cmd.Parameters.AddWithValue("$c", connectionId);
+        var users = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) users.Add(reader.GetString(0));
+        return users;
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────

@@ -15,12 +15,13 @@ document is the privacy commitment the in-app "privacy mode" tooltip points to.
   - **Full schema** — table + column + foreign-key + description context.
   - **Schema names only** — table and column *names*; no data types, no foreign keys, no descriptions.
   - **No schema** — only your SQL / prompt leaves the browser; **no schema at all**.
-  - **Fully local** — full schema, but only a local provider (Ollama / LM Studio) may be used.
+  - **Fully local** — full schema, but only an agent that runs on this computer may be used: Ollama, LM
+    Studio, or a custom endpoint on a loopback address (vLLM, llama.cpp).
   Modes are set globally and overridable per feature; the active mode is shown next to every AI control.
 - **No AI prompts or responses are logged by default.** Diagnostics record only metadata
   (feature, latency, char counts), not prompt/response content.
-- **Fully usable with local-only providers.** With Ollama or LM Studio, zero data leaves your
-  machine.
+- **Fully usable with local-only providers.** With Ollama, LM Studio or a model server of your own on
+  `localhost`, AKML SQL sends nothing to another computer.
 
 ## How the guarantees are enforced
 

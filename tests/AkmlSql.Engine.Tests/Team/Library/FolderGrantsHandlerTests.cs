@@ -41,6 +41,21 @@ public sealed class FolderGrantsHandlerTests : IDisposable
         Assert.All(changes, e => { Assert.Contains("before", e.Details); Assert.Contains("after", e.Details); });
     }
 
+    /// <summary>UI test 2026-12-29, LE-1: Administration reads who has access to every folder at once. Those reads took the write lock
+    /// in turn, and 31 folders took up to two seconds.</summary>
+    [Fact]
+    public async Task Who_has_access_is_read_without_waiting_for_a_writer()
+    {
+        var id = Act(_h.OwnerSession, new() { Action = LibraryActions.CreateFolder, Shared = true, Name = "Reports" }).Folder!.Id;
+        using var writer = _h.Team.Store.Open();
+        using var writing = writer.BeginTransaction();   // immediate: it has the write lock
+
+        var read = Task.Run(() => Grants(_h.OwnerSession, id));
+
+        Assert.Same(read, await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(4))));   // a writer in its way is waited for 5 seconds and longer
+        Assert.True((await read).Ok);
+    }
+
     [Fact]
     public void Editors_cannot_change_grants_and_invalid_grants_leave_existing_grants_untouched()
     {

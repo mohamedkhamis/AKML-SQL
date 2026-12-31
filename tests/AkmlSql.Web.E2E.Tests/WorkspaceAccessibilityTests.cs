@@ -71,11 +71,13 @@ public sealed class WorkspaceAccessibilityTests(ITestOutputHelper output)
                     "el => { const s = getComputedStyle(el); return s.color !== s.backgroundColor; }"));
                 await page.GetByTestId("results-cell-0-0").HoverAsync();
                 output.WriteLine(await page.GetByTestId("results-cell-0-0").EvaluateAsync<string>("el => JSON.stringify({hover:el.matches(':hover'), rowHover:el.parentElement.matches(':hover'), theme:document.documentElement.dataset.akmlTheme, color:getComputedStyle(el).color, rowBackground:getComputedStyle(el.parentElement).backgroundColor, parent:el.parentElement.className, forced:matchMedia('(forced-colors: active)').matches})"));
+                // UI review 2026-12-03 (EG4): a hovered row has a dashed outline on the canvas; only a selection has the inverse fill.
                 var text = await page.GetByTestId("results-cell-0-0").EvaluateAsync<string>("el => getComputedStyle(el).color");
                 Assert.Equal(await page.EvaluateAsync<string>("""
-                    () => { const el = document.createElement('span'); el.style.color = 'var(--akml-text-onaccent)'; document.body.appendChild(el);
+                    () => { const el = document.createElement('span'); el.style.color = 'var(--akml-text-primary)'; document.body.appendChild(el);
                         const color = getComputedStyle(el).color; el.remove(); return color; }
                     """), text);
+                Assert.Equal("dashed", await page.GetByTestId("results-cell-0-0").EvaluateAsync<string>("el => getComputedStyle(el.parentElement).outlineStyle"));
             }
         }
     }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using AkmlSql.Core;
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Engine.Execution;
@@ -107,5 +108,48 @@ public sealed class StaleRunDatabaseMoveIntegrationTests
         Assert.Empty(moved);
         Assert.Same(fresh, registry.TryGet("s-outlives"));
         await registry.CloseAsync("s-outlives", TimeSpan.FromSeconds(5), CancellationToken.None);
+    }
+
+    // UI test 2026-12-29, CN-1: the rows of a run belong to the connection it ran on. A session that was connected to another
+    // server while the run finished must not get them stamped as its own, or Apply writes them there.
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]   // the session already names the other server, the old connection is still about to be dropped
+    public async Task Rows_read_on_the_old_connection_are_never_stamped_with_the_new_one(bool dropped)
+    {
+        Skip.IfNot(TryReachLocalSql(), "No local SQL Server.");
+        var registry = new SessionConnectionRegistry();
+        var handler = new ExecuteQueryHandler(registry, new SchemaCacheManager());
+        var other = ConnString.Replace("Server=(local)", "Server=localhost");
+        var current = ConnString;
+
+        var running = handler.HandleAsync(Execute("s-moved", "WAITFOR DELAY '00:00:02'; SELECT 1 AS n;"),
+            _ => (Volatile.Read(ref current), "master"), CancellationToken.None);
+        await Task.Delay(700);
+        Volatile.Write(ref current, other);
+        if (dropped) registry.Dispose("s-moved");
+        var result = MessagePackSerializer.Deserialize<ExecuteQueryResult>((await running)!.Payload!);
+
+        Assert.Equal(ExecuteStatus.Ok, result.Status);
+        Assert.False(ConnectionStamp.Allows(result.ConnectionStamp, DatabaseKind.SqlServer, other));
+        Assert.Equal(ConnectionStamp.Of(DatabaseKind.SqlServer, ConnString), result.ConnectionStamp);
+        registry.Dispose("s-moved");
+    }
+
+    [SkippableFact]
+    public async Task Rows_read_after_a_use_on_a_dropped_connection_are_stamped_with_that_database()
+    {
+        Skip.IfNot(TryReachLocalSql(), "No local SQL Server.");
+        var registry = new SessionConnectionRegistry();
+        var handler = new ExecuteQueryHandler(registry, new SchemaCacheManager());
+
+        var running = handler.HandleAsync(Execute("s-moved-use", "USE tempdb; WAITFOR DELAY '00:00:02'; SELECT 1 AS n;"),
+            _ => (ConnString, "master"), CancellationToken.None);
+        await Task.Delay(700);
+        registry.Dispose("s-moved-use");   // connected again to where the tab was: master
+        var result = MessagePackSerializer.Deserialize<ExecuteQueryResult>((await running)!.Payload!);
+
+        Assert.False(string.IsNullOrEmpty(result.ConnectionStamp));
+        Assert.False(ConnectionStamp.Allows(result.ConnectionStamp, DatabaseKind.SqlServer, ConnString));
     }
 }

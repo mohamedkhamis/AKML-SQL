@@ -51,7 +51,8 @@ public sealed class TeamPolicyStore
 
     /// <summary>
     /// Writes the policy when every field is in range and <see cref="TeamPolicyDto.RowVersion"/> is the stored one; returns the
-    /// problems, whether it was a conflict, and the policy now stored. A change applies to the next sign-in and session sweep.
+    /// problems, whether it was a conflict, and the policy now stored (a page shows it after a conflict, UI test 2026-12-29 AD-11).
+    /// Password and lockout rules apply from then on; the session limits at the next sweep.
     /// </summary>
     public (bool Ok, IReadOnlyList<string> Problems, bool Conflict, TeamPolicyDto Policy) Set(TeamPolicyDto policy)
     {
@@ -75,7 +76,7 @@ public sealed class TeamPolicyStore
         var changed = cmd.ExecuteNonQuery();
         Invalidate();
         return changed == 0
-            ? (false, new[] { "Someone else changed the policy. Reload it and try again." }, true, Get())
+            ? (false, new[] { "Someone else changed the policy. Check the values, then save again." }, true, Get())
             : (true, Array.Empty<string>(), false, Get());
     }
 

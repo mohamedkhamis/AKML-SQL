@@ -72,7 +72,7 @@ Do the same after installing or upgrading AKML SQL if the menu does not appear.
 
 ### Handshake failed
 
-- **Symptom.** The engine indicator in the status bar says **Unreachable**, with "The engine is not responding at *address* — it may be starting up or stopped.", or **Failed** with the engine's reason (earlier versions said "Handshake failed. Check engine pairing."), and nothing connects.
+- **Symptom.** The engine indicator in the status bar says **Unreachable**, with "The engine is not responding at *address* — it may be starting up or stopped.", or **Failed** with the engine's reason (earlier versions said "Handshake failed. Check engine pairing."), and nothing connects. When the engine stops while the page is open, the page connects again by itself. Until then the status bar says **Reconnecting** with the time of the next try, or **Cached** when the schema of your database is kept in this browser. **Retry** beside it tries at once; beside **Cached** it also shows the seconds until the next try. With Team mode on, a message with **Try now** covers the page instead.
 - **Cause.** The page is asking the wrong port, or the engine service is stopped. With IIS the page and the engine use two different ports.
 
 ![The status bar after Use this computer's engine found nothing: Needs pairing, No engine answered on localhost, and Add engine](../images/web/status-engine-not-answering.png)
@@ -87,6 +87,12 @@ Do the same after installing or upgrading AKML SQL if the menu does not appear.
 
 - **Cause.** This browser has no engine saved at this address. That happens with a new browser, another address, or cleared site data. A page the engine serves itself (the standalone service) pairs with it on its own. With IIS, setup tells the page the engine's port (`akml-engine.json` in the site).
 - **Fix.** When the engine runs on this computer, choose **Use this computer's engine** in the status bar. Otherwise choose **Set up engine** (it opens **Settings › Connections**) and **Add** under **Engine connections**. Enter the engine machine and its Bridge port, and the pairing PIN if it asks for one, then choose **Pair**. If nothing answers, the status bar says "No engine answered on …" and offers **Add engine…** with that address filled in (see Handshake failed).
+
+### This browser does not let AKML SQL store data
+
+- **Symptom.** The page shows only "This browser does not let AKML SQL store data", with the browser's own answer below it.
+- **Cause.** Cookies and site data are blocked for the page's address, by the browser's settings, a policy or some private windows. The app keeps its settings, connections and query tabs there and cannot work without it.
+- **Fix.** Allow cookies and site data for the address the page names, or open it in a normal window, then choose **Reload**. When the page says instead that another tab holds an update up, close the other AKML SQL tabs; when it says that there is no room left, free some disk space.
 
 ### My saved connections are gone
 

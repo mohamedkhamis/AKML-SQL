@@ -7,6 +7,7 @@ using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.Team;
 using AkmlSql.Engine.Team.Accounts;
 using AkmlSql.Engine.Team.Audit;
+using AkmlSql.Engine.Team.Backup;
 using AkmlSql.Engine.Tests.Pairing;
 using Xunit;
 
@@ -82,6 +83,51 @@ public sealed class TeamModeServiceTests : IDisposable
         Assert.Equal(result.SessionId, _kit.Services.Sessions.Validate(result.SessionToken)!.SessionId);
         Assert.Equal(TeamStore.OwnerUserId, result.Account!.Id);
         Assert.Single(_audit.Of(AuditEvents.TeamEnabled));
+    }
+
+    // UI test 2026-12-29, SI-9: three presses told three problems, and none of them said which box it was about.
+    [Fact]
+    public async Task A_first_turn_on_names_every_problem_with_its_field_and_writes_nothing()
+    {
+        var result = await Mode.EnableAsync(FirstTime() with { OwnerUsername = "my boss", OwnerPassword = "plum tree", BackupPassphrase = "abc" });
+
+        Assert.False(result.Ok);
+        Assert.Equal(new[] { AccountTexts.UsernameRule, PasswordPolicy.TooShortText(12), BackupKeyStore.TooShortText }, result.Problems);
+        Assert.Equal(new[] { TeamEnableFields.Username, TeamEnableFields.Password, TeamEnableFields.Passphrase }, result.ProblemFields);
+        Assert.Equal(TeamStates.Never, Mode.State);
+        Assert.False(_kit.Services.BackupKey.HasPassphrase);
+        Assert.Empty(_audit.Of(AuditEvents.TeamEnabled));
+    }
+
+    [Fact]
+    public async Task A_display_name_that_is_too_long_is_named_too()
+    {
+        var result = await Mode.EnableAsync(FirstTime() with { OwnerUsername = "", OwnerDisplayName = new string('x', 101) });
+
+        Assert.Equal(new[] { AccountTexts.UsernameRule, AccountTexts.DisplayNameRule }, result.Problems);
+        Assert.Equal(new[] { TeamEnableFields.Username, TeamEnableFields.DisplayName }, result.ProblemFields);
+    }
+
+    // A poll that ran between the write of the new state and the engine's own note of it closed the enabler's connection too.
+    [Fact]
+    public async Task A_poll_during_a_turn_on_does_not_close_the_callers_connection()
+    {
+        await TurnOnAsync();
+        for (var i = 0; i < 15; i++)
+        {
+            Assert.True((await Mode.DisableAsync(new TeamDisableArgs(TeamStore.OwnerUserId, true, TeamDisableRequest.ConfirmText))).Ok);
+            string? closed = null;
+            using var stop = new CancellationTokenSource();
+            var polls = Enumerable.Range(0, 4).Select(_ => Task.Run(async () => { while (!stop.IsCancellationRequested) await Mode.PollAsync(); })).ToArray();
+            using (BridgeConnection.Set("sock-enabler"))
+            {
+                BridgeConnection.SetCloser(reason => { closed = reason; return Task.CompletedTask; });
+                Assert.True((await Mode.EnableAsync(new TeamEnableArgs(null, null, OwnerPassword, null, true))).Ok);
+            }
+            stop.Cancel();
+            await Task.WhenAll(polls);
+            Assert.Null(closed);
+        }
     }
 
     [Fact]
@@ -439,6 +485,132 @@ public sealed class TeamModeServiceTests : IDisposable
         await WaitForAsync(() => reasons.ContainsKey("sock-finn"));
         Assert.Equal("session ended: password_changed", reasons["sock-finn"]);
         Assert.Equal(TeamStates.On, Mode.State);
+    }
+
+    // Merge of the UI test fixes, LE-7: a transition reads the state first, and took a change of the support tool over without a word.
+    // The next poll then saw nothing new: open connections, pairings and ended sessions stayed.
+
+    [Fact]
+    public async Task A_turn_on_that_comes_after_the_support_tools_applies_the_tools_change_first()
+    {
+        await TurnOnAsync();
+        Assert.True((await Mode.DisableAsync(new TeamDisableArgs(TeamStore.OwnerUserId, true, TeamDisableRequest.ConfirmText))).Ok);
+        await Mode.LastClearing;
+        _kit.PairingTokens!.Mint("Edge");
+        var auditBefore = _audit.Entries.Count;
+        var reasons = new ConcurrentDictionary<string, string>();
+        using var other = new HeldConnection("sock-other", reasons);
+        var reloads = new List<(string, string)>();
+        Mode.Reloaded += (from, to) => reloads.Add((from, to));
+
+        _kit.Exec("UPDATE team_state SET state = 'on', store_epoch = store_epoch + 1 WHERE id = 1");
+        var answer = await Mode.EnableAsync(new TeamEnableArgs(null, null, OwnerPassword, null, true));
+
+        Assert.Equal(TeamModeTexts.AlreadyOn, answer.Message);
+        Assert.Equal("team mode turned on", reasons["sock-other"]);
+        Assert.Empty(_kit.PairingTokens.List());
+        Assert.Equal(PairingPinFile.TeamModeText, File.ReadAllText(_pinPath));
+        Assert.Equal(auditBefore, _audit.Entries.Count);   // the tool wrote its own
+        await Mode.PollAsync();
+        Assert.Equal((TeamStates.Off, TeamStates.On), Assert.Single(reloads));
+    }
+
+    [Fact]
+    public async Task A_turn_off_that_comes_after_the_support_tools_applies_the_tools_change_first()
+    {
+        await TurnOnAsync();
+        var oldPin = _kit.Pairing!.CurrentPin;
+        var reasons = new ConcurrentDictionary<string, string>();
+        using var other = new HeldConnection("sock-other", reasons);
+
+        _kit.Exec("UPDATE sessions SET ended_utc = $t, end_reason = 'team_off' WHERE ended_utc IS NULL", ("$t", TeamStore.Iso(_kit.Now)));
+        _kit.Exec("UPDATE team_state SET state = 'off', store_epoch = store_epoch + 1 WHERE id = 1");
+        var answer = await Mode.DisableAsync(new TeamDisableArgs(TeamStore.OwnerUserId, true, TeamDisableRequest.ConfirmText));
+
+        Assert.Equal(TeamModeTexts.NotOn, answer.Message);
+        Assert.Equal("team mode turned off", reasons["sock-other"]);
+        Assert.NotEqual(oldPin, _kit.Pairing.CurrentPin);
+        Assert.Equal(_kit.Pairing.CurrentPin, File.ReadAllText(_pinPath));
+    }
+
+    [Fact]
+    public async Task A_refused_turn_off_still_ends_the_session_the_support_tool_ended()
+    {
+        var on = await TurnOnAsync();
+        var user = _kit.AddUser("finn", BuiltInRoles.Developer);
+        var (session, _) = _kit.Services.Sessions.Create(user, null, null);
+        var reasons = new ConcurrentDictionary<string, string>();
+        using var held = new HeldConnection("sock-finn", reasons, new AkmlSql.Engine.Team.Sessions.TeamPrincipal(user, session));
+
+        EndByTheTool(session);
+        var answer = await Mode.DisableAsync(new TeamDisableArgs(TeamStore.OwnerUserId, true, "turn off", CallerSessionId: on.SessionId));
+
+        Assert.Equal(TeamModeTexts.ConfirmRequired, answer.Message);
+        Assert.Equal("session ended: password_changed", reasons["sock-finn"]);
+        Assert.False(_kit.Services.Sessions.Check(session, user).IsValid);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]   // the poll was first, while the request waited for its turn
+    public async Task Somebody_whose_session_the_support_tool_just_ended_cannot_turn_team_mode_off(bool polledMeanwhile)
+    {
+        var on = await TurnOnAsync();
+
+        EndByTheTool(on.SessionId!);
+        if (polledMeanwhile) await Mode.PollAsync();
+        var answer = await Mode.DisableAsync(new TeamDisableArgs(TeamStore.OwnerUserId, true, TeamDisableRequest.ConfirmText, CallerSessionId: on.SessionId));
+
+        Assert.False(answer.Ok);
+        Assert.Equal(AkmlSql.Engine.Team.Access.AccessGuard.SessionEndedText, answer.Message);
+        Assert.Equal(TeamStates.On, Mode.State);
+    }
+
+    /// <summary>The owner's password is checked, or a history copied, between reading the state and writing the new one.</summary>
+    [Fact]
+    public async Task A_change_the_support_tool_makes_during_a_turn_on_is_not_lost()
+    {
+        _kit.Services.ActivationSteps.Add(new ToolChange(() =>
+        {
+            Assert.Equal(120, _kit.Services.Policy.Current().IdleMinutes);   // read, and kept for 5 seconds
+            _kit.Exec("UPDATE policy SET idle_minutes = 7 WHERE id = 1");
+            _kit.Exec("UPDATE team_state SET store_epoch = store_epoch + 1 WHERE id = 1");
+        }));
+
+        await TurnOnAsync();
+
+        Assert.Equal(7, _kit.Services.Policy.Current().IdleMinutes);
+        Assert.True(Mode.IsOn);
+    }
+
+    [Fact]
+    public async Task A_change_that_could_not_be_read_is_read_at_the_next_poll()
+    {
+        await TurnOnAsync();
+        var user = _kit.AddUser("finn", BuiltInRoles.Developer);
+        var (session, _) = _kit.Services.Sessions.Create(user, null, null);
+
+        EndByTheTool(session);
+        _kit.Exec("ALTER TABLE sessions RENAME TO sessions_away");
+        await Mode.PollAsync();
+        _kit.Exec("ALTER TABLE sessions_away RENAME TO sessions");
+        Assert.True(_kit.Services.Sessions.Check(session, user).IsValid);
+        await Mode.PollAsync();
+
+        Assert.False(_kit.Services.Sessions.Check(session, user).IsValid);
+    }
+
+    private sealed class ToolChange(Action change) : ITeamActivationStep
+    {
+        public string Name => "test.tool-change";
+
+        public void Run(TeamServices team) => change();
+    }
+
+    private void EndByTheTool(string session)
+    {
+        _kit.Exec("UPDATE sessions SET ended_utc = $t, end_reason = 'password_changed' WHERE id = $id", ("$t", TeamStore.Iso(_kit.Now)), ("$id", session));
+        _kit.Exec("UPDATE team_state SET store_epoch = store_epoch + 1 WHERE id = 1");
     }
 
     [Fact]

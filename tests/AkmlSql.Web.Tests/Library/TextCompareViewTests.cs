@@ -41,6 +41,18 @@ public sealed class TextCompareViewTests : BunitContext
         Assert.Contains("akml-text-compare--labelled", cut.Find("[data-testid=library-versions-compare-view]").ClassList);
     }
 
+    /// <summary>UI test 2026-12-29 (LQ-31): a side that scrolls is reached with the keyboard and has a name.</summary>
+    [Theory]
+    [InlineData("Version 3", "Your tab", "Version 3", "Your tab")]
+    [InlineData(null, null, "Older text", "Newer text")]
+    public void Each_side_takes_the_focus_and_is_named(string? left, string? right, string expectedLeft, string expectedRight)
+    {
+        var cut = Render<TextCompareView>(p => p.Add(c => c.Left, "a").Add(c => c.Right, "b").Add(c => c.LeftLabel, left).Add(c => c.RightLabel, right));
+
+        Assert.Equal(new[] { ("0", "group", expectedLeft), ("0", "group", expectedRight) },
+            cut.FindAll("pre").Select(p => (p.GetAttribute("tabindex")!, p.GetAttribute("role")!, p.GetAttribute("aria-label")!)));
+    }
+
     // UI review 2026-12-03, TM8: the lines that differ are marked, so a change in a long query can be found.
 
     private static string[] Kinds(IRenderedComponent<TextCompareView> cut, string side) =>

@@ -49,9 +49,18 @@ public sealed class HistoryDialogTests : BunitContext
             return Task.FromResult(true);
         }
 
+        public Func<(int, int)?> Goes { get; set; } = () => (1, 1);
+        public Task<(int, int)?>? Counting { get; set; }
+        public bool DeleteFails { get; set; }
+        public string? Whole { get; set; }
+
+        public Task<(int Runs, int Versions)?> CountDeletionAsync(long[] ids, CancellationToken ct) => Counting ?? Task.FromResult(Goes());
+
         public Task<int> DeleteAsync(long[] ids, CancellationToken ct)
         {
+            if (DeleteFails) return Task.FromResult(0);
             Calls.Add($"delete {string.Join(",", ids)}");
+            Entries.RemoveAll(e => ids.Contains(e.Id));
             return Task.FromResult(ids.Length);
         }
 
@@ -61,7 +70,7 @@ public sealed class HistoryDialogTests : BunitContext
             return Task.FromResult(1);
         }
 
-        public Task<string?> GetFullSqlAsync(long id, CancellationToken ct) => Task.FromResult<string?>(Entries.First(e => e.Id == id).SqlText);
+        public Task<string?> GetFullSqlAsync(long id, CancellationToken ct) => Task.FromResult<string?>(Whole != null && id == 1 ? Whole : Entries.First(e => e.Id == id).SqlText);
         public Task<HistoryVersionDto[]> GetVersionsAsync(long id, CancellationToken ct) => Task.FromResult(Array.Empty<HistoryVersionDto>());
         public Task<(string left, string right)?> GetDiffAsync(long a, long b, CancellationToken ct) => Task.FromResult<(string, string)?>(("SELECT 1", "SELECT 2"));
     }
@@ -116,6 +125,124 @@ public sealed class HistoryDialogTests : BunitContext
         NoBrowserPopUp();
     }
 
+    // UI test 2026-12-29, HS-3: the numbers are the engine's, of what goes now, not the row's (the runs that match the search).
+    [Theory]
+    [InlineData(1, 1, "Its 1 run is deleted.")]
+    [InlineData(3, 1, "All its 3 runs are deleted.")]
+    [InlineData(3, 2, "All its 3 runs and 2 versions are deleted.")]
+    [InlineData(1, 2, "Its 1 run and 2 versions are deleted.")]
+    [InlineData(-1, 0, "All its runs and versions are deleted.")]   // an engine that cannot say it
+    public void The_question_before_a_deletion_names_all_that_goes(int runs, int versions, string goes)
+    {
+        _history.Goes = () => runs < 0 ? null : (runs, versions);
+        _history.Entries[0].ExecutionCount = 7;
+        _history.Entries[0].VersionCount = 7;
+        var page = OpenFirstEntry();
+
+        page.Find("[data-testid=history-delete]").Click();
+
+        Assert.Equal($"Delete “orders-audit” from History? {goes} This cannot be undone.", Assert.Single(_dialogs.Confirms).Message);
+    }
+
+    [Fact]
+    public async Task Delete_pressed_twice_asks_once()
+    {
+        var answer = new TaskCompletionSource<(int, int)?>();
+        _history.Counting = answer.Task;
+        var page = OpenFirstEntry();
+
+        page.Find("[data-testid=history-delete]").Click();
+        Assert.Equal("true", page.Find("[data-testid=history-delete]").GetAttribute("aria-disabled"));
+        page.Find("[data-testid=history-delete]").Click();
+        await page.InvokeAsync(() => answer.SetResult((2, 1)));
+
+        Assert.Single(_dialogs.Confirms);
+        page.WaitForAssertion(() => Assert.False(page.Find("[data-testid=history-delete]").HasAttribute("aria-disabled")));
+    }
+
+    [Fact]
+    public async Task An_entry_left_before_its_question_came_is_not_asked_about()
+    {
+        var answer = new TaskCompletionSource<(int, int)?>();
+        _history.Counting = answer.Task;
+        var page = OpenFirstEntry();
+
+        page.Find("[data-testid=history-delete]").Click();
+        page.FindAll("[data-testid=history-row]")[1].Click();
+        await page.InvokeAsync(() => answer.SetResult((2, 1)));
+
+        Assert.Empty(_dialogs.Confirms);
+        Assert.Empty(_history.Calls);
+    }
+
+    [Fact]
+    public void An_entry_deleted_elsewhere_is_said_and_leaves_the_list()
+    {
+        var page = OpenFirstEntry();
+        _history.Goes = () => (0, 0);
+        _history.Entries.RemoveAt(0);
+
+        page.Find("[data-testid=history-delete]").Click();
+
+        page.WaitForAssertion(() => Assert.Single(page.FindAll("[data-testid=history-row]")));
+        Assert.Contains(_notes.Sent, n => n.Text == "This entry is no longer in History.");
+        Assert.Empty(_dialogs.Confirms);
+        Assert.Empty(_history.Calls);
+    }
+
+    [Fact]
+    public void A_deletion_that_failed_is_said_and_the_entry_stays()
+    {
+        _history.DeleteFails = true;
+        _dialogs.ConfirmAnswer = _ => true;
+        var page = OpenFirstEntry();
+
+        page.Find("[data-testid=history-delete]").Click();
+
+        page.WaitForAssertion(() => Assert.Contains(_notes.Sent, n => n.Kind == NotificationKind.Error && n.Text.StartsWith("The entry could not be deleted.")));
+        Assert.Contains("orders-audit", page.Find(".akml-hist-row.is-selected").TextContent);
+    }
+
+    /// <summary>A search result holds the first 500 characters of a query; the export used to stop there.</summary>
+    [Theory]
+    [InlineData("sql")]
+    [InlineData("csv")]
+    [InlineData("json")]
+    public void The_export_holds_the_whole_queries(string format)
+    {
+        var whole = "SELECT '" + new string('x', 600) + "' WHERE 1 = 0";
+        _history.Entries[0].SqlText = whole[..500];
+        _history.Whole = whole;
+        var download = JSInterop.SetupModule("./js/akml-download.js");
+        download.Mode = JSRuntimeMode.Loose;
+        var page = Render<HistoryPage>();
+        page.WaitForElement("[data-testid=history-row]");
+
+        page.Find("select[aria-label='Export visible entries']").Change(format);
+
+        page.WaitForAssertion(() => Assert.Single(download.Invocations["downloadBytes"]));
+        var saved = download.Invocations["downloadBytes"].Single().Arguments;
+        Assert.Equal("history." + format, saved[0]);
+        var text = System.Text.Encoding.UTF8.GetString(((byte[][])saved[1]!).SelectMany(part => part).ToArray());
+        Assert.Contains("WHERE 1 = 0", text);
+        Assert.Contains("SELECT 2", text);
+        Assert.Equal(500, _history.Entries[0].SqlText.Length);
+    }
+
+    [Fact]
+    public void Remove_older_names_the_time_and_the_entries_a_search_hides()
+    {
+        var page = OpenFirstEntry();
+        var time = page.Find(".akml-hist-ptime").TextContent;
+        page.Find("[data-testid=history-remove-older]").Click();
+        // This fake cannot count: the question of an older engine. The counted one is in HistoryLiveListTests.
+        Assert.StartsWith($"Remove what is older than this entry ({time})? Favorites are kept. How many", _dialogs.Confirms[0].Message);
+
+        page.Find("button[title='Favorites only']").Click();
+        page.Find("[data-testid=history-remove-older]").Click();
+        Assert.Contains("Favorites are kept. Entries that the search or the filters hide are removed too. ", _dialogs.Confirms[1].Message);
+    }
+
     [Fact]
     public void Cancelling_the_rename_changes_nothing()
     {
@@ -144,6 +271,53 @@ public sealed class HistoryDialogTests : BunitContext
         if (answer) page.WaitForAssertion(() => Assert.Equal(new[] { "delete 1" }, _history.Calls));
         else Assert.Empty(_history.Calls);
         NoBrowserPopUp();
+    }
+
+    /// <summary>UI test 2026-12-29 (found by the last testers): the focus fell to the page with the Delete button. The entry that takes the
+    /// place of the deleted one is chosen and has it, the last one after a deletion at the end; with none left, the search box.</summary>
+    [Fact]
+    public void After_a_deletion_the_entry_that_takes_its_place_is_chosen()
+    {
+        var ui = JSInterop.SetupModule("./js/akml-ui.js");
+        ui.Mode = JSRuntimeMode.Loose;
+        _dialogs.ConfirmAnswer = _ => true;
+        _history.Entries.Add(new HistoryEntryDto { Id = 3, SqlText = "SELECT 3", TabTitle = "oldest", Server = "srv", Database = "db", ExecutedAt = "2026-10-07T10:00:00Z" });
+        var page = Render<HistoryPage>();
+        page.WaitForAssertion(() => Assert.Equal(3, page.FindAll("[data-testid=history-row]").Count));
+        string Focused() => (string)ui.Invocations.Last(i => i.Identifier == "focusIfLost").Arguments[1]!;
+        void DeleteChosen(int left)
+        {
+            page.WaitForElement("[data-testid=history-delete]").Click();
+            page.WaitForAssertion(() => Assert.Equal(left, page.FindAll("[data-testid=history-row]").Count));
+        }
+
+        page.FindAll("[data-testid=history-row]")[1].Click();
+        DeleteChosen(2);
+        page.WaitForAssertion(() => Assert.Contains("oldest", page.Find(".akml-hist-row.is-selected").TextContent));
+        page.WaitForAssertion(() => Assert.Equal("#" + page.Find(".akml-hist-row.is-selected [data-testid=history-row-select]").Id, Focused()));
+
+        DeleteChosen(1);
+        page.WaitForAssertion(() => Assert.Contains("orders-audit", page.Find(".akml-hist-row.is-selected").TextContent));
+
+        DeleteChosen(0);
+        page.WaitForAssertion(() => Assert.Equal(".akml-hist-search", Focused()));
+        Assert.Equal(new[] { "delete 2", "delete 3", "delete 1" }, _history.Calls);
+    }
+
+    /// <summary>UI test 2026-12-29 (found by the last testers): the box kept the last format, and choosing the same one again did nothing.</summary>
+    [Fact]
+    public void The_export_box_goes_back_to_its_first_word()
+    {
+        var page = Render<HistoryPage>();
+        page.WaitForElement("[data-testid=history-row]");
+        string? Shown() => page.Find("select[aria-label='Export visible entries']").GetAttribute("value");
+        var drawn = new List<string?> { Shown() };
+        page.OnMarkupUpdated += (_, _) => { if (Shown() != drawn[^1]) drawn.Add(Shown()); };
+
+        page.Find("select[aria-label='Export visible entries']").Change("csv");
+
+        page.WaitForAssertion(() => Assert.Contains(_notes.Sent, n => n.Text == "Exported 2 entries (csv)."));
+        page.WaitForAssertion(() => Assert.Equal(new[] { "", "csv", "" }, drawn));   // drawn in between, or the browser is told nothing
     }
 
     [Theory]
@@ -269,7 +443,7 @@ public sealed class HistoryDialogTests : BunitContext
     {
         var page = OpenFirstEntry();
 
-        HasThePageHeader(page.Find(".akml-page"), "SQL History");
+        HasThePageHeader(page.Find(".akml-page"), "History");   // as in the navigation bar (VA-4)
         // Review WEB-13: the row is not an ARIA option (it holds a favorite button and a checkbox); its select button carries
         // the selection, as aria-current.
         var selected = page.Find("[data-testid=history-row].is-selected");

@@ -70,10 +70,15 @@ public static class PgCrudWriteGenerator
         // Live QA cycle 2 (H3): the row must still hold the values the grid fetched for the columns being set.
         foreach (var original in edit.OriginalCells ?? Array.Empty<CrudCellDto>())
         {
-            if (!IsComparable(original.TypeName)) continue;
-            sql.Append(" AND ").Append(PgIdentifierQuoting.Quote(original.BaseColumnName));
+            if (string.IsNullOrWhiteSpace(original.TypeName)) continue;
+            var column = PgIdentifierQuoting.Quote(original.BaseColumnName);
+            sql.Append(" AND ").Append(column);
             if (original.Value is null) sql.Append(" IS NULL");
-            else sql.Append(" IS NOT DISTINCT FROM ").Append(Placeholder(original, parameters));
+            else if (IsComparable(original.TypeName)) sql.Append(" IS NOT DISTINCT FROM ").Append(Placeholder(original, parameters));
+            // UI test 2026-12-29, GR-5: no equality operator, so what the server prints for it, which is what the grid fetched.
+            // format() uses the type's output function; a cast of xml to text drops its declaration.
+            else sql.Append(" IS NOT NULL AND pg_catalog.format('%s', ").Append(column).Append(") = ")
+                .Append(Placeholder(new CrudCellDto { BaseColumnName = original.BaseColumnName, Value = original.Value, TypeName = "text" }, parameters));
         }
         var returned = AppendReturning(sql, returnColumns);
         return new PgCrudStatement(sql.ToString(), parameters, returned);
@@ -140,10 +145,11 @@ public static class PgCrudWriteGenerator
         }
     }
 
-    /// <summary>Types with no equality operator (json, xml, the geometric types) can't be compared in a WHERE.</summary>
+    /// <summary>Types with no equality operator, or one that means something else (the area of a box): compared by their text.</summary>
     private static readonly HashSet<string> NotComparable = new(StringComparer.OrdinalIgnoreCase)
     {
         "json", "xml", "point", "line", "lseg", "box", "path", "polygon", "circle",
+        "jsonpath", "refcursor", "pg_snapshot", "txid_snapshot",
     };
 
     internal static bool IsComparable(string? typeName)

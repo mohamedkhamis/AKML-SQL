@@ -53,8 +53,8 @@ namespace AkmlSql.Core.Text
         /// faceted PostgreSQL name reads as its bare form does and never as a different SQL Server type.</summary>
         public string MatchName => Suffix.Length == 0 ? BaseName : BaseName + " " + Suffix;
 
-        /// <summary>The declared length of a length type (<c>nvarchar(50)</c> → 50); null otherwise
-        /// and for <c>(max)</c>.</summary>
+        /// <summary>The declared length of a length type (<c>nvarchar(50)</c> → 50, PostgreSQL's <c>character varying(50)</c>
+        /// → 50); null otherwise and for <c>(max)</c>.</summary>
         public int? Length { get; }
 
         /// <summary>True for a <c>(max)</c> length type.</summary>
@@ -150,7 +150,8 @@ namespace AkmlSql.Core.Text
                     return new SqlTypeName(name, null, false, null, ParseInt(args[0]), suffix, isArray);
 
                 default:
-                    return new SqlTypeName(name, null, false, null, null, suffix, isArray);
+                    int? pgLength = name == "character varying" || name == "character" || name == "bpchar" ? ParseInt(args[0]) : null;
+                    return new SqlTypeName(name, pgLength, false, null, null, suffix, isArray);
             }
         }
 

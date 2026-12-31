@@ -48,12 +48,14 @@ const NAV_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Ho
  * are not cancelled either: the contextmenu event they produce is what opens the grid's menu.
  * A printable character on the grid is: .NET starts the edit WITH it, and the inline input is focused
  * while this keydown is still being handled, so the browser would otherwise type it a second time.
+ * A text cell is edited in a text area (`isTextArea`; UI test 2026-12-29, GR-2): Shift+Enter is its own there and adds a line. The
+ * Enter that opens the cell is claimed for the same reason as a character: it would add a line to the value.
  */
-export function shouldTrapKey(evt, isInlineInput) {
+export function shouldTrapKey(evt, isInlineInput, isTextArea = false) {
     const k = evt.key;
     const ctrl = !!(evt.ctrlKey || evt.metaKey);
-    if (isInlineInput) return k === 'Tab' || k === 'Enter' || k === 'Escape';
-    if (NAV_KEYS.has(k)) return true;
+    if (isInlineInput) return k === 'Tab' || k === 'Escape' || (k === 'Enter' && !(isTextArea && evt.shiftKey));
+    if (NAV_KEYS.has(k) || k === 'Enter') return true;
     if (ctrl && !evt.altKey && (k === 'a' || k === 'A' || k === 'c' || k === 'C' || k === '0')) return true;
     if (typeof k === 'string' && k.length === 1 && !ctrl && !evt.altKey) return true;
     return false;
@@ -84,7 +86,8 @@ export function init(rootEl, dotNetRef) {
     state.onPointerMove = (e) => onPointerMove(rootEl, state, e);
     state.onPointerUp = (e) => onPointerUp(rootEl, state, e);
     state.onKeyDown = (e) => {
-        if (shouldTrapKey(e, isInlineInput(e.target))) e.preventDefault();
+        if (e.key === 'Enter' && e.target && e.target.closest && e.target.closest('button')) return;   // Enter presses the button
+        if (shouldTrapKey(e, isInlineInput(e.target), e.target && e.target.nodeName === 'TEXTAREA')) e.preventDefault();
     };
     state.onContextMenu = (e) => onContextMenu(rootEl, state, e);
     state.onClick = (e) => onClick(state, e);
@@ -312,6 +315,63 @@ export function measureColumns(rootEl, headers, candidates) {
     return out;
 }
 
+// ── The editor of a value with several lines ──────────────────────────────────────────────────────
+
+/**
+ * UI test 2026-12-29, GR-2: where that editor goes, in window pixels. The grid is a scrolling box, and with several result sets it is
+ * only a few rows high, so an editor inside it was cut to a slit. It lies over the page at its cell instead: downwards, upwards when
+ * there is no room below, and always inside the window. A cell scrolled out of its grid keeps the editor at the grid's edge.
+ * @param {{left:number, top:number, bottom:number, width:number}} cell
+ * @param {{left:number, top:number, right:number, bottom:number}} grid  the grid's box
+ * @param {number} height  the editor's own height
+ * @param {{width:number, height:number}} view  the window
+ */
+export function placeOf(cell, grid, height, view, gap = 4) {
+    const between = (v, min, max) => Math.max(min, Math.min(v, max));
+    const rowHeight = cell.bottom - cell.top;
+    const width = Math.min(Math.max(cell.width, EDITOR_MIN_PX), view.width - 2 * gap);
+    const top = between(cell.top, grid.top, Math.max(grid.top, grid.bottom - rowHeight));
+    const left = between(between(cell.left, grid.left, Math.max(grid.left, grid.right - rowHeight)), gap, Math.max(gap, view.width - gap - width));
+    if (top + height <= view.height - gap) return { left, top, width };
+    const above = top + rowHeight - height;
+    return { left, top: above >= gap ? above : Math.max(gap, view.height - gap - height), width };
+}
+
+const EDITOR_MIN_PX = 400;
+const _placed = new WeakMap();   // editor element → stops following its cell
+
+/** Puts a multi-line cell editor over the page at its cell and keeps it there until it closes or has one line again. */
+export function placeEditor(editorEl) {
+    if (!editorEl) return;
+    const update = () => {
+        const cell = editorEl.parentElement, grid = editorEl.closest('.akml-results-grid');
+        if (!editorEl.isConnected || !cell || !grid || !editorEl.classList.contains('akml-cell-editor--lines')) {
+            for (const name of ['left', 'top', 'width']) editorEl.style.removeProperty(name);
+            _placed.get(editorEl)?.();
+            _placed.delete(editorEl);
+            return;
+        }
+        const place = placeOf(cell.getBoundingClientRect(), grid.getBoundingClientRect(), editorEl.offsetHeight,
+            { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight });
+        for (const name of ['left', 'top', 'width']) editorEl.style.setProperty(name, `${place[name]}px`);
+    };
+    if (!_placed.has(editorEl)) {
+        // Anything that scrolls or changes size around the cell moves it; scroll events do not bubble, so they are caught on the way down.
+        const size = new ResizeObserver(update);
+        size.observe(editorEl);
+        const grid = editorEl.closest('.akml-results-grid');
+        if (grid) size.observe(grid);
+        window.addEventListener('scroll', update, true);
+        window.addEventListener('resize', update);
+        _placed.set(editorEl, () => {
+            size.disconnect();
+            window.removeEventListener('scroll', update, true);
+            window.removeEventListener('resize', update);
+        });
+    }
+    update();
+}
+
 // ── Focus and scrolling ───────────────────────────────────────────────────────────────────────────
 
 /**
@@ -333,5 +393,11 @@ export function scrollCellIntoView(rootEl, id, r) {
 /** Put keyboard focus on the grid root without scrolling. */
 export function focusRoot(rootEl) {
     try { if (rootEl) rootEl.focus({ preventScroll: true }); } catch { /* detached */ }
+}
+
+/** After Apply or Discard: focuses the grid when the pressed button is gone or off, and leaves focus alone that is elsewhere. */
+export function focusRootIfLost(rootEl, doc = document) {
+    const active = doc.activeElement;
+    if (!active || active === doc.body || active.disabled) focusRoot(rootEl);
 }
 

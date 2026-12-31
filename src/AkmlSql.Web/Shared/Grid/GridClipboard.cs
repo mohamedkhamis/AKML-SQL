@@ -35,6 +35,7 @@ public static class GridClipboard
     /// <param name="textAt">The display text of a cell by fetched row and column; null for SQL NULL.</param>
     /// <param name="columnKinds">Each grid column's kind (<see cref="GridTextFormats.KindOf"/>): JSON and INSERT
     /// write a number bare only in a numeric column. Null guesses from the text.</param>
+    /// <param name="isOnlyTheSize">Whether a cell (fetched row, column) holds a value's size and not the value. Null reads the text alone.</param>
     public static GridCopyResult Build(
         GridSelection selection,
         IReadOnlyList<string> headers,
@@ -45,7 +46,8 @@ public static class GridClipboard
         bool retainLineBreaks,
         string? tableName = null,
         int maxChars = MaxCopyChars,
-        IReadOnlyList<GridValueKind>? columnKinds = null)
+        IReadOnlyList<GridValueKind>? columnKinds = null,
+        Func<int, int, bool>? isOnlyTheSize = null)
     {
         var rows = selection.SelectedRows();
         var cols = selection.SelectedColumns();
@@ -74,7 +76,7 @@ public static class GridClipboard
                     line[i] = GridTextFormats.NullText;
                     continue;
                 }
-                if (EngineCutIndicator.IsIndicator(value)) cut++;
+                if (isOnlyTheSize?.Invoke(fetched, c) ?? EngineCutIndicator.IsIndicator(value)) cut++;
                 line[i] = format == CopyFormat.Tsv && !retainLineBreaks ? GridTextFormats.FlattenLineBreaks(value) : value;
             }
             data.Add(line);

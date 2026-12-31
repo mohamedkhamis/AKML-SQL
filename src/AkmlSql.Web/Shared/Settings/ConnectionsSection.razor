@@ -9,6 +9,7 @@
 *@
 @using AkmlSql.Web.Services
 @using Microsoft.Extensions.DependencyInjection
+@using Microsoft.JSInterop
 @implements IDisposable
 @inject ISqlConnectionService SqlConn
 @inject ISavedSqlConnectionStore Saved
@@ -17,8 +18,9 @@
 @inject IDialogService Dialogs
 @inject INotificationService Notifications
 @inject IServiceProvider Services
+@inject IJSRuntime JS
 
-<SettingRow Id="connections-engines" Kind="block">
+<SettingRow Id="connections-engines" Kind="block" Help="@(TeamOn ? "The AKML servers this browser uses." : null)">
     <ConnectionPickerComponent ShowTitle="false" />
     @* Spec 047 (ENG-001): the browsers paired with the connected engine, each revocable. Spec 048: no pairings exist with
        Team mode on (everyone signs in), so the list is not shown then. *@
@@ -30,9 +32,16 @@
 
 <SettingRow Id="connections-sql" Kind="block">
     <p class="akml-hint">
-        The paired engine opens the database connection, so the server can be on this computer or another one —
-        the other server does not need AKML SQL installed. Windows authentication uses the engine computer's
-        identity; for a remote server, use SQL Server authentication.
+        @if (TeamOn)
+        {
+            @* UI test 2026-12-29, CN-16: nobody pairs an engine in Team mode. *@
+            @("The AKML server opens the database connections. The ones your administrator shares sign in by themselves. Your own are kept on the AKML server and follow your account to any browser.")
+        }
+        else
+        {
+            @:The paired engine opens the database connection, so the server can be on this computer or another one —
+            @:the other server does not need AKML SQL installed. @ConnectionManagerModal.WindowsAuthHintFor(Bridge.EngineRunsAs)
+        }
     </p>
 
     @if (SqlConn.IsConnected)
@@ -46,14 +55,19 @@
     }
     else if (Bridge.State != BridgeState.Open)
     {
-        <p class="akml-settings-status">Pair an engine first (Engine connections › Add), then connect to a database.</p>
+        <p class="akml-settings-status">@(TeamOn ? "Can't reach the AKML server." : SqlConnectionService.AwayText(Bridge, _autoConnect) ?? "Pair an engine first (Engine connections › Add), then connect to a database.")</p>
     }
     else
     {
         <p class="akml-settings-status">Not connected to a database.</p>
     }
 
-    @if (_saved is { Count: > 0 })
+    <div role="status" data-testid="settings-conn-working">@if (_said != null) { <p class="akml-hint">@_said</p> }</div>
+    @if (_saved == null && TeamOn)
+    {
+        <p class="akml-hint" role="status">Loading the connections…</p>
+    }
+    else if (_saved is { Count: > 0 })
     {
         <table class="akml-table">
             <thead><tr><th>Name</th>@if (ShowKinds) { <th>Kind</th> }<th>Server / database</th><th>Authentication</th><th><span class="akml-visually-hidden">Actions</span></th></tr></thead>
@@ -61,54 +75,72 @@
                 @foreach (var c in _saved)
                 {
                     var isPg = c.Kind == AkmlSql.Core.DatabaseKind.PostgreSql;
-                    var (ok, why) = isPg ? (true, (string?)null) : SqlConnectionService.ValidateTarget(c.Server, c.Database, c.WindowsAuth);
+                    var isShared = c.IsShared;
+                    var (ok, why) = isPg || isShared ? (true, (string?)null) : SqlConnectionService.ValidateTarget(c.Server, c.Database, c.WindowsAuth);
                     <tr data-testid="@($"saved-connection-{c.Id}")">
-                        <td>@c.Name</td>
+                        <td class="akml-settings-typed"><span dir="auto">@c.Name</span></td>
                         @if (ShowKinds)
                         {
                             <td><span class="akml-badge" data-testid="settings-conn-kind" data-kind="@(isPg ? "postgresql" : "sqlserver")">@(isPg ? "PostgreSQL" : "SQL Server")</span></td>
                         }
-                        <td>@ServerText(c) / @c.Database</td>
+                        <td class="akml-settings-typed">@ServerText(c) / @c.Database</td>
                         <td>@AuthText(c)</td>
                         <td>
-                            @if (isPg)
-                            {
-                                @* Spec 042: the password is asked for in the connection manager (or already held by the engine), never here. *@
-                                <button type="button" class="akml-btn" data-testid="@($"settings-conn-connect-{c.Id}")"
-                                        disabled="@(!SqlConn.EngineSupportsPostgres)"
-                                        title="@(!SqlConn.EngineSupportsPostgres ? "Requires an engine with PostgreSQL support (dialect.postgresql.v1)" : null)"
-                                        @onclick="@(() => ConnManager.Open(AkmlSql.Core.DatabaseKind.PostgreSql))">Connect…</button>
-                                @if (c.RememberPassword)
+                            <div class="akml-settings-actions">
+                                @if (isShared)
                                 {
-                                    <button type="button" class="akml-btn" data-testid="@($"settings-conn-forget-{c.Id}")"
-                                            title="Make the engine forget the password it remembers for this connection"
+                                    @* UI test 2026-12-29, CN-2: a shared connection is the administrator's: it can be used here, not changed. *@
+                                    var pgMissing = isPg && !SqlConn.EngineSupportsPostgres;
+                                    <button type="button" class="akml-btn" disabled="@(Bridge.State != BridgeState.Open || RunInFlight || pgMissing)"
+                                            aria-disabled="@(_working ? "true" : null)"
+                                            title="@(Bridge.State != BridgeState.Open ? "Can't reach the AKML server" : pgMissing ? "Requires an engine with PostgreSQL support (dialect.postgresql.v1)" : RunInFlight ? RunInFlightText : null)"
+                                            data-testid="@($"settings-conn-connect-{c.Id}")" @onclick="@(() => ConnectAsync(c))">Connect</button>
+                                    <span class="akml-hint" data-testid="@($"settings-conn-managed-{c.Id}")">Managed by your administrator</span>
+                                }
+                                else if (isPg)
+                                {
+                                    @* Spec 042: the password is asked for in the connection manager (or already held by the engine), never here. *@
+                                    <button type="button" class="akml-btn" data-testid="@($"settings-conn-connect-{c.Id}")"
+                                            disabled="@(!SqlConn.EngineSupportsPostgres)"
+                                            title="@(!SqlConn.EngineSupportsPostgres ? "Requires an engine with PostgreSQL support (dialect.postgresql.v1)" : null)"
+                                            @onclick="@(() => ConnManager.Open(null, ConnectionBinding.FromSaved(c)))">Connect…</button>
+                                    @if (c.RememberPassword)
+                                    {
+                                        <button type="button" class="akml-btn" data-testid="@($"settings-conn-forget-{c.Id}")" aria-disabled="@(_working ? "true" : null)"
+                                                title="@ForgetTitle"
+                                                @onclick="@(() => ForgetAsync(c))">Forget password</button>
+                                    }
+                                }
+                                else if (!ok)
+                                {
+                                    <span class="akml-field-error" data-testid="@($"saved-connection-problem-{c.Id}")">@why</span>
+                                }
+                                else if (c.WindowsAuth)
+                                {
+                                    <button type="button" class="akml-btn" disabled="@(Bridge.State != BridgeState.Open || RunInFlight)"
+                                            title="@(Bridge.State != BridgeState.Open ? "Connect to an engine first" : RunInFlight ? RunInFlightText : null)"
+                                            aria-disabled="@(_working ? "true" : null)"
+                                            data-testid="@($"settings-conn-connect-{c.Id}")" @onclick="@(() => ConnectAsync(c))">Connect</button>
+                                }
+                                else
+                                {
+                                    @* SQL Server authentication: the password is asked for in the connection manager, never kept here. *@
+                                    <button type="button" class="akml-btn" data-testid="@($"settings-conn-connect-{c.Id}")"
+                                            @onclick="@(() => ConnManager.Open(null, ConnectionBinding.FromSaved(c)))">Connect…</button>
+                                }
+                                @if (!isPg && !isShared && HasRememberedPassword(c) && SqlConn.EngineRemembersSqlServerPasswords)
+                                {
+                                    @* Spec 043 follow-up (review, round 2): a SQL login's password the engine remembers is forgotten as PostgreSQL's is. *@
+                                    <button type="button" class="akml-btn" data-testid="@($"settings-conn-forget-{c.Id}")" aria-disabled="@(_working ? "true" : null)"
+                                            title="@ForgetTitle"
                                             @onclick="@(() => ForgetAsync(c))">Forget password</button>
                                 }
-                            }
-                            else if (!ok)
-                            {
-                                <span class="akml-field-error" data-testid="@($"saved-connection-problem-{c.Id}")">@why</span>
-                            }
-                            else if (c.WindowsAuth)
-                            {
-                                <button type="button" class="akml-btn" disabled="@(Bridge.State != BridgeState.Open || RunInFlight)"
-                                        title="@(Bridge.State != BridgeState.Open ? "Connect to an engine first" : RunInFlight ? RunInFlightText : null)"
-                                        data-testid="@($"settings-conn-connect-{c.Id}")" @onclick="@(() => ConnectAsync(c))">Connect</button>
-                            }
-                            else
-                            {
-                                @* SQL Server authentication: the password is asked for in the connection manager, never kept here. *@
-                                <button type="button" class="akml-btn" @onclick="@(() => ConnManager.Open())">Connect…</button>
-                            }
-                            @if (!isPg && HasRememberedPassword(c) && SqlConn.EngineRemembersSqlServerPasswords)
-                            {
-                                @* Spec 043 follow-up (review, round 2): a SQL login's password the engine remembers is forgotten as PostgreSQL's is. *@
-                                <button type="button" class="akml-btn" data-testid="@($"settings-conn-forget-{c.Id}")"
-                                        title="Make the engine forget the password it remembers for this connection"
-                                        @onclick="@(() => ForgetAsync(c))">Forget password</button>
-                            }
-                            <button type="button" class="akml-btn akml-btn--danger" data-testid="@($"saved-connection-delete-{c.Id}")"
-                                    @onclick="@(() => DeleteAsync(c))">Delete…</button>
+                                @if (!isShared)
+                                {
+                                    <button type="button" class="akml-btn akml-btn--danger" data-testid="@($"saved-connection-delete-{c.Id}")" aria-disabled="@(_working ? "true" : null)"
+                                            @onclick="@(() => DeleteAsync(c))">Delete…</button>
+                                }
+                            </div>
                         </td>
                     </tr>
                 }
@@ -116,7 +148,9 @@
         </table>
     }
 
-    <button type="button" class="akml-btn" @onclick="() => ConnManager.Open()" data-testid="settings-manage-connections">Manage connections…</button>
+    <div @ref="_manage">
+        <button type="button" class="akml-btn" @onclick="() => ConnManager.Open()" data-testid="settings-manage-connections">Manage connections…</button>
+    </div>
 </SettingRow>
 
 @code {
@@ -132,9 +166,61 @@
     {
         SqlConn.StateChanged += OnStateChanged;
         Bridge.StateChanged += OnBridgeStateChanged;
+        _autoConnect = Services.GetService<IEngineAutoConnect>();
+        if (_autoConnect != null) _autoConnect.FailureChanged += OnFailureChanged;
         _tabs = Services.GetService<IQueryTabs>();
         if (_tabs != null) _tabs.Changed += OnTabsChanged;
+        if (Team is { } team) team.Changed += OnTeamListChanged;
         await LoadAsync();
+    }
+
+    private bool TeamOn => Services.GetService<ITeamAccount>()?.IsTeamOn == true;
+    private ITeamConnections? Team => Services.GetService<ITeamConnections>();
+
+    // The rows as the server just sent them (never through Saved.ListAsync, which asks again and so raises this again).
+    private void OnTeamListChanged() => _ = InvokeAsync(() =>
+    {
+        if (!TeamOn || Team is not { } team) return;
+        _saved = TeamSavedSqlConnectionStore.RowsOf(team);
+        StateHasChanged();
+    });
+
+    // One change at a time: the buttons stay focusable, and a second press while one works does nothing.
+    private bool _working;
+
+    /// <summary>UI test 2026-12-29, LN-2: "Deleting “Laptop”", said when it takes long or anything is pressed again meanwhile.</summary>
+    private string? _doing, _said;
+
+    private async Task WorkAsync(Func<Task> work)
+    {
+        if (_working)
+        {
+            if (_doing != null) _said = $"{_doing}… It is not done yet.";
+            return;
+        }
+        _working = true;
+        try { await work(); }
+        finally
+        {
+            _working = false;
+            _doing = _said = null;
+            StateHasChanged();
+        }
+    }
+
+    private ElementReference _manage;
+    private bool _focusIfLost;   // the pressed button went away with its row
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusIfLost) return;
+        _focusIfLost = false;
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await ui.InvokeVoidAsync("focusIfLost", _manage);
+        }
+        catch (JSException) { /* the page is going away */ }
     }
 
     private void OnTabsChanged() => _ = InvokeAsync(StateHasChanged);
@@ -154,14 +240,20 @@
 
     /// <summary>A PostgreSQL server is written <c>host:port</c> as the status bar writes it; a SQL Server as it was typed.</summary>
     private static string ServerText(SavedSqlConnection c) =>
+        c.IsShared ? c.Kind == AkmlSql.Core.DatabaseKind.PostgreSql ? c.Server.Replace(',', ':') : c.Server :   // it comes with its port
         c.Kind == AkmlSql.Core.DatabaseKind.PostgreSql ? $"{c.Server}:{c.EffectivePort}" : c.Server;
 
-    private static string AuthText(SavedSqlConnection c) =>
+    private string AuthText(SavedSqlConnection c) =>
+        c.IsShared ? ConnectionManagerModal.SharedSignInText(c) :
         c.Kind == AkmlSql.Core.DatabaseKind.PostgreSql
             ? $"Login {c.Login}" + (c.RememberPassword ? RememberedNote : string.Empty)
             : c.WindowsAuth ? "Windows" : $"SQL Server login {c.Login}" + (c.RememberPassword ? RememberedNote : string.Empty);
 
-    private const string RememberedNote = " · password remembered on the engine";
+    private string RememberedNote => TeamOn ? " · password remembered on the AKML server" : " · password remembered on the engine";
+
+    private string ForgetTitle => TeamOn
+        ? "Make the AKML server forget the password it remembers for this connection"
+        : "Make the engine forget the password it remembers for this connection";
 
     /// <summary>
     /// The engine can be asked to forget this connection's password: it is paired and remembers passwords of the connection's
@@ -185,7 +277,18 @@
     private static string ForgetUnconfirmedText(SavedSqlConnection c) =>
         $"The engine did not confirm that it forgot the password for {c.Login} on {ServerText(c)}; it may still be remembered on the engine machine.";
 
-    private async Task ForgetAsync(SavedSqlConnection c)
+    private Task ForgetAsync(SavedSqlConnection c) => WorkAsync(() => TeamOn && Team is { } team ? ForgetOwnAsync(team, c) : ForgetCoreAsync(c));
+
+    // A connection of the account's own: the password is part of it on the AKML server (UI test 2026-12-29, CN-2 and CN-13).
+    private async Task ForgetOwnAsync(ITeamConnections team, SavedSqlConnection c)
+    {
+        var outcome = await TeamSavedSqlConnectionStore.ForgetPasswordAsync(team, c);
+        _saved = TeamSavedSqlConnectionStore.RowsOf(team);
+        _focusIfLost = true;
+        Notifications.Notify($"{c.Name}: {outcome.Message}", outcome.Forgotten ? NotificationKind.Success : NotificationKind.Error);
+    }
+
+    private async Task ForgetCoreAsync(SavedSqlConnection c)
     {
         if (!CanReachEngine(c))
         {
@@ -203,7 +306,15 @@
             return;
         }
         c.RememberPassword = false;
-        await Saved.UpdateAsync(c);
+        _focusIfLost = true;
+        try { await Saved.UpdateAsync(c); }
+        catch (Exception ex)
+        {
+            // UI test 2026-12-29, CN-2: a refusal of the store is said, never the page's error bar; the list shows what is there now.
+            Notifications.Notify($"Forgot the saved password for {c.Login} on {ServerText(c)}, but “{c.Name}” could not be saved. {ex.Message}", NotificationKind.Error);
+            await LoadAsync();
+            return;
+        }
         Notifications.Notify($"Forgot the saved password for {c.Login} on {ServerText(c)}. The next connection asks for it.", NotificationKind.Success);
         await LoadAsync();
     }
@@ -212,23 +323,56 @@
 
     private void OnBridgeStateChanged(BridgeState state) => _ = InvokeAsync(StateHasChanged);
 
-    private async Task ConnectAsync(SavedSqlConnection c)
+    private IEngineAutoConnect? _autoConnect;   // CB-1: why the engine is away is known only after the state
+    private void OnFailureChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private Task ConnectAsync(SavedSqlConnection c) => WorkAsync(() => ConnectCoreAsync(c));
+
+    private async Task ConnectCoreAsync(SavedSqlConnection c)
     {
         if (RunInFlight) { Notifications.Notify(RunInFlightText + ".", NotificationKind.Warning); return; }
+        // The tab this Connect is for, taken before the first await. Connecting drops its open transaction, as Disconnect does.
+        var session = SqlConn.ActiveSession;
+        if (session is { IsConnected: true })
+        {
+            if (!await ConfirmRollbackAsync(session, "Connecting to another server", "Roll back and connect")) return;
+            if (session.IsBusy) { Notifications.Notify(RunInFlightText + ".", NotificationKind.Warning); return; }
+        }
         // Spec 043 (T057): the active query tab connects, remembering the saved row (and its certificate choice) in its binding.
-        var result = await SqlConn.ConnectAsync(new ConnectionTarget(AkmlSql.Core.DatabaseKind.SqlServer, c.Server, c.Database, WindowsAuth: true,
-            TrustServerCertificate: c.TrustServerCertificate, SavedConnectionId: c.Id), CancellationToken.None);
+        // In Team mode it is the shared connection, or the account's own, that is connected, not a copy of its server and database.
+        var target = ConnectionBinding.FromSaved(c).ToTarget();
+        var result = await SendAsync(target);
+        if (!result.Ok && result.ErrorCode == null && c.PersonalConnectionId != null && TeamOn && Team is { } team && await team.RefreshAsync() != null)
+        {
+            // UI test 2026-12-29, CN-13: the server refuses the version of a connection that was changed in another window. The
+            // same server and sign-in is connected as it is saved now; anything else is shown, and the user decides.
+            _saved = TeamSavedSqlConnectionStore.RowsOf(team);
+            var now = _saved.FirstOrDefault(r => r.Id == c.Id);
+            if (now == null || !ConnectionBinding.FromSaved(c).SameConnectionAs(now))
+            {
+                _focusIfLost = now == null;
+                Notifications.Notify($"“{c.Name}” was not connected. " + (now == null ? TeamSavedSqlConnectionStore.RemovedInAnotherWindow
+                    : TeamSavedSqlConnectionStore.ChangedInAnotherWindow + " Check it, then try again."), NotificationKind.Error);
+                return;
+            }
+            if (now.RowVersion != c.RowVersion) result = await SendAsync(target with { PersonalRowVersion = now.RowVersion });
+        }
         bool ok = result.Ok;
         string? error = result.Error;
         if (ok)
         {
             await Saved.SetActiveIdAsync(c.Id);
-            Notifications.Notify($"Connected to {c.Server} / {c.Database}.", NotificationKind.Success);
+            Notifications.Notify($"Connected to {(c.IsShared ? c.Name : c.Server)} / {c.Database}.", NotificationKind.Success);
         }
         else
         {
-            Notifications.Notify(error ?? $"Could not connect to {c.Server}.", NotificationKind.Error);
+            var name = string.IsNullOrWhiteSpace(c.Name) ? c.Server : c.Name;
+            Notifications.Notify(string.IsNullOrWhiteSpace(error) ? $"Could not connect to {name}." : $"Could not connect to {name}: {error}", NotificationKind.Error);
         }
+
+        Task<ConnectResult> SendAsync(ConnectionTarget to) => session != null
+            ? SqlConn.ConnectAsync(to, session, CancellationToken.None)
+            : SqlConn.ConnectAsync(to, CancellationToken.None);
     }
 
     private bool _disconnecting;
@@ -252,7 +396,8 @@
         }
     }
 
-    private async Task DisconnectCoreAsync(SqlSessionState? session)
+    // True: there is no open transaction, or the user lets it go.
+    private async Task<bool> ConfirmRollbackAsync(SqlSessionState? session, string what, string confirm)
     {
         // Review WEB-06: Disconnect closes the engine's connection, which rolls back an open transaction (it never commits), so
         // it asks first. A PostgreSQL session knows it has one; a SQL Server session is asked of the server now (spec 043 gap G1),
@@ -268,40 +413,43 @@
         {
             // A run started in that tab meanwhile, or it is no longer connected: nothing is changed under it.
             if (session.IsBusy) Notifications.Notify(RunInFlightText + ".", NotificationKind.Warning);
-            return;
+            return false;
         }
-        if (state != AkmlSql.Core.TransactionState.None)
+        if (state == AkmlSql.Core.TransactionState.None) return true;
+        var aborted = state == AkmlSql.Core.TransactionState.Aborted;
+        return await Dialogs.ConfirmAsync(new DialogRequest
         {
-            var aborted = state == AkmlSql.Core.TransactionState.Aborted;
-            var ok = await Dialogs.ConfirmAsync(new DialogRequest
-            {
-                Title = aborted ? "Aborted transaction" : "Open transaction",
-                Message = (aborted ? "The session has a transaction that an error aborted. " : "The session has an open transaction. ")
-                          + "Disconnecting rolls it back. Nothing is committed.",
-                ConfirmLabel = "Roll back and disconnect",
-                Destructive = true,
-            });
-            if (!ok) return;
-        }
+            Title = aborted ? "Aborted transaction" : "Open transaction",
+            Message = (aborted ? "The session has a transaction that an error aborted. " : "The session has an open transaction. ")
+                      + what + " rolls it back. Nothing is committed.",
+            ConfirmLabel = confirm,
+            Destructive = true,
+        });
+    }
 
+    private async Task DisconnectCoreAsync(SqlSessionState? session)
+    {
+        if (!await ConfirmRollbackAsync(session, "Disconnecting", "Roll back and disconnect")) return;
         if (session != null && session.IsBusy) { Notifications.Notify(RunInFlightText + ".", NotificationKind.Warning); return; }
         var result = session != null
             ? await SqlConn.DisconnectSessionAsync(session, release: false, CancellationToken.None)
             : await SqlConn.DisconnectSessionAsync(CancellationToken.None);
         if (result.Warning != null)
-            Notifications.Notify("Disconnected in this browser. " + result.Warning, NotificationKind.Warning);
+            Notifications.Notify("Disconnected in this browser. " + (TeamOn ? SqlConnectionService.InTeamWords(result.Warning) : result.Warning), NotificationKind.Warning);
         else
             Notifications.Notify(result.RolledBack ? "Disconnected. The open transaction was rolled back." : "Disconnected.", NotificationKind.Success);
     }
 
-    private async Task DeleteAsync(SavedSqlConnection c)
+    private Task DeleteAsync(SavedSqlConnection c) => WorkAsync(() => DeleteCoreAsync(c));
+
+    private async Task DeleteCoreAsync(SavedSqlConnection c)
     {
         var remembered = HasRememberedPassword(c);
         var ok = await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = "Delete saved connection",
             Message = $"Delete the saved connection “{c.Name}” ({ServerText(c)} / {c.Database})?",
-            Details = !remembered ? null : new[]
+            Details = !remembered ? null : TeamOn ? new[] { "The password the AKML server remembers for it is deleted too." } : new[]
             {
                 CanReachEngine(c)
                     ? $"The password the engine remembers for {c.Login} on {ServerText(c)} is forgotten too."
@@ -317,10 +465,31 @@
         // Spec 042 (FR-106): the engine's copy of the password goes first, while the record that names it still exists.
         // Review, round 2: the engine is asked about again here — it may have gone while the question was open — and a remembered
         // password it cannot be asked to forget now is an unconfirmed forget, said as one, never a quiet success.
-        bool? forgot = !remembered ? false
+        // In Team mode the password is part of the connection and goes with it.
+        bool? forgot = !remembered || TeamOn ? false
             : CanReachEngine(c) ? await ForgetOnEngineAsync(c)
             : null;
-        await Saved.RemoveAsync(c.Id);
+        _focusIfLost = true;
+        _doing = $"Deleting “{c.Name}”";
+        try { await SlowAnswer.SayAsync(Saved.RemoveAsync(c.Id), () => { _said = _doing + "…"; StateHasChanged(); }); }
+        catch (UnsettledChangeException lost)
+        {
+            // LN-1: the answer was lost with the connection. The list is read again when it is back, and says what became of it.
+            var said = $"“{c.Name}”: {lost.Message}";
+            Notifications.NotifyUntilDismissed(said, NotificationKind.Error);
+            _ = SettledAsync(c, said, lost.Settled);
+            return;
+        }
+        catch (Exception ex)
+        {
+            await LoadAsync();
+            if (_saved?.Any(x => x.Id == c.Id) == true)   // else another window was first, and it is deleted as asked
+            {
+                SayNotDeleted(c.Id, $"“{c.Name}” was not deleted. {ex.Message}");
+                return;
+            }
+        }
+        if (_notDeleted.Remove(c.Id, out var failed)) Notifications.Dismiss(failed);
         // Spec 043 follow-up (review): the row goes as asked; a forget the engine did not confirm is said, not passed over.
         if (forgot == null)
             Notifications.Notify($"Deleted the saved connection “{c.Name}”. " + ForgetUnconfirmedText(c), NotificationKind.Warning);
@@ -329,10 +498,35 @@
         await LoadAsync();
     }
 
+    /// <summary>"… was not deleted" stays on screen until it is read, or until the connection is deleted after all.</summary>
+    private readonly Dictionary<string, string> _notDeleted = new();
+
+    private void SayNotDeleted(string id, string text)
+    {
+        if (_notDeleted.TryGetValue(id, out var before)) Notifications.Dismiss(before);
+        _notDeleted[id] = text;
+        Notifications.Notify(text, NotificationKind.Error);
+    }
+
+    private async Task SettledAsync(SavedSqlConnection c, string said, Task<PersonalChangeOutcome> settled)
+    {
+        var outcome = await settled;
+        await InvokeAsync(() =>
+        {
+            Notifications.Dismiss(said);
+            _focusIfLost = outcome.Made;
+            if (outcome.Made) Notifications.Notify($"Deleted the saved connection “{c.Name}”.", NotificationKind.Success);
+            else SayNotDeleted(c.Id, $"“{c.Name}” was not deleted, because the connection was lost first. Delete it again.");
+            StateHasChanged();
+        });
+    }
+
     public void Dispose()
     {
         SqlConn.StateChanged -= OnStateChanged;
         Bridge.StateChanged -= OnBridgeStateChanged;
+        if (_autoConnect != null) _autoConnect.FailureChanged -= OnFailureChanged;
         if (_tabs != null) _tabs.Changed -= OnTabsChanged;
+        if (Team is { } team) team.Changed -= OnTeamListChanged;
     }
 }

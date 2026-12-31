@@ -487,5 +487,11 @@ namespace AkmlSql.Core.Ipc
 
         /// <summary>Engine -> Web notification (request id 0): the account's permissions changed, a connection grant was revoked, or the session is ending.</summary>
         public const int AccountNotice = 277;
+
+        /// <summary>
+        /// Engine -> Web notification (request id 0), UI test 2026-12-29, LN-2: the next frame is a big one. A browser sees a frame only when
+        /// all of it is there, so without this a big answer on a slow line looks like a dead one. A page that does not know it ignores it.
+        /// </summary>
+        public const int AnswerComing = 278;
     }
 }

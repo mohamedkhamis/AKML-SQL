@@ -1,0 +1,36 @@
+@*
+    UI test 2026-12-29, PO-5: after a link or a command opened another page, and what had the keyboard focus went with the old
+    one, the title of the new page takes it; it used to fall to the page body, so Tab started at the top and a screen reader
+    said nothing. Not for the first page, and not for an address inside the same page (?folder=, /settings/{section}).
+    An address that only sends on to a page (/admin, /signin) is none.
+    Unlike Blazor's FocusOnNavigate it never takes the focus from something that has it (akml-ui.js).
+*@
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+
+@code {
+    /// <summary>The page the router shows.</summary>
+    [Parameter, EditorRequired] public Type Page { get; set; } = default!;
+
+    private Type? _shown;
+    private bool _opened;
+
+    protected override void OnParametersSet()
+    {
+        if (Page == typeof(Pages.Admin.AdminHome) || Page == typeof(Pages.SignInRoute)) return;
+        _opened |= _shown != null && _shown != Page;
+        _shown = Page;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_opened) return;
+        _opened = false;
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await ui.InvokeVoidAsync("focusPageTitleIfLost");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+}

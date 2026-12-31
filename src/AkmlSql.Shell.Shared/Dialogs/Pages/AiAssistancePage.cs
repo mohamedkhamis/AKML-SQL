@@ -89,7 +89,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             var agentListView = new AiAgentListView(theme);
             ctx.Rows.AddGroupHeader(agentsTab, "AI agents");
             var indent = ctx.Rows.GroupIndent;
-            agentListView.ButtonRow.Margin = new Thickness(indent, 0, 0, 6);
+            agentListView.ButtonRow.Margin = new Thickness(indent, 0, 0, 2);
             agentsTab.Children.Add(agentListView.ButtonRow);
             agentListView.GridBlock.Margin = new Thickness(indent, 0, 0, 4);
             agentsTab.Children.Add(agentListView.GridBlock);
@@ -135,7 +135,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             summaryBody.Children.Add(testResult);
             agentsTab.Children.Add(new Border
             {
-                BorderBrush = theme.ComboBorder,
+                BorderBrush = theme.Border,
                 BorderThickness = new Thickness(1),
                 Background = theme.Main,
                 Margin = new Thickness(indent, 0, 0, 12),
@@ -521,6 +521,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
         private readonly CheckBox _autoFixOnError;
         private readonly TextBlock _testResult;      // the page Test's outcome, in the summary
         private readonly Brush _testIdleBrush;
+        private bool _testing;
         private readonly AiAgentListView _listView;
         private readonly FeatureAssignmentRows _featureRows;
         private readonly AiEditorChrome _chrome;
@@ -857,7 +858,11 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
         private static bool SameConfiguration(AiAgent a, AiAgent b)
             => string.Equals(a.Name ?? string.Empty, b.Name ?? string.Empty, StringComparison.Ordinal)
                && a.Enabled == b.Enabled
-               && string.Equals(AiProviderIds.Normalize(a.Provider), AiProviderIds.Normalize(b.Provider), StringComparison.Ordinal)
+               && SameConnection(a, b);
+
+        /// <summary>The same provider, model, key and endpoint: what a test's outcome is about.</summary>
+        private static bool SameConnection(AiAgent a, AiAgent b)
+            => string.Equals(AiProviderIds.Normalize(a.Provider), AiProviderIds.Normalize(b.Provider), StringComparison.Ordinal)
                && string.Equals(a.Model ?? string.Empty, b.Model ?? string.Empty, StringComparison.Ordinal)
                && string.Equals(a.ApiKey ?? string.Empty, b.ApiKey ?? string.Empty, StringComparison.Ordinal)
                && string.Equals(a.Endpoint ?? string.Empty, b.Endpoint ?? string.Empty, StringComparison.Ordinal);
@@ -1040,7 +1045,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             _listView.DuplicateButton.IsEnabled = has;
             _listView.DeleteButton.IsEnabled = has;
             _listView.SetActiveButton.IsEnabled = has && !string.Equals(agent!.Id, _activeId, StringComparison.Ordinal);
-            _listView.TestButton.IsEnabled = has;
+            _listView.TestButton.IsEnabled = has && !_testing;
             _chrome.EditLink.IsEnabled = has;
             _chrome.EditLink.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
             _chrome.ActiveChip.Visibility = has && string.Equals(agent!.Id, _activeId, StringComparison.Ordinal)
@@ -1565,9 +1570,10 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             }
 
             var (key, _) = AiAgentTestFlow.UnwrapKeyForDisplay(agent.ApiKey);
-            var request = AiProviderTestRunner.BuildRequest(providerId, agent.Model, key, agent.Endpoint);
+            var request = AiProviderTestRunner.BuildRequest(providerId, agent.Model, key, agent.Endpoint, agent.Name);
 
-            _listView.TestButton.IsEnabled = false;
+            var tested = CopyAgent(agent);
+            _testing = true;
             _listView.TestButton.Content = "Testing…";
             _testResult.Foreground = _testIdleBrush;
             _testResult.Text = "Testing the connection…";
@@ -1575,13 +1581,20 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             try
             {
                 var (success, message, latencyMs) = await AiAgentTestFlow.RunAsync(request, RowFactory.GetNumber(_timeout));
-                _testResult.Text = message;
-                _testResult.Foreground = success ? _successBrush : _failureBrush;
-                AiAgentTestFlow.RecordHealth(agent, success, message, latencyMs);
+                // The list stays usable during a test: the answer is about the agent and the values it was
+                // asked for, not about what is selected or was edited since.
+                var unchanged = SameConnection(agent, tested);
+                if (unchanged) AiAgentTestFlow.RecordHealth(agent, success, message, latencyMs);
+                if (ReferenceEquals(SelectedAgent(), agent))
+                {
+                    _testResult.Text = unchanged ? message : "The agent changed during the test. Test again.";
+                    _testResult.Foreground = !unchanged ? _testIdleBrush : success ? _successBrush : _failureBrush;
+                }
                 RenderList();   // the tested agent's badge moves with its Health
             }
             finally
             {
+                _testing = false;
                 _listView.TestButton.Content = "Test";
                 _listView.TestButton.IsEnabled = SelectedAgent() != null;
             }

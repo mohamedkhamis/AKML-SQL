@@ -18,6 +18,7 @@ public static class AuditEventNames
         "folder.created", "folder.deleted", "folder.grants_changed",
         "policy.changed", "team.enabled", "team.disabled",
         "backup.made", "backup.failed", "backup.restored", "backup.downloaded",
+        "backup.passphrase_changed", "backup.folder_changed",
         "review.history", "review.library", "review.query",
         "statement.run", "statement.refused", "grid.applied", "audit.exported",
     };

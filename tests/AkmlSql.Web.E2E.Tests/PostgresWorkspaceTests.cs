@@ -442,7 +442,7 @@ public sealed class PostgresWorkspaceTests
         await s.SetEditorTextAsync("write a query for the three most recent orders per customer");
         await s.Page.Locator("[data-testid='ai-button']").ClickAsync();
         await s.Page.GetByRole(AriaRole.Button, new() { Name = "Text to SQL" }).ClickAsync();
-        await Assertions.Expect(s.Page.Locator(".akml-ai-result pre")).ToContainTextAsync("MOCK-STREAM", new() { Timeout = 15_000 });
+        await Assertions.Expect(s.Page.Locator(".akml-ai-result")).ToContainTextAsync("MOCK-STREAM", new() { Timeout = 15_000 });
 
         var system = FirstMessage(Assert.Single(mock.Captures), "system");
         Assert.Contains("PostgreSQL developer", system);
@@ -483,7 +483,7 @@ public sealed class PostgresWorkspaceTests
         await s.Page.Locator("[data-testid='ai-button']").ClickAsync();
         await s.Page.GetByRole(AriaRole.Button, new() { Name = "Explain" }).ClickAsync();
 
-        await Assertions.Expect(s.Page.Locator(".akml-ai-result pre"))
+        await Assertions.Expect(s.Page.Locator(".akml-ai-result"))
             .ToContainTextAsync("country = 'UK' and age > 30", new() { Timeout = 20_000 });
         var request = Assert.Single(captured);
         var user = FirstMessage(request, "user");
@@ -660,7 +660,7 @@ public sealed class PostgresWorkspaceTests
         await page.Locator(".akml-cmd-input").FillAsync("Refactor");
         var row = page.GetByTestId("command-palette-row").Filter(new() { HasTextString = "Refactor" }).First;
         await Assertions.Expect(row).ToHaveAttributeAsync("aria-disabled", "true");
-        await Assertions.Expect(row).ToHaveAttributeAsync("title", "Not available for PostgreSQL");
+        await Assertions.Expect(row.GetByTestId("command-palette-reason")).ToHaveTextAsync("Not available for PostgreSQL.");
         await row.ClickAsync(new() { Force = true });   // Playwright treats aria-disabled as not enabled; the click must still do nothing
         await Assertions.Expect(page.Locator("[data-testid='refactor-menu']")).ToHaveCountAsync(0);
         await page.Keyboard.PressAsync("Escape");
@@ -843,13 +843,12 @@ public sealed class PostgresWorkspaceTests
             await s.ExecuteAsync($"SELECT name FROM {table} WHERE id = 1;");
             await Assertions.Expect(GridCell(s.Page, 0, 0)).ToHaveTextAsync("one");
 
-            // A row deleted after the grid read it: the apply is refused, the other edit is not kept.
+            // A row deleted after the grid read it: the apply is refused with the words of a changed row, the other edit is not kept.
             await s.ExecuteAsync($"SELECT id, name, price FROM {table} ORDER BY id; DELETE FROM {table} WHERE id = 1;");
             await EditCellAsync(s.Page, 0, 1, "uno");
             await EditCellAsync(s.Page, 1, 1, "dos");
             await ApplyAndWaitAsync(s.Page);
-            await Assertions.Expect(message).ToContainTextAsync("0 row(s)");
-            await Assertions.Expect(message).ToContainTextAsync("exactly 1");
+            await Assertions.Expect(message).ToContainTextAsync("changed or deleted by someone else");
             await DiscardPendingAsync(s.Page);
             await s.ExecuteAsync($"SELECT name FROM {table};");
             await Assertions.Expect(GridCell(s.Page, 0, 0)).ToHaveTextAsync("two");        // row 2 kept its old value

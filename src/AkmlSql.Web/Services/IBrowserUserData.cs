@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
+using Microsoft.JSInterop;
 
 namespace AkmlSql.Web.Services;
 
@@ -49,18 +50,63 @@ public interface IBrowserUserData
     Task ClearSignInAsync(string? engineId = null);
 
     /// <summary>
+    /// UI test 2026-12-29, SI-3: the engine's record was removed from this browser. Its token goes with it, so adding the engine
+    /// again asks for a sign-in; which account signed in and where its data is stays, and this page keeps its session.
+    /// </summary>
+    Task ForgetSignInAsync(string engineId) => Task.CompletedTask;
+
+    /// <summary>
     /// "Remove this browser's data": deletes the database this page uses (its user's) and, while the record is still that
     /// user's, the user fields of the record. Another account's database and sign-in are never touched (review R16). The
-    /// record is cleared first: another tab of this user starts again when it hears of the removal (review R45).
+    /// record is cleared first: another tab of this user starts again when it hears of the removal (review R45). A record that
+    /// cannot be changed, because the browser's storage is full, does not keep the data (UI test 2026-12-29, FS-1).
     /// </summary>
     Task RemoveThisBrowsersDataAsync();
+
+    /// <summary>
+    /// UI test 2026-12-29, FS-1: data that somebody asked to remove from this browser and that is, or may be, still here. Until it
+    /// is gone, or its owner signs in again, the sign-in page says so. Null when there is none.
+    /// </summary>
+    Task<UnremovedData?> UnremovedDataAsync() => Task.FromResult<UnremovedData?>(null);
+
+    /// <summary>FS-1: removes it now. False when it is still not known to be gone, or when its owner signed in again meanwhile.</summary>
+    Task<bool> RemoveUnremovedDataAsync(UnremovedData data) => Task.FromResult(false);
+
+    /// <summary>FS-1: before this account signs in here again, its data that was to be removed goes. False while another window of the
+    /// browser holds it: the page that opens next would wait for that window without a word.</summary>
+    Task<bool> FinishRemovalAsync(string engineId, string userId) => Task.FromResult(true);
 
     /// <summary>Remembers whether <paramref name="engineId"/> runs Team mode (from each handshake).</summary>
     Task RememberTeamModeAsync(string engineId, bool teamMode);
 
+    /// <summary>
+    /// UI test 2026-12-29, SI-22, SI-23: told once, on the page that opens after Team mode was turned off under a page of this
+    /// tab: a signed-in person's query tabs are out of reach now, and a sign-in page is gone. The new page says so.
+    /// </summary>
+    Task<TeamModeEnd> TakeTeamModeEndedAsync() => Task.FromResult(TeamModeEnd.None);
+
     Task<LegacyImportRecord?> GetLegacyImportAsync();
 
     Task<bool> SaveLegacyImportAsync(LegacyImportRecord record);
+
+    /// <summary>
+    /// UI test 2026-12-29, SI-13: the engine refused the remembered session. Forgets it as <see cref="ClearSignInAsync"/> does, and
+    /// keeps why it ended (<paramref name="reason"/>, the engine's words) for the sign-in page until somebody signs in here: the
+    /// engine can say so only while the token is there to ask about.
+    /// </summary>
+    Task ForgetEndedSessionAsync(string engineId, string? reason) => ClearSignInAsync(engineId);
+
+    /// <summary>
+    /// UI test 2026-12-29, CD-2: who signed in to <paramref name="engineId"/> in another tab of this browser since this page read
+    /// the record; null when nobody did. A sign-in this page knew counts for nothing: it was refused here, or left on purpose.
+    /// </summary>
+    Task<string?> SignedInElsewhereAsync(string engineId) => Task.FromResult<string?>(null);
+
+    /// <summary>CD-2: from its next start on this tab uses the sign-in <see cref="SignedInElsewhereAsync"/> told of. The page reloads afterwards.</summary>
+    Task UseSignInElsewhereAsync() => Task.CompletedTask;
+
+    /// <summary>CD-2: calls <paramref name="look"/> when that answer may be another one, until disposed.</summary>
+    Task<IAsyncDisposable?> WatchSignInsAsync(Func<Task> look) => Task.FromResult<IAsyncDisposable?>(null);
 
     /// <summary>Spec 048 (web-ui.md §1): whether the first-sign-in notice is still to be shown for the active engine.</summary>
     Task SetFirstSignInNoticeAsync(string engineId, bool show) => Task.CompletedTask;
@@ -81,6 +127,15 @@ public sealed class TeamAuthRecord
     [JsonPropertyName("userDb")] public string? UserDb { get; set; }
 
     [JsonPropertyName("lastSeenUtc")] public DateTimeOffset? LastSeenUtc { get; set; }
+
+    /// <summary>
+    /// UI test 2026-12-29, SI-12: Team mode went on while this browser was in use without it, and nobody signed in here since.
+    /// The sign-in page then says why it is shown.
+    /// </summary>
+    [JsonPropertyName("teamModeTurnedOn")] public bool TeamModeTurnedOn { get; set; }
+
+    /// <summary>SI-13: why the last session here ended, in the engine's words, when the engine ended it; null after a sign-out or a sign-in.</summary>
+    [JsonPropertyName("endedReason")] public string? EndedReason { get; set; }
 
     /// <summary>The first sign-in's notice ("Administrators can view …") is still to be shown once.</summary>
     [JsonPropertyName("firstSignInNotice")] public bool FirstSignInNotice { get; set; }
@@ -118,6 +173,9 @@ public sealed class BrowserUserData : IBrowserUserData
 
     private readonly ConcurrentDictionary<string, WrappedSecret> _pageSessions = new(StringComparer.Ordinal);
 
+    // CD-2: the stored token this page read last, also one it does not use (the tab signed out while another is signed in).
+    private readonly ConcurrentDictionary<string, WrappedSecret> _known = new(StringComparer.Ordinal);
+
     public BrowserUserData(IIndexedDbAdapter db, IConnectionStore connections, IWebCryptoWrapper crypto, Func<DateTimeOffset>? clock = null)
     {
         _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -149,6 +207,7 @@ public sealed class BrowserUserData : IBrowserUserData
         {
             ActiveEngineId = await _connections.GetActiveIdAsync().ConfigureAwait(false);
             Current = string.IsNullOrEmpty(ActiveEngineId) ? null : await GetRecordAsync(ActiveEngineId!).ConfigureAwait(false);
+            if (Current == null && await UsedWithoutTeamModeAsync(ActiveEngineId).ConfigureAwait(false)) Current = new TeamAuthRecord();
         }
         catch (Exception ex)
         {
@@ -157,6 +216,7 @@ public sealed class BrowserUserData : IBrowserUserData
             Current = null;
         }
 
+        if (Current?.WrappedToken is { } known) _known[ActiveEngineId!] = known;
         var userDb = Current is { TeamMode: true, UserId: { Length: > 0 } userId } && ActiveEngineId != null
             && !await _db.IsTabSignedOutAsync().ConfigureAwait(false)
             ? UserDatabaseFor(ActiveEngineId, userId)
@@ -164,6 +224,15 @@ public sealed class BrowserUserData : IBrowserUserData
         if (userDb != null && Current?.WrappedToken is { } wrapped) _pageSessions[ActiveEngineId!] = wrapped;
         await _db.SelectUserDatabaseAsync(userDb).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// UI test 2026-12-29, SI-12: for an engine without a Team record. A version from before Team mode left its connection and no
+    /// record, so the browser did use that engine, and without Team mode.
+    /// </summary>
+    private async Task<bool> UsedWithoutTeamModeAsync(string? engineId) =>
+        !string.IsNullOrEmpty(engineId) && (await _connections.GetAsync(engineId).ConfigureAwait(false))?.LastConnectedAt != null
+        // FS-1: a tab that signed out was signed in; its record is gone when the browser had no room for a new one.
+        && !(engineId == ActiveEngineId && await _db.IsTabSignedOutAsync().ConfigureAwait(false));
 
     public async Task<TeamAuthRecord?> GetRecordAsync(string engineId)
     {
@@ -198,6 +267,7 @@ public sealed class BrowserUserData : IBrowserUserData
         // Another tab can replace the engine record. Bind the token from this read to this page's database.
         if (record?.WrappedToken is not { } wrapped || string.IsNullOrEmpty(record.UserId) ||
             selected != UserDatabaseFor(engineId, record.UserId)) return null;
+        _known[engineId!] = wrapped;
         try
         {
             var token = await _crypto.UnwrapAsync(wrapped).ConfigureAwait(false);
@@ -235,6 +305,8 @@ public sealed class BrowserUserData : IBrowserUserData
             record ??= new TeamAuthRecord();
             record.FirstSignInNotice = firstSignIn || (record.UserId == userId && record.FirstSignInNotice);
             record.TeamMode = true;
+            record.TeamModeTurnedOn = false;
+            record.EndedReason = null;
             record.WrappedToken = wrapped;
             record.UserId = userId;
             record.Username = username;
@@ -242,12 +314,35 @@ public sealed class BrowserUserData : IBrowserUserData
             record.LastSeenUtc = _clock();
             return record;
         }).ConfigureAwait(false);
-        if (wrapped != null) _pageSessions[engineId] = wrapped;
+        if (wrapped != null) _known[engineId] = _pageSessions[engineId] = wrapped;
         else _pageSessions.TryRemove(engineId, out _);
         await _db.SetTabSignedOutAsync(false).ConfigureAwait(false);
+        await _db.KeepUserDatabaseAsync(UserDatabaseFor(engineId, userId)).ConfigureAwait(false);
+        await _db.TakeTeamModeEndedAsync().ConfigureAwait(false);   // Team mode is on again: nothing left to say
+        await _db.AnnounceSignInAsync().ConfigureAwait(false);
     }
 
-    public async Task ClearSignInAsync(string? engineId = null)
+    public async Task<string?> SignedInElsewhereAsync(string engineId) =>
+        await GetRecordAsync(engineId).ConfigureAwait(false) is { TeamMode: true, WrappedToken: { } stored, UserId.Length: > 0, Username: { Length: > 0 } name }
+        && !(_known.TryGetValue(engineId, out var known) && Same(stored, known)) ? name : null;
+
+    public async Task UseSignInElsewhereAsync()
+    {
+        await _db.SetTabSignedOutAsync(false).ConfigureAwait(false);
+        await _db.TakeTeamModeEndedAsync().ConfigureAwait(false);
+    }
+
+    public Task<IAsyncDisposable?> WatchSignInsAsync(Func<Task> look) => _db.WatchSignInsAsync(look);
+
+    private static bool Same(WrappedSecret a, WrappedSecret b) =>
+        a.Iv.AsSpan().SequenceEqual(b.Iv) && a.Ciphertext.AsSpan().SequenceEqual(b.Ciphertext);
+
+    public Task ClearSignInAsync(string? engineId = null) => ClearSignInAsync(engineId, null, orDelete: true);
+
+    // The engine refused this session already: a record that a full browser cannot change does no harm, and it knows the username.
+    public Task ForgetEndedSessionAsync(string engineId, string? reason) => ClearSignInAsync(engineId, reason, orDelete: false);
+
+    private async Task ClearSignInAsync(string? engineId, string? endedReason, bool orDelete)
     {
         engineId ??= ActiveEngineId;
         WrappedSecret? expected = null;
@@ -256,15 +351,30 @@ public sealed class BrowserUserData : IBrowserUserData
             _pageSessions.TryRemove(engineId, out expected);
             _memoryTokens.TryRemove(engineId, out _);
         }
-        await _db.SetTabSignedOutAsync(true).ConfigureAwait(false);
+        try { await _db.SetTabSignedOutAsync(true).ConfigureAwait(false); }
+        catch (JSException) { /* FS-1: the record is changed all the same, and says it too */ }
         if (expected == null || string.IsNullOrEmpty(engineId)) return;
         await UpdateRecordAsync(engineId!, record =>
         {
-            if (record?.WrappedToken is not { } stored || NamesAnotherAccount(engineId!, record) ||
-                !stored.Iv.AsSpan().SequenceEqual(expected.Iv) || !stored.Ciphertext.AsSpan().SequenceEqual(expected.Ciphertext)) return null;
+            if (record?.WrappedToken is not { } stored || NamesAnotherAccount(engineId!, record) || !Same(stored, expected)) return null;
+            record.WrappedToken = null;
+            record.EndedReason = endedReason;
+            return record;
+        }, orDelete).ConfigureAwait(false);
+        await _db.AnnounceSignInAsync().ConfigureAwait(false);
+    }
+
+    public async Task ForgetSignInAsync(string engineId)
+    {
+        if (string.IsNullOrEmpty(engineId)) return;
+        _pageSessions.TryRemove(engineId, out _);
+        _memoryTokens.TryRemove(engineId, out _);
+        await UpdateRecordAsync(engineId, record =>
+        {
+            if (record?.WrappedToken == null) return null;
             record.WrappedToken = null;
             return record;
-        }).ConfigureAwait(false);
+        }, orDelete: true).ConfigureAwait(false);
     }
 
     public async Task RemoveThisBrowsersDataAsync()
@@ -276,23 +386,51 @@ public sealed class BrowserUserData : IBrowserUserData
         // Review R45: the record first, the database after it. Another tab of this user starts again the moment it hears
         // of the removal, and a record that still named the user would make that start select, and so create again, the
         // database being deleted.
-        var engineId = ActiveEngineId;
-        if (!string.IsNullOrEmpty(engineId))
+        var username = Current is { } mine && string.Equals(mine.UserDb, userDb, StringComparison.Ordinal) ? mine.Username : null;
+        // FS-1: with a full storage the record may not be changed. That must not keep the data, which is what takes the space.
+        var forgotten = await ForgetUserAsync(userDb).ConfigureAwait(false);
+        try
         {
-            _memoryTokens.TryRemove(engineId!, out _);
-            await UpdateRecordAsync(engineId!, record =>
+            if (StoreNames.IsUserDatabaseName(userDb)) await _db.DeleteUserDatabaseAsync(userDb!, username).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!forgotten) await ForgetUserAsync(userDb).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The user fields of the active engine's record, while it is still the one of <paramref name="userDb"/>. False when the browser refused.</summary>
+    private async Task<bool> ForgetUserAsync(string? userDb)
+    {
+        if (ActiveEngineId is not { Length: > 0 } engineId) return true;
+        _memoryTokens.TryRemove(engineId, out _);
+        try
+        {
+            await UpdateRecordAsync(engineId, record =>
             {
                 if (record == null || !string.Equals(record.UserDb, userDb, StringComparison.Ordinal)) return null;
                 record.WrappedToken = null;
                 record.UserId = null;
                 record.Username = null;
                 record.UserDb = null;
+                record.EndedReason = null;
                 return record;
-            }).ConfigureAwait(false);
+            }, orDelete: true).ConfigureAwait(false);
+            return true;
         }
-
-        if (StoreNames.IsUserDatabaseName(userDb)) await _db.DeleteUserDatabaseAsync(userDb!).ConfigureAwait(false);
+        catch (JSException ex)
+        {
+            Console.WriteLine("[BrowserUserData] could not forget the sign-in: " + ex.Message);   // the error stream shows the red bar
+            return false;
+        }
     }
+
+    public async Task<UnremovedData?> UnremovedDataAsync() =>
+        (await _db.UnremovedDataAsync().ConfigureAwait(false)) is { Count: > 0 } left ? left[0] : null;
+
+    public Task<bool> RemoveUnremovedDataAsync(UnremovedData data) => _db.RemoveUnremovedAsync(data.Database);
+
+    public Task<bool> FinishRemovalAsync(string engineId, string userId) => _db.FinishRemovalAsync(UserDatabaseFor(engineId, userId));
 
     /// <summary>
     /// Review R16: the record is one per engine and names whoever signed in last from any tab of this browser, while this
@@ -308,26 +446,41 @@ public sealed class BrowserUserData : IBrowserUserData
     public async Task RememberTeamModeAsync(string engineId, bool teamMode)
     {
         if (string.IsNullOrEmpty(engineId)) return;
+        var usedWithout = await UsedWithoutTeamModeAsync(engineId).ConfigureAwait(false);
+        if (!teamMode && engineId == ActiveEngineId && Current?.TeamMode == true)
+            await _db.MarkTeamModeEndedAsync(UserDatabase != null ? TeamModeEnd.SignedIn : TeamModeEnd.SignedOut).ConfigureAwait(false);
         await UpdateRecordAsync(engineId, record =>
         {
-            record ??= new TeamAuthRecord();
+            record ??= new TeamAuthRecord { TeamMode = teamMode && !usedWithout };
+            record.TeamModeTurnedOn = teamMode && (record.TeamModeTurnedOn || !record.TeamMode);
             record.TeamMode = teamMode;
+            if (!teamMode) record.EndedReason = null;
             record.LastSeenUtc = _clock();
             return record;
-        }).ConfigureAwait(false);
+        }, orDelete: !teamMode).ConfigureAwait(false);   // FS-1: left as it is, it would say at every start that Team mode is on
     }
+
+    public async Task<TeamModeEnd> TakeTeamModeEndedAsync() =>
+        UserDatabase == null && Current?.TeamMode != true ? await _db.TakeTeamModeEndedAsync().ConfigureAwait(false) : TeamModeEnd.None;
 
     public async Task SetFirstSignInNoticeAsync(string engineId, bool show)
     {
         if (string.IsNullOrEmpty(engineId)) return;
         var expectedUser = Current?.UserId;
-        await UpdateRecordAsync(engineId, record =>
+        try
         {
-            if (record == null || record.FirstSignInNotice == show || NamesAnotherAccount(engineId, record) ||
-                (engineId == ActiveEngineId && expectedUser != null && record.UserId != expectedUser)) return null;
-            record.FirstSignInNotice = show;
-            return record;
-        }).ConfigureAwait(false);
+            await UpdateRecordAsync(engineId, record =>
+            {
+                if (record == null || record.FirstSignInNotice == show || NamesAnotherAccount(engineId, record) ||
+                    (engineId == ActiveEngineId && expectedUser != null && record.UserId != expectedUser)) return null;
+                record.FirstSignInNotice = show;
+                return record;
+            }).ConfigureAwait(false);
+        }
+        catch (JSException) when (engineId == ActiveEngineId && Current != null)
+        {
+            Current.FirstSignInNotice = show;   // FS-1: read here all the same; a full browser shows it again at the next visit
+        }
     }
 
     public async Task<LegacyImportRecord?> GetLegacyImportAsync()
@@ -360,7 +513,8 @@ public sealed class BrowserUserData : IBrowserUserData
             var previous = ReadLegacyImport(raw);
             if (previous != null)
             {
-                if (!previous.IsPendingFor(record.UserId, record.UserDb) || record.Decision == LegacyImportRecord.Declined) return false;
+                // UI test 2026-12-29, SI-4: "Don't import" after an import that stopped replaces the claim, but only the account's own.
+                if (!previous.IsPendingFor(record.UserId, record.UserDb)) return false;
                 if (record.Decision == LegacyImportRecord.InProgress) return true;
             }
             else if (record.Decision == LegacyImportRecord.Imported) return false;
@@ -368,7 +522,11 @@ public sealed class BrowserUserData : IBrowserUserData
         }
     }
 
-    private async Task UpdateRecordAsync(string engineId, Func<TeamAuthRecord?, TeamAuthRecord?> update)
+    /// <param name="orDelete">
+    /// FS-1: the record must not stay as it is. A browser whose storage is full refuses every write and still deletes, so the
+    /// record goes when it cannot be changed.
+    /// </param>
+    private async Task UpdateRecordAsync(string engineId, Func<TeamAuthRecord?, TeamAuthRecord?> update, bool orDelete = false)
     {
         var key = KeyOf(engineId);
         while (true)
@@ -376,7 +534,13 @@ public sealed class BrowserUserData : IBrowserUserData
             var original = await _db.GetAsync(StoreNames.TeamAuth, key).ConfigureAwait(false);
             var record = update(ReadRecord(original));
             if (record == null) return;
-            if (!await _db.CompareExchangeAsync(StoreNames.TeamAuth, key, original, JsonSerializer.Serialize(record)).ConfigureAwait(false)) continue;
+            bool changed;
+            try { changed = await _db.CompareExchangeAsync(StoreNames.TeamAuth, key, original, JsonSerializer.Serialize(record)).ConfigureAwait(false); }
+            catch (JSException) when (orDelete && original != null)
+            {
+                changed = await _db.CompareExchangeAsync(StoreNames.TeamAuth, key, original, null).ConfigureAwait(false);
+            }
+            if (!changed) continue;
             if (string.Equals(engineId, ActiveEngineId, StringComparison.Ordinal)) Current = record;
             return;
         }

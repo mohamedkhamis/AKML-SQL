@@ -1,5 +1,6 @@
 using System;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace AkmlSql.Web.Services;
@@ -18,11 +19,26 @@ public interface IEditorSettingsStore
     /// <summary>Save (clamped to the limits) and raise <see cref="Changed"/>.</summary>
     Task SetAsync(EditorSettings settings);
 
+    /// <summary>
+    /// UI test 2026-12-29, CA-2: changes one setting in what is stored now. The windows of a browser share the record: saving the copy
+    /// this window read earlier would take back what another one changed since.
+    /// </summary>
+    async Task UpdateAsync(Action<EditorSettings> change)
+    {
+        await ReloadAsync().ConfigureAwait(false);
+        var settings = await GetAsync().ConfigureAwait(false);
+        change(settings);
+        await SetAsync(settings).ConfigureAwait(false);
+    }
+
     /// <summary>Restore defaults: delete the record (only its own key) and raise <see cref="Changed"/>.</summary>
     Task ResetAsync();
 
     /// <summary>Forget the cached record, so the next read sees what another tab saved.</summary>
     Task ReloadAsync();
+
+    /// <summary>UI test 2026-12-29, ST-1: raised by <see cref="ReloadAsync"/>. What is read next may be another tab's change.</summary>
+    event Action? Reloaded { add { } remove { } }
 
     event Action? Changed;
 }
@@ -87,18 +103,26 @@ internal sealed class EditorSettingsStore : IEditorSettingsStore
     private const string Key = "editorSettings";
     private readonly IIndexedDbAdapter _store;
     private EditorSettings? _cached;
+    private readonly SemaphoreSlim _updating = new(1, 1);   // two quick changes in this window: the second one reads what the first stored
 
     public EditorSettingsStore(IIndexedDbAdapter store)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        Settings.SettingsStorage.SetDefaults(store, StoreNames.AnalysisSettings, Key, JsonSerializer.Serialize(new EditorSettings()));
     }
 
     public event Action? Changed;
+    public event Action? Reloaded;
 
     public async Task<EditorSettings> GetAsync()
     {
         if (_cached != null) return _cached;
+        var stored = await ReadAsync().ConfigureAwait(false);
+        return _cached ??= stored;   // saved while the record was read: that one is newer
+    }
 
+    private async Task<EditorSettings> ReadAsync()
+    {
         var raw = await _store.GetAsync(StoreNames.AnalysisSettings, Key).ConfigureAwait(false);
         EditorSettings? read = null;
         if (!string.IsNullOrEmpty(raw))
@@ -106,8 +130,25 @@ internal sealed class EditorSettingsStore : IEditorSettingsStore
             try { read = JsonSerializer.Deserialize<EditorSettings>(raw); }
             catch (JsonException) { /* defaults */ }
         }
-        _cached = (read ?? new EditorSettings()).Clamped();
-        return _cached;
+        return (read ?? new EditorSettings()).Clamped();
+    }
+
+    public async Task UpdateAsync(Action<EditorSettings> change)
+    {
+        await _updating.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var before = _cached;
+            var stored = await ReadAsync().ConfigureAwait(false);
+            if (ReferenceEquals(_cached, before)) _cached = stored;   // else saved while the record was read: that one is newer
+            // Only now, with the record in memory: the synchronization takes what another window changed as known before the change
+            // made here is there, and sends that one alone.
+            Reloaded?.Invoke();
+            var settings = await GetAsync().ConfigureAwait(false);
+            change(settings);
+            await SetAsync(settings).ConfigureAwait(false);
+        }
+        finally { _updating.Release(); }
     }
 
     public async Task SetAsync(EditorSettings settings)
@@ -128,6 +169,7 @@ internal sealed class EditorSettingsStore : IEditorSettingsStore
     public Task ReloadAsync()
     {
         _cached = null;
+        Reloaded?.Invoke();
         return Task.CompletedTask;
     }
 }

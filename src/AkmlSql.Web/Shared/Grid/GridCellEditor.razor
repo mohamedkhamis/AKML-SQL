@@ -7,20 +7,47 @@
     back; Tab / Shift+Tab commit and ask for the next / previous editable cell. akml-results-grid.js cancels
     the browser defaults of exactly those three keys while the input has focus, and the input stops
     contextmenu so its native cut/copy/paste menu still works. Leaving the input any other way (a click
-    elsewhere) commits, as SSMS does.
+    elsewhere) commits, as SSMS does. data-keeps-open: an outage that covers the page is not leaving it (akml-ui.js
+    keepFocusOverInert; UI test 2026-12-29, CN-8).
+
+    UI test 2026-12-29, GR-2: a one-line input drops the line breaks of its value, and Apply then saved the joined text. A text
+    column, and any value that holds a line break, is edited in a text area: Shift+Enter adds a line there. It looks like the
+    input until there is a second line; then it lies over the page at its cell (placeEditor in akml-results-grid.js).
 *@
 @using Microsoft.JSInterop
 
-<input @ref="_input" class="akml-cell-input" type="text" spellcheck="false" autocomplete="off"
-       data-testid="results-cell-input" aria-label="@Label" value="@_value"
-       @oninput="OnInput" @onchange="OnChangeAsync" @onblur="OnBlurAsync"
-       @onkeydown="OnKeyDownAsync" @onkeydown:stopPropagation="true"
-       @onmousedown:stopPropagation="true" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true"
-       @oncontextmenu:stopPropagation="true" />
+@if (_textArea)
+{
+    int lines = GridLineBreaks.Count(_value);
+    <div @ref="_editor" class="akml-cell-editor @(lines > 1 ? "akml-cell-editor--lines" : null)">
+        <textarea @ref="_input" class="akml-cell-input" spellcheck="false" autocomplete="off" rows="@Math.Min(lines, MaxLines)"
+                  data-testid="results-cell-input" data-keeps-open aria-label="@Label" aria-describedby="@(lines > 1 ? _hintId : null)" value="@_value"
+                  @oninput="OnInput" @onchange="OnChangeAsync" @onblur="OnBlurAsync"
+                  @onkeydown="OnKeyDownAsync" @onkeydown:stopPropagation="true"
+                  @onmousedown:stopPropagation="true" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true"
+                  @oncontextmenu:stopPropagation="true"></textarea>
+        @if (lines > 1)
+        {
+            <span class="akml-cell-input-hint" id="@_hintId" data-testid="results-cell-input-hint">Enter keeps the value, Shift+Enter adds a line, Esc cancels.</span>
+        }
+    </div>
+}
+else
+{
+    <input @ref="_input" class="akml-cell-input" type="text" spellcheck="false" autocomplete="off"
+           data-testid="results-cell-input" data-keeps-open aria-label="@Label" value="@_value"
+           @oninput="OnInput" @onchange="OnChangeAsync" @onblur="OnBlurAsync"
+           @onkeydown="OnKeyDownAsync" @onkeydown:stopPropagation="true"
+           @onmousedown:stopPropagation="true" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true"
+           @oncontextmenu:stopPropagation="true" />
+}
 
 @code {
     /// <summary>The text the input starts with.</summary>
     [Parameter] public string? InitialValue { get; set; }
+
+    /// <summary>The column holds text, so its value can take a line break.</summary>
+    [Parameter] public bool IsText { get; set; }
 
     /// <summary>The input's accessible name, e.g. "Edit name, row 3".</summary>
     [Parameter] public string? Label { get; set; }
@@ -28,11 +55,25 @@
     /// <summary>The user is done with the value: Enter, Tab, a change or leaving the input.</summary>
     [Parameter] public EventCallback<GridEditorResult> OnDone { get; set; }
 
+    /// <summary>Puts the editor of a value with several lines at its cell, over the page; called when it gets or loses that shape.</summary>
+    [Parameter] public Func<ElementReference, Task>? OnPlace { get; set; }
+
+    /// <summary>Lines the text area shows; it scrolls when there are more.</summary>
+    private const int MaxLines = 8;
+
+    private readonly string _hintId = $"akml-cell-input-hint-{Guid.NewGuid():N}";
     private ElementReference _input;
+    private ElementReference _editor;
+    private bool _textArea;
+    private bool _placed;
     private string _value = string.Empty;
     private bool _done;
 
-    protected override void OnInitialized() => _value = InitialValue ?? string.Empty;
+    protected override void OnInitialized()
+    {
+        _value = InitialValue ?? string.Empty;
+        _textArea = IsText || GridLineBreaks.Contains(_value);
+    }
 
     private void OnInput(ChangeEventArgs e) => _value = e.Value?.ToString() ?? string.Empty;
 
@@ -46,21 +87,32 @@
 
     private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key switch
     {
+        "Enter" when _textArea && e.ShiftKey => Task.CompletedTask,   // the browser adds the line
+        "Enter" when e.Repeat => Task.CompletedTask,                  // still held from the Enter that opened the cell
         "Enter" => FinishAsync(GridEditorExit.Enter),
         "Escape" => FinishAsync(GridEditorExit.Cancel),
         "Tab" => FinishAsync(e.ShiftKey ? GridEditorExit.TabBack : GridEditorExit.Tab),
         _ => Task.CompletedTask,
     };
 
+    /// <summary>Keeps the value as Enter does. For a key that acts on the page while the cell is open (F5).</summary>
+    public Task CommitAsync() => FinishAsync(GridEditorExit.Enter);
+
     private async Task FinishAsync(GridEditorExit exit)
     {
         if (_done) return;
         _done = true;
-        await OnDone.InvokeAsync(new GridEditorResult(exit, _value));
+        await OnDone.InvokeAsync(new GridEditorResult(exit, GridLineBreaks.Restore(InitialValue ?? string.Empty, _value)));
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        bool several = _textArea && GridLineBreaks.Count(_value) > 1;
+        if (several != _placed)
+        {
+            _placed = several;
+            if (OnPlace != null) await OnPlace(_editor);
+        }
         if (!firstRender) return;
         // `autofocus` is ignored on an element Blazor inserts, so focus it explicitly. Setting the value
         // through the DOM property already put the caret at the end, so a typed first character continues.

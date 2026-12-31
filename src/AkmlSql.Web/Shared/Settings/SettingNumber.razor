@@ -1,13 +1,15 @@
 @*
-    UI review 2026-12-03 (PS9) — a whole-number setting. A value it cannot take (nothing, a decimal, text, or one under
-    its minimum) is refused with a message under the box that names the setting, its range and the value that stays,
-    and the box goes back to that saved value. A value over the maximum is saved as the maximum (the page's existing
-    rule, said by the save's notification). Before, the box kept a typed 0 with no word while 1,000 stayed saved.
+    UI review 2026-12-03 (PS9) — a whole-number setting. A value it cannot take (nothing, a decimal, text, or one outside
+    its range) is refused with a message under the box that names the setting, its range and the value that stays,
+    and the box goes back to that saved value. Before, the box kept a typed 0 with no word while 1,000 stayed saved.
+    UI test 2026-12-29, ER-7: a value over the maximum is refused too. It was saved as the maximum: 999999 became 5000.
+    UI test 2026-12-29, ST-1: another browser can change the saved value at any moment. A box that has the focus keeps what
+    it shows until it is left, or the digits typed next would be added to the new value.
 *@
 @using System.Globalization
 
 <input id="@InputId" type="number" class="akml-input" min="@Min" max="@Max" step="@Step"
-       value="@(_shown ?? Value.ToString(CultureInfo.InvariantCulture))"
+       value="@(_shown ?? _held ?? Saved)" @onfocus="Hold" @oninput="Hold" @onblur="@(() => _held = null)"
        aria-describedby="@DescribedByText" data-testid="@TestId" @onchange="OnChangeAsync" />
 @if (Unit != null && ShowUnit)
 {
@@ -56,6 +58,14 @@
     // when it changes, so the typed text is rendered once and then replaced (the Format styles page does the same).
     private string? _shown;
 
+    // The value the box had when it got the focus, or when typing began again after a save; null otherwise. The typed text itself is
+    // not rendered back: a number box reports "1e" as nothing, and would be emptied.
+    private string? _held;
+
+    private void Hold() => _held ??= Saved;
+
+    private string Saved => Value.ToString(CultureInfo.InvariantCulture);
+
     private string ErrorId => InputId + "-error";
 
     private string? DescribedByText =>
@@ -68,17 +78,17 @@
     private async Task OnChangeAsync(ChangeEventArgs e)
     {
         var typed = e.Value?.ToString() ?? string.Empty;
-        if (!int.TryParse(typed, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var v) || v < Min)
+        _held = null;
+        if (!int.TryParse(typed, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var v) || v < Min || v > Max)
         {
-            var unit = Unit == null ? string.Empty : " " + Unit;
+            var unit = Unit switch { null => string.Empty, _ when Value == 1 && Unit != "ms" => " " + Unit.TrimEnd('s'), _ => " " + Unit };   // "1 row"
             _error = $"{Name} needs a whole number {RangeText}. It stays {Value.ToString("N0", CultureInfo.InvariantCulture)}{unit}.";
             await ShowSavedAsync(typed);
             return;
         }
-        if (Max is int top && v > top) v = top;
         _error = null;
         await OnSave.InvokeAsync(v);
-        if (typed != Value.ToString(CultureInfo.InvariantCulture)) await ShowSavedAsync(typed);
+        if (typed != Saved) await ShowSavedAsync(typed);
     }
 
     // One render with the typed text, then OnAfterRender puts the saved value back. (A Task.Yield between the two renders

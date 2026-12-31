@@ -20,19 +20,20 @@ public sealed class TeamNotifier
     public int Notify(string userId, string kind, string? text = null, IReadOnlyList<string>? sessionIds = null)
     {
         if (string.IsNullOrEmpty(userId)) return 0;
-        var message = new RpcMessage
-        {
-            MessageType = MessageTypes.AccountNotice,
-            RequestId = 0,
-            Payload = MessagePackSerializer.Serialize(new AccountNoticeMessage
-            {
-                Kind = kind,
-                Text = text,
-                SessionIds = sessionIds?.ToArray() ?? Array.Empty<string>(),
-            }),
-        };
-        return _notify(userId, message);
+        return _notify(userId, Frame(kind, text, sessionIds));
     }
+
+    internal static RpcMessage Frame(string kind, string? text, IReadOnlyList<string>? sessionIds = null) => new()
+    {
+        MessageType = MessageTypes.AccountNotice,
+        RequestId = 0,
+        Payload = MessagePackSerializer.Serialize(new AccountNoticeMessage
+        {
+            Kind = kind,
+            Text = text,
+            SessionIds = sessionIds?.ToArray() ?? Array.Empty<string>(),
+        }),
+    };
 
     public int PermissionsChanged(string userId) => Notify(userId, AccountNoticeKinds.PermissionsChanged);
 

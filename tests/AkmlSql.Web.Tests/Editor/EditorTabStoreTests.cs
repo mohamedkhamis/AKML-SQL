@@ -216,4 +216,113 @@ public sealed class EditorTabStoreTests
 
         Assert.Null(await new EditorSessionStore(_db).RestoreTabAsync("a"));
     }
+
+    // ── UI test 2026-12-29, CN-11: the browser's storage is full ─────────────────────────────────────────────────────────
+
+    /// <summary>Refuses every write while <see cref="Error"/> is set, as a browser whose storage is full does.</summary>
+    private sealed class RefusingAdapter(InMemoryIndexedDbAdapter inner) : IIndexedDbAdapter
+    {
+        public string? Error { get; set; }
+        public Task<string?> GetAsync(string store, string key) => inner.GetAsync(store, key);
+        public Task SetAsync(string store, string key, string valueJson) =>
+            Error == null ? inner.SetAsync(store, key, valueJson) : Task.FromException(new Microsoft.JSInterop.JSException(Error));
+        public Task DeleteAsync(string store, string key) => inner.DeleteAsync(store, key);
+        public Task<IReadOnlyList<KeyValuePair<string, string>>> ListAsync(string store) => inner.ListAsync(store);
+        public Task ClearAsync(string store) => inner.ClearAsync(store);
+    }
+
+    private const string Quota = "QuotaExceededError: The current transaction exceeded its quota limitations.";
+
+    [Fact]
+    public async Task A_refused_save_is_reported_once_kept_here_and_written_with_the_next_one_that_works()
+    {
+        var full = new RefusingAdapter(_db);
+        var store = new EditorSessionStore(full);
+        var reported = new List<EditorStoreFailure>();
+        store.FailureChanged += () => reported.Add(store.Failure);
+        await store.SaveSetAsync(new EditorTabSetRecord { Order = new() { "a", "b" }, ActiveId = "a" });
+        full.Error = Quota;
+
+        await store.SaveTabAsync("a", Tab("a", "an hour of work"));
+        await store.FlushAsync();
+        await store.SaveTabAsync("b", Tab("b", "more of it"));
+        await store.FlushAsync();
+        await store.SaveSetAsync(new EditorTabSetRecord { Order = new() { "a", "b", "c" }, ActiveId = "c" });   // New query does not fail
+
+        Assert.Equal(new[] { EditorStoreFailure.StorageFull }, reported);
+        Assert.Equal("an hour of work", (await store.RestoreTabAsync("a"))?.DocumentText);
+        Assert.Equal("c", (await store.RestoreSetAsync())?.ActiveId);
+
+        full.Error = null;
+        await store.SaveTabAsync("c", Tab("c", "SELECT 3"));
+        await store.FlushAsync();
+
+        Assert.Equal(new[] { EditorStoreFailure.StorageFull, EditorStoreFailure.None }, reported);
+        var fresh = new EditorSessionStore(_db);   // as after a reload
+        Assert.Equal(new[] { "a", "b", "c" }, (await fresh.RestoreSetAsync())!.Order);
+        Assert.Equal("an hour of work", (await fresh.RestoreTabAsync("a"))?.DocumentText);
+        Assert.Equal("more of it", (await fresh.RestoreTabAsync("b"))?.DocumentText);
+        Assert.Equal("SELECT 3", (await fresh.RestoreTabAsync("c"))?.DocumentText);
+    }
+
+    [Fact]
+    public async Task A_save_refused_in_its_pause_is_reported_too_and_a_closed_tab_is_not_written_back()
+    {
+        var full = new RefusingAdapter(_db);
+        var store = new EditorSessionStore(full);
+        await store.SaveSetAsync(new EditorTabSetRecord { Order = new() { "a" }, ActiveId = "a" });
+        full.Error = "UnknownError: The disk is gone.";
+        await store.SaveTabAsync("a", Tab("a", "typed"));
+        for (int i = 0; i < 50 && store.Failure == EditorStoreFailure.None; i++) await Task.Delay(100);
+        Assert.Equal(EditorStoreFailure.Other, store.Failure);
+
+        full.Error = null;
+        await store.DeleteTabAsync("a");   // closing a tab makes room: what is left is tried again
+
+        Assert.Equal(EditorStoreFailure.None, store.Failure);
+        Assert.Null(await new EditorSessionStore(_db).RestoreTabAsync("a"));
+    }
+
+    [Fact]
+    public async Task A_set_written_late_keeps_the_tabs_another_window_added_meanwhile()
+    {
+        var full = new RefusingAdapter(_db);
+        var store = new EditorSessionStore(full);
+        await store.SaveSetAsync(new EditorTabSetRecord { Order = new() { "a" }, ActiveId = "a" });
+        full.Error = Quota;
+        await store.SaveSetAsync(new EditorTabSetRecord { Order = new() { "a", "mine" }, ActiveId = "mine" });
+        await new EditorSessionStore(_db).SaveSetAsync(new EditorTabSetRecord { Order = new() { "a", "theirs" }, ActiveId = "theirs" });
+
+        full.Error = null;
+        await store.SaveSetAsync(new EditorTabSetRecord { Order = new() { "a", "mine" }, ActiveId = "a" });
+
+        Assert.Equal(new[] { "a", "mine", "theirs" }, (await new EditorSessionStore(_db).RestoreSetAsync())!.Order);
+    }
+
+    [Fact]
+    public async Task The_document_of_an_older_build_is_not_deleted_while_its_copy_cannot_be_stored()
+    {
+        await _store.SaveAsync(new EditorSessionRecord { DocumentText = "SELECT old", SessionKey = "k" });
+        await _store.FlushAsync();
+        var full = new RefusingAdapter(_db) { Error = Quota };
+        var store = new EditorSessionStore(full);
+
+        var set = await EditorSessionKeys.MigrateLegacyAsync(store);
+
+        Assert.Equal("SELECT old", (await store.RestoreTabAsync(set.ActiveId!))?.DocumentText);
+        Assert.Equal("SELECT old", (await new EditorSessionStore(_db).RestoreLegacyAsync())?.DocumentText);
+    }
+
+    [Fact]
+    public async Task A_record_read_before_it_is_written_is_still_linked_to_its_saved_query()
+    {
+        await SetAsync("a");
+        var record = Tab("a", "x");
+        (record.LibraryQueryId, record.LibraryVersion, record.LibraryFolderId) = ("q1", 4, "f1");
+        await _store.SaveTabAsync("a", record);
+
+        var read = await _store.RestoreTabAsync("a");
+
+        Assert.Equal(("q1", 4, "f1"), (read!.LibraryQueryId, read.LibraryVersion, read.LibraryFolderId));
+    }
 }

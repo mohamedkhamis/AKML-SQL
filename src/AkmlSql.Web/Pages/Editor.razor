@@ -15,6 +15,7 @@
 @using AkmlSql.Formatting.Profiles
 @using AkmlSql.Web.Services
 @using AkmlSql.Web.Shared
+@using AkmlSql.Web.Shared.Grid
 @using Microsoft.AspNetCore.Components.Forms
 @using Microsoft.JSInterop
 @implements IAsyncDisposable
@@ -46,14 +47,14 @@
 @inject IDialectGate DialectGate
 @inject IServiceProvider Services
 
-@* Spec 041 (R64, FR-089): the title SSMS's window reads like — orders-audit* - SERVER.db - AKML SQL. *@
+@* Spec 041 (R64, FR-089): the title SSMS's window reads like — orders-audit* — SERVER.db — AKML SQL. *@
 @* Spec 043: the active query tab's. *@
 <PageTitle>@(Tab == null ? "AKML SQL" : EditorDocument.TitleFor(Tab.Name, Tab.IsModified, SqlConn.IsConnected ? SqlConn.Server : null, SqlConn.IsConnected ? SqlConn.Database : null))</PageTitle>
 
 @* Spec 041 (FR-015) — leaving the page asks before dropping the results grid's pending edits. Review WEB-09: so does a
    reload, a closed tab or a link to another site (the browser's own prompt), but only while there are edits to lose.
    Spec 043: in any query tab's grids. *@
-<NavigationLock OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" ConfirmExternalNavigation="@AnyPendingEdits" />
+<NavigationLock OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" ConfirmExternalNavigation="@(AnyPendingEdits && Unapplied?.IsLeaving != true)" />
 
 <div class="akml-editor-page">
     @* Spec 047 (WEB-009): every page has an h1 (axe page-has-heading-one); the editor's is for assistive technology only. *@
@@ -61,7 +62,7 @@
     @* Spec 041 (FR-081): SSMS's grouping — database | Execute, Parse | Format, Analyse | Refactor, AI | documents |
        View — each button an icon, a label and a "Name (Keys)" tooltip from WorkspaceKeyMap. The aria-labels are
        load-bearing: tests and assistive technology find "Format" by that exact name. *@
-    <div class="akml-editor-toolbar" role="toolbar" aria-label="Editor">
+    <div class="akml-editor-toolbar" role="toolbar" aria-label="Editor" @ref="_toolbarEl">
         @* Spec 041 (R28, FR-082): the database, first — as SSMS's "Available Databases" box. *@
         <DatabaseSelectorComponent IsRunning="Running" />
         <span class="akml-toolbar-sep" aria-hidden="true"></span>
@@ -72,7 +73,7 @@
            the Connect to database dialog), then runs. *@
         <button type="button" class="akml-btn akml-tool-button-run" data-testid="execute-button"
                 aria-label="@(Running ? "Running" : "Execute")"
-                @onclick="ExecuteAsync" disabled="@(Running || Tab == null)"
+                @onclick="ExecuteAsync" disabled="@(Tab == null)" aria-disabled="@(Running ? "true" : null)"
                 title="@ExecuteTitle">
             <Icon Name="@(Running ? "loader-circle" : "play")" Class="@(Running ? "akml-spin akml-run-icon" : "akml-run-icon")" />
             @* UI review 2026-12-03 (EG9): the label reserves the width of the other word (data-ghost), so the button is as wide
@@ -87,7 +88,7 @@
                is running, not only one still queued. *@
             @* It drops its word with Parse's (the same step), so a run never pushes the toolbar onto a second row; the stop icon
                is SSMS's Cancel Executing Query. *@
-            <button type="button" class="akml-btn" data-testid="execute-cancel" @onclick="CancelExecuteAsync" aria-label="Cancel"
+            <button type="button" class="akml-btn" data-testid="execute-cancel" @onclick="CancelPressedAsync" aria-label="Cancel"
                     title="Cancel: the engine stops the statement that is running, and the batches after it do not run.">
                 <Icon Name="octagon-x" /><span class="akml-tool-label akml-tool-label--s2 akml-run-label" data-ghost="Parse">Cancel</span>
             </button>
@@ -96,7 +97,7 @@
         {
             @* Spec 041 (R21, FR-035) — the syntax check, without running anything; spec 047 (WEB-005): in the browser too. *@
             <button type="button" class="akml-btn" data-testid="parse-button" aria-label="Parse"
-                    @onclick="ParseAsync" disabled="@(!CanParse)"
+                    @onclick="ParsePressedAsync" disabled="@(!CanParse)"
                     title="@ParseTitle">
                 <Icon Name="file-check" /><span class="akml-tool-label akml-tool-label--s2 akml-run-label" data-ghost="Cancel">Parse</span>
             </button>
@@ -155,19 +156,16 @@
         <span class="akml-toolbar-sep" aria-hidden="true"></span>
 
         @* Spec 041 (R38, FR-042) — every panel toggle, with its key; the same commands as the palette. *@
-        <button type="button" class="akml-btn" data-testid="view-menu" aria-label="View" @onclick="OpenViewMenu" aria-haspopup="menu"
+        <button type="button" class="akml-btn" data-testid="view-menu" aria-label="View" @ref="_viewMenuButton" @onclick="OpenViewMenuAsync" @onkeydown="OnViewMenuKeyDownAsync" aria-haspopup="menu"
                 title="View — show or hide panels">
             <Icon Name="panel-bottom" /><span class="akml-tool-label akml-tool-label--s2">View</span><Icon Name="chevron-down" Size="12" />
         </button>
         <span class="akml-caps">
             <label title="Most rows to fetch for each result set (the engine may allow fewer)">rows
-                @* UI review 2026-12-03 (EG13): keyed, so a value that was not taken as typed is drawn again as the value in effect. *@
-                <input @key="@($"rows-{_capsRevision}")" type="number" class="akml-caps-input" data-testid="caps-maxrows" min="1" max="100000"
-                       value="@_maxRows" @onchange="OnMaxRowsChanged" />
+                <CapsInput TestId="caps-maxrows" Max="ExecuteLimits.MaxRowsCeiling" Value="_maxRows" OnTyped="OnMaxRowsChanged" />
             </label>
             <label title="Seconds a query may run before it is stopped (the engine may allow less)">timeout
-                <input @key="@($"timeout-{_capsRevision}")" type="number" class="akml-caps-input" data-testid="caps-timeout" min="1" max="600"
-                       value="@_timeoutSeconds" @onchange="OnTimeoutChanged" />
+                <CapsInput TestId="caps-timeout" Max="ExecuteLimits.CommandTimeoutCeilingSeconds" Value="_timeoutSeconds" OnTyped="OnTimeoutChanged" />
             </label>
         </span>
     </div>
@@ -255,13 +253,13 @@
                     bool shown = ReferenceEquals(t, Tab);
                     <div class="akml-ws-results-tabpane" @key="t.Id" hidden="@(!shown)" data-tab-id="@t.Id">
                         <ResultsPaneComponent @ref="_panes[t.Id]" IdPrefix="@($"akml-results-{t.Id}")" IsActive="shown" RunStartedAt="t.RunStartedAt" Session="t.Session"
-                                              Result="t.Result" IsRunning="t.IsExecuting" FrozenReason="@FrozenReasonOf(t)" ActiveTab="@_resultsTab" ActiveTabChanged="OnResultsTabChangedAsync"
+                                              Result="t.Result" IsRunning="t.IsExecuting" IsCancelling="t.IsCancelling" FrozenReason="@FrozenReasonOf(t)" ActiveTab="@_resultsTab" ActiveTabChanged="OnResultsTabChangedAsync"
                                               Findings="t.Findings" AnalysisEnabled="_analysisEnabled" OnEnableAnalysis="EnableAnalysisAsync" ProblemsDefaultFilter="_problemsFilter"
                                               OnJumpToIssue="OnJumpToIssueAsync" OnSuppressLine="OnSuppressLineAsync" OnSuppressGlobal="OnSuppressGlobalAsync"
                                               SelectionStartLine="t.SelectionStartLine" SelectionStartColumn="t.SelectionStartColumn" ReceivedAt="t.ResultReceivedAt"
                                               OnNavigateToLine="OnNavigateToLineAsync" OnNavigateToPosition="OnNavigateToPositionAsync"
                                               OnApplied="@((string message) => OnAppliedReExecuteAsync(t, message))"
-                                              OnApplyFailed="@((string _) => OnApplyFailed(t))" DocumentName="@t.Name"
+                                              OnApplyFailed="@((GridApplyFailure failure) => OnApplyFailed(t, failure.Kind))" OnReconnect="@(() => ReconnectForApplyAsync(t))" BeforeApply="@(() => MayApplyAsync(t))" DocumentName="@t.Name"
                                               ShowColumnTypes="_showColumnTypes" RetainLineBreaksOnCopy="_retainLineBreaksOnCopy"
                                               HasPendingEditsChanged="@(pending => OnGridPendingEditsChanged(t, pending))" />
                     </div>
@@ -305,14 +303,18 @@
                 </div>
                 <div class="akml-ai-dock-body" role="tabpanel" id="@TabStrip.PanelId("ai", Layout.Current.AiTab)"
                      aria-labelledby="@TabStrip.TabId("ai", Layout.Current.AiTab)">
-                    @if (Layout.Current.AiTab == WorkspaceLayout.AiTabChat)
+                    @{ bool chat = Layout.Current.AiTab == WorkspaceLayout.AiTabChat; _aiActionsMounted |= !chat; }
+                    @if (chat)
                     {
                         @* Spec 046 (FR-021): a SQL block of an answer goes in at the editor caret. *@
                         <AiChatPanel OnInsertSql="OnAiAcceptResultAsync" />
                     }
-                    else
+                    @if (_aiActionsMounted)
                     {
-                        <AiPanel SelectedSqlProvider="@GetAiInputSqlAsync" OnAcceptResult="OnAiAcceptResultAsync" LastErrorProvider="GetLastExecuteError" />
+                        @* UI test 2026-12-29: stays behind Chat. Its result, or an answer on its way, was gone after a look there. *@
+                        <div hidden="@chat">
+                            <AiPanel SelectedSqlProvider="@GetAiInputSqlAsync" OnAcceptResult="OnAiAcceptResultAsync" LastErrorProvider="GetLastExecuteError" Shown="@(!chat)" />
+                        </div>
                     }
                 </div>
             </div>
@@ -346,35 +348,12 @@
        surround-capable snippets and wraps the current selection on pick. *@
     @if (_showLibraryOpen)
     {
-        <AkmlSql.Web.Shared.Library.LibraryOpenPicker OnPick="OnLibraryPickedAsync" OnClose="() => _showLibraryOpen = false" />
+        <AkmlSql.Web.Shared.Library.LibraryOpenPicker Ui="_uiModule" OnPick="OnLibraryPickedAsync" OnClose="() => _showLibraryOpen = false" />
     }
 
     @if (_showSurroundPicker)
     {
-        <div class="akml-scrim" @onclick="CloseSurroundPicker">
-            <div class="akml-dialog akml-picker" role="dialog" aria-modal="true" aria-label="Surround selection with…" @onclick:stopPropagation="true" data-testid="surround-picker">
-                <div class="akml-dialog-header"><h2 class="akml-dialog-title">Surround selection with…</h2></div>
-                @if (_surroundSnippets.Count == 0)
-                {
-                    <p class="akml-picker-empty">No surround-with snippets available.</p>
-                }
-                else
-                {
-                    <ul class="akml-picker-list">
-                        @foreach (var s in _surroundSnippets)
-                        {
-                            <li class="akml-picker-item" @onclick="@(() => ApplySurroundAsync(s))">
-                                <span class="akml-picker-code">@s.Metadata.Shortcode</span>
-                                <span class="akml-picker-title">@s.Metadata.Title</span>
-                            </li>
-                        }
-                    </ul>
-                }
-                <div class="akml-dialog-footer">
-                    <button class="akml-btn" @onclick="CloseSurroundPicker">Cancel</button>
-                </div>
-            </div>
-        </div>
+        <SurroundPicker Ui="_uiModule" Load="LoadSurroundSnippetsAsync" Failure="Snippets.Failure" OnPick="ApplySurroundAsync" OnClose="() => _showSurroundPicker = false" />
     }
 
     @* Spec 027 T017 (US2) — refactoring menu: the ten lightweight (offline) ops, then the heavyweight (engine) ones.
@@ -456,10 +435,10 @@
     /* Spec 030 — Phase 5: Execute button (accent-bordered) + advisory resource-cap inputs. */
     .akml-tool-button-run { border-color: var(--akml-accent-primary); color: var(--akml-text-primary); }
     .akml-run-icon { color: var(--akml-status-success); }
-    .akml-btn:disabled .akml-run-icon { color: inherit; }
+    .akml-btn:is(:disabled, [aria-disabled="true"]) .akml-run-icon { color: inherit; }
     /* UI review 2026-12-03 (EG10): in high contrast the hover fill is CanvasText, the same as the green status colour there, so the
        play icon vanished on hover; it follows the button's inverted text instead. */
-    [data-akml-theme="high-contrast"] .akml-tool-button-run:hover:not(:disabled) .akml-run-icon { color: inherit; }
+    [data-akml-theme="high-contrast"] .akml-tool-button-run:hover:not(:disabled, [aria-disabled="true"]) .akml-run-icon { color: inherit; }
     /* UI review 2026-12-03 (EG9): a label that changes during a run (Execute / Running…, Parse / Cancel) is as wide as the wider
        word: the other word is a hidden, zero-height line under it (generated content, so the label's text stays one word). */
     .akml-run-label { display: inline-flex; flex-direction: column; }
@@ -777,7 +756,7 @@
 
     private WorkspacePanel _keep { get => PanelMemory.Keep; set => PanelMemory.Keep = value; }
     private WorkspacePanel _forced { get => PanelMemory.Forced; set => PanelMemory.Forced = value; }
-    private bool _aiMounted;
+    private bool _aiMounted, _aiActionsMounted;
     private static readonly IReadOnlyList<TabItem> AiTabs = new[]
     {
         new TabItem(WorkspaceLayout.AiTabActions, "Actions", TestId: "ai-tab-actions"),
@@ -786,7 +765,11 @@
     // A splitter's Enter collapses its panel and puts focus on the strip; the strip's Enter puts it back on the
     // splitter — so the keyboard can collapse and restore without hunting for focus.
     private string? _focusAfterRender;
+    private ElementReference _toolbarEl;
+    private bool _swapPressed;   // Parse or Cancel was pressed: each takes the other's place, and the focus goes with the place
+    private string? _takesLostFocus;   // a panel was hidden or shown: when what had the focus went with it, this one takes it
     private (double X, double Y, IReadOnlyList<MenuItem> Items)? _viewMenu;
+    private ElementReference _viewMenuButton;
 
     /// <summary>The remembered layout corrected for the workspace as measured (until measured: as remembered).</summary>
     private WorkspaceLayout Fitted => _wsWidth > 0
@@ -901,13 +884,12 @@
             return $"--akml-ws-left:{left};--akml-ws-vsplit-l:{(SchemaShown ? Limits.SplitterTrack : 0)}px;"
                 + $"--akml-ws-right:{right};--akml-ws-vsplit-r:{(AiShown ? Limits.SplitterTrack : 0)}px;"
                 + $"--akml-ws-results:{results};--akml-ws-hsplit:{(f.ResultsVisible && !f.ResultsMaximised ? Limits.SplitterTrack : 0)}px;"
-                + $"--akml-ws-editor-min:{Limits.EditorMinWidth}px;--akml-ws-editor-min-h:{(f.ResultsMaximised ? 0 : Limits.EditorMinHeight)}px";
+                + $"--akml-ws-editor-min:{WorkspaceLayout.EditorMinimum(f, SchemaShown, AiShown, _wsWidth, Limits)}px;--akml-ws-editor-min-h:{(f.ResultsMaximised ? 0 : Limits.EditorMinHeight)}px";
         }
     }
 
     // Spec 027 T012 (US1) — surround-with picker state.
     private bool _showSurroundPicker;
-    private List<WebSnippet> _surroundSnippets = new();
 
     // Spec 027 T017/T018 (US2) — lightweight refactoring menu + preview state.
     private bool _showRefactorMenu;
@@ -979,9 +961,18 @@
         "These results came from an earlier connection. Run the query again to edit rows on the current one.";
 
     // Review finding WEB-01: once the tab's session moves to another server, database, login, kind or engine, the rows it shows
-    // are frozen: an edit could only be written to the new target.
-    private static string? FrozenReasonOf(QueryTab tab) =>
-        tab.Result != null && tab.ResultGeneration != tab.Session.ConnectionGeneration ? StaleResultsReason : null;
+    // are frozen: an edit could only be written to the new target. Back on the same target (the engine restarted, GR-7) they are not.
+    // Unless they were read inside a transaction that ended with the old connection: the table never held them.
+    private static string? FrozenReasonOf(QueryTab tab)
+    {
+        if (tab.Result == null) return null;
+        var s = tab.Session;
+        if (tab.ResultGeneration != s.ConnectionGeneration && !(s.Server != null && Equals(tab.ResultTarget, s.Target))) return StaleResultsReason;
+        return tab.ResultConnection == s.RolledBackConnection ? RolledBackResultsReason : null;
+    }
+
+    internal const string RolledBackResultsReason =
+        "These results were read inside a transaction that was rolled back when its connection ended, so the table may hold other values. Run the query again to edit its rows.";
 
     private string _resultsTab = ResultsPaneComponent.ResultsTab;
     private bool _analysisEnabled = true;
@@ -999,6 +990,11 @@
         _contextActions = BuildContextActions().Concat(WorkspaceViewActions.Build(this)).ToList();
         _teamWatched = TeamAccount;
         if (_teamWatched != null) _teamWatched.Changed += OnTeamChanged;
+        if (Unapplied is { } unapplied)
+        {
+            unapplied.Track(_countPendingEdits = CountPendingEdits, MayPendingEditsBeSaved, PendingEditTabs);
+            unapplied.Changed += OnLeaving;
+        }
 
         // T034: apply the persisted theme as soon as we have services. The shim is wired
         // for "system" already (index.html runs apply('system') inline), so this is an
@@ -1024,7 +1020,6 @@
         StripAutorunFromUrl();
         if (Tab is { } shown)
         {
-            Workspace.SetDocument(shown.Name, shown.IsModified);
             Workspace.Show(shown.Run);
             _seenGenerations[shown.Id] = shown.Session.ConnectionGeneration;
         }
@@ -1073,6 +1068,8 @@
         _timeoutSeconds = execSettings.CommandTimeoutSeconds;
         _showColumnTypes = execSettings.ShowColumnTypes;
         _retainLineBreaksOnCopy = execSettings.RetainLineBreaksOnCopy;
+        ExecSettings.Changed += OnExecSettingsChanged;
+        ExecSettings.Reloaded += OnExecSettingsChanged;
         SqlConn.StateChanged += OnSqlConnStateChanged;
         Bridge.StateChanged += OnBridgeStateChanged;
         ConnManager.Closed += OnConnectDialogClosed;
@@ -1087,6 +1084,19 @@
         // Spec 043 (FR-009): the tab shown now connects again when that needs no password.
         _ = InvokeAsync(() => ReattachIfQuietAsync(Tab));
     }
+
+    /// <summary>UI test 2026-12-29: the import at the first Team sign-in, or the account's settings from another browser, changed the
+    /// limits while the editor is open. The toolbar showed the old ones, and the next run used them.</summary>
+    private void OnExecSettingsChanged() => _ = InvokeAsync(async () =>
+    {
+        await Task.Yield();   // who writes the account's settings puts this session's own limits back right after
+        if (_disposed) return;
+        var now = await ExecSettings.GetEffectiveAsync();
+        if (_disposed) return;
+        (_showColumnTypes, _retainLineBreaksOnCopy) = (now.ShowColumnTypes, now.RetainLineBreaksOnCopy);
+        (_maxRows, _timeoutSeconds) = (now.MaxRows, now.CommandTimeoutSeconds);
+        StateHasChanged();
+    });
 
     // Spec 042 (FR-092): what this connection kind may use. Stateless, so it follows a switch of connection by itself.
     private SurfaceGate? _surfaces;
@@ -1185,6 +1195,10 @@
         // through the JS-interop awaits below. The finally always releases it.
         tab.IsExecuting = true;
         tab.CancelRequested = false;
+        await KeepOpenCellAsync(tab);
+        // UI test 2026-12-29: Running and Cancel show from here on, also after F5, which no click handler renders for: a tab that
+        // connects first (a server that is away takes long) showed nothing.
+        StateHasChanged();
         try
         {
             // LIVE text — selection if any, else the whole document — and where it starts, so an error's
@@ -1230,6 +1244,7 @@
     {
         tab.IsExecuting = false;
         tab.CancelRequested = false;
+        tab.IsCancelling = false;
         tab.ActiveQueryId = null;
         tab.RunStartedAt = null;
         tab.Session.IsBusy = false;
@@ -1237,6 +1252,31 @@
         if (!_disposed) StateHasChanged();
         // The page that started the run may be gone (History and back): the page on screen now shows the finished run.
         QueryTabs.NotifyChanged();
+        // CN-10: the engine came back while this run was still ending, so the tab could not connect again then.
+        if (tab.Session is { EngineRestarted: true, IsConnected: false } && ReferenceEquals(tab, Tab)) await ReattachIfQuietAsync(tab);
+    }
+
+    /// <summary>UI test 2026-12-29, CN-10: the engine was restarted under open connections. What they held is gone, and a script that counts on
+    /// it must not find that out from "Invalid object name '#t'". <paramref name="rolledBack"/>: the tabs known to have had an open
+    /// transaction.</summary>
+    internal static string EngineRestartedText(IReadOnlyList<string> rolledBack) =>
+        "The engine was restarted. Temporary tables, SET options and open transactions of your query tabs are gone."
+        + rolledBack.Count switch
+        {
+            0 => string.Empty,
+            1 => $" {rolledBack[0]} had an open transaction, and it was rolled back: what it had not committed is not saved.",
+            _ => $" {string.Join(", ", rolledBack.SkipLast(1))} and {rolledBack[^1]} had open transactions, and they were rolled back: what they had not committed is not saved.",
+        };
+
+    // One message for all the tabs, which stays until it is closed: the status bar cut the text off and a run cleared it. It does not
+    // wait for the connection, because a tab whose password was typed has none until someone types it again.
+    private void SayRestarted()
+    {
+        var tabs = QueryTabs.Tabs.Where(t => t.Session.RestartToSay).ToList();
+        if (tabs.Count == 0) return;
+        var rolledBack = tabs.Where(t => t.Session.RestartRolledBack).Select(t => t.Name).ToList();
+        foreach (var tab in tabs) tab.Session.RestartToSay = tab.Session.RestartRolledBack = false;
+        QueryTabs.SayOfTabs(EngineRestartedText(rolledBack));
     }
 
     internal const string EngineAwayText =
@@ -1261,6 +1301,9 @@
         if (ReferenceEquals(tab, Tab) && !Layout.Current.ResultsVisible) await Layout.SetAsync(WorkspaceLayoutFields.ResultsVisible, true);
         StateHasChanged();
 
+        // UI test 2026-12-29, GR-1: History keeps the database the script started in. The one it ended in (a USE moves the tab) was kept
+        // until then, and Re-execute started the script there.
+        var (server, startedIn, kind) = (session.Server, session.Database, session.Kind);
         // Only a request the engine received can say the engine lost the session (a reply made in the browser cannot).
         bool sent = Bridge.State == BridgeState.Open && session.IsConnected;
         var result = await QueryExec.ExecuteAsync(session, sql, _maxRows, _timeoutSeconds, tab.ActiveQueryId, CancellationToken.None);
@@ -1270,9 +1313,8 @@
         // name and its own history session key.
         if (WebHistoryLogic.ShouldRecord(result.Status))
         {
-            // Spec 041 (R27): the database the script ended in (a USE moves it).
-            var rec = WebHistoryLogic.BuildRecordRequest(sql, result, session.Server, result.CurrentDatabase ?? session.Database,
-                tab.Document.SessionKey ?? string.Empty, tab.Name, session.Kind);
+            var rec = WebHistoryLogic.BuildRecordRequest(sql, result, server, startedIn ?? result.CurrentDatabase,
+                tab.Document.SessionKey ?? string.Empty, tab.Name, kind);
             _ = History.RecordAsync(rec, CancellationToken.None);
         }
 
@@ -1285,6 +1327,7 @@
     /// <summary>Spec 043 (T036): the tab's run starts — its own clock and status; the status bar shows it while the tab is active.</summary>
     private void BeginRun(QueryTab tab)
     {
+        QueryTabs.Unsay(tab);   // GR-1: "press F5" is done
         var now = Workspace.Now;
         tab.RunStartedAt = now;
         tab.Session.IsBusy = true;
@@ -1296,6 +1339,8 @@
     {
         tab.Result = result;
         tab.ResultGeneration = tab.Session.ConnectionGeneration;
+        tab.ResultTarget = tab.Session.Target;
+        tab.ResultConnection = tab.Session.ConnectionNumber;
         tab.ResultReceivedAt = DateTimeOffset.Now;
         tab.SelectionStartLine = startLine;
         tab.SelectionStartColumn = startColumn;
@@ -1345,12 +1390,17 @@
             : "Parse needs a newer engine")
         : WorkspaceKeyMap.TitleFor("Parse", "editor:parse") + " — checks the syntax without running it; on the server when connected, else in the browser";
 
+    private Task ParsePressedAsync() { _swapPressed = true; return ParseAsync(); }
+
+    private Task CancelPressedAsync() { _swapPressed = true; return CancelExecuteAsync(); }
+
     private async Task ParseAsync()
     {
         if (Tab is not { } tab || tab.IsExecuting || _editor == null || !CanParse) return;
         tab.IsExecuting = true;
         try
         {
+            await KeepOpenCellAsync(tab);
             var (sql, startLine, startColumn) = await ReadExecuteTextAsync(tab);
             if (string.IsNullOrWhiteSpace(sql)) return;
             if (RefuseWhileApplying(tab)) return;
@@ -1453,6 +1503,25 @@
             catch (JSDisconnectedException) { }
         }
 
+        // UI test 2026-12-29: F8 and Ctrl+R hid the panel that had the focus, and Tab went on from the top of the page.
+        if (_takesLostFocus is { } next && _uiModule != null)
+        {
+            _takesLostFocus = null;
+            try { await _uiModule.InvokeVoidAsync("focusIfLost", _workspaceEl, $"[data-testid='{next}']"); }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+        }
+
+        // UI test 2026-12-29: the pressed button is gone, and Tab went on from the top of the page. Focus that is somewhere stays there.
+        if (_swapPressed && _uiModule != null)
+        {
+            bool running = Running;
+            if (!running) _swapPressed = false;
+            try { await _uiModule.InvokeVoidAsync("focusIfLost", _toolbarEl, $"[data-testid='{(running ? "execute-cancel" : "parse-button")}']"); }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+        }
+
         // Spec 043: the editor shows the active tab (its first show seeds it with the tab's text). A tab being closed is never
         // shown again: the close shows the next one.
         if (_editor != null && Tab is { IsClosing: false } tab && _editor.CurrentTabId != tab.Id) await ShowTabAsync(tab);
@@ -1464,34 +1533,53 @@
     /// web History "Re-execute" (spec 043 R11: in its own tab): run the tab's query once. The flag stays PENDING until the tab's
     /// connection is up — a restored tab reconnects on its own when that needs no password — and is CONSUMED exactly once it is,
     /// whether the run proceeds or not. A run already in flight in that tab SUPPRESSES it rather than doubling it.
+    /// UI test 2026-12-29, GR-1: a tab opened on the connection the query ran on connects as a run does (asking for a password, saying
+    /// why it could not), and the query runs only on the server and database it ran on.
     /// </summary>
     private async Task RunAutorunAsync()
     {
         if (Tab is not { AutorunPending: true } tab || string.IsNullOrWhiteSpace(tab.Text)) return;
-        if (!tab.Session.IsConnected) return;   // stay pending until the tab's connection is up
-        tab.AutorunPending = false;             // connected -> consume exactly once
+        // Stay pending until the tab's connection is up, or can be opened.
+        if (!tab.Session.IsConnected && (tab.AutorunPlace == null || tab.Session.Binding == null || Bridge.State != BridgeState.Open)) return;
         var kindRequired = tab.AutorunKind;
         var autorunSql = tab.AutorunSql;
-        tab.AutorunKind = null;
-        tab.AutorunSql = null;
+        var place = tab.AutorunPlace;
+        QueryTabs.EndAutorun(tab);              // consume exactly once
         await QueryTabs.PersistAsync(tab);
         if (tab.IsExecuting) return;            // a manual run is already in flight -> don't double-run
         // Review of US1: only the query History asked for runs. A tab edited since is someone's draft: it is never run unasked.
         if (autorunSql == null || !string.Equals(tab.Text, autorunSql, StringComparison.Ordinal)) return;
 
-        // History re-executed it on a kind of server the tab is not connected to: a script written for one kind of server is never
-        // run on the other. It stays open, unrun, and the user is told why.
-        if (kindRequired is { } kind && kind != (int)tab.Session.Kind)
-        {
-            Notifications.Notify($"This query ran on {WebHistoryLogic.KindLabel(kind)}. The connection is {WebHistoryLogic.KindLabel((int)tab.Session.Kind)}, so it was opened but not run.",
-                NotificationKind.Info);
-            return;
-        }
-
         tab.IsExecuting = true;
-        try { await RunSqlAsync(tab, tab.Text, 1, 1); }
+        tab.CancelRequested = false;
+        try
+        {
+            if (!await EnsureConnectedAsync(tab)) return;
+            if (tab.IsClosing || tab.CancelRequested || !string.Equals(tab.Text, autorunSql, StringComparison.Ordinal)) return;
+
+            // History re-executed it on a kind of server the tab is not connected to: a script written for one kind of server is never
+            // run on the other. It stays open, unrun, and the user is told why.
+            if (kindRequired is { } kind && kind != (int)tab.Session.Kind)
+            {
+                Notifications.Notify($"This query ran on {WebHistoryLogic.KindLabel(kind)}. The connection is {WebHistoryLogic.KindLabel((int)tab.Session.Kind)}, so it was opened but not run.",
+                    NotificationKind.Info);
+                return;
+            }
+            // GR-1: nor on another server or database (the dialog, or a USE, can have moved the tab).
+            if (place != null && !place.Is(tab.Session.Kind, tab.Session.Server, tab.Session.Database))
+            {
+                QueryTabs.Say(tab, NotRunElsewhereText(place, tab.Session.Kind, tab.Session.Server, tab.Session.Database));
+                return;
+            }
+
+            await RunSqlAsync(tab, tab.Text, 1, 1);
+        }
         finally { await EndRunAsync(tab); }
     }
+
+    // In the past tense: the message stays, and the tab may be connected elsewhere by the time it is read.
+    internal static string NotRunElsewhereText(HistoryPlace ranOn, AkmlSql.Core.DatabaseKind kind, string? server, string? database) =>
+        $"This query ran on {ranOn}. Its tab was connected to {WebHistoryLogic.KindLabel((int)kind)} {server}/{database}, so the query was opened but not run. To run it where it ran, connect the tab there and press F5.";
 
     private void StripAutorunFromUrl()
     {
@@ -1501,12 +1589,18 @@
 
     private async Task CancelExecuteAsync()
     {
-        if (Tab is not { } tab) return;
-        var qid = tab.ActiveQueryId;
-        if (string.IsNullOrEmpty(qid))
+        if (Tab is not { IsExecuting: true } tab) return;
+        tab.IsCancelling = true;
+        if (tab.Run.Phase == ExecutionPhase.Running)
+        {
+            tab.Run = tab.Run with { Outcome = WorkspaceStatus.CancellingText };
+            Workspace.Show(tab.Run);
+        }
+        StateHasChanged();
+        if (tab.ActiveQueryId is not { Length: > 0 } qid)
         {
             // Still connecting (a restored tab reconnecting): the query is not sent once the connect ends.
-            if (tab.IsExecuting) tab.CancelRequested = true;
+            tab.CancelRequested = true;
             return;
         }
         await QueryExec.CancelAsync(tab.Session, qid, CancellationToken.None);
@@ -1515,11 +1609,60 @@
     /// <summary>UI review 2026-12-03 (EG11): the status bar's note for a rejected Apply; the grid's footer names the failed edit.</summary>
     internal const string ApplyFailedNotice = "Apply failed: nothing was saved. The results pane says which change the server refused.";
 
+    /// <summary>UI test 2026-12-29 (GR-6, GR-7): the notes for an Apply no single change is to blame for.</summary>
+    internal const string ApplyRefusedNotice = "Apply failed: nothing was saved. The results pane says why.";
+    internal const string ApplyNoConnectionNotice = "Apply failed: nothing was saved. There was no connection to the database.";
+    internal const string ApplyConnectionEndedNotice = "Apply failed: nothing was saved. The connection these rows were read on has ended.";
+    internal const string ApplyUnknownNotice = "Apply got no answer: the changes may have been saved. Run the query again to check.";
+
     /// <summary>UI review 2026-12-03 (EG11): a rejected Apply is marked as a failure beside the last run's outcome, which stays
     /// green because the run itself succeeded.</summary>
-    private void OnApplyFailed(QueryTab tab)
+    private void OnApplyFailed(QueryTab tab, GridApplyFailureKind kind)
     {
-        if (ReferenceEquals(tab, Tab)) Workspace.SetNotice(ApplyFailedNotice, isError: true);
+        if (!ReferenceEquals(tab, Tab)) return;
+        Workspace.SetNotice(kind switch
+        {
+            GridApplyFailureKind.ChangeRefused => ApplyFailedNotice,
+            GridApplyFailureKind.NoConnection => ApplyNoConnectionNotice,
+            GridApplyFailureKind.ConnectionEnded => ApplyConnectionEndedNotice,
+            GridApplyFailureKind.Unknown => ApplyUnknownNotice,
+            _ => ApplyRefusedNotice,
+        }, isError: true);
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, GR-7: the engine has no connection for this tab (it was restarted and forgot it), so an Apply did not run.
+    /// Connect again as a run does, asking only for a password the engine does not hold; true when the tab is back where the rows
+    /// came from. In the dialog another database can be chosen: then the edits are not sent.
+    /// </summary>
+    private async Task<bool> ReconnectForApplyAsync(QueryTab tab)
+    {
+        if (_disposed || tab.IsClosing || Bridge.State != BridgeState.Open) return false;
+        tab.CancelRequested = false;   // left from an earlier run
+        if (tab.Session.IsConnected) SqlConn.MarkConnectionLost(tab.Session);
+        return await EnsureConnectedAsync(tab) && !_disposed && FrozenReasonOf(tab) == null;
+    }
+
+    /// <summary>
+    /// GR-7: the edits of rows read on a connection that has ended go to the table as it is now. PostgreSQL says after every run whether a
+    /// transaction is open, so there the page knows (<see cref="FrozenReasonOf"/>). SQL Server does not, so the user is asked, once.
+    /// </summary>
+    private async Task<bool> MayApplyAsync(QueryTab tab)
+    {
+        var s = tab.Session;
+        if (s.Kind != AkmlSql.Core.DatabaseKind.SqlServer || tab.ResultConnection == s.ConnectionNumber) return true;
+        var result = tab.Result;
+        int connection = s.ConnectionNumber;
+        if (!await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Apply on a new connection?",
+                Message = "The connection these rows were read on has ended. If it had an open transaction, that was rolled back, and the rows "
+                    + "may show values the table does not hold. Your changes would be saved to the table as it is now.",
+                ConfirmLabel = "Apply",
+                CancelLabel = "Don't apply",
+            })) return false;
+        if (ReferenceEquals(tab.Result, result)) tab.ResultConnection = connection;
+        return true;
     }
 
     /// <summary>
@@ -1578,49 +1721,41 @@
         return !tab.IsExecuting;
     }
 
-    // UI review 2026-12-03 (EG13): the rows and timeout boxes are keyed by this; a value that was not taken as typed draws them again.
-    private int _capsRevision;
-
     // Spec 041 (R52, FR-052): the quick control changes this session only; the saved defaults live in
     // Settings › Queries (saving one there clears the override).
     // UI review 2026-12-03 (EG13): 0, a negative number or an empty box was ignored while the box kept showing it, so the next
     // run used a value the toolbar did not show. A value that is not taken is said, and the box shows the value in effect.
-    private void OnMaxRowsChanged(ChangeEventArgs e)
+    // UI test 2026-12-29, ER-7: one over the most too; it became the most without a word.
+    private void OnMaxRowsChanged(string? typed)
     {
-        var typed = e.Value?.ToString();
-        if (int.TryParse(typed, out var v) && v > 0)
+        if (int.TryParse(typed, out var v) && v is > 0 and <= ExecuteLimits.MaxRowsCeiling)
         {
-            _maxRows = Math.Clamp(v, 1, 100_000);
+            _maxRows = v;
             ExecSettings.SessionOverride = new SessionOverride
             {
                 MaxRows = _maxRows,
                 CommandTimeoutSeconds = ExecSettings.SessionOverride?.CommandTimeoutSeconds,
             };
-            if (_maxRows != v) _capsRevision++;   // clamped: the box shows the limit even when it was already in effect
         }
         else
         {
-            _capsRevision++;
             Notifications.Notify($"Rows must be a whole number from 1 to 100,000; the limit stays at {Counted(_maxRows, "row")}.", NotificationKind.Info);
         }
     }
 
-    private void OnTimeoutChanged(ChangeEventArgs e)
+    private void OnTimeoutChanged(string? typed)
     {
-        var typed = e.Value?.ToString();
-        if (int.TryParse(typed, out var v) && v > 0)
+        if (int.TryParse(typed, out var v) && v is > 0 and <= ExecuteLimits.CommandTimeoutCeilingSeconds)
         {
-            _timeoutSeconds = Math.Clamp(v, 1, 600);
+            _timeoutSeconds = v;
             ExecSettings.SessionOverride = new SessionOverride
             {
                 MaxRows = ExecSettings.SessionOverride?.MaxRows,
                 CommandTimeoutSeconds = _timeoutSeconds,
             };
-            if (_timeoutSeconds != v) _capsRevision++;
         }
         else
         {
-            _capsRevision++;
             Notifications.Notify($"Timeout must be a whole number of seconds from 1 to 600; it stays at {Counted(_timeoutSeconds, "second")}.", NotificationKind.Info);
         }
     }
@@ -1632,19 +1767,33 @@
         return true;
     }
 
+    /// <summary>UI test 2026-12-29, RT-9: a key (F5, Close) leaves a cell open, and its value was dropped without a question. Before a run
+    /// shows: from then on the grid takes no change.</summary>
+    private Task KeepOpenCellAsync(QueryTab tab) =>
+        !_disposed && _panes.TryGetValue(tab.Id, out var pane) ? pane.FinishEditingAsync() : Task.CompletedTask;
+
     private async Task<bool> ConfirmDiscardPendingEditsAsync(QueryTab tab)
     {
         if (_disposed || !_panes.TryGetValue(tab.Id, out var pane)) return true;
-        return await ConfirmDiscardAsync(pane.PendingEditCount);
+        await KeepOpenCellAsync(tab);
+        return await ConfirmDiscardAsync(pane.PendingEditCount, pane.IsApplyOutcomeUnknown);
     }
 
-    private async Task<bool> ConfirmDiscardAsync(int n)
+    /// <summary>UI test 2026-12-29: over a tab without changes the question did not say where they are. <paramref name="tabs"/>: the tabs to
+    /// name; none when they are in the grid on screen.</summary>
+    internal static string UnappliedText(IReadOnlyList<string> tabs, bool mayBeSaved)
+    {
+        if (mayBeSaved) return ResultSetGrid.MayBeSavedMessage + (tabs.Count == 0 ? string.Empty : $" They are in {LeaveQuestion.Names(tabs)}.");
+        return $"The changes in the {LeaveQuestion.Grids(tabs)} have not been applied. Discard them?";
+    }
+
+    private async Task<bool> ConfirmDiscardAsync(int n, bool mayBeSaved, params string[] tabs)
     {
         if (n == 0) return true;
         return await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = $"Discard {n} pending edit{(n == 1 ? "" : "s")}?",
-            Message = "The changes in the results grid have not been applied. Discard them?",
+            Message = UnappliedText(tabs, mayBeSaved),
             ConfirmLabel = "Discard",
             CancelLabel = "Keep editing",
             Destructive = true,
@@ -1653,10 +1802,35 @@
 
     private async Task OnBeforeInternalNavigationAsync(LocationChangingContext context)
     {
-        // Spec 043: leaving the page unmounts every tab's grids, so their pending edits are counted together.
-        int pending = QueryTabs.Tabs.Sum(t => _panes.TryGetValue(t.Id, out var p) ? p.PendingEditCount : 0);
-        if (!await ConfirmDiscardAsync(pending)) context.PreventNavigation();
+        if (Unapplied?.IsLeaving == true) return;
+        // RT-29: a click on a link closes a cell that is still open; the browser's Back does not, and its value was gone without a question.
+        foreach (var tab in QueryTabs.Tabs.ToList()) await KeepOpenCellAsync(tab);
+        if (!await ConfirmDiscardAsync(CountPendingEdits(), MayPendingEditsBeSaved(), PendingEditTabs())) context.PreventNavigation();
     }
+
+    /// <summary>XC-5: the tabs a question about the changes names; none when they are all in the grid on screen.</summary>
+    private string[] PendingEditTabs()
+    {
+        var edited = QueryTabs.Tabs.Where(t => _panes.TryGetValue(t.Id, out var p) && p.HasPendingEdits).ToList();
+        return edited.All(t => ReferenceEquals(t, Tab)) ? Array.Empty<string>() : edited.Select(t => t.Name).ToArray();
+    }
+
+    // Spec 043: leaving the page unmounts every tab's grids, so their pending edits are counted together.
+    private int CountPendingEdits() => QueryTabs.Tabs.Sum(t => _panes.TryGetValue(t.Id, out var p) ? p.PendingEditCount : 0);
+
+    /// <summary>GR-6: an Apply got no answer, so its changes may be in the table.</summary>
+    private bool MayPendingEditsBeSaved() => QueryTabs.Tabs.Any(t => _panes.TryGetValue(t.Id, out var p) && p.IsApplyOutcomeUnknown);
+
+    // UI test 2026-12-29, SI-1: signing out asks about them before it ends the session. Optional: tests have no such service.
+    private IUnappliedEdits? Unapplied => Services?.GetService(typeof(IUnappliedEdits)) as IUnappliedEdits;
+    private Func<int>? _countPendingEdits;
+    private void OnLeaving() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
+
+    private const string RunningReason = "A query is running in this tab";
+    private const string OneTabReason = "Only one query tab is open";
+
+    // Their reasons are for the palette; the keys stay silent, as they were (F5 pressed twice is no question).
+    private static readonly HashSet<string> SilentKeys = new() { "editor:execute", "editor:parse", "editor:next-tab", "editor:previous-tab" };
 
     private IEnumerable<CommandAction> BuildContextActions()
     {
@@ -1667,12 +1841,14 @@
             Id = "editor:execute", Title = "Execute", Group = CommandGroup.Action,
             Icon = "play", Shortcut = "F5", Run = ExecuteAsync,
             IsEnabled = () => Tab is { IsExecuting: false },
+            DisabledReason = () => Running ? RunningReason : null,
         };
         yield return new CommandAction
         {
             Id = "editor:parse", Title = "Parse (check the syntax without running it)", Group = CommandGroup.Action,
             Icon = "file-check", Shortcut = "Ctrl+F5", Run = ParseAsync,
             IsEnabled = () => CanParse,
+            DisabledReason = () => Running ? RunningReason : ParseTitle,
         };
         yield return new CommandAction
         {
@@ -1753,17 +1929,19 @@
             Id = "editor:next-tab", Title = "Next query tab", Group = CommandGroup.View,
             Icon = "arrow-right", Shortcut = WorkspaceKeyMap.DisplayFor("editor:next-tab"), Run = () => StepTabAsync(+1),
             IsEnabled = () => QueryTabs.Tabs.Count > 1,
+            DisabledReason = () => OneTabReason,
         };
         yield return new CommandAction
         {
             Id = "editor:previous-tab", Title = "Previous query tab", Group = CommandGroup.View,
             Icon = "arrow-left", Shortcut = WorkspaceKeyMap.DisplayFor("editor:previous-tab"), Run = () => StepTabAsync(-1),
             IsEnabled = () => QueryTabs.Tabs.Count > 1,
+            DisabledReason = () => OneTabReason,
         };
         yield return new CommandAction
         {
             Id = "editor:surround", Title = "Surround selection with…", Group = CommandGroup.Action,
-            Icon = "brackets", Shortcut = "Ctrl+K Ctrl+S", Run = OpenSurroundPickerAsync,
+            Icon = "brackets", Shortcut = "Ctrl+K Ctrl+S", Run = OpenSurroundPicker,
         };
     }
 
@@ -1780,9 +1958,7 @@
         // An edit before History's Re-execute ran: the run is off (the text is no longer that query).
         if (tab.AutorunPending && !string.Equals(change.Text, tab.AutorunSql, StringComparison.Ordinal))
         {
-            tab.AutorunPending = false;
-            tab.AutorunKind = null;
-            tab.AutorunSql = null;
+            QueryTabs.EndAutorun(tab);
         }
         if (ReferenceEquals(tab, Tab)) SchemaSync.ReportEditorActive();   // spec 041 (R40, N27): keeps the 30 s schema poll from idling out
         await ClearErrorMarkAsync(tab);
@@ -1803,7 +1979,6 @@
         foreach (var tab in QueryTabs.Tabs) Attach(tab);
         if (Tab is { } active)
         {
-            Workspace.SetDocument(active.Name, active.IsModified);
             if (_editor != null && _editor.CurrentTabId != active.Id)
             {
                 await ShowTabAsync(active);
@@ -1983,10 +2158,13 @@
     /// </summary>
     private async Task ReattachIfQuietAsync(QueryTab? tab)
     {
-        if (tab == null || _disposed || tab.IsClosing) return;
+        if (_disposed) return;
+        SayRestarted();
+        if (tab == null || tab.IsClosing) return;
         var s = tab.Session;
         if (s.IsConnected || !s.NeedsReattach || !s.CanReconnectAlone || Bridge.State != BridgeState.Open) return;
         var result = await ReattachAsync(tab);
+        if (_disposed) return;
         if (!result.Ok) Diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"{tab.Name}: the connection was not restored: {result.Error}");
         if (!_disposed) StateHasChanged();
     }
@@ -2014,6 +2192,8 @@
     /// </summary>
     private async Task<bool> EnsureConnectedAsync(QueryTab tab)
     {
+        // UI test 2026-12-29, CN-6: a new try takes the place of the tab's last message, whatever words the server used for it.
+        tab.ClearConnectFailure();
         var s = tab.Session;
         if (s.IsConnected) return true;
         if (s.NeedsReattach && s.Binding is { } binding)
@@ -2026,9 +2206,10 @@
                 if (tab.IsClosing || tab.CancelRequested) return false;
                 // Review: the server refused the password the engine supplied (remembered or copied): the tab is marked as
                 // missing its password, so the dialog asks for the current one instead of a toast on every run.
-                if (!result.PasswordRequired && !s.PasswordMissing)
+                // A connection of Team mode that is no longer the tab's (NeedsReattach is off; UI test 2026-12-29, CN-6): the dialog says so.
+                if (!result.PasswordRequired && !s.PasswordMissing && s.NeedsReattach)
                 {
-                    Notifications.Notify($"{tab.Name} could not connect to {binding.Server}: {result.Error}", NotificationKind.Error);
+                    tab.ShowConnectFailure(Notifications, $"{tab.Name} could not connect to {result.ConnectionName ?? binding.Server}: {result.Error}".Trim());
                     return false;
                 }
             }
@@ -2251,7 +2432,10 @@
         if (result.RolledBack)
             Notifications.Notify($"{tab.Name} is closed. Its open transaction was rolled back; nothing was committed.", NotificationKind.Warning);
         else if (result.Warning == SqlConnectionService.DisconnectUnconfirmed && couldHoldConnection)
-            Notifications.Notify($"{tab.Name} is closed in this browser, but the engine could not be reached. Keep this page open until the engine is back: its connection, with any open transaction, is closed then.", NotificationKind.Warning);
+        {
+            var server = Bridge.TeamMode == AkmlSql.Core.Ipc.Messages.TeamStates.On ? "the AKML server" : "the engine";
+            Notifications.Notify($"{tab.Name} is closed in this browser, but {server} could not be reached. Keep this page open until {server} is back: its connection, with any open transaction, is closed then.", NotificationKind.Warning);
+        }
     }
 
     /// <summary>
@@ -2552,7 +2736,7 @@
             }
             else if (!quiet) Notifications.Notify("No problems found.", NotificationKind.Success);
             Diagnostics.Log(DiagnosticLevel.Info, "analyser",
-                issueCount == 0 ? "No problems." : $"{issueCount} problem(s) found.");
+                issueCount == 0 ? "No problems." : Counted(issueCount, "problem") + " found.");
         }
         catch (OperationCanceledException)
         {
@@ -2607,11 +2791,14 @@
         return Task.CompletedTask;
     }
 
-    private async Task OnLibraryPickedAsync(string queryId)
+    /// <summary>True when the query is on screen; the picker then closes itself and gives the keyboard to the editor (LQ-5).</summary>
+    private async Task<bool> OnLibraryPickedAsync(string queryId, CancellationToken cancel)
     {
-        _showLibraryOpen = false;
-        if (LibraryFlow is { } library) await library.OpenAsync(QueryTabs, queryId);
-        StateHasChanged();
+        if (LibraryFlow is not { } library) return false;
+        var tab = await library.OpenAsync(QueryTabs, queryId, cancel: cancel);
+        // UI test 2026-12-29 (LQ-1): a tab whose text was replaced loses the marks of the old one too.
+        if (tab is { Findings: null, ErrorMark: null } && _editor != null) await _editor.ClearDiagnosticsAsync(tab.Id);
+        return tab != null;
     }
 
     private async Task SaveWithAsync(Func<Task<bool>> save)
@@ -2642,9 +2829,7 @@
     /// <summary>Spec 041 (FR-034): "Turn on" in the Problems tab — switch analysis on and analyse.</summary>
     private async Task EnableAnalysisAsync()
     {
-        var settings = await AnalysisSettings.GetAsync();
-        settings.Enabled = true;
-        await AnalysisSettings.SetAsync(settings);
+        await AnalysisSettings.UpdateAsync(s => s.Enabled = true);
         _analysisEnabled = true;
         await AnalyseAsync();
     }
@@ -2653,9 +2838,7 @@
     /// the analyser honours it on the next pass (the T024 bugfix). Persists across reload.</summary>
     private async Task OnSuppressGlobalAsync(ProblemsListComponent.IssueLocation loc)
     {
-        var settings = await AnalysisSettings.GetAsync();
-        settings.RuleOverrides[loc.RuleId] = "off";
-        await AnalysisSettings.SetAsync(settings);
+        await AnalysisSettings.UpdateAsync(s => s.RuleOverrides[loc.RuleId] = "off");
         ActionNotice = $"Disabled rule {loc.RuleId} globally.";
         Diagnostics.Log(DiagnosticLevel.Info, "suppress", ActionNotice);
         await AnalyseAsync();
@@ -2698,23 +2881,22 @@
     }
 
     // ── Spec 027 T012 (US1) — surround-with picker ───────────────────────────────────────
-    private async Task OpenSurroundPickerAsync()
+    private Task OpenSurroundPicker()
+    {
+        _showSurroundPicker = true;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task<IReadOnlyList<WebSnippet>> LoadSurroundSnippetsAsync()
     {
         // Spec 042 (FR-066): a snippet is offered only in its own dialect.
         var all = await Snippets.ListAsync(SqlConn.IsConnected ? SqlConn.Kind : AkmlSql.Core.DatabaseKind.SqlServer);
-        _surroundSnippets = all.Where(s => s.Metadata.SurroundsWith).ToList();
-        _showSurroundPicker = true;
-        StateHasChanged();
-    }
-
-    private void CloseSurroundPicker()
-    {
-        _showSurroundPicker = false;
+        return all.Where(s => s.Metadata.SurroundsWith).ToList();
     }
 
     private async Task ApplySurroundAsync(WebSnippet snippet)
     {
-        _showSurroundPicker = false;
         if (_editor == null) return;
         // The body's $SELECTEDTEXT$ token receives the current selection; remaining
         // $Name$/$CURSOR$ tab-stops are driven by the editor's snippet expander.
@@ -2735,6 +2917,7 @@
         if (Layout.Current.SchemaAutoHide)
         {
             _schemaPeek = !_schemaPeek;
+            if (!_schemaPeek) _takesLostFocus = EdgeOf(WorkspacePanel.Schema);
             StateHasChanged();
             return Task.CompletedTask;
         }
@@ -2743,7 +2926,28 @@
 
     public Task ToggleAiAsync() => AiShown ? HidePanelAsync(WorkspacePanel.Ai) : ShowPanelAsync(WorkspacePanel.Ai);
 
-    public Task ToggleResultsAsync() => Layout.SetAsync(WorkspaceLayoutFields.ResultsVisible, !Layout.Current.ResultsVisible);
+    public Task ToggleResultsAsync()
+    {
+        bool show = !Layout.Current.ResultsVisible;
+        _takesLostFocus = show ? SplitterOf(WorkspacePanel.None) : EdgeOf(WorkspacePanel.None);
+        return Layout.SetAsync(WorkspaceLayoutFields.ResultsVisible, show);
+    }
+
+    /// <summary>The strip a hidden region leaves (<see cref="WorkspacePanel.None"/> = results).</summary>
+    private static string EdgeOf(WorkspacePanel panel) => panel switch
+    {
+        WorkspacePanel.Schema => "workspace-edge-left",
+        WorkspacePanel.Ai => "workspace-edge-right",
+        _ => "workspace-edge-bottom",
+    };
+
+    /// <summary>The splitter beside a region that is shown, where its strip was.</summary>
+    private static string SplitterOf(WorkspacePanel panel) => panel switch
+    {
+        WorkspacePanel.Schema => "workspace-splitter-left",
+        WorkspacePanel.Ai => "workspace-splitter-right",
+        _ => "workspace-splitter-bottom",
+    };
 
     /// <summary>
     /// Show a side panel at its previous size (FR-043): it becomes the panel that folds last, and when the
@@ -2752,6 +2956,7 @@
     private async Task ShowPanelAsync(WorkspacePanel panel)
     {
         _keep = panel;
+        _takesLostFocus = SplitterOf(panel);
         string field = panel == WorkspacePanel.Schema ? WorkspaceLayoutFields.SchemaVisible : WorkspaceLayoutFields.AiVisible;
         bool visible = panel == WorkspacePanel.Schema ? Layout.Current.SchemaVisible : Layout.Current.AiVisible;
         if (!visible) await Layout.SetAsync(field, true);
@@ -2765,6 +2970,7 @@
     {
         if (_keep == panel) _keep = WorkspacePanel.None;
         if (_forced == panel) _forced = WorkspacePanel.None;
+        _takesLostFocus = EdgeOf(panel);
         return Layout.SetAsync(panel == WorkspacePanel.Schema ? WorkspaceLayoutFields.SchemaVisible : WorkspaceLayoutFields.AiVisible, false);
     }
 
@@ -2774,12 +2980,7 @@
     {
         if (panel == WorkspacePanel.None) await Layout.SetAsync(WorkspaceLayoutFields.ResultsVisible, false);
         else await HidePanelAsync(panel);
-        _focusAfterRender = panel switch
-        {
-            WorkspacePanel.Schema => "workspace-edge-left",
-            WorkspacePanel.Ai => "workspace-edge-right",
-            _ => "workspace-edge-bottom",
-        };
+        _focusAfterRender = EdgeOf(panel);
         StateHasChanged();
     }
 
@@ -2788,12 +2989,7 @@
     {
         if (panel == WorkspacePanel.None) await Layout.SetAsync(WorkspaceLayoutFields.ResultsVisible, true);
         else await ShowPanelAsync(panel);
-        _focusAfterRender = panel switch
-        {
-            WorkspacePanel.Schema => "workspace-splitter-left",
-            WorkspacePanel.Ai => "workspace-splitter-right",
-            _ => "workspace-splitter-bottom",
-        };
+        _focusAfterRender = SplitterOf(panel);
         StateHasChanged();
     }
 
@@ -2845,8 +3041,14 @@
 
     private void OnLayoutChanged() => _ = InvokeAsync(StateHasChanged);
 
-    private void OpenViewMenu(MouseEventArgs e)
+    // UI test 2026-12-29, ER-3: Down opens the menu too, and the menu opens under its button however that was pressed.
+    private Task OnViewMenuKeyDownAsync(KeyboardEventArgs e) =>
+        e.Key == "ArrowDown" && !e.Repeat && !e.CtrlKey && !e.ShiftKey && !e.AltKey && !e.MetaKey ? OpenViewMenuAsync() : Task.CompletedTask;
+
+    private async Task OpenViewMenuAsync()
     {
+        if (_viewMenu != null) return;
+        var (x, y) = await MenuAnchor.UnderAsync(JS, _viewMenuButton);
         var l = Layout.Current;
         MenuItem Item(string id, string label, string testId, bool? isChecked, Func<Task> run) => new()
         {
@@ -2875,7 +3077,7 @@
             items.Add(Item(LibraryCommands.SaveToLibrary, "Save to Saved queries…", "view-save-to-library", null, SaveToLibraryAsync));
             items.Add(Item(LibraryCommands.Open, "Open saved query…", "view-library-open", null, OpenLibraryPickerAsync));
         }
-        _viewMenu = (e.ClientX, e.ClientY + 8, items);
+        _viewMenu = (x, y, items);
     }
 
     // Installed-product run F2: both dialects give their last run's error (it was read only for PostgreSQL, so Fix, which now
@@ -3111,6 +3313,7 @@
             await _workspaceModule.InvokeVoidAsync("observeWorkspace", _workspaceEl, _selfRef);
             _uiModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
             await _uiModule.InvokeVoidAsync("installHelpTooltips");
+            await _uiModule.InvokeVoidAsync("holdEnterRepeats", _toolbarEl);   // Execute keeps the focus: an Enter that stays down ran the query again and again
         }
         catch (JSDisconnectedException) { /* tab closing */ }
         catch (JSException ex)
@@ -3135,7 +3338,8 @@
             // Spec 042 (FR-092): a shortcut for a surface this connection kind does not have is answered, not ignored.
             if (Surfaces.ExplainRefusal(commandId)) StateHasChanged();
             // Spec 043 (FR-013): so is any other command that says why it is off (New query at the tab limit).
-            else if (action.WhyUnavailable is { Length: > 0 } why) Notifications.Notify(why + ".", NotificationKind.Info);
+            else if (!SilentKeys.Contains(commandId) && action.WhyUnavailable is { Length: > 0 } why)
+                Notifications.Notify(why.TrimEnd('.') + ".", NotificationKind.Info);
             return;
         }
         await action.Run();
@@ -3149,6 +3353,11 @@
         if (_disposed) return;
         _disposed = true;
         if (_teamWatched != null) _teamWatched.Changed -= OnTeamChanged;
+        if (Unapplied is { } unapplied && _countPendingEdits != null)
+        {
+            unapplied.Changed -= OnLeaving;
+            unapplied.Untrack(_countPendingEdits);
+        }
         // Spec 030 — drop our ⌘P palette actions FIRST so a late palette open can't run a closure
         // over the editor we're tearing down.
         _commandRegistration?.Dispose();
@@ -3167,6 +3376,7 @@
         // Spec 030 — Phase 5: drop the connection-state subscription so the disposed page isn't
         // re-rendered on a later connect/disconnect.
         SqlConn.StateChanged -= OnSqlConnStateChanged;
+        if (ExecSettings is { } execSettings) { execSettings.Changed -= OnExecSettingsChanged; execSettings.Reloaded -= OnExecSettingsChanged; }
         if (Bridge is { } bridge) bridge.StateChanged -= OnBridgeStateChanged;   // subscribed only once initialization got that far
         if (ConnManager is { } connManager) connManager.Closed -= OnConnectDialogClosed;
         Layout.Changed -= OnLayoutChanged;

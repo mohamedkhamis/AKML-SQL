@@ -28,11 +28,20 @@ public interface ISettingsSection
 
     Task ResetAsync();
 
+    /// <summary>Forget what this window read earlier: a file is written from, or put over, what is stored now (UI test 2026-12-29, CA-2).</summary>
+    Task ReloadAsync() => Task.CompletedTask;
+
     /// <summary>The section's settings as an export DTO (serialised with <see cref="SettingsJson.Options"/>).</summary>
     Task<object> ExportAsync();
 
+    /// <summary>What the export leaves out on purpose and the user has to enter again, one line each; usually nothing.</summary>
+    Task<IReadOnlyList<string>> DescribeExportAsync() => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+
     /// <summary>Apply an imported section; returns how many settings in it were not understood.</summary>
     Task<int> ImportAsync(JsonElement section);
+
+    /// <summary>The same; adds a line to <paramref name="notes"/> for everything the user must know about (an agent left out, a key removed).</summary>
+    Task<int> ImportAsync(JsonElement section, ICollection<string> notes) => ImportAsync(section);
 }
 
 /// <summary>A DTO of the export envelope: properties this build does not know are kept here and counted.</summary>

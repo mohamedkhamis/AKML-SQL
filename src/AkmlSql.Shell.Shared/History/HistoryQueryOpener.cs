@@ -10,6 +10,10 @@ namespace AkmlSql.Shell.Shared.History
     /// </summary>
     internal static class HistoryQueryOpener
     {
+        /// <summary>SSMS has no connection for a PostgreSQL query: its server's name would be taken for a SQL Server.</summary>
+        internal static bool IsPostgreSql(AkmlSql.Core.Ipc.Messages.HistoryEntryDto entry) =>
+            entry.Kind == (int)AkmlSql.Core.DatabaseKind.PostgreSql;
+
         /// <summary>
         /// Opens <paramref name="sqlText"/> in a new query tab that continues the query's session and
         /// connects to its server and database when it can. True when the connection was set.

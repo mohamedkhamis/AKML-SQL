@@ -1,0 +1,30 @@
+@*
+    UI review 2026-12-03 (IT8, TH10), UI test 2026-12-29 (AI-14, AI-8): the empty state both tabs of the AI panel show when no agent
+    can answer: why, and the way to Settings. The Chat tab puts the agent picker in it.
+*@
+@using AkmlSql.Web.Services
+
+@* Focusable: it can replace the box or the buttons in use, when another tab of the browser took the agent away. *@
+<div class="akml-empty" data-testid="@TestId" @ref="_box" tabindex="-1" role="group" aria-labelledby="@(TestId)-title" aria-describedby="@(TestId)-text">
+    <p class="akml-empty-title" id="@(TestId)-title" dir="auto">@Gap.Title</p>
+    <p id="@(TestId)-text">@(Gap == AiAgentGap.NoAgent ? Purpose : Gap.Text) <a href="settings/ai-assistance">@Gap.Link</a>.</p>
+    @ChildContent
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string TestId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public AiAgentGap Gap { get; set; } = AiAgentGap.NoAgent;
+
+    /// <summary>What an agent is for in this tab, said when there is no agent yet.</summary>
+    [Parameter, EditorRequired] public string Purpose { get; set; } = string.Empty;
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private ElementReference _box;
+
+    public async Task FocusAsync()
+    {
+        try { await _box.FocusAsync(); }
+        catch (Exception ex) when (ex is InvalidOperationException or Microsoft.JSInterop.JSException) { }   // it left again
+    }
+}

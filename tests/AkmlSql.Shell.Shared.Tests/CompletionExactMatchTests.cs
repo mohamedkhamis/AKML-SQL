@@ -12,7 +12,7 @@ namespace AkmlSql.Shell.Shared.Tests
     /// dot that followed committed the table: <c>dbo.Orders.</c>. The typed word's exact match scored
     /// the same as every "dbo."-prefixed table (0 = prefix) and the engine's SortPriority (tables
     /// 100 minus a row-count bonus, schemas 300) decided. An exact match of the typed word now ranks
-    /// ahead of prefix / fuzzy matches, and a dot never commits an item whose owner is the typed word.
+    /// ahead of prefix / fuzzy matches. What a dot commits: <see cref="DotCommitTests"/>.
     /// </summary>
     public class CompletionExactMatchTests
     {
@@ -94,65 +94,6 @@ namespace AkmlSql.Shell.Shared.Tests
             Assert.Equal(0, item.FilterScore("Prod"));
             Assert.Equal(50, item.FilterScore("PC"));
             Assert.Equal(100, item.FilterScore("Cat"));
-        }
-
-        // ── dot-commit: the schema is committed, never a table of that schema ──────────────
-
-        [Fact]
-        public void A_dot_after_the_schema_name_commits_the_schema_and_never_a_table_of_it()
-        {
-            Assert.True(Schema("dbo").ShouldCommitBeforeDot("dbo"));
-            Assert.False(Table("Orders", 67).ShouldCommitBeforeDot("dbo"));
-            Assert.False(Table("Orders", 67).ShouldCommitBeforeDot("DBO"));
-        }
-
-        [Fact]
-        public void A_dot_after_a_table_prefix_still_commits_the_table()
-        {
-            Assert.True(Table("Orders", 67).ShouldCommitBeforeDot("Ord"));
-            Assert.True(Table("Orders", 67).ShouldCommitBeforeDot("Orders"));
-            Assert.True(Table("Orders", 67).ShouldCommitBeforeDot("o"));
-        }
-
-        [Fact]
-        public void The_owner_is_read_from_the_source_object_so_a_bracketed_insert_text_is_recognised()
-        {
-            var bracketed = Table("Order Details", 70);
-            bracketed.DisplayText = "dbo.Order Details";
-            bracketed.InsertText = "[dbo].[Order Details]";
-
-            Assert.False(bracketed.ShouldCommitBeforeDot("dbo"));
-        }
-
-        [Fact]
-        public void An_unqualified_item_is_always_committed_before_a_dot()
-        {
-            var keyword = new CompletionItemModel { DisplayText = "FROM", InsertText = "FROM", ObjectType = 3 };
-            var alias = new CompletionItemModel { DisplayText = "o", InsertText = "o", ObjectType = 10 };
-
-            Assert.True(keyword.ShouldCommitBeforeDot("fro"));
-            Assert.True(alias.ShouldCommitBeforeDot("o"));
-        }
-
-        /// <summary>Review of the S1 fix: an alias-qualified column shows "p.UnitPrice" but its source object is the table
-        /// ("dbo.Products"); typing <c>p</c> + <c>.</c> is qualifying by the alias, so the dot must not commit it either.</summary>
-        [Fact]
-        public void A_dot_after_an_alias_does_not_commit_a_column_displayed_under_that_alias()
-        {
-            var column = new CompletionItemModel
-            {
-                DisplayText = "p.UnitPrice",
-                InsertText = "p.UnitPrice",
-                FilterText = "UnitPrice",
-                SourceObject = "dbo.Products",
-                SecondaryText = "money, NULL",
-                ObjectType = 2,
-                SortPriority = 30,
-            };
-
-            Assert.False(column.ShouldCommitBeforeDot("p"));
-            Assert.False(column.ShouldCommitBeforeDot("dbo"));
-            Assert.True(column.ShouldCommitBeforeDot("Unit"));
         }
     }
 

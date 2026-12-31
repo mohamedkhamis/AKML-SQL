@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using AkmlSql.Core.Text;
 using Microsoft.JSInterop;
 
 namespace AkmlSql.Web.Services;
@@ -157,11 +158,15 @@ public sealed class EditorDocumentFlow
     /// <summary>The page reports every text change (typing or a programmatic set).</summary>
     public void OnTextChanged(string text)
     {
-        bool modified = _baseline == null || !string.Equals(text, _baseline, StringComparison.Ordinal);
+        bool modified = !IsSavedText(text);
         if (modified == IsModified) return;
         IsModified = modified;
         if (!_quiet) Changed?.Invoke();
     }
+
+    /// <summary>UI test 2026-12-29 (LQ-10): whether <paramref name="text"/> is what the document was last opened, started or
+    /// saved with, line ends aside; never true while that is not known (a modified document brought back by a reload).</summary>
+    public bool IsSavedText(string text) => _baseline != null && SavedQueryText.SameText(text, _baseline);
 
     /// <summary>Replace the text without marking the document modified (History's "Open in editor", a style
     /// change's re-format).</summary>
@@ -189,9 +194,28 @@ public sealed class EditorDocumentFlow
         if (!string.IsNullOrWhiteSpace(name)) Name = name;
         _baseline = savedText ?? string.Empty;
         var current = _text != null ? await _text.GetTextAsync().ConfigureAwait(false) : _baseline;
-        IsModified = !string.Equals(current, _baseline, StringComparison.Ordinal);
+        IsModified = !IsSavedText(current);
         Changed?.Invoke();
         if (_scope != null) await _scope.Persist().ConfigureAwait(false);
+    }
+
+    /// <summary>UI test 2026-12-29 (LQ-1): the saved query was renamed or moved, which makes no version: the document takes its name and
+    /// folder, and keeps its version, its text and whether it is modified.</summary>
+    public async Task TakeLibraryPlaceAsync(string name, string? folderId)
+    {
+        if (Library is not { } link || (name == Name && folderId == link.FolderId)) return;
+        Library = link with { FolderId = folderId };
+        if (!string.IsNullOrWhiteSpace(name)) Name = name;
+        Changed?.Invoke();
+        if (_scope != null) await _scope.Persist().ConfigureAwait(false);
+    }
+
+    /// <summary>UI test 2026-12-29, CX-3: this window's text goes on as a document of its own, with its own entries in History unless it
+    /// has them already. What it is compared with, and the saved query it is linked to, stay.</summary>
+    internal void BecomeOwn(string name, bool newHistoryKey)
+    {
+        Name = name;
+        if (newHistoryKey) SessionKey = Guid.NewGuid().ToString("N");
     }
 
     // ── New, Open ────────────────────────────────────────────────────────────────────────────────────────
@@ -316,7 +340,7 @@ public sealed class EditorDocumentFlow
     {
         if (EditorDocument.IsDefaultName(Name))
             return await SaveUnderNewNameAsync("Save query").ConfigureAwait(false);
-        await WriteFileAsync().ConfigureAwait(false);
+        await WriteFileAsync(Name).ConfigureAwait(false);
         return true;
     }
 
@@ -334,18 +358,23 @@ public sealed class EditorDocumentFlow
             Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : null,
         }).ConfigureAwait(false);
         if (answer == null) return false;
-        Name = EditorDocument.SanitizeFileName(answer, NextDefaultNumber);
-        await WriteFileAsync().ConfigureAwait(false);
+        await WriteFileAsync(EditorDocument.SanitizeFileName(answer, NextDefaultNumber)).ConfigureAwait(false);
         return true;
     }
 
-    private async Task WriteFileAsync()
+    private async Task WriteFileAsync(string name)
     {
         var text = _text != null ? await _text.GetTextAsync().ConfigureAwait(false) : _baseline ?? string.Empty;
-        var fileName = Name + ".sql";
+        var fileName = name + ".sql";
         await _downloader.DownloadTextAsync(fileName, "application/sql", text, withBom: true).ConfigureAwait(false);
-        _baseline = text;
-        IsModified = false;
+        // UI test 2026-12-29 (LQ-10): the file is a copy of a saved query. The tab keeps the query's name, and what differs from
+        // the query is still to be saved to it: Ctrl+S must not find "no changes" because a copy was downloaded.
+        if (Library == null)
+        {
+            Name = name;
+            _baseline = text;
+            IsModified = false;
+        }
         await PersistAsync(text).ConfigureAwait(false);
         Changed?.Invoke();
         _notifications.Notify($"Saved {fileName} to your downloads.", NotificationKind.Success);

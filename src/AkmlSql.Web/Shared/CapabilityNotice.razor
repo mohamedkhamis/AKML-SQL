@@ -39,7 +39,7 @@ else
             }
             else if (!EngineConnected)
             {
-                <text>@Feature needs an engine that supports <code>@RequiredCapability</code>. Pair an engine first (Settings › Connections).</text>
+                <text>@Feature needs an engine that supports <code>@RequiredCapability</code>. @NotConnectedText</text>
             }
             else
             {
@@ -89,7 +89,7 @@ else
     /// <summary>Spec 042: what needs the capability, as the person knows it ("PostgreSQL"). Empty keeps the original wording.</summary>
     [Parameter] public string? Feature { get; set; }
 
-    /// <summary>Spec 042: false when no engine is paired at all; the notice then asks for one first.</summary>
+    /// <summary>Spec 042: false while no engine is connected; the notice then asks for one, or says that the paired one is away.</summary>
     [Parameter] public bool EngineConnected { get; set; } = true;
 
     /// <summary>Spec 042: the paired engine's version, when known.</summary>
@@ -101,6 +101,11 @@ else
     private IEngineBridge? _bridge;
 
     private bool IsAvailable => Available ?? _isAvailable;
+
+    /// <summary>UI test 2026-12-29 (CB-1): a paired engine that is only away is not to be paired again.</summary>
+    private string NotConnectedText =>
+        (_bridge is null ? null : SqlConnectionService.AwayText(_bridge, _autoConnect))
+        ?? "Pair an engine first (Settings › Connections).";
 
     private string FoundText
     {
@@ -119,7 +124,12 @@ else
         _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
         Refresh();
         if (_bridge != null) _bridge.StateChanged += OnBridgeStateChanged;
+        _autoConnect = Services.GetService(typeof(IEngineAutoConnect)) as IEngineAutoConnect;
+        if (_autoConnect != null) _autoConnect.FailureChanged += OnFailureChanged;
     }
+
+    private IEngineAutoConnect? _autoConnect;   // CB-1: why the engine is away is known only after the state
+    private void OnFailureChanged() => _ = InvokeAsync(StateHasChanged);
 
     private void OnBridgeStateChanged(BridgeState _)
     {
@@ -142,5 +152,6 @@ else
     public void Dispose()
     {
         if (_bridge != null) _bridge.StateChanged -= OnBridgeStateChanged;
+        if (_autoConnect != null) _autoConnect.FailureChanged -= OnFailureChanged;
     }
 }

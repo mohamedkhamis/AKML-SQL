@@ -382,6 +382,13 @@ public class SchemaMetadataService : ISchemaMetadataProvider
         return index;
     }
 
+    /// <summary>
+    /// The length as the type is written. sys.columns and sys.parameters count bytes, two for each character of nvarchar and nchar:
+    /// nvarchar(60) was offered, and written into scripts, as nvarchar(120) (UI test 2026-12-29). INFORMATION_SCHEMA counts characters.
+    /// </summary>
+    internal static int WrittenLength(string typeName, int maxLength) =>
+        maxLength > 0 && typeName is "nvarchar" or "nchar" ? maxLength / 2 : maxLength;
+
     private async Task LoadColumnsAsync(SqlConnection conn, DatabaseCache cache, Dictionary<int, DatabaseObject> objectIndex, CancellationToken ct)
     {
         var query = @"
@@ -419,7 +426,7 @@ public class SchemaMetadataService : ISchemaMetadataProvider
                 ColumnId = reader.GetInt32(1),
                 ColumnName = reader.GetString(2),
                 TypeName = reader.GetString(3),
-                MaxLength = reader.GetInt16(4),
+                MaxLength = WrittenLength(reader.GetString(3), reader.GetInt16(4)),
                 Precision = reader.GetByte(5),
                 Scale = reader.GetByte(6),
                 IsNullable = reader.GetBoolean(7),
@@ -550,7 +557,7 @@ public class SchemaMetadataService : ISchemaMetadataProvider
                 ParameterId = reader.GetInt32(1),
                 ParameterName = reader.GetString(2),
                 TypeName = reader.GetString(3),
-                MaxLength = reader.GetInt16(4),
+                MaxLength = WrittenLength(reader.GetString(3), reader.GetInt16(4)),
                 Precision = reader.GetByte(5),
                 Scale = reader.GetByte(6),
                 IsOutput = reader.GetBoolean(7),

@@ -5,6 +5,8 @@
     UI review 2026-12-03: it takes the keyboard through the akml-ui.js focus stack and keeps focus in the dialog after Add,
     Remove and Save (TA3, TV3, R18); problems are a list inside an alert (TV14); a long name cannot push Add out of the dialog
     (TV2); an access box keeps its text in a hovered row in high contrast (R47).
+    UI test 2026-12-29: nothing can be saved before the list was read (AD-6); Save takes along who is chosen in the picker
+    (AD-7); a change made from a list that someone else changed since is refused, with a way to the current one (AD-8).
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
@@ -17,23 +19,21 @@
     <div @ref="_panel" tabindex="-1" class="akml-dialog akml-conn-grants" role="dialog" aria-modal="true" aria-labelledby="conn-grants-title"
          data-testid="admin-connection-grants" @onkeydown="OnKeyDownAsync">
         <div class="akml-dialog-header">
-            <h2 id="conn-grants-title" class="akml-dialog-title">Who can use @Connection.Name</h2>
+            <h2 id="conn-grants-title" class="akml-dialog-title">Who can use <span dir="auto">@Connection.Name</span></h2>
         </div>
-        <div class="akml-dialog-body akml-conn-grants-body">
-            @if (_rows.Count == 0)
-            {
-                <p class="akml-hint" data-testid="admin-connection-grants-empty">No one can use this connection yet.</p>
-            }
-            else
-            {
-                <table class="akml-table">
+        <div class="akml-dialog-body akml-conn-grants-body" inert="@(_doing != null)">
+            <ListState Loaded="_loaded" Error="@_loadError" IsEmpty="_rows.Count == 0" OnRetry="LoadAsync"
+                       TestId="admin-connection-grants" ErrorTestId="admin-connection-grants-problems">
+                <Empty><p class="akml-hint" data-testid="admin-connection-grants-empty">No one can use this connection yet.</p></Empty>
+                <ChildContent>
+                <table class="akml-table" @onkeydown="_press.Keys">
                     <thead><tr><th scope="col">Role or user</th><th scope="col">Access</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr></thead>
                     <tbody>
                         @foreach (var row in _rows)
                         {
                             var r = row;
                             <tr data-testid="@($"admin-connection-grant-{r.Type}-{r.Id}")">
-                                <td class="akml-conn-grants-name">@NameOf(r.Type, r.Id) <span class="akml-pill akml-pill--neutral">@(r.Type == PrincipalTypes.Role ? "Role" : "User")</span></td>
+                                <td class="akml-conn-grants-name"><span dir="auto">@NameOf(r.Type, r.Id)</span> <span class="akml-pill akml-pill--neutral">@(r.Type == PrincipalTypes.Role ? "Role" : "User")</span></td>
                                 <td>
                                     <select class="akml-input" aria-label="@($"Access for {NameOf(r.Type, r.Id)}")" data-testid="admin-connection-grant-level"
                                             value="@r.Level" @onchange="e => r.Level = e.Value?.ToString() ?? GrantLevels.Read">
@@ -41,47 +41,60 @@
                                     </select>
                                 </td>
                                 <td><button type="button" id="@RemoveId(r)" class="akml-btn akml-btn--compact" data-testid="admin-connection-grant-remove"
-                                            aria-label="@($"Remove {NameOf(r.Type, r.Id)}")" @onclick="() => Remove(r)">Remove</button></td>
+                                            aria-label="@($"Remove {NameOf(r.Type, r.Id)}")" @onclick="e => Remove(r, e)">Remove</button></td>
                             </tr>
                         }
                     </tbody>
                 </table>
-            }
+                </ChildContent>
+            </ListState>
 
             <div class="akml-conn-grants-add">
-                <select id="@PickerId" class="akml-input" aria-label="Role or user to add" data-testid="admin-connection-grant-principal" @bind="_adding">
+                <select id="@PickerId" class="akml-input" aria-label="Role or user to add" data-testid="admin-connection-grant-principal" disabled="@(!_loaded)" @bind="_adding">
                     <option value="">Add a role or user…</option>
                     <optgroup label="Roles">
                         @foreach (var role in _roles.Where(x => !_rows.Any(g => g.Type == PrincipalTypes.Role && g.Id == x.Id)))
                         {
-                            <option value="@($"{PrincipalTypes.Role}:{role.Id}")">@role.Name</option>
+                            <option dir="auto" value="@($"{PrincipalTypes.Role}:{role.Id}")">@role.Name</option>
                         }
                     </optgroup>
                     <optgroup label="Users">
                         @foreach (var user in _users.Where(x => !x.IsDeleted && !_rows.Any(g => g.Type == PrincipalTypes.User && g.Id == x.Id)))
                         {
-                            <option value="@($"{PrincipalTypes.User}:{user.Id}")">@user.DisplayName (@user.Username)</option>
+                            <option dir="auto" value="@($"{PrincipalTypes.User}:{user.Id}")">@user.DisplayName (@user.Username)</option>
                         }
                     </optgroup>
                 </select>
-                <button type="button" class="akml-btn" data-testid="admin-connection-grant-add" disabled="@string.IsNullOrEmpty(_adding)" @onclick="Add">Add</button>
+                <button type="button" class="akml-btn" data-testid="admin-connection-grant-add" disabled="@(!_loaded || string.IsNullOrEmpty(_adding))" @onclick="Add">Add</button>
             </div>
 
-            @if (LoginCanWrite == true && _rows.Any(r => r.Level == GrantLevels.Read))
+            @* Whoever is chosen gets read only with Add, and with Save too. *@
+            @if (LoginCanWrite == true && (_adding.Length > 0 || _rows.Any(r => r.Level == GrantLevels.Read)))
             {
                 <p class="akml-conn-warning" role="note" data-testid="admin-connection-grants-canwrite">@ConnectionEditor.CanWriteText(Connection.DefaultDatabase, LoginWriteScope)</p>
             }
 
             @if (_problems.Count > 0)
             {
-                <div class="akml-field-error akml-dialog-problems" role="alert" data-testid="admin-connection-grants-problems">
-                    <ul>@foreach (var p in _problems) { <li>@p</li> }</ul>
+                <div @ref="_problemBox">
+                    <div class="akml-field-error akml-dialog-problems" role="alert" data-testid="admin-connection-grants-problems">
+                        <ul>@foreach (var p in _problems) { <li>@p</li> }</ul>
+                    </div>
+                    @if (_conflict)
+                    {
+                        <button type="button" id="@ReloadId" class="akml-btn akml-conn-grants-reload" data-testid="admin-connection-grants-reload" @onclick="ReloadAsync">Load the current list</button>
+                    }
                 </div>
+            }
+            @if (_reloaded)
+            {
+                <p class="akml-hint akml-conn-grants-note" role="status" data-testid="admin-connection-grants-reloaded">This is the current list. Make your change again, then save.</p>
             }
         </div>
         <div class="akml-dialog-footer">
+            <p class="akml-hint akml-conn-grants-status" role="status" data-testid="admin-connection-grants-status">@_doing</p>
             <button @ref="_cancel" type="button" class="akml-btn" data-testid="admin-connection-grants-cancel" @onclick="CancelAsync">Cancel</button>
-            <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-connection-grants-save" aria-disabled="@(_busy ? "true" : null)" @onclick="SaveAsync">Save</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-connection-grants-save" disabled="@(!_loaded)" aria-disabled="@(_doing != null ? "true" : null)" @onclick="SaveAsync">Save</button>
         </div>
     </div>
 </div>
@@ -94,10 +107,31 @@
     /* A select is as wide as its longest option unless told otherwise: a long user name pushed Add out of the dialog (TV2). */
     .akml-conn-grants-add select { flex: 1 1 0; min-width: 0; }
     .akml-conn-grants-name { overflow-wrap: anywhere; }
+    .akml-conn-grants-note { margin: 0; }
+    .akml-conn-grants-reload { margin-top: var(--akml-scalar-spacing-s); }
+    /* What is going on, to the left of the buttons, so that they stay where they are. */
+    .akml-conn-grants-status { flex: 1 1 0; align-self: center; margin: 0; }
+    /* On a phone each name has its own line, with its access and Remove below it: beside them it was 47 px wide and broke into
+       pieces of three letters (UI test 2026-12-29, AD-49). */
+    @@media (max-width: 599.98px) {
+        .akml-conn-grants .akml-table, .akml-conn-grants .akml-table tbody, .akml-conn-grants .akml-table td { display: block; }
+        .akml-conn-grants .akml-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+        .akml-conn-grants .akml-table tr {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            align-items: center;
+            gap: var(--akml-scalar-spacing-xs);
+            padding: var(--akml-scalar-spacing-xs) 0;
+            border-bottom: 1px solid var(--akml-border-subtle);
+        }
+        .akml-conn-grants .akml-table td { padding-block: 0; border-bottom: none; }
+        .akml-conn-grants .akml-table td:first-child { grid-column: 1 / -1; }
+        .akml-conn-grants .akml-table td select { width: 100%; }
+        .akml-conn-grants .akml-table td .akml-btn { min-height: 32px; padding-inline: var(--akml-scalar-spacing-s); }
+    }
     /* A rule beside every message, not only its colour: in high contrast an error and a hint are the same colour (TA15). */
     .akml-dialog-problems { border-left: 3px solid currentColor; padding-left: var(--akml-scalar-spacing-s); }
     .akml-dialog-problems ul { margin: 0; padding-left: 1.25em; }
-    .akml-conn-grants .akml-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; pointer-events: none; }
     /* shell.css turns every descendant of a hovered table row to the inverse text colour in high contrast; a select keeps its
        field fill, so its value vanished (R47). The field keeps the field's own text colour. */
     [data-akml-theme="high-contrast"] .akml-conn-grants .akml-table tbody tr:hover select,
@@ -114,8 +148,13 @@
     /// <summary>Where the login's write permission comes from (<see cref="LoginWriteScopes"/>), from the same test.</summary>
     [Parameter] public string? LoginWriteScope { get; set; }
 
-    [Parameter] public EventCallback OnSaved { get; set; }
+    /// <summary>The list was saved. Carries what Save added by itself ("Added Ana (ana): read only."), null when nothing.</summary>
+    [Parameter] public EventCallback<string?> OnSaved { get; set; }
 
+    /// <summary>The engine refused a request: the connection may have been deleted meanwhile (AD-10).</summary>
+    [Parameter] public EventCallback OnRefused { get; set; }
+
+    /// <summary>The dialog is to close: cancelled, or saved.</summary>
     [Parameter] public EventCallback OnCancel { get; set; }
 
     internal sealed class Row
@@ -126,28 +165,51 @@
     }
 
     private List<Row> _rows = new();
+    private readonly OnePress _press = new();
     private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
     private RoleDto[] _roles = Array.Empty<RoleDto>();
     private string _adding = string.Empty;
+    private bool _loaded;
+    private string? _loadError;
+    private string? _version;            // which list _rows was read from, as the engine names it
     private List<string> _problems = new();
-    private bool _busy;
-    private ElementReference _panel, _cancel;
+    private bool _conflict, _reloaded;
+    private string? _doing;              // set while a save or a reload runs, in words
+    private bool _revealProblems;
+    private ElementReference _panel, _cancel, _problemBox;
     private IJSObjectReference? _ui;
     private bool _focusStashed;
     private string? _focusNext;
+    private bool _gone;                  // closed; the answer to a save can still come, and another dialog may be open then
 
     private const string PickerId = "conn-grants-principal";
+    private const string ReloadId = "conn-grants-reload";
 
     private static string RemoveId(Row r) => $"conn-grant-remove-{r.Type}-{r.Id}";
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
     {
-        var directory = await Admin.DirectoryAsync();
+        _loadError = await ReadAsync();
+        if (_loadError != null) await OnRefused.InvokeAsync();
+    }
+
+    /// <summary>Reads the list and the names in it; answers why it could not, and then leaves what is there as it is.</summary>
+    private async Task<string?> ReadAsync()
+    {
+        var names = Admin.DirectoryAsync();
+        var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.GetGrants, ConnectionId = Connection.Id });
+        var directory = await names;
+        if (!reply.Ok) return reply.Message ?? "Who can use this connection could not be read.";
+        if (!directory.WasRead()) return "The names of the roles and users could not be read.";
         _users = directory.Users;
         _roles = directory.Roles;
-        var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.GetGrants, ConnectionId = Connection.Id });
-        if (!reply.Ok) { _problems = new List<string> { reply.Message ?? "The grants could not be read." }; return; }
         _rows = reply.Grants.Select(g => new Row { Type = g.PrincipalType, Id = g.PrincipalId, Level = g.Level }).ToList();
+        _version = reply.GrantsVersion;
+        _adding = string.Empty;
+        _loaded = true;
+        return null;
     }
 
     /// <summary>Contracts/web-ui.md: the existing focus stack — the opener is remembered, Tab stays inside, focus starts on Cancel.
@@ -171,12 +233,18 @@
                 _focusNext = null;
                 await _ui.InvokeVoidAsync("focusById", id);
             }
+            if (_revealProblems && _ui != null)
+            {
+                _revealProblems = false;
+                await _ui.InvokeVoidAsync("scrollToElement", _problemBox);   // below a long list it was out of sight
+            }
         }
         catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
     }
 
     public async ValueTask DisposeAsync()
     {
+        _gone = true;
         if (_ui == null) return;
         try
         {
@@ -194,46 +262,110 @@
 
     private void Add()
     {
+        if (AddChosen() != null) _focusNext = PickerId;   // Add turns disabled under the focus
+    }
+
+    /// <summary>Puts the role or user chosen in the picker into the list; null when none is chosen.</summary>
+    private Row? AddChosen()
+    {
         var parts = _adding.Split(':', 2);
-        if (parts.Length != 2) return;
-        _rows.Add(new Row { Type = parts[0], Id = parts[1], Level = GrantLevels.Read });
+        if (!_loaded || parts.Length != 2) return null;
+        var row = new Row { Type = parts[0], Id = parts[1], Level = GrantLevels.Read };
+        _rows.Add(row);
         _adding = string.Empty;
-        _focusNext = PickerId;   // Add turns disabled under the focus
+        return row;
     }
 
     /// <summary>The removed row's button leaves with it: focus goes to the row that takes its place, the one before it after the
-    /// last row, or the picker when none is left.</summary>
-    private void Remove(Row r)
+    /// last row, or the picker when none is left. The second click of a double click does not remove that row too.</summary>
+    private void Remove(Row r, MouseEventArgs click)
     {
         var at = _rows.IndexOf(r);
+        if (at < 0 || _press.IsRest(click)) return;
         _rows.Remove(r);
         _focusNext = _rows.Count == 0 ? PickerId : RemoveId(_rows[Math.Min(at, _rows.Count - 1)]);
     }
 
+    private readonly List<HashSet<(string, string, string)>> _unanswered = new();   // the saves that got no answer: one may have been stored (CC-2)
+    private static HashSet<(string, string, string)> Set(IEnumerable<ConnectionGrantDto> grants) => grants.Select(g => (g.PrincipalType, g.PrincipalId, g.Level)).ToHashSet();
+
     private async Task SaveAsync()
     {
-        if (_busy) return;
-        _busy = true;
-        _problems.Clear();
+        if (_doing != null || !_loaded) return;
+        _doing = "Saving…";
+        _problems = new List<string>();
+        _conflict = _reloaded = false;
+        var refused = false;
         try
         {
-            var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest
+            // Chosen but Add not pressed: it closed with "Saved" and gave the person nothing (AD-7).
+            var added = AddChosen();
+            var request = new SharedConnectionAdminRequest
             {
                 Action = SharedConnectionAdminActions.SetGrants,
                 ConnectionId = Connection.Id,
                 Grants = _rows.Select(r => new ConnectionGrantDto { PrincipalType = r.Type, PrincipalId = r.Id, Level = r.Level }).ToArray(),
-            });
+                GrantsVersion = _version,
+            };
+            var reply = await Admin.ConnectionsAsync(request);
+            if (reply.Conflict && _unanswered.Count > 0)
+            {
+                // CC-2: the list in the way may be one's own, from a save that got no answer. The change goes on from there.
+                var now = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.GetGrants, ConnectionId = Connection.Id });
+                if (now.Ok && _unanswered.Exists(mine => mine.SetEquals(Set(now.Grants))))
+                {
+                    request.GrantsVersion = _version = now.GrantsVersion;
+                    reply = await Admin.ConnectionsAsync(request);
+                }
+            }
             if (!reply.Ok)
             {
-                _problems = reply.Problems.Length > 0 ? reply.Problems.ToList() : new List<string> { reply.Message ?? "The grants were not saved." };
-                return;
+                if (LostAnswer.Is(reply.Message)) _unanswered.Add(Set(request.Grants));
+                _problems = reply.Problems.Length > 0 ? reply.Problems.ToList() : new List<string> { reply.Message ?? "The list was not saved." };
+                _conflict = reply.Conflict;
+                refused = _revealProblems = true;
             }
-            await OnSaved.InvokeAsync();
+            else
+            {
+                if (!_gone) await OnCancel.InvokeAsync();
+                await OnSaved.InvokeAsync(added == null ? null : $"Added {NameOf(added.Type, added.Id)}: {GrantLevels.Label(added.Level)}.");
+            }
         }
         finally
         {
-            _busy = false;
+            _doing = null;
         }
+        if (refused) await OnRefused.InvokeAsync();
+    }
+
+    /// <summary>After a refused change (AD-8): the list as it is now takes the place of the one on screen.</summary>
+    private async Task ReloadAsync()
+    {
+        if (_doing != null) return;
+        _doing = "Loading…";
+        string? error;
+        try
+        {
+            await FocusPanelAsync();
+            error = await ReadAsync();
+            _problems = error == null ? new List<string>() : new List<string> { error };
+            _conflict = _revealProblems = error != null;
+            _reloaded = error == null;
+            _focusNext = error == null ? PickerId : ReloadId;   // the pressed button goes with the message
+        }
+        finally
+        {
+            _doing = null;
+        }
+        if (error != null) await OnRefused.InvokeAsync();
+    }
+
+    /// <summary>The body cannot be used while the list is read, and the pressed button is in it: its focus fell to the page, where
+    /// Escape does nothing for the dialog.</summary>
+    private async Task FocusPanelAsync()
+    {
+        try { await _panel.FocusAsync(preventScroll: true); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
     }
 
     private Task CancelAsync() => OnCancel.InvokeAsync();

@@ -5,6 +5,7 @@ using System.Text;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Team;
+using AkmlSql.Engine.Team.Access;
 using AkmlSql.Engine.Team.Accounts;
 using AkmlSql.Engine.Team.Audit;
 using AkmlSql.Engine.Team.Backup;
@@ -201,6 +202,16 @@ public sealed class TeamSupportCommandTests : IDisposable
         Assert.Equal(TeamStates.Never, _kit.Services.Mode.State);
     }
 
+    // UI test 2026-12-29, SI-9: every problem in one run, each with what it is about.
+    [Fact]
+    public async Task On_names_every_problem_of_the_first_turn_on()
+    {
+        Assert.Equal(2, await Run("plum tree\nabc\n", "on", "--owner", "my boss"));
+
+        Assert.Equal(new[] { "Owner name: " + AccountTexts.UsernameRule, "Password: " + PasswordPolicy.TooShortText(12), "Backup passphrase: " + BackupKeyStore.TooShortText },
+            _err.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+    }
+
     [Fact]
     public async Task On_when_on_exits_3_and_off_when_off_exits_3()
     {
@@ -265,7 +276,7 @@ public sealed class TeamSupportCommandTests : IDisposable
         var after = _kit.Services.Accounts.Get(user)!;
         Assert.True(after.MustChangePassword);
         Assert.Equal(PasswordVerification.Succeeded, _kit.Services.Hasher.Verify(temporary, after.PasswordHash));
-        Assert.False(_kit.Services.Sessions.Check(session, user).IsValid);
+        Assert.Equal(SignInSessionCheck.Ended("password_reset"), _kit.Services.Sessions.Check(session, user));   // SI-13: the sign-in page asks for the temporary one
         Assert.DoesNotContain(_audit.Entries, e => (e.Details ?? string.Empty).Contains(temporary, StringComparison.Ordinal));
     }
 
@@ -454,6 +465,124 @@ public sealed class TeamSupportCommandTests : IDisposable
             inherited.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
             _folder.SetAccessControl(inherited);
         }
+    }
+
+    // --- UI test 2026-12-29, AD-47: the answer names the problem ----------------------------------------
+
+    /// <summary>A mistyped <c>--config</c> meant another store was used, so nothing may be opened before the options are read.</summary>
+    [Theory]
+    [InlineData("unlock --usr dev", "'--usr' is not an option of team unlock.")]
+    [InlineData("status --confg C:\\x\\config.json", "'--confg' is not an option of team status.")]
+    [InlineData("off --yes now", "'now' is not an option of team off.")]
+    [InlineData("reset-password --user=dev", "'--user=dev' is not an option of team reset-password.")]
+    [InlineData("status --config", "--config needs a value.")]
+    [InlineData("unlock --user --config C:\\x\\config.json", "--user needs a value.")]
+    [InlineData("unlock --user a --user b", "--user is given twice.")]
+    [InlineData("unlock", "Name the account with --user <name>.")]
+    [InlineData("reset-password", "Name the account with --user <name>.")]
+    [InlineData("restore --fil C:\\x.akmlbackup", "'--fil' is not an option of team restore.")]
+    public async Task A_command_that_is_not_understood_names_the_problem_and_opens_nothing(string commandLine, string problem)
+    {
+        var tool = Command(open: _ => throw new InvalidOperationException("The store must not be opened."));
+
+        Assert.Equal(1, await tool.RunAsync(commandLine.Split(' ')));
+
+        Assert.Contains(problem, _err.ToString(), StringComparison.Ordinal);
+        Assert.Contains("AkmlSql.Engine.exe team " + commandLine.Split(' ')[0], _err.ToString(), StringComparison.Ordinal);
+        Assert.Empty(_service.Calls);
+    }
+
+    [Fact]
+    public async Task A_config_file_that_does_not_exist_is_named_instead_of_using_an_empty_store()
+    {
+        using var fresh = new TeamTestKit(create: false);
+
+        Assert.Equal(1, await Command($"{OwnerPassword}\n{Passphrase}\n", open: _ => fresh.Services).RunAsync(
+            new[] { "on", "--owner", "khamis", "--config", fresh.Location.ConfigPath! }));
+
+        Assert.Contains("The config file was not found: " + fresh.Location.ConfigPath, _err.ToString(), StringComparison.Ordinal);
+        Assert.False(Directory.Exists(fresh.Location.Root));
+    }
+
+    [Fact]
+    public async Task A_config_that_is_not_a_file_path_is_named()
+    {
+        var tool = Command(open: config => TeamServices.Create(TeamStoreLocator.Resolve(config), webMode: true));
+
+        Assert.Equal(1, await tool.RunAsync(new[] { "status", "--config", @"C:\" }));
+
+        Assert.Contains(@"The config file (--config) cannot be used: C:\", _err.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task On_says_which_secret_it_waits_for()
+    {
+        Assert.Equal(0, await Run($"{OwnerPassword}\n{Passphrase}\n", "on", "--owner", "khamis"));
+        var first = _out.ToString();
+        Assert.True(first.IndexOf("Owner password (standard input):", StringComparison.Ordinal) >= 0);
+        Assert.True(first.IndexOf("Backup passphrase (standard input):", StringComparison.Ordinal) > first.IndexOf("Owner password", StringComparison.Ordinal));
+
+        await Run("", "off", "--yes");
+        _out.GetStringBuilder().Clear();
+        Assert.Equal(0, await Run($"{OwnerPassword}\n", "on"));
+        Assert.Contains("Owner password for khamis (standard input):", _out.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("passphrase", _out.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        // Nothing is asked for when the answer is known already.
+        _out.GetStringBuilder().Clear();
+        Assert.Equal(3, await Run("", "on"));
+        Assert.Equal(string.Empty, _out.ToString());
+    }
+
+    /// <summary><c>on</c> turned Team mode on with the owner it had and did not say that another one was asked for.</summary>
+    [Theory]
+    [InlineData("--owner", "somebodyelse")]
+    [InlineData("--owner", "dina")]
+    [InlineData("--display", "Somebody Else")]
+    public async Task On_refuses_another_owner_once_there_is_one(string option, string value)
+    {
+        Assert.Equal(0, await Run($"{OwnerPassword}\n{Passphrase}\n", "on", "--owner", "khamis", "--display", "Mohamed Khamis"));
+        _kit.AddUser("dina", BuiltInRoles.Developer);
+        await Run("", "off", "--yes");
+        _out.GetStringBuilder().Clear();
+
+        Assert.Equal(1, await Run($"{OwnerPassword}\n", "on", option, value));
+
+        Assert.Contains("The owner is khamis. --owner and --display are only for the first time.", _err.ToString(), StringComparison.Ordinal);
+        Assert.Equal(string.Empty, _out.ToString());
+        _kit.Services.Mode.Refresh();
+        Assert.Equal(TeamStates.Off, _kit.Services.Mode.State);
+
+        // The command of the first time, run again, asks for nothing else than what is there.
+        Assert.Equal(0, await Run($"{OwnerPassword}\n", "on", "--owner", "KHAMIS", "--display", "Mohamed Khamis"));
+    }
+
+    [Theory]
+    [InlineData(5, 10, "active", "dina is unlocked.")]
+    [InlineData(5, -10, "active", "dina was not locked. The count of failed sign-ins was cleared.")]
+    [InlineData(0, null, "active", "dina was not locked.")]
+    [InlineData(0, null, "disabled", "The account is disabled")]
+    public async Task Unlock_says_what_it_found(int failed, int? lockedForMinutes, string status, string answer)
+    {
+        var user = _kit.AddUser("dina", BuiltInRoles.Developer);
+        _kit.Exec("UPDATE users SET failed_count = $f, locked_until_utc = $t, status = $s WHERE id = $u", ("$f", failed),
+            ("$t", lockedForMinutes is { } m ? TeamStore.Iso(_kit.Now.AddMinutes(m)) : (object)DBNull.Value), ("$s", status), ("$u", user));
+
+        Assert.Equal(0, await Run("", "unlock", "--user", "dina"));
+
+        Assert.Contains(answer, _out.ToString(), StringComparison.Ordinal);
+        Assert.Equal(answer.Contains("is unlocked"), _out.ToString().Contains("is unlocked"));
+        Assert.Contains(_audit.Entries, e => e.Event == AuditEvents.Support("unlock"));
+    }
+
+    [Fact]
+    public async Task Status_writes_the_last_backup_as_the_administration_pages_do()
+    {
+        _kit.Exec("UPDATE backup_status SET last_success_utc = '2026-12-29T18:28:38.2197012+00:00' WHERE id = 1");
+
+        Assert.Equal(0, await Run("", "status"));
+
+        Assert.Contains("Last backup: 2026-12-29 18:28 UTC" + Environment.NewLine, _out.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

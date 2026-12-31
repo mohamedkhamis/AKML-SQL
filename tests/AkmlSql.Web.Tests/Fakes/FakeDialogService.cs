@@ -47,6 +47,15 @@ internal sealed class FakeDialogService : IDialogService
         return Task.CompletedTask;
     }
 
+    /// <summary>The alerts that carry a list.</summary>
+    public List<DialogRequest> AlertRequests { get; } = new();
+
+    public Task AlertAsync(DialogRequest request)
+    {
+        AlertRequests.Add(request);
+        return AlertAsync(request.Title, request.Message);
+    }
+
     public DialogEntry? Current => null;
 
 #pragma warning disable CS0067 // never raised: no host in component tests

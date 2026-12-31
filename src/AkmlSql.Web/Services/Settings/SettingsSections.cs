@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AkmlSql.Core.Config;
 
 namespace AkmlSql.Web.Services.Settings;
 
@@ -56,6 +57,7 @@ internal sealed class EditorSettingsSection : ISettingsSection
     public string Id => SettingsCatalog.Editor;
     public string Title => "Editor";
     public string ExportKey => "editor";
+    public Task ReloadAsync() => _store.ReloadAsync();
 
     public Task<IReadOnlyList<string>> DescribeResetAsync() =>
         Task.FromResult<IReadOnlyList<string>>(new[] { "Editor font, font size, word wrap and tab size go back to the default font, 13 px, off and 4." });
@@ -146,6 +148,7 @@ internal sealed class QueriesSettingsSection : ISettingsSection
     public string Id => SettingsCatalog.Queries;
     public string Title => "Queries";
     public string ExportKey => "queries";
+    public Task ReloadAsync() => _store.ReloadAsync();
 
     public Task<IReadOnlyList<string>> DescribeResetAsync() =>
         Task.FromResult<IReadOnlyList<string>>(new[]
@@ -202,6 +205,7 @@ internal sealed class CodeAnalysisSettingsSection : ISettingsSection
     public string Id => SettingsCatalog.CodeAnalysis;
     public string Title => "Code analysis";
     public string ExportKey => "codeAnalysis";
+    public Task ReloadAsync() => _store.ReloadAsync();
 
     public async Task<IReadOnlyList<string>> DescribeResetAsync()
     {
@@ -294,6 +298,7 @@ internal sealed class AiAssistanceSettingsSection : ISettingsSection
     public string Id => SettingsCatalog.AiAssistance;
     public string Title => "AI assistance";
     public string ExportKey => "aiAssistance";
+    public Task ReloadAsync() => _features.ReloadAsync();
 
     public async Task<IReadOnlyList<string>> DescribeResetAsync()
     {
@@ -326,14 +331,15 @@ internal sealed class AiAssistanceSettingsSection : ISettingsSection
         var active = await _preference.GetActiveAsync().ConfigureAwait(false);
         return new AiAssistanceDto
         {
-            // Name, model and endpoint only: the config list never holds key material (R49).
+            // Name, model and endpoint only: the config list never holds key material (R49), and an address is
+            // written without the parts that can hold a key.
             Providers = providers.Select(p => new ProviderDto
             {
                 AgentId = string.IsNullOrEmpty(p.Id) ? null : p.Id,
                 ProviderId = p.ProviderId,
                 DisplayName = p.DisplayName,
                 Model = p.Model,
-                Endpoint = p.Endpoint,
+                Endpoint = WithoutSecretParts(p.Endpoint),
                 Enabled = p.Enabled ? null : false,
             }).ToList(),
             ActiveProviderId = string.IsNullOrEmpty(active) ? null : active,
@@ -342,18 +348,82 @@ internal sealed class AiAssistanceSettingsSection : ISettingsSection
         };
     }
 
-    public async Task<int> ImportAsync(JsonElement section)
+    public async Task<IReadOnlyList<string>> DescribeExportAsync()
+    {
+        var lines = new List<string>();
+        foreach (var p in await _vault.ListAsync().ConfigureAwait(false))
+        {
+            var exported = WithoutSecretParts(p.Endpoint);
+            if (exported != p.Endpoint)
+                lines.Add($"The address of {Quoted(p.DisplayName)} is in the file without the part that can hold a key (after “?” or before “@”). "
+                          + "In another browser, enter the full address after the import.");
+            if (HasLongCodeInPath(exported))
+                lines.Add($"The address of {Quoted(p.DisplayName)} is in the file as you typed it, with a long code in its path. "
+                          + "If that code is a key, remove it from the file before you share it.");
+        }
+        return lines;
+    }
+
+    /// <summary>
+    /// AI-16: a key can be in the path as well ("…/k/4f9a8b7c…/v1"), but so can an account or a deployment that the address needs,
+    /// so it is named and not cut out. A code is a GUID, or 16 or more letters and digits in a row that are not one word.
+    /// </summary>
+    private static bool HasLongCodeInPath(string? endpoint)
+    {
+        if (string.IsNullOrEmpty(endpoint)) return false;
+        int host = endpoint.IndexOf("://", StringComparison.Ordinal);
+        int path = endpoint.IndexOf('/', host < 0 ? 0 : host + 3);
+        if (path < 0) return false;
+        return endpoint.Substring(path).Split('?')[0].Split('/').Any(part => Guid.TryParse(part, out _)
+            || part.Split('-', '_', '.', '~', ':').Any(run => run.Length >= 16 && run.Any(char.IsAsciiDigit) && run.Any(char.IsAsciiLetter)));
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, AI-16: some services take the key in the address ("…/v1?api_key=…", "https://user:key@…"), and the export
+    /// promises to hold none. The user part, the query and the fragment are left out; only Azure's <c>api-version</c> stays, which
+    /// its address needs. Works on the text, so an address that is not a URL is covered too.
+    /// </summary>
+    internal static string? WithoutSecretParts(string? endpoint)
+    {
+        if (string.IsNullOrEmpty(endpoint)) return endpoint;
+        var address = endpoint;
+        var query = string.Empty;
+        int cut = address.IndexOfAny(new[] { '?', '#' });
+        if (cut >= 0)
+        {
+            if (address[cut] == '?')
+            {
+                var version = address.Substring(cut + 1).Split('#')[0].Split('&')
+                    .FirstOrDefault(x => x.StartsWith("api-version=", StringComparison.OrdinalIgnoreCase));
+                if (version != null) query = "?" + version;
+            }
+            address = address.Substring(0, cut);
+        }
+        int host = address.IndexOf("://", StringComparison.Ordinal);
+        host = host < 0 ? 0 : host + 3;
+        int path = address.IndexOf('/', host);
+        int at = address.Substring(host, (path < 0 ? address.Length : path) - host).LastIndexOf('@');
+        return address.Remove(host, at + 1) + query;
+    }
+
+    public Task<int> ImportAsync(JsonElement section) => ImportAsync(section, new List<string>());
+
+    public async Task<int> ImportAsync(JsonElement section, ICollection<string> notes)
     {
         var dto = SettingsJson.Read<AiAssistanceDto>(section);
         if (dto == null) return 1;
         int skipped = SettingsJson.CountUnknown(dto);
 
+        var here = new Dictionary<string, AiProviderConfig>(StringComparer.Ordinal);
+        foreach (var p in await _vault.ListAsync().ConfigureAwait(false)) here[p.Id] = p;
+        var leftOut = new Dictionary<string, string>(StringComparer.Ordinal);
+        var inFile = new HashSet<string>(StringComparer.Ordinal);
         foreach (var p in dto.Providers ?? new List<ProviderDto>())
         {
             if (string.IsNullOrWhiteSpace(p.ProviderId) || string.IsNullOrWhiteSpace(p.Model)) { skipped++; continue; }
             // Never a key: an existing one is kept, a new agent "Needs key" (R49). A file from before
             // agents had ids carries none: the provider id is the agent id, as it was then.
-            await _vault.UpsertConfigAsync(new AiProviderConfig
+            var agent = new AiProviderConfig
             {
                 Id = string.IsNullOrWhiteSpace(p.AgentId) ? p.ProviderId! : p.AgentId!,
                 ProviderId = p.ProviderId!,
@@ -361,8 +431,27 @@ internal sealed class AiAssistanceSettingsSection : ISettingsSection
                 Model = p.Model!,
                 Endpoint = p.Endpoint,
                 Enabled = p.Enabled ?? true,
-            }).ConfigureAwait(false);
+            };
+            here.TryGetValue(agent.Id, out var before);
+            inFile.Add(agent.Id);
+            // UI test 2026-12-29, AI-15: the list has the same limit here as in Settings and SSMS. An agent it has already takes no new place.
+            if (before == null && !AiAgentResolver.CanAddAgent(here.Count))
+            {
+                leftOut[agent.Id] = agent.DisplayName;
+                continue;
+            }
+            // The file has the address without the part that can hold a key; the one stored here is kept, as its key is.
+            if (before != null && before.ProviderId == agent.ProviderId && WithoutSecretParts(before.Endpoint) == agent.Endpoint)
+                agent.Endpoint = before.Endpoint;
+            await _vault.UpsertConfigAsync(agent).ConfigureAwait(false);
+            agent.HasKey = await _vault.HasKeyAsync(agent.Id).ConfigureAwait(false);
+            here[agent.Id] = agent;
+            if (before is { HasKey: true } && !agent.HasKey) notes.Add(KeyRemoved(before, agent));
+            if (before != null && before.Endpoint != agent.Endpoint && WithoutSecretParts(before.Endpoint) != before.Endpoint && WithoutSecretParts(agent.Endpoint) == agent.Endpoint)
+                notes.Add($"The address of {Quoted(agent.DisplayName)} now comes from the file. The part of the old address that can hold a key (after “?” or before “@”) was removed. "
+                          + "If the service needs it, edit the agent and enter the full address.");
         }
+        if (leftOut.Count > 0) notes.Add(LeftOut(leftOut.Values, fits: inFile.Count <= AiAgentResolver.MaxAgents));
 
         var f = await _features.GetAsync().ConfigureAwait(false);
         var next = new AiFeatureSettings
@@ -382,17 +471,47 @@ internal sealed class AiAssistanceSettingsSection : ISettingsSection
         {
             if (await _vault.GetConfigAsync(dto.ActiveProviderId!).ConfigureAwait(false) != null)
                 await _preference.SetActiveAsync(dto.ActiveProviderId!).ConfigureAwait(false);
-            else
+            else if (!leftOut.ContainsKey(dto.ActiveProviderId!))
                 skipped++;
         }
 
         // Fully local never leaves a cloud provider active (spec 028 T012).
         var active = await _preference.GetActiveAsync().ConfigureAwait(false);
-        var activeProvider = await _preference.GetActiveProviderAsync().ConfigureAwait(false);
-        if (next.GlobalDefaultMode == AiPrivacyMode.FullyLocal && !string.IsNullOrEmpty(active) && !AiProviders.IsLocal(activeProvider))
+        if (next.GlobalDefaultMode == AiPrivacyMode.FullyLocal && !string.IsNullOrEmpty(active) && !await _preference.IsLocalAsync(active).ConfigureAwait(false))
             await _preference.SetActiveAsync(string.Empty).ConfigureAwait(false);
 
         return skipped;
+    }
+
+    /// <summary>A name in a sentence. An Arabic or Hebrew one is isolated, or its quotes and the commas between two names swap sides.</summary>
+    private static string Quoted(string name) =>
+        name.Any(c => c is >= '\u0590' and <= '\u08FF') ? $"“\u2068{name}\u2069”" : $"“{name}”";
+
+    /// <param name="fits">The agents of the file alone fit in the list. When they do not, importing it again brings back the ones just deleted.</param>
+    private static string LeftOut(IReadOnlyCollection<string> names, bool fits)
+    {
+        var one = names.Count == 1;
+        var text = string.Join(", ", names.Take(AiAgentResolver.MaxAgents).Select(Quoted));
+        if (names.Count > AiAgentResolver.MaxAgents) text += $" and {(names.Count - AiAgentResolver.MaxAgents).ToString(CultureInfo.InvariantCulture)} more";
+        return $"{(one ? "1 AI agent was" : $"{names.Count.ToString(CultureInfo.InvariantCulture)} AI agents were")} left out, because the list holds at most "
+               + $"{AiAgentResolver.MaxAgents.ToString(CultureInfo.InvariantCulture)}: {text}. "
+               + (fits ? $"To add {(one ? "it" : "them")}, delete agents that are not in this file and import it again."
+                       : $"This file has more agents than that. To use {(one ? "it" : "one of them")}, delete another agent and add it by hand.");
+    }
+
+    private static string KeyRemoved(AiProviderConfig before, AiProviderConfig now)
+    {
+        var text = $"The stored key of {Quoted(now.DisplayName)} belongs to {Service(before)} and was removed.";
+        if (AiProviders.KeyRequired(now.ProviderId, now.Endpoint)) return $"{text} Edit the agent and enter a key for {Service(now)}.";
+        return now.ProviderId == AiProviders.Custom ? $"{text} If {Service(now)} needs a key, edit the agent and enter it." : text;
+    }
+
+    /// <summary>The service as the page names it; for a custom endpoint nobody knows, its server.</summary>
+    private static string Service(AiProviderConfig c)
+    {
+        var name = AiProviderTemplates.Label(c.ProviderId, c.Endpoint, AiProviderIds.DisplayName(c.ProviderId));
+        if (c.ProviderId != AiProviders.Custom || name != AiProviderIds.DisplayName(AiProviders.Custom)) return name;
+        return Uri.TryCreate(c.Endpoint, UriKind.Absolute, out var uri) ? uri.Authority : "another server";
     }
 
     public sealed class AiAssistanceDto : SettingsDto

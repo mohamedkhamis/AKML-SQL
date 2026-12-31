@@ -100,7 +100,7 @@ public sealed class TeamLibraryTests(ITestOutputHelper output)
             File("stock.sql", "SELECT 'stock 048';"),
             File("returns.sql", "SELECT 'returns 048';"),
         });
-        await Assertions.Expect(page.GetByTestId("toast").Filter(new() { HasTextString = "Imported 3." })).ToBeVisibleAsync(Slow);
+        await Assertions.Expect(page.GetByTestId("toast").Filter(new() { HasTextString = "Imported 3 to My queries." })).ToBeVisibleAsync(Slow);
         await Assertions.Expect(page.Locator("[data-testid^='library-query-']")).ToHaveCountAsync(4, new() { Timeout = 30_000 });
 
         // Search finds an imported query by its text; Open puts it in a linked tab on the editor.

@@ -138,6 +138,34 @@ public sealed class TeamDialogKeyboardTests : AdminPageTestBase
         cut.WaitForAssertion(() => Assert.Single(Admin.RoleRequests));
     }
 
+    /// <summary>UI test 2026-12-29 (AD-34): an empty or taken name was only reported below the permissions, and the focus stayed on
+    /// the button. It is said by the box, which is marked and takes the focus.</summary>
+    [Theory]
+    [InlineData("  ", "Enter a name for the role.", 0)]
+    [InlineData("developer", RoleNameTexts.Taken, 1)]
+    public void A_refused_role_name_is_said_by_its_box_which_takes_the_focus(string name, string says, int asked)
+    {
+        Admin.RoleAnswer = _ => new RoleAdminResponse { Ok = false, Message = RoleNameTexts.Taken, Problems = new[] { RoleNameTexts.Taken } };
+        var cut = Role();
+        cut.Find("[data-testid=admin-role-name]").Input(name);
+
+        cut.Find("[data-testid=admin-role-save]").Click();
+
+        var error = cut.WaitForElement("[data-testid=admin-role-name-error]");
+        Assert.Equal(says, error.TextContent);
+        Assert.Equal("alert", error.GetAttribute("role"));
+        var box = cut.Find("[data-testid=admin-role-name]");
+        Assert.Equal("true", box.GetAttribute("aria-invalid"));
+        Assert.Equal(error.Id, box.GetAttribute("aria-describedby"));
+        Assert.Empty(cut.FindAll("[data-testid=admin-role-problems]"));
+        Assert.Equal(asked, Admin.RoleRequests.Count);
+        cut.WaitForAssertion(() => _ui.VerifyInvoke("focusFirstInvalid"));
+
+        box.Input("Night shift");
+        Assert.Empty(cut.FindAll("[data-testid=admin-role-name-error]"));
+        Assert.Null(cut.Find("[data-testid=admin-role-name]").GetAttribute("aria-invalid"));
+    }
+
     // ── Connection editor ───────────────────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -176,7 +204,7 @@ public sealed class TeamDialogKeyboardTests : AdminPageTestBase
     [InlineData("user")]
     public void A_refused_save_brings_the_problems_into_view(string which)
     {
-        Admin.RoleAnswer = _ => new RoleAdminResponse { Ok = false, Problems = new[] { "That name is taken." } };
+        Admin.RoleAnswer = _ => new RoleAdminResponse { Ok = false, Problems = new[] { "Unknown permission: x." } };
         Admin.UserAnswer = _ => new UserAdminResponse { Ok = false, Problems = new[] { "That username is taken." } };
         AngleSharp.Dom.IElement problems;
         switch (which)
@@ -184,20 +212,23 @@ public sealed class TeamDialogKeyboardTests : AdminPageTestBase
             case "role":
             {
                 var cut = Role();
+                cut.Find("[data-testid=admin-role-name]").Input("Reporting");
                 cut.Find("form").Submit();
                 problems = cut.WaitForElement("[data-testid=admin-role-problems]");
                 break;
             }
             case "connection":
             {
-                var cut = Connection();
-                cut.Find("[data-testid=admin-connection-port]").Input("seventy");
+                _held.ConnectionAnswer = _ => new SharedConnectionAdminResponse { Ok = false, Problems = new[] { "Not possible now." } };
+                var cut = Connection(Sales);
                 cut.Find("form").Submit();
                 problems = cut.WaitForElement("[data-testid=admin-connection-problems]");
                 break;
             }
             default:
             {
+                // Not about one field: those stand by their box, which takes the focus (UI test 2026-12-29, AD-34).
+                Admin.UserAnswer = _ => new UserAdminResponse { Ok = false, Problems = new[] { "One of the roles does not exist." } };
                 var cut = User();
                 cut.Find("[data-testid=admin-user-username]").Input("dana");
                 cut.Find("[data-testid=admin-user-role-developer]").Change(true);
@@ -256,6 +287,29 @@ public sealed class TeamDialogKeyboardTests : AdminPageTestBase
         cut.Find("[data-testid=admin-connection-grant-remove]").Click();
 
         cut.WaitForAssertion(() => Assert.Equal(cut.Find("[data-testid=admin-connection-grant-principal]").Id, _ui.VerifyInvoke("focusById", 2).Last().Arguments[0]));
+    }
+
+    // UI test 2026-12-29 (final check): the next row moves up under the pointer, and its button takes the focus.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void One_press_of_Remove_removes_one_row(bool connection, bool mouse)
+    {
+        var name = connection ? "[data-testid=admin-connection-grant-remove]" : "[data-testid=folder-grant-remove]";
+        IRenderedComponent<IComponent> cut = connection ? ConnectionGrants() : FolderGrants();
+        cut.WaitForElement(name);
+        var rows = cut.FindAll(name).Count;
+        Assert.True(rows > 1);
+
+        for (var count = 1; count <= 2; count++)
+        {
+            if (!mouse) cut.Find(name).KeyDown(new KeyboardEventArgs { Key = "Enter", Repeat = count > 1 });
+            cut.Find(name).Click(new MouseEventArgs { Detail = mouse ? count : 0 });
+        }
+
+        Assert.Equal(rows - 1, cut.FindAll(name).Count);
     }
 
     [Fact]

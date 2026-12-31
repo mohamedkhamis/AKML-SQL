@@ -121,6 +121,77 @@ public sealed class UserAdminHandlerTests : IDisposable
         Assert.Contains(notices, m => m.MessageType == MessageTypes.AccountNotice);
     }
 
+    // UI test 2026-12-29, AD-36: the status bar of the person kept the old name until a reload. An e-mail is shown nowhere there.
+    [Theory]
+    [InlineData("dora", "Dora", 0)]
+    [InlineData("dora", "Dora New", 1)]
+    [InlineData("dora.new", "Dora", 1)]
+    public void A_new_name_tells_the_users_browsers(string username, string display, int told)
+    {
+        var (userId, principal, _) = _h.SignedInUser("dora", BuiltInRoles.Analyst);
+        _h.Kit.Exec("UPDATE users SET display_name = 'Dora' WHERE id = $u", ("$u", userId));
+        var notices = new List<RpcMessage>();
+
+        using (BridgeConnection.Set("sock-dora"))
+        {
+            BridgeConnection.SetPrincipal(principal);
+            BridgeConnection.SetNotifier(m => { lock (notices) notices.Add(m); return Task.CompletedTask; });
+            var version = (int)_h.Team.Accounts.Get(userId)!.RowVersion;
+
+            var reply = Admin(new UserAdminRequest
+            {
+                Action = UserAdminActions.Update, UserId = userId,
+                User = new UserEditDto { Username = username, DisplayName = " " + display, Email = "dora@example.com", RoleIds = new[] { BuiltInRoles.Analyst }, RowVersion = version },
+            });
+            Assert.True(reply.Ok, string.Join(" ", reply.Problems));
+        }
+
+        Assert.Equal(told, notices.Count(m => m.MessageType == MessageTypes.AccountNotice));
+        var account = _h.Send<AccountGetRequest, AccountGetResponse>(principal, MessageTypes.AccountGetRequest, new AccountGetRequest())!.Account!;
+        Assert.Equal((username, display), (account.Username, account.DisplayName));
+    }
+
+    // UI test 2026-12-29, AD-2: the guard refuses everything from this moment, so the open pages have to be told.
+    [Fact]
+    public void Requiring_a_password_change_tells_the_users_browsers()
+    {
+        var (userId, principal, _) = _h.SignedInUser("dora", BuiltInRoles.Analyst);
+        var notices = new List<RpcMessage>();
+
+        using (BridgeConnection.Set("sock-dora"))
+        {
+            BridgeConnection.SetPrincipal(principal);
+            BridgeConnection.SetNotifier(m => { lock (notices) notices.Add(m); return Task.CompletedTask; });
+
+            Assert.True(Admin(new UserAdminRequest { Action = UserAdminActions.RequirePasswordChange, UserId = userId }).Ok);
+        }
+
+        var notice = Assert.Single(notices, m => m.MessageType == MessageTypes.AccountNotice);
+        Assert.Equal(AccountNoticeKinds.PermissionsChanged, MessagePack.MessagePackSerializer.Deserialize<AccountNoticeMessage>(notice.Payload!).Kind);
+        // What the page asks then is still answered, and says why.
+        Assert.True(_h.Send<AccountGetRequest, AccountGetResponse>(principal, MessageTypes.AccountGetRequest, new AccountGetRequest())!.Account!.MustChangePassword);
+    }
+
+    // AD-2, second tab: tabs of one browser share the session, which the change keeps. The one that did not make the change went
+    // on asking for a new password, and refused the current one it knew.
+    [Fact]
+    public void Changing_ones_own_password_tells_the_other_pages_of_the_session()
+    {
+        var (_, principal, _) = _h.SignedInUser("dora", BuiltInRoles.Analyst);
+        var notices = new List<RpcMessage>();
+
+        using (BridgeConnection.Set("sock-second-tab"))
+        {
+            BridgeConnection.SetPrincipal(principal);
+            BridgeConnection.SetNotifier(m => { lock (notices) notices.Add(m); return Task.CompletedTask; });
+
+            Assert.True(_h.Send<PasswordChangeRequest, PasswordChangeResponse>(principal, MessageTypes.PasswordChangeRequest,
+                new PasswordChangeRequest { CurrentPassword = TeamEngineHarness.UserPassword, NewPassword = "another quiet harbor 91" })!.Ok);
+        }
+
+        Assert.Single(notices, m => m.MessageType == MessageTypes.AccountNotice);
+    }
+
     [Fact]
     public void The_owner_cannot_disable_delete_or_demote_themselves()
     {
@@ -169,16 +240,55 @@ public sealed class UserAdminHandlerTests : IDisposable
         Assert.True(cts.IsCancellationRequested);
     }
 
+    // UI test 2026-12-29, CC-9: the page shows this sentence after "Signed out ... everywhere."
+    [Theory]
+    [InlineData(0, "No session was open.")]
+    [InlineData(1, "1 session ended.")]
+    [InlineData(2, "2 sessions ended.")]
+    public void Sign_out_everywhere_counts_the_sessions_in_words(int sessions, string expected)
+    {
+        var user = CreateUser("counted");
+        for (var i = 0; i < sessions; i++) _h.Team.Sessions.Create(user.Id, null, null);
+
+        var reply = Admin(new UserAdminRequest { Action = UserAdminActions.SignOutEverywhere, UserId = user.Id });
+
+        Assert.Equal(expected, reply.Message);
+    }
+
+    // UI test 2026-12-29, AD-12: a page that still showed the row said "Signed out ... everywhere. 0 session(s) ended.", and the
+    // audit log recorded a success, on an account a colleague had deleted. Every other action on it was refused already.
+    [Theory]
+    [InlineData(UserAdminActions.SignOutEverywhere)]
+    [InlineData(UserAdminActions.Enable)]
+    [InlineData(UserAdminActions.Disable)]
+    [InlineData(UserAdminActions.Unlock)]
+    [InlineData(UserAdminActions.ResetPassword)]
+    [InlineData(UserAdminActions.RequirePasswordChange)]
+    public void An_action_on_a_deleted_account_is_refused_and_not_recorded(string action)
+    {
+        var user = CreateUser("gone");
+        Assert.True(Admin(new UserAdminRequest { Action = UserAdminActions.Delete, UserId = user.Id, DeletePrivateQueries = true }).Ok);
+        var recorded = _h.Audit.Entries.Count();
+
+        var reply = Admin(new UserAdminRequest { Action = action, UserId = user.Id, TemporaryPassword = Temporary });
+
+        Assert.False(reply.Ok);
+        Assert.Equal(AccountTexts.Deleted, reply.Message);
+        Assert.Equal(recorded, _h.Audit.Entries.Count());
+    }
+
     [Fact]
     public void A_reset_requires_a_change_and_ends_the_sessions()
     {
-        var (userId, principal, _) = _h.SignedInUser("gus", BuiltInRoles.Developer);
+        var (userId, principal, token) = _h.SignedInUser("gus", BuiltInRoles.Developer);
 
         var reply = Admin(new UserAdminRequest { Action = UserAdminActions.ResetPassword, UserId = userId, TemporaryPassword = "another temporary phrase" });
 
         Assert.True(reply.Ok);
         Assert.True(Assert.Single(reply.Users).MustChangePassword);
         Assert.False(_h.Team.Sessions.Check(principal.SessionId!, userId).IsValid);
+        // UI test 2026-12-29, SI-13: not the reason of the person's own change, whose usual password works.
+        Assert.Equal("password_reset", _h.Team.Sessions.WhyNotValid(token));
     }
 
     [Fact]

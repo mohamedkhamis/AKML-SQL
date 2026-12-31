@@ -235,7 +235,7 @@ public sealed class BrowserUserDataTests
         public Func<Task>? OnDelete { get; set; }
         public Func<Task>? BeforeWrite { get; set; }
 
-        public async Task<bool> CompareExchangeAsync(string store, string key, string? expected, string replacement)
+        public async Task<bool> CompareExchangeAsync(string store, string key, string? expected, string? replacement)
         {
             var before = BeforeWrite;
             BeforeWrite = null;
@@ -251,11 +251,145 @@ public sealed class BrowserUserDataTests
         public string? SelectedUserDatabase => _inner.SelectedUserDatabase;
         public Task SelectUserDatabaseAsync(string? name) => _inner.SelectUserDatabaseAsync(name);
 
-        public async Task DeleteUserDatabaseAsync(string name)
+        public async Task<bool> DeleteUserDatabaseAsync(string name, string? username = null)
         {
             if (OnDelete != null) await OnDelete();
-            await _inner.DeleteUserDatabaseAsync(name);
+            return await _inner.DeleteUserDatabaseAsync(name, username);
         }
+    }
+
+    // UI test 2026-12-29, FS-1: the record could not be written, and so the data of a shared computer's user was not removed either.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_full_browser_still_removes_the_data_whether_or_not_the_record_can_go(bool refusesDeletes)
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var full = new FullBrowserAdapter(_db) { Refusal = FullBrowserAdapter.Quota, RefusesDeletes = refusesDeletes };
+        var data = new BrowserUserData(full, _connections, _crypto);
+        await data.InitializeAsync();
+        await _db.SetAsync(StoreNames.EditorTabs, "set", "{}");
+
+        await data.RemoveThisBrowsersDataAsync();
+        try { await data.ClearSignInAsync(EngineId); }   // the next step of a sign-out
+        catch (Microsoft.JSInterop.JSException) when (refusesDeletes) { }
+
+        Assert.False(_db.HasDatabase(ExpectedDatabase(EngineId, UserId)));
+        Assert.Null(await data.UnremovedDataAsync());
+        Assert.Equal(refusesDeletes, await data.GetRecordAsync(EngineId) != null);
+        var next = NewData();   // this tab, after the reload
+        await next.InitializeAsync();
+        Assert.Null(next.UserDatabase);
+        Assert.Null(await next.GetSessionTokenAsync());
+    }
+
+    [Fact]
+    public async Task Signing_out_of_a_full_browser_leaves_no_token_for_a_new_tab()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var data = new BrowserUserData(new FullBrowserAdapter(_db) { Refusal = FullBrowserAdapter.Quota }, _connections, _crypto);
+        await data.InitializeAsync();
+        Assert.Equal(Token, await data.GetSessionTokenAsync());
+
+        await data.ClearSignInAsync(EngineId);
+
+        var newTab = new BrowserUserData(_db.OpenTab(), _connections, _crypto);
+        await newTab.InitializeAsync();
+        Assert.Null(await newTab.GetSessionTokenAsync());
+    }
+
+    // The session is over at the server, so its token opens nothing; the record still knows who to ask for.
+    [Fact]
+    public async Task A_session_that_ended_keeps_the_username_when_the_browser_is_full()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var data = new BrowserUserData(new FullBrowserAdapter(_db) { Refusal = FullBrowserAdapter.Quota }, _connections, _crypto);
+        await data.InitializeAsync();
+
+        await Assert.ThrowsAsync<Microsoft.JSInterop.JSException>(() => data.ForgetEndedSessionAsync(EngineId, "Your session has expired."));
+
+        Assert.Equal("alice", (await data.GetRecordAsync(EngineId))!.Username);
+    }
+
+    [Fact]
+    public async Task Data_that_another_window_keeps_is_told_until_it_is_gone()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var data = NewData();
+        await data.InitializeAsync();
+        await _db.SetAsync(StoreNames.EditorTabs, "set", "{}");
+        _db.DeletesAreHeldUp = true;
+
+        await data.RemoveThisBrowsersDataAsync();
+
+        var tomorrow = new BrowserUserData(_db.OpenTab(), _connections, _crypto);
+        var left = await tomorrow.UnremovedDataAsync();
+        Assert.Equal(new UnremovedData(ExpectedDatabase(EngineId, UserId), "alice"), left);
+        Assert.False(await data.RemoveUnremovedDataAsync(left!));
+
+        _db.DeletesAreHeldUp = false;
+        Assert.True(await data.RemoveUnremovedDataAsync(left!));
+        Assert.Null(await data.UnremovedDataAsync());
+        Assert.False(_db.HasDatabase(left!.Database));
+    }
+
+    [Fact]
+    public async Task Data_of_somebody_who_signed_in_again_is_never_removed_by_the_old_question()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var data = NewData();
+        await data.InitializeAsync();
+        await _db.SetAsync(StoreNames.EditorTabs, "set", "{}");
+        _db.DeletesAreHeldUp = true;
+        await data.RemoveThisBrowsersDataAsync();
+        _db.DeletesAreHeldUp = false;
+        var asked = await data.UnremovedDataAsync();
+
+        await new BrowserUserData(_db.OpenTab(), _connections, _crypto).SaveSignInAsync(EngineId, UserId, "alice", "token-2");
+
+        Assert.False(await data.RemoveUnremovedDataAsync(asked!));
+        Assert.Null(await data.UnremovedDataAsync());
+        Assert.True(_db.HasDatabase(asked!.Database));
+    }
+
+    // "Team mode was turned on for this AKML server" is for somebody who used it without: not for who just signed out.
+    [Fact]
+    public async Task A_record_that_had_to_go_does_not_make_the_page_say_that_Team_mode_was_turned_on()
+    {
+        await _connections.AddAsync(new EngineConnection { Id = EngineId, Name = "Server", Host = "127.0.0.1", Port = 5081, LastConnectedAt = DateTimeOffset.UtcNow });
+        await _connections.SetActiveIdAsync(EngineId);
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var full = new FullBrowserAdapter(_db) { Refusal = FullBrowserAdapter.Quota };
+        var data = new BrowserUserData(full, _connections, _crypto);
+        await data.InitializeAsync();
+        await data.RemoveThisBrowsersDataAsync();
+        await data.ClearSignInAsync(EngineId);   // as a sign-out does
+
+        full.Refusal = null;
+        var next = new BrowserUserData(full, _connections, _crypto);
+        await next.InitializeAsync();
+        Assert.Null(next.Current);
+        await next.RememberTeamModeAsync(EngineId, true);
+        Assert.False(next.Current!.TeamModeTurnedOn);
+    }
+
+    [Fact]
+    public async Task The_first_sign_in_notice_closes_in_a_full_browser_too()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token, firstSignIn: true);
+        var data = new BrowserUserData(new FullBrowserAdapter(_db) { Refusal = FullBrowserAdapter.Quota }, _connections, _crypto);
+        await data.InitializeAsync();
+        Assert.True(data.Current!.FirstSignInNotice);
+
+        await data.SetFirstSignInNoticeAsync(EngineId, false);
+
+        Assert.False(data.Current!.FirstSignInNotice);
     }
 
     [Theory]
@@ -382,6 +516,60 @@ public sealed class BrowserUserDataTests
         Assert.Equal(OtherToken, await newer.GetSessionTokenAsync());
     }
 
+    // UI test 2026-12-29, CD-2: a tab whose session ended follows a new sign-in of another tab, and never one that it knew.
+    [Fact]
+    public async Task A_new_sign_in_in_another_tab_is_told_and_one_this_page_knew_is_not()
+    {
+        await WithActiveEngineAsync();
+        await NewData().SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var page = NewData();
+        await page.InitializeAsync();
+        Assert.Null(await page.SignedInElsewhereAsync(EngineId));
+
+        await page.ForgetEndedSessionAsync(EngineId, "ended");
+        Assert.Null(await page.SignedInElsewhereAsync(EngineId));
+
+        var otherDb = _db.OpenTab();
+        var other = new BrowserUserData(otherDb, _connections, _crypto);
+        await other.SaveSignInAsync(EngineId, UserId, "alice", OtherToken);
+        Assert.Equal(1, otherDb.SignInAnnouncements);
+        Assert.Equal("alice", await page.SignedInElsewhereAsync(EngineId));
+
+        // The next start of this tab is signed in, and has nothing to follow: no endless reload.
+        await page.UseSignInElsewhereAsync();
+        var next = NewData();
+        await next.InitializeAsync();
+        Assert.Equal(OtherToken, await next.GetSessionTokenAsync());
+        Assert.Null(await next.SignedInElsewhereAsync(EngineId));
+
+        // Signed out here on purpose while the other tab stays: that sign-in is known, also after the reload.
+        await next.ClearSignInAsync(EngineId);
+        await other.SaveSignInAsync(EngineId, UserId, "alice", Token);
+        var signedOut = NewData();
+        await signedOut.InitializeAsync();
+        Assert.Null(signedOut.UserDatabase);
+        Assert.Null(await signedOut.SignedInElsewhereAsync(EngineId));
+
+        // And when the other tab signs out again there is nothing to continue with.
+        await other.ClearSignInAsync(EngineId);
+        Assert.True(otherDb.SignInAnnouncements >= 3);
+        Assert.Null(await page.SignedInElsewhereAsync(EngineId));
+    }
+
+    [Fact]
+    public async Task A_page_that_knew_no_team_mode_is_told_of_the_first_sign_in()
+    {
+        await WithActiveEngineAsync();
+        var page = NewData();
+        await page.InitializeAsync();
+        await page.RememberTeamModeAsync(EngineId, true);
+        Assert.Null(await page.SignedInElsewhereAsync(EngineId));
+
+        await new BrowserUserData(_db.OpenTab(), _connections, _crypto).SaveSignInAsync(EngineId, UserId, "owner", Token);
+
+        Assert.Equal("owner", await page.SignedInElsewhereAsync(EngineId));
+    }
+
     [Fact]
     public async Task Team_mode_is_remembered_per_engine()
     {
@@ -412,6 +600,22 @@ public sealed class BrowserUserDataTests
         Assert.True(await second.SaveLegacyImportAsync(winner));
         Assert.False(await first.SaveLegacyImportAsync(loser));
         Assert.Equal("workspace-b", (await first.GetLegacyImportAsync())!.UserDb);
+    }
+
+    // UI test 2026-12-29, SI-4: "Don't import" after a failed import replaces the account's own claim, never another account's.
+    [Fact]
+    public async Task Not_now_replaces_only_the_claim_of_the_same_account_and_database()
+    {
+        var data = NewData();
+        Assert.True(await data.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.InProgress, UserId = UserId, UserDb = "workspace-a" }));
+
+        Assert.False(await data.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Declined, UserId = "someone-else", UserDb = "workspace-a" }));
+        Assert.False(await data.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Declined, UserId = UserId, UserDb = "workspace-b" }));
+        Assert.Equal(LegacyImportRecord.InProgress, (await data.GetLegacyImportAsync())!.Decision);
+
+        Assert.True(await data.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Declined, UserId = UserId, UserDb = "workspace-a" }));
+        Assert.Equal(LegacyImportRecord.Declined, (await data.GetLegacyImportAsync())!.Decision);
+        Assert.False(await data.SaveLegacyImportAsync(new() { Decision = LegacyImportRecord.Imported, UserId = UserId, UserDb = "workspace-a" }));
     }
 
     [Fact]

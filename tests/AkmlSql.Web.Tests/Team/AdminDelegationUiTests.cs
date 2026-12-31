@@ -180,6 +180,6 @@ public sealed class AdminDelegationUiTests : AdminPageTestBase
 
         // Review TV-badge and live QA cycle 2 (L8): a space separates the name from its badge.
         var cell = page.Find($"[data-testid=admin-role-{BuiltInRoles.Analyst}] td");
-        Assert.Equal("Analyst Built in", System.Text.RegularExpressions.Regex.Replace(cell.TextContent, @"\s+", " ").Trim());
+        Assert.Equal("Analyst Built-in", System.Text.RegularExpressions.Regex.Replace(cell.TextContent, @"\s+", " ").Trim());
     }
 }

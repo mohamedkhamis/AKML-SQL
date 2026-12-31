@@ -78,13 +78,17 @@ namespace AkmlSql.Engine.Execution
 
                 var (connStr, _) = sessionLookup(req.SessionId);
                 if (string.IsNullOrEmpty(connStr))
-                    return Respond(request.RequestId, Err(ExecuteStatus.NoConnection, "No active database connection for this session."));
+                    return Respond(request.RequestId, Err(ExecuteStatus.NoConnection, "There was no connection to the database."));
 
                 // The rows were read through one connection; the session may since have moved to another server, login,
                 // database, kind or engine. Writing them there would update whatever row has the same key.
                 var kind = _kindOf(req.SessionId);
                 if (!ConnectionStamp.Allows(req.ConnectionStamp, kind, connStr))
-                    return Respond(request.RequestId, Err(ExecuteStatus.Error, ConnectionStamp.StaleMessage));
+                {
+                    var refused = Err(ExecuteStatus.Error, ConnectionStamp.StaleMessage);
+                    refused.OtherConnection = true;
+                    return Respond(request.RequestId, refused);
+                }
 
                 if (_gate?.CheckApply(req.SessionId, runsOn: connStr) is { } notPermitted)
                     return Respond(request.RequestId, Err(ExecuteStatus.Error, notPermitted));
@@ -151,7 +155,12 @@ namespace AkmlSql.Engine.Execution
             return Respond(requestId, result);
         }
 
-        private static async Task<ApplyChangesResult> ApplyOnConnectionAsync(
+        /// <summary>UI test 2026-12-29, GR-6: the server may have finished a commit whose answer was lost, so "failed" would invite a second
+        /// Apply that adds the new rows twice.</summary>
+        internal const string CommitUnknownText =
+            "The connection to the database server dropped while the changes were being saved, so they may have been saved.";
+
+        internal static async Task<ApplyChangesResult> ApplyOnConnectionAsync(
             SqlConnection conn,
             ApplyChangesRequest req,
             CancellationToken ct)
@@ -176,7 +185,11 @@ namespace AkmlSql.Engine.Execution
                     var edit = req.Edits[i];
                     try
                     {
-                        await using var cmd = CrudWriteGenerator.BuildCommand(req, edit, conn, tx, returnInserted, keyedInsert ? readBack : null);
+                        if (await ChangedSinceFetchedAsync(conn, tx, req, edit, ct).ConfigureAwait(false))
+                            throw new InvalidOperationException(CrudTexts.RowChanged);
+                        await VarcharLetters.CheckAsync(conn, tx, req, edit, ct).ConfigureAwait(false);
+                        var variants = await VariantTypes.ReadAsync(conn, tx, req, edit, ct).ConfigureAwait(false);
+                        await using var cmd = CrudWriteGenerator.BuildCommand(req, edit, conn, tx, returnInserted, keyedInsert ? readBack : null, variants);
 
                         if (edit.Op == CrudOp.Insert && keyedInsert)
                         {
@@ -192,7 +205,7 @@ namespace AkmlSql.Engine.Execution
                                 if (await reader.ReadAsync(ct).ConfigureAwait(false))
                                 {
                                     row = new string?[reader.FieldCount];
-                                    for (int c = 0; c < reader.FieldCount; c++) row[c] = SqlScalarEncoder.Encode(reader.GetValue(c));
+                                    for (int c = 0; c < reader.FieldCount; c++) row[c] = ResultSetReader.EncodeCellAsFetched(reader, c);
                                 }
                                 if (await reader.NextResultAsync(ct).ConfigureAwait(false) && await reader.ReadAsync(ct).ConfigureAwait(false))
                                 {
@@ -244,8 +257,9 @@ namespace AkmlSql.Engine.Execution
                             results[i] = new CrudEditResult { Index = i, Ok = true, RowsAffected = affected, Row = stored };
                         }
                     }
-                    catch (Exception ex)
+                    catch (Exception failure)
                     {
+                        var ex = CrudWriteGenerator.InvalidClrValue(edit, failure) ?? failure;
                         // All-or-nothing: roll back, then report EVERY edit as not-Ok. The failed edit
                         // carries the real error; the rest a rolled-back note — so the grid never clears
                         // a row tint for a write that did not persist (earlier edits were rolled back;
@@ -267,7 +281,15 @@ namespace AkmlSql.Engine.Execution
                     }
                 }
 
-                await tx.CommitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await tx.CommitAsync(ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (conn.State != System.Data.ConnectionState.Open)
+                {
+                    Log.Warning(ex, "ApplyChanges: the connection dropped during the commit");
+                    return Err(ExecuteStatus.Disconnected, CommitUnknownText);
+                }
                 return new ApplyChangesResult { Status = ExecuteStatus.Ok, Results = results };
             }
             catch
@@ -296,7 +318,7 @@ namespace AkmlSql.Engine.Execution
                     {
                         if (++count > 1) { row = null; continue; }
                         row = new string?[reader.FieldCount];
-                        for (int c = 0; c < reader.FieldCount; c++) row[c] = SqlScalarEncoder.Encode(reader.GetValue(c));
+                        for (int c = 0; c < reader.FieldCount; c++) row[c] = ResultSetReader.EncodeCellAsFetched(reader, c);
                     }
                 }
                 while (await reader.NextResultAsync(ct).ConfigureAwait(false));
@@ -305,6 +327,19 @@ namespace AkmlSql.Engine.Execution
             var identity = cmd.Parameters[InsertReadBack.IdentityParameter].Value;
             string? newId = identity is null or DBNull ? null : SqlScalarEncoder.Encode(identity);
             return new CrudEditResult { Index = index, Ok = true, RowsAffected = 1, NewIdentity = newId, Row = row };
+        }
+
+        /// <summary>UI test 2026-12-29, GR-5: whether a fetched value the UPDATE itself cannot compare (xml, sql_variant…) is another
+        /// one now. A row that is gone is left to the UPDATE, which then touches none.</summary>
+        private static async Task<bool> ChangedSinceFetchedAsync(SqlConnection conn, SqlTransaction tx, ApplyChangesRequest req, CrudEditDto edit, CancellationToken ct)
+        {
+            await using var cmd = CrudWriteGenerator.BuildOriginalsRead(req, edit, conn, tx, out var cells);
+            if (cmd == null) return false;
+            var now = await ReadSingleRowAsync(cmd, ct).ConfigureAwait(false);
+            if (now == null) return false;
+            for (int c = 0; c < now.Length; c++)
+                if (!string.Equals(now[c], cells[c].Value, StringComparison.Ordinal)) return true;
+            return false;
         }
 
         /// <summary>The one row a read-back selects, cells encoded as a result set carries them; null for none or several (a

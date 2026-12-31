@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using AkmlSql.Core.Ipc.Messages;
 
 namespace AkmlSql.Web.Services;
 
@@ -41,11 +42,34 @@ public sealed record LibrarySaveQuestion(
     bool CanLink,
     bool Link,
     string? LinkDescription,
-    string? LinkUnavailableReason);
+    string? LinkUnavailableReason)
+{
+    /// <summary>The queries already saved, to say when the chosen folder has one of the name typed.</summary>
+    public IReadOnlyList<QueryHeaderDto> Existing { get; init; } = Array.Empty<QueryHeaderDto>();
+
+    /// <summary>
+    /// Set when the question is asked before the library has said the rest (the folders, the description, the connection, the saved
+    /// names): the dialog has the keyboard at once, and calls this for the whole question; again when the first try failed. While the
+    /// folders were read first, the name typed after the shortcut went into the SQL text (UI test 2026-12-29, LQ-9).
+    /// </summary>
+    public Func<Task<LibrarySaveQuestion>>? Read { get; init; }
+
+    /// <summary>Why <see cref="Read"/> could not say the rest; null when it did.</summary>
+    public string? ReadError { get; init; }
+
+    /// <summary>Why the answer before this one could not be saved: the question comes back with what was typed.</summary>
+    public string? Problem { get; init; }
+
+    /// <summary>UI test 2026-12-29 (LN-1): the answer before this one was saved after all, only nobody heard it. <see cref="Problem"/> says so,
+    /// and is no error.</summary>
+    public bool Saved { get; init; }
+}
 
 public sealed record LibrarySaveAnswer(string Name, string FolderId, string? Description, bool Link);
 
-public sealed record LibraryConflictQuestion(string Name, int OpenedVersion, int CurrentVersion);
+/// <param name="Newest">The query as it is now: who saved it, when, and the text to compare with; null when it could not be read.</param>
+/// <param name="Mine">The tab's text.</param>
+public sealed record LibraryConflictQuestion(string Name, int OpenedVersion, int CurrentVersion, QueryDto? Newest = null, string? Mine = null);
 
 public enum LibraryConflictChoice
 {

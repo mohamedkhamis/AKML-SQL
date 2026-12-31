@@ -5,18 +5,23 @@
 
     Safety convention (the WPF FR-005 rule): Cancel is focused on open and is the Escape target; a
     destructive confirm button is never the Enter target — Enter is acted on only inside a prompt's input.
+
+    UI test 2026-12-29 (LQ-11): the end of a Team session cancels what is open. A question stood over the sign-in page, with names from
+    the workspace, and had to be answered before anyone could sign in.
 *@
 @using AkmlSql.Web.Services
 @using Microsoft.JSInterop
 @implements IAsyncDisposable
 @inject IDialogService Dialogs
 @inject IJSRuntime JS
+@inject IServiceProvider Services
 
 @if (_entry != null)
 {
     var confirm = _entry.Confirm;
     var prompt = _entry.Prompt;
     var title = prompt?.Title ?? confirm?.Title ?? string.Empty;
+    var warning = _error == null ? prompt?.Warn?.Invoke(_value) : null;
     var message = prompt?.Message ?? confirm?.Message ?? string.Empty;
     // UI review 2026-12-03, TV7: a value that cannot be confirmed keeps the button off from the start, but the box is
     // marked invalid (red border, aria-invalid, the message) only once the user has typed or tried. New folder opened red.
@@ -25,7 +30,7 @@
 
     <div class="akml-scrim" data-testid="dialog-scrim">
         <div @ref="_panel" class="akml-dialog" role="dialog" aria-modal="true" tabindex="-1"
-             aria-labelledby="akml-dialog-title" aria-describedby="akml-dialog-message"
+             aria-labelledby="akml-dialog-title" aria-describedby="@(confirm?.Details is { Count: > 0 } ? "akml-dialog-message akml-dialog-details" : "akml-dialog-message")"
              data-testid="dialog" data-dialog-id="@confirm?.DialogId" @onkeydown="OnKeyDownAsync">
             <div class="akml-dialog-header">
                 <h2 class="akml-dialog-title" id="akml-dialog-title" data-testid="dialog-title">@title</h2>
@@ -34,7 +39,7 @@
                 <p class="akml-dialog-message" id="akml-dialog-message" data-testid="dialog-message">@message</p>
                 @if (confirm?.Details is { Count: > 0 } details)
                 {
-                    <ul class="akml-dialog-details" data-testid="dialog-details">
+                    <ul class="akml-dialog-details" id="akml-dialog-details" data-testid="dialog-details">
                         @foreach (var line in details)
                         {
                             <li>@line</li>
@@ -45,16 +50,20 @@
                 {
                     <label class="akml-field">
                         <span class="akml-field-label">@prompt.Label</span>
-                        <input @ref="_input" class="akml-input" type="text" spellcheck="false"
+                        <input @ref="_input" class="akml-input" type="text" dir="auto" spellcheck="false"
                                data-testid="dialog-input" value="@_value" placeholder="@prompt.Placeholder"
                                maxlength="@prompt.MaxLength"
                                aria-invalid="@(invalid ? "true" : "false")"
-                               aria-describedby="@(invalid ? "akml-dialog-error" : null)"
+                               aria-describedby="@(invalid ? "akml-dialog-error" : warning != null ? "akml-dialog-warning" : null)"
                                @oninput="OnInput" @onkeydown="OnInputKeyDownAsync" />
                     </label>
                     @if (invalid)
                     {
                         <p class="akml-field-error" id="akml-dialog-error" role="alert" data-testid="dialog-error">@_error</p>
+                    }
+                    else if (warning != null)
+                    {
+                        <p class="akml-hint" id="akml-dialog-warning" role="status" data-testid="dialog-warning"><span dir="auto">@warning</span></p>
                     }
                 }
             </div>
@@ -85,6 +94,7 @@
     private ElementReference _cancel;
     private ElementReference _ok;
     private IJSObjectReference? _ui;
+    private IEngineBridge? _bridge;
 
     private string _value = string.Empty;
     private string? _error;
@@ -94,14 +104,26 @@
     private bool _openPending;
     private bool _restorePending;
 
+    // This dialog put an entry on the focus stack, so closing takes one back; the entry of a dialog underneath stays there.
+    private bool _focusStashed;
+
     protected override void OnInitialized()
     {
         Dialogs.Changed += OnDialogsChanged;
+        _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
+        if (_bridge != null) _bridge.StateChanged += OnBridgeChanged;
         Show(Dialogs.Current);
+    }
+
+    private void OnBridgeChanged(BridgeState state)
+    {
+        if (state == BridgeState.SignInRequired) OnDialogsChanged();
     }
 
     private void OnDialogsChanged() => _ = InvokeAsync(() =>
     {
+        // Also a question asked after the session ended, by an answer that came late. The sign-in page asks none.
+        while (_bridge?.State == BridgeState.SignInRequired && Dialogs.Current is { } open) Dialogs.Complete(open, null);
         Show(Dialogs.Current);
         StateHasChanged();
     });
@@ -191,7 +213,11 @@
             if (_restorePending)
             {
                 _restorePending = false;
-                if (_ui != null) await _ui.InvokeVoidAsync("restoreFocus");
+                if (_focusStashed && _ui != null)
+                {
+                    _focusStashed = false;
+                    await _ui.InvokeVoidAsync("restoreFocus");
+                }
             }
             if (_openPending && _entry != null)
             {
@@ -199,7 +225,10 @@
                 var kind = _entry.Kind;   // read before the awaits: the dialog can close while they run
                 if (_ui != null)
                 {
-                    await _ui.InvokeVoidAsync("stashFocus", ".akml-dialog");
+                    // This panel, not the class every dialog has: the question may open from inside another dialog
+                    // (UI test 2026-12-29, CN-17).
+                    _focusStashed = true;   // before the call: the dialog can close while it runs
+                    if (!await _ui.InvokeAsync<bool>("stashFocus", _panel)) _focusStashed = false;
                     await _ui.InvokeVoidAsync("trapTab", _panel);
                     if (kind == DialogKind.Prompt) await _ui.InvokeVoidAsync("suppressEnterDefault", _input);
                 }
@@ -211,6 +240,8 @@
                     _ => _cancel,
                 };
                 await target.FocusAsync();
+                // A suggested name is replaced by typing (UI test 2026-12-29, LQ-30).
+                if (kind == DialogKind.Prompt && _value.Length > 0 && _ui != null) await _ui.InvokeVoidAsync("selectText", _input);
             }
         }
         catch (JSDisconnectedException) { /* tab closing */ }
@@ -221,6 +252,7 @@
     public async ValueTask DisposeAsync()
     {
         Dialogs.Changed -= OnDialogsChanged;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeChanged;
         if (_ui != null)
         {
             try { await _ui.DisposeAsync(); }

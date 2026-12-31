@@ -109,22 +109,32 @@ public sealed partial class LibraryStore
         return null;
     }
 
+    /// <summary>UI test 2026-12-29, AD-8: who has access is saved whole, from the list that was read.</summary>
+    internal const string GrantsConflict =
+        "Who has access to this folder was changed after you opened this list, so nothing was saved. " +
+        "Load the current list, then make your change again.";
+
     /// <summary>Spec 048 (T138): read or replace all grants, on a shared root, by its owner or a shared-folder administrator.</summary>
     public FolderGrantsResponse Grants(LibraryCaller caller, FolderGrantsRequest request)
     {
         if (!_isTeamOn()) return new() { Message = "Team mode is off." };
         using var conn = _store.Open();
-        using var tx = conn.BeginTransaction();
+        // Administration asks for every folder at once: a read that took the write lock made them wait for each other (UI test 2026-12-29, LE-1).
+        using var tx = conn.BeginTransaction(deferred: request.Action == "get");
         var root = FindFolder(conn, tx, request.FolderId);
         if (root is not { Kind: FolderKinds.Shared, ParentId: null, DeletedUtc: null }) return new() { Message = LibraryTexts.NotFound };
         if (root.Owner != caller.UserId && !ManagesShared(conn, tx, caller.UserId))
             return new() { Message = AccessFor(conn, caller, root, tx) == FolderAccess.None ? LibraryTexts.NotFound : LibraryTexts.GrantsNeeded };
         // Review R34: a grant whose account is deleted or whose role is gone is not listed. The rows go with their principal
         // now; a store may still hold some from before. The next save removes them, and its audit record shows them.
-        if (request.Action == "get") return new() { Ok = true, Grants = ReadGrants(conn, tx, root.Id, liveOnly: true) };
+        var stored = ReadGrants(conn, tx, root.Id, liveOnly: true);
+        if (request.Action == "get") return new() { Ok = true, Grants = stored, GrantsVersion = GrantList.Version(stored) };
         if (request.Action != "set") return new() { Message = "Unknown folder grants action." };
         var before = ReadGrants(conn, tx, root.Id);
         var grants = request.Grants ?? Array.Empty<FolderGrantDto>();
+        // UI test 2026-12-29, AD-8: a dialog opened before someone else's change would undo it.
+        if (GrantList.ChangedSince(request.GrantsVersion, GrantList.Version(stored), GrantList.Version(grants.Where(g => g != null))))
+            return new() { Conflict = true, Message = GrantsConflict };
         var seen = new HashSet<(string, string)>();
         foreach (var grant in grants)
         {
@@ -143,7 +153,7 @@ public sealed partial class LibraryStore
         Exec(conn, tx, "UPDATE folders SET row_version=row_version+1 WHERE id=$id", ("$id", root.Id));
         tx.Commit();
         AuditFolder(AuditEvents.FolderGrantsChanged, caller, root.Id, new { before, after = grants });
-        return new() { Ok = true, Grants = grants };
+        return new() { Ok = true, Grants = grants, GrantsVersion = GrantList.Version(grants) };
     }
 
     /// <summary>The folder's stored grants; <paramref name="liveOnly"/> leaves out those of a deleted account or a role that is gone (the rule <c>set</c> validates by).</summary>

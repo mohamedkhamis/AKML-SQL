@@ -61,7 +61,7 @@
                         @* Spec 048 (US2): a mark before the name — the library icon of a tab linked to a saved query. *@
                         <span class="akml-tab-icon" role="img" aria-label="@tab.IconLabel" data-testid="@tab.IconTestId"><Icon Name="@tab.Icon" Size="12" /></span>
                     }
-                    <span class="akml-tab-label" data-testid="@tab.LabelTestId">@tab.Label</span>
+                    <span class="akml-tab-label" dir="auto" data-testid="@tab.LabelTestId">@tab.Label</span>
                     @if (tab.IsModified)
                     {
                         <span class="akml-tab-modified" aria-label="modified" data-testid="@tab.ModifiedTestId">*</span>
@@ -82,7 +82,7 @@
                     data-testid="@(tab.TestId ?? "tab-" + tab.Id)"
                     @ref="_tabRefs[index]"
                     @onclick="@(() => ActivateAsync(tab.Id, focus: false))">
-                <span class="akml-tab-label">@tab.Label</span>
+                <span class="akml-tab-label" dir="auto">@tab.Label</span>
                 @if (!string.IsNullOrEmpty(tab.Badge))
                 {
                     <span class="akml-tab-badge" data-kind="@tab.BadgeKind" data-testid="@tab.BadgeTestId">@tab.Badge</span>

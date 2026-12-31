@@ -749,12 +749,22 @@ namespace AkmlSql.Engine.Transports
         private static async Task WriteMessageAsync(WebSocket socket, RpcMessage message, CancellationToken ct)
         {
             var payload = MessagePackSerializer.Serialize(message, cancellationToken: ct);
-            await socket.SendAsync(
-                new ArraySegment<byte>(payload),
-                WebSocketMessageType.Binary,
-                endOfMessage: true,
-                cancellationToken: ct).ConfigureAwait(false);
+            // UI test 2026-12-29, LN-2: the page takes a line without a sign of life for a dead one, and sees a frame only when it is complete.
+            if (payload.Length > AnnouncedFrameBytes)
+            {
+                await SendFrameAsync(socket, MessagePackSerializer.Serialize(new RpcMessage
+                {
+                    MessageType = MessageTypes.AnswerComing,
+                    Payload = MessagePackSerializer.Serialize(new AnswerComingMessage { Bytes = payload.Length }, cancellationToken: ct),
+                }, cancellationToken: ct), ct).ConfigureAwait(false);
+            }
+            await SendFrameAsync(socket, payload, ct).ConfigureAwait(false);
         }
+
+        private const int AnnouncedFrameBytes = 256 * 1024;
+
+        private static Task SendFrameAsync(WebSocket socket, byte[] frame, CancellationToken ct) =>
+            socket.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Binary, endOfMessage: true, cancellationToken: ct);
 
         // ----- LAN-mode cert binding validation -----------------------------
         // Spec 025 (M3 bridge closure) FR-002 + Research Decision 5: before opening

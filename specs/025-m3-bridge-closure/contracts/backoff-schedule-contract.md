@@ -53,6 +53,16 @@ Formula: `delay_n = min(500ms × 2^(n-1), 30s) + Uniform(-100ms, +100ms)`.
 
 `AttemptNumber` MUST reset to `0` on every transition to `Open` (whether reached after the first connection or after a successful reconnect).
 
+**As built after the UI test of 2026-12-29 (CN-9).**
+
+- `EngineBridge.RetryNow()` cuts the wait short: the next attempt is made at once and the sequence starts again at 500 ms. The
+  Try now button, a tab that is shown again and the browser's `online` event call it. It does nothing during an attempt.
+- An attempt without an answer counts as failed after 15 seconds (`AttemptTimeout`); a handshake without an answer closes its
+  socket and ends in `Failed` for that attempt, and the loop goes on.
+- `IsReconnecting` stays true from the drop until the loop ends, whatever `State` says between two attempts, and nobody else
+  dials meanwhile (`EngineAutoConnect` only wakes the loop). The loop keeps dialling the engine that was lost, also when an attempt at another
+  one from Settings › Connections fails meanwhile.
+
 ## Bearer-token replay (FR-013)
 
 Each retry MUST send the same `HandshakeRequest` shape as the original connect:
@@ -80,6 +90,9 @@ When a retry's handshake response has `Status == HandshakeStatus.PinRequired`:
 4. `IPairingTokenVault.RemoveAsync(connection.Id)` MUST run to drop the stale wrapped token from IndexedDB.
 5. `IConnectionStore.UpdateAsync` MUST clear `BearerTokenWrappedRef` on the connection record.
 
+While somebody else dials (`State == Connecting` outside the loop's own attempt: Settings › Connections), the loop MUST NOT dial beside
+them; it waits for the next step of the schedule (UI test 2026-12-29, CN-9).
+
 The retry loop MUST NOT spin against a `PinRequired` response — `Failed` is a terminal state until the user re-pairs via the UI.
 
 ## In-browser work during Reconnecting (FR-015)
@@ -100,6 +113,9 @@ The reconnect timer MUST NOT run on the renderer thread — it MUST live on a `T
 Reconnecting · next try in 4s
 Reconnecting · trying now…
 ```
+
+When a cached schema makes the pill say `Cached`, or any other word, the `engine-retry` button carries the countdown instead:
+`Retry (4s)` (UI test 2026-12-29, CN-9).
 
 The countdown MUST update at 1 Hz; "trying now" appears in the brief window where the WebSocket `ConnectAsync` is in flight.
 

@@ -163,6 +163,8 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
     /// <summary>Spec 048: the bridge waits for a sign-in (its own state, never a failure).</summary>
     public bool SignInRequired => _bridge.State == BridgeState.SignInRequired;
 
+    private const string PinNeededText = "This engine needs its pairing PIN. Pair it in Settings › Connections.";
+
     private bool _wasSignInRequired;
 
     /// <summary>
@@ -173,6 +175,9 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
     private void OnBridgeStateChanged(BridgeState state)
     {
         if (state is BridgeState.Open or BridgeState.SignInRequired) SetFailure(null);
+        // UI test 2026-12-29, SI-23: the bridge ends its own reconnect at an engine that wants its PIN, and nobody else reports it.
+        else if (state == BridgeState.Failed && _bridge.IsReconnecting && _bridge.LastHandshake?.Status == HandshakeStatus.PinRequired)
+            SetFailure(new(EngineConnectFailureKind.PairingRequired, PinNeededText, null));
 
         // Spec 048: entering or leaving "sign in required" re-renders the status bar like a failure change does.
         var signIn = state == BridgeState.SignInRequired;
@@ -195,6 +200,14 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
 
     public Task RetryNowAsync()
     {
+        // UI test 2026-12-29, CN-9: after a link drop the bridge dials by itself, and a second dialler beside it made the page
+        // change its message with every attempt. It only wakes the bridge now.
+        if (_bridge.IsReconnecting)
+        {
+            _bridge.RetryNow();
+            return Task.CompletedTask;
+        }
+
         // If a loop is already running, just cut its wait short. If it has finished — because the
         // bridge went live, or because the pairing needs a human — start a fresh one.
         lock (_lifecycle)
@@ -246,10 +259,20 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
             while (!ct.IsCancellationRequested)
             {
                 // Spec 048: a bridge waiting for a sign-in keeps its socket; reconnecting would only throw it away.
-                if (_bridge.State is BridgeState.Open or BridgeState.SignInRequired)
+                // CN-9: nor is one that dials a lost engine again by itself dialled beside.
+                if (_bridge.State is BridgeState.Open or BridgeState.SignInRequired || _bridge.IsReconnecting)
                 {
                     SetFailure(null);
                     return;
+                }
+
+                // CN-9: somebody else is dialling (an engine the person adds in Settings). A second dialler would close that
+                // socket, for instance when the window gets the focus back. Every attempt ends by itself, so look again later.
+                if (_bridge.State == BridgeState.Connecting)
+                {
+                    try { await _wake.WaitAsync(Backoff[0], ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                    continue;
                 }
 
                 var outcome = await TryOnceAsync(ct).ConfigureAwait(false);
@@ -311,16 +334,13 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
                 if (page.Kind != PageEngineKind.Engine || page.Engine == null)
                     return new(EngineConnectFailureKind.NotPaired, "No engine paired yet.", null);
                 pageInfo = page.Engine;
-                conn = (await _connections.ListAsync().ConfigureAwait(false)).FirstOrDefault(c =>
-                    c.Host.Equals(pageInfo.Host, StringComparison.OrdinalIgnoreCase) && c.Port == pageInfo.Port);
-                isNew = conn == null;
-                conn ??= NewPageConnection(pageInfo);
+                (conn, isNew) = await RecordForAsync(NewPageConnection(pageInfo)).ConfigureAwait(false);
                 conn.ResolvedScheme = pageInfo.Scheme;
                 conn.StrictScheme = pageInfo.Scheme == "wss";
                 if (!isNew)
                 {
                     // Keep the scheme on disk before making this record active for the next retry.
-                    await _connections.UpdateAsync(conn).ConfigureAwait(false);
+                    await KeepRecordAsync(conn, isNew: false).ConfigureAwait(false);
                     await _connections.SetActiveIdAsync(conn.Id).ConfigureAwait(false);
                 }
             }
@@ -343,7 +363,9 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
             }
 
             tried = $"{conn.Host}:{conn.Port}";
-            var response = await _bridge.ConnectAsync(conn, bearer, pairingPin: null, sessionToken, ct).ConfigureAwait(false);
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            attempt.CancelAfter(EngineBridge.AttemptTimeout);
+            var response = await _bridge.ConnectAsync(conn, bearer, pairingPin: null, sessionToken, attempt.Token).ConfigureAwait(false);
             await RememberTeamModeAsync(conn, response).ConfigureAwait(false);
 
             if (response.Status == HandshakeStatus.SignInRequired)
@@ -351,13 +373,12 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
                 // Spec 048: the engine is reachable and wants a sign-in. Keep the record (the sign-in is saved against it) and
                 // stop: the sign-in page takes over on the open socket. Not a failure.
                 await ApplyHandshakeAsync(conn, response).ConfigureAwait(false);
-                if (isNew) await _connections.AddAsync(conn).ConfigureAwait(false);
-                else { try { await _connections.UpdateAsync(conn).ConfigureAwait(false); } catch (Exception) { } }
+                await KeepRecordAsync(conn, isNew).ConfigureAwait(false);
                 if (pageInfo != null) await _connections.SetActiveIdAsync(conn.Id).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(sessionToken) && _userData != null)
                 {
-                    // The remembered session was refused (expired or ended): forget it, keep the user name for the form.
-                    try { await _userData.ClearSignInAsync(conn.Id).ConfigureAwait(false); } catch (Exception) { }
+                    // The remembered session was refused (expired or ended): forget it, keep the user name for the form and why.
+                    try { await _userData.ForgetEndedSessionAsync(conn.Id, response.ErrorMessage).ConfigureAwait(false); } catch (Exception) { }
                 }
                 _diagnostics.Log(DiagnosticLevel.Info, "bridge", "The engine has Team mode on: waiting for a sign-in.");
                 return null;
@@ -367,8 +388,7 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
             {
                 // Persist whichever scheme answered so the next startup is a single attempt.
                 await ApplyHandshakeAsync(conn, response).ConfigureAwait(false);
-                if (isNew) await _connections.AddAsync(conn).ConfigureAwait(false);
-                else { try { await _connections.UpdateAsync(conn).ConfigureAwait(false); } catch (Exception) { } }
+                await KeepRecordAsync(conn, isNew).ConfigureAwait(false);
                 if (pageInfo != null)
                 {
                     await _connections.SetActiveIdAsync(conn.Id).ConfigureAwait(false);
@@ -382,7 +402,7 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
             if (pageInfo != null && response.Status is HandshakeStatus.PinRequired or HandshakeStatus.PinInvalid)
             {
                 if (_pageEngine != null) _pageEngine.PairingPrefill = pageInfo;
-                return new(EngineConnectFailureKind.PairingRequired, "This engine needs its pairing PIN. Pair it in Settings › Connections.", null);
+                return new(EngineConnectFailureKind.PairingRequired, PinNeededText, null);
             }
             return response.Status switch
             {
@@ -396,7 +416,7 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
                     null),
             };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
@@ -416,7 +436,6 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
     {
         var connection = new EngineConnection
         {
-            Id = Guid.NewGuid().ToString(),
             Name = "This computer",
             Host = "localhost",
             Port = EngineEndpoint.DefaultPort,
@@ -425,26 +444,27 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
         var tried = $"{connection.Host}:{connection.Port}";
         try
         {
-            var isNew = true;
             PageEngineInfo? pageInfo = null;
             if (_pageEngine != null && await _pageEngine.GetAsync().ConfigureAwait(false) is { Kind: PageEngineKind.Engine, Engine: { } info })
             {
                 pageInfo = info;
-                var existing = (await _connections.ListAsync().ConfigureAwait(false)).FirstOrDefault(c =>
-                    c.Host.Equals(info.Host, StringComparison.OrdinalIgnoreCase) && c.Port == info.Port);
-                isNew = existing == null;
-                connection = existing ?? NewPageConnection(info);
-                connection.ResolvedScheme = info.Scheme;
-                connection.StrictScheme = info.Scheme == "wss";
+                connection = NewPageConnection(info);
             }
             tried = $"{connection.Host}:{connection.Port}";
+            (connection, var isNew) = await RecordForAsync(connection).ConfigureAwait(false);
+            if (pageInfo != null)
+            {
+                connection.ResolvedScheme = pageInfo.Scheme;
+                connection.StrictScheme = pageInfo.Scheme == "wss";
+            }
             string? bearer = null;
             if (!connection.IsLocalhost)
             {
                 try { bearer = await _vault.RetrieveAsync(connection.Id).ConfigureAwait(false); }
                 catch (Exception) { /* The engine can request a PIN when the saved token is unavailable. */ }
             }
-            var response = await _bridge.ConnectAsync(connection, bearer, pairingPin: null, CancellationToken.None).ConfigureAwait(false);
+            using var attempt = new CancellationTokenSource(EngineBridge.AttemptTimeout);
+            var response = await _bridge.ConnectAsync(connection, bearer, pairingPin: null, attempt.Token).ConfigureAwait(false);
             if (response.Status != HandshakeStatus.Ok)
             {
                 var pin = response.Status is HandshakeStatus.PinRequired or HandshakeStatus.PinInvalid;
@@ -454,8 +474,7 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
                 return new LocalPairResult(false, tried, pin ? LocalPairFailure.PinRequired : LocalPairFailure.Rejected);
             }
             await ApplyHandshakeAsync(connection, response).ConfigureAwait(false);
-            if (isNew) await _connections.AddAsync(connection).ConfigureAwait(false);
-            else await _connections.UpdateAsync(connection).ConfigureAwait(false);
+            await KeepRecordAsync(connection, isNew).ConfigureAwait(false);
             await _connections.SetActiveIdAsync(connection.Id).ConfigureAwait(false);
             if (_pageEngine != null) _pageEngine.PairingPrefill = null;
             _diagnostics.Log(DiagnosticLevel.Info, "connections", "Paired with the engine on this computer.");
@@ -467,6 +486,29 @@ internal sealed class EngineAutoConnect : IEngineAutoConnect, IAsyncDisposable
             _diagnostics.Log(DiagnosticLevel.Info, "connections", $"No local engine answered at {tried}: {ex.Message}");
             return new LocalPairResult(false, tried, LocalPairFailure.NotReachable);
         }
+    }
+
+    /// <summary>
+    /// The saved record of this address, else <paramref name="fresh"/> with the id the address had here before (UI test
+    /// 2026-12-29, SI-3): an account's query tabs in this browser are kept under that id.
+    /// </summary>
+    private async Task<(EngineConnection Connection, bool IsNew)> RecordForAsync(EngineConnection fresh)
+    {
+        var saved = (await _connections.ListAsync().ConfigureAwait(false)).FirstOrDefault(c =>
+            c.Host.Equals(fresh.Host, StringComparison.OrdinalIgnoreCase) && c.Port == fresh.Port);
+        if (saved != null) return (saved, false);
+        fresh.Id = await _connections.IdForAddressAsync(fresh.Host, fresh.Port).ConfigureAwait(false);
+        return (fresh, true);
+    }
+
+    /// <summary>
+    /// The page is connected: a record this browser cannot store (its storage is full) does not make that "no engine answered"
+    /// (UI test 2026-12-29, CA-4). The next visit finds the engine again.
+    /// </summary>
+    private async Task KeepRecordAsync(EngineConnection connection, bool isNew)
+    {
+        try { await (isNew ? _connections.AddAsync(connection) : _connections.UpdateAsync(connection)).ConfigureAwait(false); }
+        catch (Exception ex) { _diagnostics.Log(DiagnosticLevel.Warn, "connections", $"The engine's record was not stored: {ex.Message}"); }
     }
 
     private static EngineConnection NewPageConnection(PageEngineInfo info) => new()

@@ -35,7 +35,10 @@ public static partial class BackupArchive
             {
                 using var source = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString());
                 using var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(work, Path.GetFileName(database)), Pooling = false }.ToString());
-                source.Open(); destination.Open(); source.BackupDatabase(destination);
+                source.Open(); destination.Open();
+                // The copy asks for its lock once: without this a backup fails when another connection is just closing the database.
+                using (var wait = source.CreateCommand()) { wait.CommandText = "PRAGMA busy_timeout=5000"; wait.ExecuteNonQuery(); }
+                source.BackupDatabase(destination);
             }
             Directory.CreateDirectory(Path.GetDirectoryName(temporary)!);
             BackupHeader header;
@@ -108,6 +111,7 @@ public static partial class BackupArchive
     private static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 
     /// <summary>Authenticates the entire archive before extracting into a new, private staging directory.</summary>
+    /// <exception cref="DamagedBackupException">The passphrase opened the archive, and its content is damaged.</exception>
     public static BackupPayload ExtractVerified(string path, string passphrase, string destination)
         => ExtractVerified(path, passphrase, destination, root => Directory.CreateDirectory(root));
 
@@ -118,6 +122,12 @@ public static partial class BackupArchive
             throw new ArgumentException("Restore staging must be a new absolute directory.");
         using var input = File.OpenRead(path); using var spool = new EncryptedBackupSpool();
         var header = Decrypt(input, spool, passphrase); spool.Seal();
+        try { return Unpack(spool, header, root, createDirectory); }
+        catch (Exception ex) when (IsDamage(ex)) { throw new DamagedBackupException(ex); }
+    }
+
+    private static BackupPayload Unpack(EncryptedBackupSpool spool, BackupHeader header, string root, Action<string> createDirectory)
+    {
         using var zip = new ZipArchive(spool, ZipArchiveMode.Read, leaveOpen: true);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in zip.Entries)

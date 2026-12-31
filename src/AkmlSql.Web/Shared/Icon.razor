@@ -1,6 +1,7 @@
 @*
     Spec 041 (research R62) — one icon from the vendored Lucide sprite (wwwroot/lib/icons/akml-icons.svg,
-    built by tools/icons/build-sprite.mjs). Strokes are currentColor, so the icon takes the colour of the
+    built by tools/icons/build-sprite.mjs; js/akml-icons.js puts it into the page, so an icon drawn while the engine is down
+    needs no request - UI test 2026-12-29, CN-21). Strokes are currentColor, so the icon takes the colour of the
     text around it in every theme, forced colours included. Decorative by default (hidden from assistive
     technology); pass Label when the icon carries meaning on its own. Names come from tools/icons/icons.json —
     IconSpriteCoverageTests fails when a razor file asks for one the sprite lacks.
@@ -27,7 +28,7 @@ else
     /// <summary>Extra CSS classes appended to <c>akml-icon</c>.</summary>
     [Parameter] public string? Class { get; set; }
 
-    private string Href => "lib/icons/akml-icons.svg#akml-icon-" + Name;
+    private string Href => "#akml-icon-" + Name;
 
     private string CssClass => string.IsNullOrWhiteSpace(Class) ? "akml-icon" : "akml-icon " + Class;
 }

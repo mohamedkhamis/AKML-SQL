@@ -75,6 +75,61 @@ public sealed class EngineAutoConnectPrecedenceTests
         Assert.Equal(EngineConnectFailureKind.Unreachable, auto.LastFailure?.Kind);
     }
 
+    // UI test 2026-12-29, CN-9: after a link drop the bridge dials. A tab that gets the focus, or Try now, wakes that one dialler:
+    // a second one beside it made the page change its message with every attempt.
+    [Fact]
+    public async Task While_the_bridge_dials_a_lost_engine_a_retry_wakes_it_and_dials_nothing_itself()
+    {
+        var bridge = new FakeEngineBridge();
+        await using var auto = Auto(bridge, new FakeConnectionStore(), Page());
+        bridge.SetState(BridgeState.Reconnecting);
+        bridge.SetReconnecting(true, DateTimeOffset.UtcNow.AddSeconds(30));
+
+        await auto.RetryNowAsync();
+        await auto.StartAsync();
+
+        Assert.Equal(1, bridge.Wakes);
+        Assert.Empty(bridge.Handshakes);
+        Assert.Null(auto.LastFailure);
+    }
+
+    // UI test 2026-12-29, CN-9: coming back to the window wakes auto-connect, which closed the socket of an engine being added.
+    [Fact]
+    public async Task While_another_engine_is_being_dialled_a_retry_does_not_dial_beside_it()
+    {
+        var bridge = new FakeEngineBridge();
+        await using var auto = Auto(bridge, new FakeConnectionStore(), Page());
+        bridge.SetState(BridgeState.Connecting);
+
+        await auto.RetryNowAsync();
+        Assert.Empty(bridge.Handshakes);
+
+        bridge.SetState(BridgeState.Failed);
+        await auto.RetryNowAsync();
+        for (var i = 0; i < 100 && bridge.Handshakes.Count == 0; i++) await Task.Delay(20);
+        Assert.Single(bridge.Handshakes);
+    }
+
+    // UI test 2026-12-29, SI-23: Team mode was turned off under a sign-in page. The bridge ended its own reconnect at the PIN,
+    // nobody said so, and the status bar read "Handshake failed." without a way on.
+    [Fact]
+    public async Task A_reconnect_that_ends_at_the_PIN_is_reported_as_needs_pairing()
+    {
+        var bridge = new FakeEngineBridge();
+        await using var auto = Auto(bridge, new FakeConnectionStore(), Page());
+        bridge.LastHandshake = new() { Status = HandshakeStatus.SignInRequired };
+        bridge.SetState(BridgeState.SignInRequired);
+
+        bridge.SetReconnecting(true);
+        bridge.SetState(BridgeState.Reconnecting);
+        Assert.Null(auto.LastFailure);
+        bridge.LastHandshake = new() { Status = HandshakeStatus.PinRequired, TeamMode = "off" };
+        bridge.SetState(BridgeState.Failed);
+
+        Assert.Equal(EngineConnectFailureKind.PairingRequired, auto.LastFailure?.Kind);
+        Assert.Empty(bridge.Handshakes);
+    }
+
     [Fact]
     public async Task A_dangling_active_id_is_cleared_before_using_the_page()
     {

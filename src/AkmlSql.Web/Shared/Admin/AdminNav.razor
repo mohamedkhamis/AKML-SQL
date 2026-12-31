@@ -1,12 +1,10 @@
 @*
     Spec 048 (T069): the Administration pages this user may open.
 *@
-@using AkmlSql.Web.Services
-@inject IServiceProvider Services
 
 <nav class="akml-admin-nav" aria-label="Administration">
     <ul>
-        @foreach (var item in AdminPages.AllowedFor(Services.GetService(typeof(ITeamAccount)) as ITeamAccount))
+        @foreach (var item in Pages)
         {
             <li>
                 <a class="akml-admin-nav-link" href="@item.Href" data-testid="@($"admin-nav-{item.Id}")"
@@ -32,5 +30,7 @@
 </style>
 
 @code {
+    [Parameter, EditorRequired] public IReadOnlyList<AdminPageInfo> Pages { get; set; } = Array.Empty<AdminPageInfo>();
+
     [Parameter] public string? Current { get; set; }
 }

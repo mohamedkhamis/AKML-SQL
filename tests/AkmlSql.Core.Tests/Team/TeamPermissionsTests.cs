@@ -1,4 +1,6 @@
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using AkmlSql.Core.Team;
 using Xunit;
 
@@ -16,6 +18,27 @@ namespace AkmlSql.Core.Tests.Team
             Assert.Equal(9, TeamPermissions.Work.Count);
             Assert.All(TeamPermissions.Administration, id => Assert.True(TeamPermissions.IsAdministration(id)));
             Assert.All(TeamPermissions.Work, id => Assert.False(TeamPermissions.IsAdministration(id)));
+        }
+
+        /// <summary>UI test 2026-12-29, VA-10: the guide named the permissions by their ids only, which the role editor does not show.</summary>
+        [Fact]
+        public void The_guide_names_every_permission_as_the_role_editor_does()
+        {
+            var dir = new DirectoryInfo(System.AppContext.BaseDirectory);
+            while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AKML-SQL.slnx"))) dir = dir.Parent;
+            var topics = Path.Combine(dir!.FullName, "doc", "topics");
+            var guide = File.ReadAllText(Path.Combine(topics, "team-mode.md"));
+
+            var rows = Regex.Matches(guide, @"^\| \*\*(.+?)\*\* \| `([a-z.]+)` \|", RegexOptions.Multiline)
+                .Select(m => (Id: m.Groups[2].Value, Label: m.Groups[1].Value));
+            Assert.Equal(TeamPermissions.All.Select(id => (Id: id, Label: TeamPermissions.Label(id))), rows);
+
+            // The id is only there to find a permission again in an audit entry; the text uses the label.
+            foreach (var topic in Directory.EnumerateFiles(topics, "*.md"))
+            {
+                var text = string.Join("\n", File.ReadLines(topic).Where(line => !line.StartsWith("|", System.StringComparison.Ordinal)));
+                Assert.All(TeamPermissions.All, id => Assert.DoesNotContain("`" + id + "`", text));
+            }
         }
 
         [Fact]

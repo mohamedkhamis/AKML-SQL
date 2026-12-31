@@ -74,7 +74,7 @@ Run these in the browser against the sandbox of §2, or through the Playwright c
 | # | Scenario | Expected | Spec |
 | --- | --- | --- | --- |
 | V1 | Fresh sandbox, Team mode never on: open the app | The workspace appears as before; Settings › Team mode shows the turn-on form (on the server). A remote browser sees `team-enable-unavailable`. | US1-1, FR-001, FR-002, SC-010 |
-| V2 | Turn on Team mode from the form with a paired second browser open | The owner is created; the second browser is disconnected and shows the sign-in page with "Team mode turned on"; the enabling browser reloads signed in as the owner | US1-2, FR-002, FR-003 |
+| V2 | Turn on Team mode from the form with a paired second browser open | The owner is created; the second browser is disconnected and shows the sign-in page with "Team mode was turned on for this AKML server, …" (`signin-reason`), also after a reload; the enabling browser reloads signed in as the owner | US1-2, FR-002, FR-003 |
 | V3 | Signed out: try `/`, `/settings`, `/history`, `/admin` | Only the sign-in page; the editor, formatter and settings never mount. The page-manifest case (`teamMode: true` while the engine is unreachable, for a browser that has never reached the server) is covered by the gate tests (T047). | US1-11, FR-003 |
 | V4 | Create user `ana` (Analyst) with a temporary password; sign in as ana | Forced to the change-password page; the policy enforced (too short, contains the username, a common password); then the workspace and the first-sign-in notice | US1-3, FR-008, FR-009, FR-044 |
 | V5 | Five wrong passwords for `ana` | Locked; the sign-in message never says why; the audit log has `sign_in failed / locked`; an administrator unlocks | US1-4, FR-011 |

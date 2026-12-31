@@ -10,6 +10,7 @@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Models.History
 @using AkmlSql.Core.Team
+@using AkmlSql.Web.Pages.Admin
 @using AkmlSql.Web.Services
 @using Microsoft.AspNetCore.Components.Web
 @using Microsoft.JSInterop
@@ -27,17 +28,18 @@
 @inject INotificationService Notifications
 @inject IServiceProvider Services
 
-<PageTitle>SQL History — AKML SQL</PageTitle>
+<PageTitle>History — AKML SQL</PageTitle>
 
-<div class="akml-page akml-hist">
+<div class="akml-page akml-hist" @ref="_pageRef">
     @* Spec 041 (T203, FR-085): the one page header. *@
     <div class="akml-page-header akml-hist-header" data-testid="page-header">
-        <h1 class="akml-page-title" data-testid="page-title">SQL History</h1>
+        <h1 class="akml-page-title" data-testid="page-title">History</h1>
         <span class="akml-page-spacer"></span>
         <div class="akml-page-actions" data-testid="page-actions">
-            <button type="button" class="akml-btn" @onclick="@(() => LoadAsync(true))" title="Refresh"><Icon Name="refresh-cw" /><span>Refresh</span></button>
-            <select class="akml-select" value="" @onchange="OnExportChanged" title="Export visible entries" aria-label="Export visible entries">
-                <option value="">Export…</option>
+            <button type="button" class="akml-btn" @onclick="@(() => LoadAsync(true))" title="Refresh" data-testid="history-refresh"><Icon Name="refresh-cw" /><span>Refresh</span></button>
+            <select class="akml-select" value="@_exportFormat" @onchange="OnExportChanged" title="Export visible entries" aria-label="Export visible entries"
+                    aria-disabled="@(_exporting > 0 ? "true" : null)" data-testid="history-export">
+                <option value="">@(_exporting > 0 ? "Exporting…" : "Export…")</option>
                 <option value="csv">CSV</option>
                 <option value="json">JSON</option>
                 <option value="sql">SQL</option>
@@ -52,9 +54,12 @@
     }
     @if (ReadOnly)
     {
-        <p class="akml-hint akml-hist-notice akml-hist-review" role="status" data-testid="history-review-banner">
-            <Icon Name="eye" Size="14" /> You are reviewing the history of @ReviewedName. It is read-only.
-        </p>
+        @* UI test 2026-12-29, CB-2: the banner of Saved queries, with its way back. The sentence is one span: its parts are not spread. *@
+        <div class="akml-library-banner akml-hist-review" role="status" data-testid="history-review-banner">
+            <Icon Name="eye" Size="14" />
+            <span>You are reviewing the history of <span dir="auto">@ReviewedName</span>. It is read-only.</span>
+            <button type="button" class="akml-btn akml-btn--compact" data-testid="history-review-leave" @onclick="LeaveReviewAsync">Back to my history</button>
+        </div>
     }
     <!-- Top bar: search + filters -->
     <div class="akml-hist-top">
@@ -69,7 +74,7 @@
                 <option value="">My history</option>
                 @foreach (var user in _users)
                 {
-                    <option value="@user.Id">@UserLabel(user)</option>
+                    <option dir="auto" value="@user.Id">@UserLabel(user)</option>
                 }
             </select>
         }
@@ -107,7 +112,7 @@
     {
         @* Spec 041 (T205, FR-088): what is missing and the two ways forward. *@
         <div class="akml-empty akml-hist-empty" data-testid="history-unavailable">
-            <p class="akml-empty-title">SQL History needs a connected engine</p>
+            <p class="akml-empty-title">History needs a connected engine</p>
             <p>The engine keeps the history SSMS and the web edition share. Pair one, or retry if it is starting.</p>
             <div class="akml-page-actions">
                 <button type="button" class="akml-btn" data-testid="history-retry" @onclick="@(() => LoadAsync(true))">Retry</button>
@@ -159,7 +164,7 @@
                                 <button type="button" class="akml-hist-rowmain" id="@StopId(rowKey)" data-testid="history-row-select"
                                         aria-current="@(_selected?.Id == e.Id ? "true" : null)" tabindex="@(current ? 0 : -1)"
                                         @onfocus="@(() => _focusStop = rowKey)">
-                                    <span class="akml-hist-name">@rv.DisplayName</span>
+                                    <span class="akml-hist-name" dir="auto">@rv.DisplayName</span>
                                     @if (rv.Snippet != null)
                                     {
                                         @* An automatic name (query-NN restarts every day) says nothing about the query: its start does. *@
@@ -182,13 +187,13 @@
                                     </span>
                                 </button>
                                 <input type="checkbox" class="akml-hist-cmp" title="Select for compare" aria-label="Select for compare"
-                                       checked="@_compare.Contains(e.Id)" tabindex="@(current ? 0 : -1)"
+                                       checked="@IsTicked(e.Id)" tabindex="@(current ? 0 : -1)"
                                        @onclick:stopPropagation="true"
                                        @onchange="@(args => ToggleCompare(entry, args))" />
                             </div>
                         }
                     }
-                    @if (_entries.Count == 0 && _loading)
+                    @if (_entries.Count == 0 && (_loading || !_addressRead))
                     {
                         <div class="akml-empty" data-testid="history-loading" role="status">
                             <Icon Name="loader-circle" Class="akml-spin" /><span>Loading history…</span>
@@ -197,9 +202,18 @@
                     else if (_entries.Count == 0)
                     {
                         <div class="akml-empty" data-testid="history-empty">
-                            @if (IsFiltered)
+                            @if (_loadFailed)
+                            {
+                                <span>The history could not be read. Press Refresh to try again.</span>
+                            }
+                            else if (IsFiltered)
                             {
                                 <span>No history entries match the search or filters.</span>
+                            }
+                            else if (ReadOnly)
+                            {
+                                @* CB-2: what the reviewer runs goes to the reviewer's own history. *@
+                                <span><span dir="auto">@(Reviewed is { } person ? (person.IsDeleted ? person.Username : person.DisplayName) : "This person")</span> has no history yet.</span>
                             }
                             else
                             {
@@ -216,17 +230,16 @@
                 </div>
 
                 <div class="akml-hist-versions">
-                    <div class="akml-hist-vhdr">@(_selected == null ? "HISTORY" : $"History for {RowFor(_selected).DisplayName}")</div>
-                    <div class="akml-hist-vlist">
+                    <div class="akml-hist-vhdr">@if (_selected == null) { @("HISTORY") } else { @("History for ")<span dir="auto">@RowFor(_selected).DisplayName</span> }</div>
+                    <div class="akml-hist-vlist" @ref="_versionListRef">
                         @for (int i = 0; i < _versions.Length; i++)
                         {
                             var idx = i;
-                            var vnum = _versions.Length - i;
-                            <button type="button" class="akml-hist-vrow @(_selectedVersion == idx ? "selected" : "")" data-testid="history-version"
-                                    aria-pressed="@(_selectedVersion == idx || (_selectedVersion < 0 && idx == 0) ? "true" : "false")"
+                            <button type="button" class="akml-hist-vrow @(_selectedVersion == idx ? "selected" : "")" data-testid="history-version" id="@VersionId(idx)"
+                                    aria-pressed="@(_selectedVersion == idx ? "true" : "false")"
                                     @onclick="@(() => SelectVersion(idx))">
-                                <span class="akml-hist-vlabel">v@(vnum)@(i == 0 ? " (current)" : "")</span>
-                                <span class="akml-hist-vtime">@VersionTime(_versions[idx].SavedAt)</span>
+                                <span class="akml-hist-vlabel">@VersionName(i)@(i == 0 ? " (current)" : "")</span>
+                                <span class="akml-hist-vtime" title="@VersionPlace(_versions[idx])">@VersionTime(_versions[idx].SavedAt)@(VersionPlace(_versions[idx]) is { } place ? " · " + place : "")</span>
                             </button>
                         }
                     </div>
@@ -236,15 +249,22 @@
             <!-- RIGHT: preview + metadata + actions -->
             <div class="akml-hist-right">
                 <div class="akml-hist-phdr">
-                    <span class="akml-hist-pname">@(_selected == null ? "Preview" : RowFor(_selected).DisplayName)</span>
-                    <span class="akml-hist-ptime">@(_selected == null ? "" : AbsTime(_selected.ExecutedAt))</span>
+                    <span class="akml-hist-pname" dir="auto">@(_selected == null ? "Preview" : RowFor(_selected).DisplayName)</span>
+                    <span class="akml-hist-ptime">@(_selected == null ? "" : AbsTime(AsShown(_selected).ExecutedAt))</span>
                 </div>
                 @if (_selected != null && !_detailLoading && !HasCompleteSql)
                 {
                     <div class="akml-results-warning" role="alert" data-testid="history-excerpt-notice">
-                        The full query could not be loaded, so only its first 500 characters are shown. It cannot be copied,
-                        opened or run until it loads.
-                        <button type="button" class="akml-btn" data-testid="history-detail-retry" @onclick="@(() => SelectAsync(_selected))">Retry</button>
+                        @if (_entryGone)
+                        {
+                            <span>This entry is no longer in History. Press Refresh to read the list again.</span>
+                        }
+                        else
+                        {
+                            <span>The full query could not be loaded, so only its first 500 characters are shown. It cannot be copied,
+                            opened or run until it loads.</span>
+                            <button type="button" class="akml-btn" data-testid="history-detail-retry" @onclick="@(() => SelectAsync(_selected))">Retry</button>
+                        }
                     </div>
                 }
                 <pre class="akml-hist-preview" data-testid="history-preview" aria-busy="@(_detailLoading ? "true" : null)">@if (_selected != null && !_detailLoading)
@@ -257,25 +277,27 @@ else if (_selected == null)
                 <div class="akml-hist-meta-bar">
                     @if (_selected != null)
                     {
-                        <span class="akml-hist-dot is-open"></span>
-                        <span class="akml-hist-mtext">@(_selected.Server)@(string.IsNullOrEmpty(_selected.Database) ? "" : " · " + _selected.Database)</span>
-                        @if (_versions.Length > 0)
+                        <span class="akml-hist-dot @(_selected.IsOpen ? "is-open" : "is-closed")"></span>
+                        var shown = AsShown(_selected);
+                        <span class="akml-hist-mtext" data-testid="history-place">@(shown.Server)@(string.IsNullOrEmpty(shown.Database) ? "" : " · " + shown.Database)</span>
+                        @if (_selectedVersion >= 0)
                         {
-                            <span class="akml-hist-mtext"> · v@(_versions.Length - (_selectedVersion < 0 ? 0 : _selectedVersion)) of @_versions.Length</span>
+                            <span class="akml-hist-mtext"> · @VersionName(_selectedVersion) of @_versions.Length</span>
                         }
                     }
-                    <span class="akml-hist-spacer"></span>
                     @if (_selected != null)
                     {
-                        <button class="akml-btn" @onclick="CopySqlAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-copy">Copy</button>
-                        @if (!ReadOnly)
-                        {
-                            <button class="akml-btn" @onclick="@(() => RenameAsync(_selected))" data-testid="history-rename">Rename</button>
-                            <button class="akml-btn" @onclick="@(() => DeleteAsync(_selected))" data-testid="history-delete">Delete</button>
-                            <button class="akml-btn" @onclick="@(() => RemoveOlderAsync(_selected))" data-testid="history-remove-older">Remove older</button>
-                            <button class="akml-btn" @onclick="ReExecuteAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-reexecute">Re-execute</button>
-                        }
-                        <button class="akml-btn akml-btn--primary" @onclick="OpenInEditorAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-open">Open</button>
+                        <div class="akml-hist-actions">
+                            <button class="akml-btn" @onclick="CopySqlAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-copy">Copy</button>
+                            @if (!ReadOnly)
+                            {
+                                <button class="akml-btn" @onclick="@(() => RenameAsync(_selected))" data-testid="history-rename">Rename…</button>
+                                <button class="akml-btn" @onclick="@(() => DeleteAsync(_selected))" aria-disabled="@(_deleting ? "true" : null)" data-testid="history-delete">Delete…</button>
+                                <button class="akml-btn" @onclick="@(() => RemoveOlderAsync(_selected))" aria-disabled="@(_removingOlder ? "true" : null)" data-testid="history-remove-older">Remove older…</button>
+                                <button class="akml-btn" @onclick="ReExecuteAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-reexecute">Re-execute</button>
+                            }
+                            <button class="akml-btn akml-btn--primary" @onclick="OpenInEditorAsync" disabled="@(!HasCompleteSql)" title="@DetailWait" data-testid="history-open">Open</button>
+                        </div>
                     }
                 </div>
             </div>
@@ -284,8 +306,10 @@ else if (_selected == null)
 
     <!-- Status strip -->
     <div class="akml-hist-status">
-        <span>@(_total == 1 ? "1 entry" : $"{_total:N0} entries")</span>
+        @* UI test 2026-12-29, LN-2: "0 entries" stood beside "Loading…" before anything was read. *@
+        <span role="status" data-testid="history-count">@((_loading || _loadFailed) && _total == 0 ? "" : _total == 1 ? "1 entry" : $"{_total:N0} entries")</span>
         <span class="akml-hist-spacer"></span>
+        <span role="status" class="akml-hist-loading" data-testid="history-export-status">@(_exporting > 0 ? $"Exporting {Entries(_exporting)}…" : null)</span>
         @if (_loading) { <span class="akml-hist-loading">Loading…</span> }
     </div>
 </div>
@@ -300,7 +324,7 @@ else if (_selected == null)
             <div class="akml-dialog-header">
                 <h2 class="akml-dialog-title" id="akml-hist-compare-title">Compare</h2>
             </div>
-            <TextCompareView Left="@_diffLeft" Right="@_diffRight" />
+            <TextCompareView Left="@_diffLeft" Right="@_diffRight" LeftLabel="@_diffLeftLabel" RightLabel="@_diffRightLabel" />
             <div class="akml-dialog-footer">
                 <button type="button" class="akml-btn" @onclick="CloseCompare" data-testid="history-compare-close">Close</button>
             </div>
@@ -316,7 +340,7 @@ else if (_selected == null)
         padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m);
         background-color: var(--akml-surface-panel); border-bottom: 1px solid var(--akml-border-default); }
     .akml-hist-search { flex: 1 1 auto; min-width: 120px; background-color: var(--akml-surface-input);
-        color: var(--akml-text-primary); border: 1px solid var(--akml-border-default);
+        color: var(--akml-text-primary); border: 1px solid var(--akml-border-control);
         border-radius: var(--akml-scalar-radius-xs); padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); }
     /* A long display name in the user picker widened the page at 800 px (final check 2026-12-03, D1): capped, and the
        full name stays in the option list. */
@@ -329,7 +353,8 @@ else if (_selected == null)
        detail pane's buttons never widen the page; the list's one column is held the same way, so a long "History for ..."
        heading is cut with its ellipsis instead of pushing every row's checkbox under the preview. */
     .akml-hist-body { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 42%) minmax(0, 1fr); min-height: 0; }
-    .akml-hist-left { display: grid; grid-template-rows: 1fr auto; grid-template-columns: minmax(0, 1fr); min-height: 0;
+    /* UI test 2026-12-29: 38 % of a row that is as high as its content is next to nothing; the row itself is limited now. */
+    .akml-hist-left { display: grid; grid-template-rows: minmax(0, 1fr) fit-content(38%); grid-template-columns: minmax(0, 1fr); min-height: 0;
         border-right: 1px solid var(--akml-border-default); }
     /* Live QA cycle 2 (M11): at a phone's width the filters wrap and the preview sits under the list, each scrolling on its
        own, instead of two 150 px columns and filters running off the screen. */
@@ -372,26 +397,31 @@ else if (_selected == null)
     .akml-hist-dot.is-open { background-color: var(--akml-status-success); }
     /* Closed is the normal state of a past query, not an error: a hollow neutral ring, not a red dot. */
     .akml-hist-dot.is-closed { background-color: transparent; box-shadow: inset 0 0 0 1px var(--akml-text-secondary); }
+    /* UI test 2026-12-29 (HS-4): on the blue of the chosen row the marks in their own colours were hard to see (the star 1.5:1, the kind
+       of server 3.5:1). There they have the row's colour, and their shape says what they mean. */
+    .akml-hist-row.is-selected :is(.akml-hist-kind, .akml-hist-star.on) { color: inherit; border-color: currentColor; }
+    .akml-hist-row.is-selected .akml-hist-dot.is-open { background-color: currentColor; }
+    .akml-hist-row.is-selected .akml-hist-dot.is-closed { box-shadow: inset 0 0 0 1px currentColor; }
     .akml-hist-snippet { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
                          font-family: var(--akml-type-editor-family); font-size: 11px; color: var(--akml-text-secondary); }
     .akml-hist-count { font-style: italic; }
     .akml-hist-cmp { flex: 0 0 auto; }
     .akml-hist-more { margin: var(--akml-scalar-spacing-s); }
     .akml-hist-versions { border-top: 1px solid var(--akml-border-default); display: flex; flex-direction: column;
-        max-height: 38%; background-color: var(--akml-surface-panel); }
+        min-height: 0; background-color: var(--akml-surface-panel); }
     .akml-hist-vhdr { padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
         color: var(--akml-text-secondary); font-size: 11px; font-weight: var(--akml-type-chrome-weight);
         text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .akml-hist-vlist { overflow: auto; }
-    .akml-hist-vrow { width: 100%; display: flex; justify-content: space-between; cursor: pointer;
+    .akml-hist-vrow { width: 100%; display: flex; justify-content: space-between; gap: var(--akml-scalar-spacing-s); cursor: pointer;
         padding: 2px var(--akml-scalar-spacing-s); }
     .akml-hist-vrow:hover { background-color: var(--akml-surface-hover); }
     .akml-hist-vrow.selected { background-color: var(--akml-surface-selection); }
-    .akml-hist-vlabel { color: var(--akml-text-link); }
-    .akml-hist-vtime { color: var(--akml-text-secondary); font-size: 11px; }
+    .akml-hist-vlabel { color: var(--akml-text-link); white-space: nowrap; }
+    .akml-hist-vtime { color: var(--akml-text-secondary); font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .akml-hist-right { display: flex; flex-direction: column; min-height: 0; min-width: 0;
         background-color: var(--akml-editor-popupbackground); }
-    .akml-hist-phdr { display: flex; justify-content: space-between; align-items: center;
+    .akml-hist-phdr { display: flex; justify-content: space-between; align-items: center; gap: var(--akml-scalar-spacing-s);
         padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m);
         background-color: var(--akml-surface-elevated); border-bottom: 1px solid var(--akml-border-default); }
     .akml-hist-pname { font-weight: var(--akml-type-chrome-weight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -407,12 +437,15 @@ else if (_selected == null)
     .akml-hist-preview .tok-string { color: var(--akml-syntax-string); }
     .akml-hist-preview .tok-comment { color: var(--akml-syntax-comment); font-style: italic; }
     .akml-hist-preview .hit { background-color: var(--akml-history-matchhighlight); }
+    [data-akml-theme="high-contrast"] .akml-hist-preview .hit { color: var(--akml-text-onaccent); }
     /* Nothing selected: the pane says what it is for, rather than standing empty. */
     .akml-hist-preview-empty { color: var(--akml-text-secondary); font-family: var(--akml-type-chrome-family); font-size: var(--akml-type-chrome-size); }
     .akml-hist-meta-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--akml-scalar-spacing-xs);
         padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m);
         border-top: 1px solid var(--akml-border-default); background-color: var(--akml-surface-elevated); }
     .akml-hist-mtext { color: var(--akml-text-primary); font-size: 11px; }
+    /* The buttons stay together: beside a long name of a database they go to a line of their own, not the last one alone. */
+    .akml-hist-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--akml-scalar-spacing-xs); margin-left: auto; }
     .akml-hist-status { display: flex; align-items: center; padding: 2px var(--akml-scalar-spacing-m);
         color: var(--akml-text-secondary); font-size: 11px; border-top: 1px solid var(--akml-border-default); }
     .akml-hist-loading { font-style: italic; }
@@ -423,7 +456,7 @@ else if (_selected == null)
     .akml-hist-compare-body .akml-hist-preview { margin: 0; overflow: auto; }
     .akml-hist-fav.is-active { color: var(--akml-status-warning); }
     .akml-hist-notice { display: flex; align-items: center; gap: var(--akml-scalar-spacing-xs); margin: 0; padding: 0 var(--akml-scalar-spacing-m); }
-    .akml-hist-review { color: var(--akml-text-primary); }
+    .akml-hist-review { margin: 0 var(--akml-scalar-spacing-m); }
 </style>
 
 @code {
@@ -433,7 +466,7 @@ else if (_selected == null)
     private HistoryEntryDto? _selected;
     private string _previewSql = string.Empty;
     private HistoryVersionDto[] _versions = Array.Empty<HistoryVersionDto>();
-    private int _selectedVersion = -1;   // -1 == current (the entry itself / newest version)
+    private int _selectedVersion = -1;   // the version on the screen; -1: none of them is (the entry's own text is)
 
     // Per-entry derived display values computed once per load (keyed by entry id) so the render tree
     // never re-runs the regex/date/relative-time work per row per render. See RebuildRowViews.
@@ -466,12 +499,14 @@ else if (_selected == null)
     private bool _loading;
 
     private readonly HashSet<string> _collapsed = new();
-    private readonly List<long> _compare = new();   // up to 2 ids selected for compare
+    private readonly List<HistoryEntryDto> _compare = new();   // up to 2 entries ticked for compare; a search may have hidden them
+    private bool IsTicked(long id) => _compare.Exists(e => e.Id == id);
     private bool _compareOpen;
     private string _diffLeft = string.Empty;
     private string _diffRight = string.Empty;
+    private string _diffLeftLabel = string.Empty;
+    private string _diffRightLabel = string.Empty;
 
-    private IJSObjectReference? _downloadModule;
     private IJSObjectReference? _ui;
 
     // Review WEB-17: every search gets a number; only the latest one's rows are shown, and a Load more page belongs to the
@@ -489,13 +524,22 @@ else if (_selected == null)
     /// <summary>The preview holds the whole query (the entry's full text, or a stored version): it may be copied, opened, run.</summary>
     private bool HasCompleteSql => !_detailLoading && (_fullSqlLoaded || _selectedVersion >= 0);
 
+    /// <summary>The entry that is shown does not exist any more: nothing is to be loaded again.</summary>
+    private bool _entryGone;
+
     private string? DetailWait => _detailLoading ? "Wait for the entry to load"
+        : _entryGone && !HasCompleteSql ? "This entry is no longer in History"
         : !HasCompleteSql ? "The full query could not be loaded; only its first 500 characters are shown" : null;
 
     // Review WEB-13: the list's one tab stop — a group header ("g:<bucket>") or an entry ("r:<id>") — moved by the arrow keys.
     private ElementReference _listRef;
     private string? _focusStop;
     private string? _focusAfterRender;
+    private ElementReference _versionListRef;
+    private bool _revealVersion;         // scroll the version just marked into view: an old one is far down the list
+    private static string VersionId(int idx) => "akml-hist-version-" + idx;
+    private ElementReference _pageRef;
+    private string? _focusIfLost;   // a selector: what takes the focus when the pressed button went away
     private string? _trappedListId;
 
     private static string GroupStop(string bucket) => "g:" + bucket;
@@ -584,10 +628,24 @@ else if (_selected == null)
             catch (JSDisconnectedException) { }
             catch (InvalidOperationException) { }
         }
+        if (_revealVersion && _ui != null)
+        {
+            _revealVersion = false;
+            try { await _ui.InvokeVoidAsync("revealInList", _versionListRef, VersionId(_selectedVersion)); }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+        }
         if (_focusAfterRender is { } id && _ui != null)
         {
             _focusAfterRender = null;
             try { await _ui.InvokeVoidAsync("focusById", id); }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+        }
+        if (_focusIfLost is { } near && _ui != null)
+        {
+            _focusIfLost = null;
+            try { await _ui.InvokeVoidAsync("focusIfLost", _pageRef, near); }
             catch (JSException) { }
             catch (JSDisconnectedException) { }
         }
@@ -596,10 +654,17 @@ else if (_selected == null)
     protected override async Task OnInitializedAsync()
     {
         await Theme.InitializeAsync();
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        var linked = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
+        var ofAnother = linked != null && await AddressOwnerAsync(linked) is { } owner && owner != Me;
+        if (_disposed) return;
+        // Not before it is known whose address it is: a reconnect would read the review of the person before.
         SqlConn.StateChanged += OnConnChanged;
         Bridge.StateChanged += OnBridgeStateChanged;
-        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
-        _reviewUserId = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
+        _addressRead = true;
+        _lastReviewParameter = ReviewUser;
+        if (ofAnother) Nav.NavigateTo(Nav.GetUriWithQueryParameter("user", (string?)null), replace: true);
+        else SetReviewed(linked);
         await LoadAsync(true);
         if (CanReview) await LoadUsersAsync();
     }
@@ -608,20 +673,54 @@ else if (_selected == null)
 
     private ITeamAccount? _team;
     [SupplyParameterFromQuery(Name = "user")] public string? ReviewUser { get; set; }
-    private bool _queryApplied;
+    private bool _addressRead;
     private string? _lastReviewParameter;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_queryApplied && ReviewUser == _lastReviewParameter) return;
-        _queryApplied = true; _lastReviewParameter = ReviewUser;
+        if (!_addressRead || ReviewUser == _lastReviewParameter) return;
+        _lastReviewParameter = ReviewUser;
         var next = CanReview && !string.IsNullOrEmpty(ReviewUser) ? ReviewUser : null;
         if (next == _reviewUserId) return;
-        _reviewUserId = next;
+        SetReviewed(next);
         _compare.Clear(); ClearDetail();
         await LoadAsync(true);
     }
     private string? _reviewUserId;
+
+    private void SetReviewed(string? user)
+    {
+        _reviewUserId = user;
+        if (user != null) _ = OwnAddressAsync(user);
+    }
+
+    // Review of CB-2, as on Saved queries: a session that ends leaves the address, so the next reviewer who signed in on that tab read, and
+    // was recorded for, a review of the one before.
+
+    /// <summary>The account; empty without Team mode.</summary>
+    private string Me => _team?.Account?.UserId ?? string.Empty;
+
+    private async Task<string?> AddressOwnerAsync(string reviewed)
+    {
+        try { return await AddressScriptAsync() is { } script ? await script.InvokeAsync<string?>("addressOwner", reviewed, "history") : null; }
+        catch (JSException) { return null; }
+        catch (JSDisconnectedException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private async Task OwnAddressAsync(string reviewed)
+    {
+        try { if (await AddressScriptAsync() is { } script) await script.InvokeVoidAsync("ownAddress", Me, reviewed, "history"); }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    private Task<IJSObjectReference?>? _addressScript;
+
+    private Task<IJSObjectReference?> AddressScriptAsync() =>
+        _addressScript ??= JS.InvokeAsync<IJSObjectReference?>("import", "./js/akml-library-list.js").AsTask();
+
     private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
 
     /// <summary>activity.review in Team mode: the User picker, and another user's history read-only.</summary>
@@ -632,7 +731,9 @@ else if (_selected == null)
     /// <summary>Another user's history: no favourite, rename, delete, remove older or re-execute; open, copy and compare work.</summary>
     private bool ReadOnly => _reviewUserId != null;
 
-    private string ReviewedName => _users.FirstOrDefault(u => u.Id == _reviewUserId) is { } user ? UserLabel(user) : "another user";
+    private DirectoryUserDto? Reviewed => _users.FirstOrDefault(u => u.Id == _reviewUserId);
+
+    private string ReviewedName => Reviewed is { } user ? UserLabel(user) : "another user";
 
     /// <summary>"Ana (ana)", or "{username} (deleted account)" for an account that was deleted (its history stays until retention).</summary>
     internal static string UserLabel(DirectoryUserDto user) =>
@@ -652,10 +753,20 @@ else if (_selected == null)
     private async Task OnReviewUserChanged(ChangeEventArgs e)
     {
         var id = e.Value?.ToString();
-        _reviewUserId = string.IsNullOrEmpty(id) ? null : id;
+        var user = string.IsNullOrEmpty(id) ? null : id;
+        // The address first, as on Saved queries: a reload or Back shows the history that is on screen.
+        _lastReviewParameter = user;
+        Nav.NavigateTo(Nav.GetUriWithQueryParameter("user", user), replace: true);
+        SetReviewed(user);
         _compare.Clear();
         ClearDetail();
         await LoadAsync(true);
+    }
+
+    private Task LeaveReviewAsync()
+    {
+        _focusAfterRender = "akml-hist-user";   // the button goes with the banner
+        return OnReviewUserChanged(new ChangeEventArgs { Value = string.Empty });
     }
 
     private void OnConnChanged() => InvokeAsync(StateHasChanged);
@@ -670,28 +781,48 @@ else if (_selected == null)
             else StateHasChanged();
         });
 
+    private bool _loadFailed;   // no answer, or a refusal: an empty list does not mean that there is no history
+    private object? _listed;    // the search, the filters and the person that the list was read for
+
+    // The names in the lists so far. The engine compares a name with its letter case; a person who types db:northwind does not.
+    private readonly HashSet<string> _seenServers = new(StringComparer.OrdinalIgnoreCase), _seenDatabases = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string? AsWritten(string? typed, HashSet<string> seen) =>
+        typed != null && seen.TryGetValue(typed, out var written) ? written : typed;
+
     private async Task LoadAsync(bool reset)
     {
         // Review WEB-17: a new search (or filter) replaces one still loading — it used to be dropped, leaving the old
         // search's rows under the new controls. Load more waits for the current load instead of mixing pages.
         if (_loading && !reset) return;
+        // GR-15: what is typed now is searched now; a page of the search before it does not belong under it.
+        if (!string.Equals(_search, _loadedSearch, StringComparison.Ordinal)) reset = true;
+        if (reset) _searchPause?.Cancel();
+        _loadedSearch = _search;
         int generation = ++_loadGeneration;
+        HistoryEntryDto? changed = null;
+        // HS-1: the same list again (Refresh, after a change, the engine back) shows as many entries as before, and an entry that ran
+        // again meanwhile is found under its new id.
+        var asked = (_search, _server, _database, _kind, _favoritesOnly, _reviewUserId);
+        bool again = reset && asked.Equals(_listed);
         _loading = true;
         StateHasChanged();
         try
         {
-            // Spec 042 (FR-070): a kind: term is a filter, not words for the full-text index.
+            // Spec 042 (FR-070): a kind: term is a filter, not words for the full-text index; so are the other terms the box names (RT-19).
             var parsed = WebHistoryLogic.ParseSearch(_search);
             var request = new HistorySearchRequest
             {
                 SearchText = parsed.Text,
                 Kind = parsed.Kind ?? _kind,
-                Server = _server,
-                Database = _database,
-                FavoritesOnly = _favoritesOnly,
+                Server = AsWritten(parsed.Server, _seenServers) ?? _server,
+                Database = AsWritten(parsed.Database, _seenDatabases) ?? _database,
+                NameFilter = parsed.Name,
+                FavoritesOnly = _favoritesOnly || parsed.Starred,
                 Deduplicate = true,
                 Offset = reset ? 0 : _entries.Count,
-                Limit = PageSize,
+                // Some rows after the chosen one: a new query pushed the last row off the list, and the text that was being read with it.
+                Limit = again ? Math.Max(Math.Max(PageSize, _entries.Count), _entries.FindIndex(e => e.Id == _selected?.Id) + 1 + RowsAfterChosen) : PageSize,
                 // Spec 048 (FR-043): a reviewer reads another user's history; the engine refuses it without activity.review.
                 ForUserId = _reviewUserId,
             };
@@ -705,13 +836,32 @@ else if (_selected == null)
                 _entries.Clear();
                 _rowViews.Clear();
             }
+            _loadFailed = !resp.Success;
+            _listed = asked;
             if (resp.Entries != null) _entries.AddRange(resp.Entries);
             _total = resp.TotalCount;
-            (_servers, _databases) = WebHistoryLogic.DeriveSources(_entries);
+            (_servers, _databases) = WebHistoryLogic.DeriveSources(_entries, _server, _database);
+            _seenServers.UnionWith(_servers);
+            _seenDatabases.UnionWith(_databases);
             RebuildRowViews();
 
+            if (again)
+            {
+                for (var i = 0; i < _compare.Count; i++)
+                    if (Listed(_compare[i]) is { } run && !IsTicked(run.Id)) _compare[i] = run;
+            }
+
             // Keep the selection if it is still present; otherwise clear the detail panes.
-            if (_selected != null && _entries.All(e => e.Id != _selected.Id)) ClearDetail();
+            if (_selected is { } chosen)
+            {
+                // HS-1: the query ran again, changed: the versions are read again, or "(current)" stands at one that is not the newest.
+                // The version that is read stays; it is what the actions take.
+                var kept = again ? Listed(chosen) : _entries.Find(e => e.Id == chosen.Id);
+                if (kept == null) ClearDetail();
+                else if (kept.Id != chosen.Id || kept.VersionCount != chosen.VersionCount || kept.ContentHash != chosen.ContentHash) changed = kept;
+                else _selected = kept;
+                if (kept != null && _focusStop == RowStop(chosen.Id)) _focusStop = RowStop(kept.Id);
+            }
         }
         finally
         {
@@ -721,21 +871,33 @@ else if (_selected == null)
                 StateHasChanged();
             }
         }
+        if (changed != null) await SelectAsync(changed, refresh: true);
     }
 
-    private async Task SelectAsync(HistoryEntryDto entry)
+    private const int RowsAfterChosen = 20;
+
+    /// <summary>The entry as the list has it now: the same run, else the row that the run belongs to. Null when it is not listed.</summary>
+    private HistoryEntryDto? Listed(HistoryEntryDto entry) =>
+        _entries.Find(e => e.Id == entry.Id) ?? _entries.Find(e => HistoryRow.IsSame(e, entry));
+
+    /// <param name="refresh">The query was chosen already and is read again: what is on the screen stays until then, and with it the
+    /// focus; after it the version that is read by then.</param>
+    private async Task SelectAsync(HistoryEntryDto entry, bool refresh = false)
     {
         // Review WEB-16: the heading changes at once, so the preview and the versions must too — never the previous entry's
         // SQL under this entry's name, where Open or Re-execute would use it.
         int request = ++_detailRequest;
         _selected = entry;
-        _focusStop = RowStop(entry.Id);
-        _selectedVersion = -1;
-        _previewSql = string.Empty;
-        _versions = Array.Empty<HistoryVersionDto>();
-        _detailLoading = true;
-        _fullSqlLoaded = false;
-        RecomputePreviewSegments();
+        if (!refresh)
+        {
+            _focusStop = RowStop(entry.Id);
+            _selectedVersion = -1;
+            _previewSql = string.Empty;
+            _versions = Array.Empty<HistoryVersionDto>();
+            _detailLoading = true;
+            _fullSqlLoaded = _entryGone = false;
+            RecomputePreviewSegments();
+        }
         StateHasChanged();
 
         // Re-review REV-02: the search result carries only the first 500 characters of the query. When the full text cannot be
@@ -746,18 +908,36 @@ else if (_selected == null)
         try { sql = await HistorySvc.GetFullSqlAsync(entry.Id, CancellationToken.None); }
         catch (Exception ex) { Diagnostics.Log(DiagnosticLevel.Warn, "history", $"Full SQL failed: {ex.GetType().Name}"); }
         if (request != _detailRequest) return;   // another entry was selected (or the selection went) meanwhile
+        bool gone = sql == null && await IsGoneAsync(entry.Id);
+        if (request != _detailRequest) return;
 
         var versions = Array.Empty<HistoryVersionDto>();
         try { versions = await HistorySvc.GetVersionsAsync(entry.Id, CancellationToken.None) ?? versions; }
         catch (Exception ex) { Diagnostics.Log(DiagnosticLevel.Warn, "history", $"Versions failed: {ex.GetType().Name}"); }
         if (request != _detailRequest) return;
 
+        // UI test 2026-12-29, HS-1: the entry is one of the versions, with a filter often not the newest. That one is marked, and
+        // the text, the place and the actions are its own. Before, "(current)" was marked beside an earlier version's text.
+        var reading = refresh && HasCompleteSql ? _previewSql : null;
+        (_versions, var own) = HistoryEntryVersions.For(entry, sql, versions);
         _fullSqlLoaded = sql != null;
+        _entryGone = gone;
         _previewSql = sql ?? entry.SqlText ?? string.Empty;
-        _versions = versions;
         _detailLoading = false;
+        _selectedVersion = -1;
+        SelectVersion(reading != null && VersionOf(reading) is >= 0 and var stay ? stay : own);
+        _revealVersion = _selectedVersion > 0;
         RecomputePreviewSegments();
         StateHasChanged();
+    }
+
+    /// <summary>The version with this text. The same text with other spaces, run since, is the same version and has the newer text.</summary>
+    private int VersionOf(string sql)
+    {
+        int at = Array.FindIndex(_versions, v => v.SqlText == sql);
+        if (at >= 0) return at;
+        var hash = HistoryEntryVersions.HashOf(sql);
+        return Array.FindIndex(_versions, v => HistoryEntryVersions.HashOf(v.SqlText) == hash);
     }
 
     private void SelectVersion(int idx)
@@ -768,11 +948,33 @@ else if (_selected == null)
         RecomputePreviewSegments();
     }
 
+    /// <summary>Where a version ran, when the versions of the query did not all run in one place; else null.</summary>
+    private string? VersionPlace(HistoryVersionDto version) =>
+        _versions.All(v => v.Server == version.Server && v.Database == version.Database)
+            ? null
+            : string.Join(" · ", new[] { version.Server, version.Database }.Where(s => !string.IsNullOrEmpty(s)));
+
+    /// <summary>The entry as the version on screen: when, where and on which kind of server that one ran (the runs of one query can
+    /// be of different databases). Everything that says or uses a place takes it from here.</summary>
+    private HistoryEntryDto AsShown(HistoryEntryDto entry)
+    {
+        if (_selectedVersion < 0 || _selected?.Id != entry.Id) return entry;
+        var version = _versions[_selectedVersion];
+        return new HistoryEntryDto
+        {
+            Id = entry.Id, TabTitle = entry.TabTitle, SqlText = version.SqlText, ExecutedAt = version.SavedAt,
+            Server = version.Server, Database = version.Database, Kind = version.Kind ?? entry.Kind,
+        };
+    }
+
+    /// <summary>"v2": the oldest version is v1.</summary>
+    private string VersionName(int index) => $"v{_versions.Length - index}";
+
     private void ClearDetail()
     {
         _detailRequest++;           // a details load still on its way belongs to nothing now
         _detailLoading = false;
-        _fullSqlLoaded = false;
+        _fullSqlLoaded = _entryGone = false;
         _selected = null;
         _previewSql = string.Empty;
         _versions = Array.Empty<HistoryVersionDto>();
@@ -780,10 +982,21 @@ else if (_selected == null)
         RecomputePreviewSegments();
     }
 
-    private void OnSearchInput(ChangeEventArgs e)
+    /// <summary>UI test 2026-12-29, GR-15: the pause in typing after which the search runs (as Saved queries does).</summary>
+    internal const int SearchPauseMs = 300;
+
+    private CancellationTokenSource? _searchPause;
+    private string _loadedSearch = string.Empty;
+
+    private async Task OnSearchInput(ChangeEventArgs e)
     {
         _search = e.Value?.ToString() ?? string.Empty;
         RecomputePreviewSegments();   // highlight terms changed → refresh the cached preview segments
+        _searchPause?.Cancel();
+        var pause = _searchPause = new CancellationTokenSource();
+        await Task.Delay(SearchPauseMs, pause.Token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        if (pause.IsCancellationRequested) return;   // more typing, Enter, a filter, or the page is gone
+        if (!string.Equals(_search, _loadedSearch, StringComparison.Ordinal)) await LoadAsync(true);
     }
 
     private async Task OnSearchKey(KeyboardEventArgs e)
@@ -839,27 +1052,90 @@ else if (_selected == null)
         var on = args.Value is bool b && b;
         if (on)
         {
-            if (!_compare.Contains(entry.Id))
+            if (!IsTicked(entry.Id))
             {
                 if (_compare.Count == 2) _compare.RemoveAt(0);   // keep the two most recent picks
-                _compare.Add(entry.Id);
+                _compare.Add(entry);
             }
         }
         else
         {
-            _compare.Remove(entry.Id);
+            _compare.RemoveAll(e => e.Id == entry.Id);
         }
     }
 
     private async Task OpenCompareAsync()
     {
         if (_compare.Count != 2) return;
-        var diff = await HistorySvc.GetDiffAsync(_compare[0], _compare[1], CancellationToken.None);
-        if (diff == null) { Notifications.Notify("Compare failed.", NotificationKind.Error); return; }
-        _diffLeft = diff.Value.left;
-        _diffRight = diff.Value.right;
+        // HS-1: of the entry in the detail pane, the version on the screen; of another one, the run the list shows.
+        var (left, right) = (SideOf(_compare[0]), SideOf(_compare[1]));
+        var diff = await HistorySvc.GetDiffAsync(_compare[0].Id, _compare[1].Id, CancellationToken.None);
+        if (_disposed) return;
+        if (diff == null)
+        {
+            var gone = await UntickGoneAsync();
+            if (_disposed) return;
+            if (gone.Count == 0) { Notifications.Notify("The entries could not be compared. Try again.", NotificationKind.Error); return; }
+            Notifications.Notify(gone.Count == 1
+                ? $"“{DisplayNameFor(gone[0])}” is no longer in History. Choose another entry to compare."
+                : "The entries are no longer in History. Choose others to compare.", NotificationKind.Info);
+            await LoadAsync(true);
+            return;
+        }
+        _diffLeft = left.Sql ?? diff.Value.left;
+        _diffRight = right.Sql ?? diff.Value.right;
+        (_diffLeftLabel, _diffRightLabel) = (left.Label, right.Label);
         _compareFocusPending = !_compareOpen;
         _compareOpen = true;
+    }
+
+    /// <summary>HS-1: takes the ticks away of entries that do not exist any more (removed as older, or in another window), or the button
+    /// goes on counting them. The entries that lost theirs.</summary>
+    private async Task<IReadOnlyList<HistoryEntryDto>> UntickGoneAsync()
+    {
+        if (_compare.Count == 0) return Array.Empty<HistoryEntryDto>();
+        var texts = await TextsInTimeAsync(_compare.Select(e => e.Id).ToArray());
+        if (texts == null) return Array.Empty<HistoryEntryDto>();
+        var gone = _compare.Where(e => !texts.ContainsKey(e.Id)).ToList();
+        bool hadButton = _compare.Count == 2;
+        _compare.RemoveAll(gone.Contains);
+        if (hadButton && _compare.Count < 2) _focusIfLost = ".akml-hist-search";   // the button went away
+        return gone;
+    }
+
+    private async Task<IReadOnlyDictionary<long, string>?> TextsInTimeAsync(long[] ids)
+    {
+        using var limit = new CancellationTokenSource(HistoryService.CountLimit);
+        try { return await HistorySvc.GetFullSqlAsync(ids, limit.Token); }
+        catch (Exception ex)
+        {
+            Diagnostics.Log(DiagnosticLevel.Warn, "history", $"Full SQL failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>The engine says that the entry does not exist (any more). No answer is not that.</summary>
+    private async Task<bool> IsGoneAsync(long id) => await TextsInTimeAsync(new[] { id }) is { } texts && !texts.ContainsKey(id);
+
+    /// <summary>The entry was deleted in another window: says it and shows the list as it is now.</summary>
+    private Task SayGoneAsync(HistoryEntryDto entry)
+    {
+        Notifications.Notify("This entry is no longer in History.", NotificationKind.Info);
+        return AfterDeletionAsync(entry);
+    }
+
+    /// <summary>One side of the comparison: what it is, and its text when the page already has it whole.</summary>
+    private (string Label, string? Sql) SideOf(HistoryEntryDto entry)
+    {
+        if (_selected?.Id == entry.Id && HasCompleteSql)
+        {
+            var version = _selectedVersion >= 0 && _versions.Length > 1 ? VersionName(_selectedVersion) : null;
+            return (Label(AsShown(_selected), version), _previewSql);
+        }
+        return (Label(entry, null), null);
+
+        static string Label(HistoryEntryDto shown, string? version) =>
+            string.Join(" · ", new[] { DisplayNameFor(shown), version, ServerDb(shown) }.Where(part => !string.IsNullOrEmpty(part)));
     }
 
     // UI review 2026-12-03, PS7: the comparison's focus lifecycle, acted on after the render that shows or removes it.
@@ -900,35 +1176,130 @@ else if (_selected == null)
             entry.TabTitle = name.Trim();
             await LoadAsync(true);
         }
+        else if (await IsGoneAsync(entry.Id)) await SayGoneAsync(entry);
+        else Notifications.Notify("The entry could not be renamed. Try again.", NotificationKind.Error);
     }
+
+    private bool _deleting;
 
     private async Task DeleteAsync(HistoryEntryDto entry)
     {
-        if (!await Dialogs.ConfirmAsync(new DialogRequest
+        if (_deleting) return;
+        _deleting = true;   // before the first await: a second press asks no second question
+        try { await AskAndDeleteAsync(entry); }
+        finally { _deleting = false; }
+    }
+
+    private async Task AskAndDeleteAsync(HistoryEntryDto entry)
+    {
+        // UI test 2026-12-29, HS-3: the engine is asked what goes. The entry's own numbers are of the runs that match the search, read
+        // with the list; every run of the query goes, also one added since.
+        var reviewed = _reviewUserId;
+        var goes = await HistorySvc.CountDeletionAsync(new[] { entry.Id }, CancellationToken.None);
+        bool gone = goes is { Versions: 0 } || goes == null && await IsGoneAsync(entry.Id);
+        if (_disposed || _selected?.Id != entry.Id || _reviewUserId != reviewed) return;   // moved on to something else meanwhile
+        if (gone)
         {
-            Title = "Delete history entry",
-            Message = $"Delete “{RowFor(entry).DisplayName}” from SQL History? This cannot be undone.",
-            ConfirmLabel = "Delete",
-            Destructive = true,
-        })) return;
-        await HistorySvc.DeleteAsync(new[] { entry.Id }, CancellationToken.None);
+            await SayGoneAsync(entry);
+            return;
+        }
+        var again = string.Empty;
+        while (true)
+        {
+            if (!await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Delete history entry",
+                Message = $"{again}Delete “{RowFor(entry).DisplayName}” from History? {HistoryDeletionText.For(1, goes?.Runs, goes?.Versions, "deleted")} This cannot be undone.",
+                ConfirmLabel = "Delete",
+                Destructive = true,
+            })) return;
+            // A run recorded while the question was open goes too. More than the question named is asked about again.
+            if (goes is not { } named || await HistorySvc.CountDeletionAsync(new[] { entry.Id }, CancellationToken.None) is not { } now
+                || now.Runs <= named.Runs && now.Versions <= named.Versions) break;
+            (goes, again) = (now, "This query ran again meanwhile. ");
+        }
+        if (await HistorySvc.DeleteAsync(new[] { entry.Id }, CancellationToken.None) == 0)
+        {
+            if (await IsGoneAsync(entry.Id)) await SayGoneAsync(entry);   // in another window, while the question was open
+            else Notifications.Notify("The entry could not be deleted. Try again.", NotificationKind.Error);
+            return;
+        }
+        await AfterDeletionAsync(entry);
+    }
+
+    private async Task AfterDeletionAsync(HistoryEntryDto entry)
+    {
+        int at = VisibleEntries().FindIndex(e => e.Id == entry.Id);
+        _compare.RemoveAll(e => HistoryRow.IsSame(e, entry));
         ClearDetail();
         await LoadAsync(true);
+
+        // UI test 2026-12-29: the entry that takes its place is chosen, as in Snippets: the focus fell to the page with the Delete button.
+        var left = VisibleEntries();
+        var next = left.Count == 0 || at < 0 ? null : left[Math.Min(at, left.Count - 1)];
+        _focusIfLost = next == null ? ".akml-hist-search" : "#" + StopId(RowStop(next.Id));
+        if (next != null) await SelectAsync(next);
     }
+
+    private List<HistoryEntryDto> VisibleEntries() => _entries.Where(e => !_collapsed.Contains(RowFor(e).Bucket)).ToList();
+
+    private bool _removingOlder;
 
     private async Task RemoveOlderAsync(HistoryEntryDto entry)
     {
+        if (_removingOlder) return;
+        _removingOlder = true;   // before the first await: a second press asks no second question
+        try { await AskAndRemoveOlderAsync(entry); }
+        finally { _removingOlder = false; }
+    }
+
+    private async Task AskAndRemoveOlderAsync(HistoryEntryDto entry)
+    {
+        // UI test 2026-12-29, HS-2: whole entries go, those that last ran before this one; it and newer ones keep all their versions.
+        // They used to lose every run of before it, under a question that spoke of older entries.
+        var reviewed = _reviewUserId;
+        var (answer, older) = await HistorySvc.CountOlderAsync(entry.Id, keepFavorites: true, CancellationToken.None);
+        bool gone = answer == HistoryAnswer.Gone || older == null && await IsGoneAsync(entry.Id);
+        if (_disposed || _selected?.Id != entry.Id || _reviewUserId != reviewed) return;   // moved on to something else meanwhile
+        if (gone)
+        {
+            await SayGoneAsync(entry);
+            return;
+        }
+        if (older == 0)
+        {
+            Notifications.Notify("There are no older entries to remove. Favorites are kept.", NotificationKind.Info);
+            return;
+        }
+        // HS-1: the entry's own time, not that of the version on the screen; and all entries, also those a search leaves out.
+        var time = AbsTime(entry.ExecutedAt);
+        var hidden = IsFiltered ? " Entries that the search or the filters hide are removed too." : null;
         if (!await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = "Remove older entries",
-            Message = "Remove every entry older than this one? Favorites are kept.",
+            Message = older is { } n
+                ? $"Remove the {Entries(n)} that last ran before this one ({time}), with all {(n == 1 ? "its" : "their")} runs and versions? Favorites are kept.{hidden} This cannot be undone."
+                : $"Remove what is older than this entry ({time})? Favorites are kept.{hidden} How many entries go is not known, and this one and newer ones can lose earlier runs and versions. This cannot be undone.",
             ConfirmLabel = "Remove",
             Destructive = true,
         })) return;
-        var n = await HistorySvc.RemoveOlderThanAsync(entry.Id, keepFavorites: true, CancellationToken.None);
-        Notifications.Notify($"Removed {n} older entr{(n == 1 ? "y" : "ies")}.", NotificationKind.Success);
-        await LoadAsync(true);
+
+        var (done, removed, runs) = await HistorySvc.RemoveOlderEntriesAsync(entry.Id, keepFavorites: true, CancellationToken.None);
+        if (_disposed) return;
+        if (done == HistoryAnswer.Gone)
+        {
+            await SayGoneAsync(entry);
+            return;
+        }
+        if (done == HistoryAnswer.None)
+            Notifications.Notify("The engine did not confirm the removal. Check the list and try again.", NotificationKind.Error);
+        else
+            Notifications.Notify(removed is { } entries ? $"Removed {entries:N0} older {(entries == 1 ? "entry" : "entries")}." : $"Removed {runs:N0} older {(runs == 1 ? "run" : "runs")}.", NotificationKind.Success);
+        await UntickGoneAsync();
+        if (!_disposed) await LoadAsync(true);
     }
+
+    private static string Entries(int n) => n == 1 ? "1 entry" : $"{n:N0} entries";
 
     private async Task CopySqlAsync()
     {
@@ -954,7 +1325,7 @@ else if (_selected == null)
         if (_selected == null || !HasCompleteSql) return;
         // Spec 043 (R11): a past query opens in a new query tab — or in the active one when it is empty and unmodified — on the
         // active tab's connection. Nothing is replaced, so nothing is asked (as SSMS opens a new window).
-        var entry = _selected;
+        var entry = AsShown(_selected);
         if (AtTabLimit()) return;
         // Read against the active tab's connection, which the new tab starts on (it is not connected yet once opened).
         await SuggestConnectionAsync(entry);
@@ -962,21 +1333,146 @@ else if (_selected == null)
         Nav.NavigateTo("/");
     }
 
+    private bool _reExecuting;
+
     private async Task ReExecuteAsync()
     {
-        if (_selected == null || !HasCompleteSql) return;
-        var entry = _selected;
+        if (_reExecuting || _selected == null || !HasCompleteSql) return;
+        _reExecuting = true;   // before the first await: a second click opens no second tab
+        try { await ReExecuteAsync(AsShown(_selected), _previewSql); }
+        finally { _reExecuting = false; }
+    }
 
-        // Spec 042 (FR-070): a script written for one kind of server is never run on the other. It is opened, and the user is told
-        // which connection it belongs to; running it is theirs to choose after connecting.
-        bool otherKind = RanOnOtherKind(entry);
+    private async Task ReExecuteAsync(HistoryEntryDto entry, string sql)
+    {
         if (AtTabLimit()) return;
-        if (otherKind) await SuggestConnectionAsync(entry, notRun: true);
 
-        // Spec 043 (R11): the editor runs the new tab once it is connected (the entry's kind goes with it, so a connection of the
-        // other kind opens it without running it). No ?autorun in the address: the flag is the tab's.
-        if (await QueryTabs.OpenInNewTabAsync(_previewSql, TabNameOf(entry), autorun: !otherKind, autorunKind: entry.Kind) == null) return;
+        // UI test 2026-12-29, GR-1: it runs on the server and database it ran on, or not at all. It used to run on whatever was open.
+        // RT-18: also when that is the other kind of server (spec 042, FR-070). It was opened on the connection at hand, which F5 then ran it
+        // on, and the words about it were gone after four seconds.
+        var place = HistoryPlace.Of(entry);
+        bool run = place != null;
+        TabConnection? connection = null;   // the active tab's
+        string? note = null;                // stays with the opened tab until it is done
+        var doubts = place == null ? Array.Empty<string>() : DoubtsAbout(place, sql);
+        if (place == null)
+        {
+            if (RanOnOtherKind(entry)) connection = TabConnection.None;
+            Notifications.NotifyUntilDismissed("History does not say which server and database this query ran on. It was opened but not run: check the tab's connection first.",
+                NotificationKind.Warning);
+        }
+        else if (run && place!.Is(SqlConn.Kind, SqlConn.IsConnected ? SqlConn.Server : null, SqlConn.Database))
+        {
+            if (doubts.Length > 0)
+            {
+                var answer = await AskAboutDoubtsAsync(place, doubts);
+                if (answer == DialogChoice.Cancel) return;
+                run = answer == DialogChoice.Confirm;
+            }
+        }
+        else if (run)
+        {
+            connection = await ConnectionToAsync(place!);
+            var here = SqlConn.IsConnected ? $"{WebHistoryLogic.KindLabel((int)SqlConn.Kind)} {SqlConn.Server}/{SqlConn.Database}" : null;
+            if (connection != null && here != null)
+            {
+                var answer = await Dialogs.ChooseAsync(new DialogRequest
+                {
+                    Title = "Run where it ran before?",
+                    Message = $"This query ran on {place}. The open query tab is connected to {here}.",
+                    Details = doubts.Prepend($"A new query tab connects to {place}. The open tab stays as it is.").ToArray(),
+                    ConfirmLabel = "Run it there",
+                    AlternateLabel = "Open without running",
+                    DialogId = "history-reexecute-place",
+                });
+                if (answer == DialogChoice.Cancel) return;
+                run = answer == DialogChoice.Confirm;
+            }
+            else
+            {
+                if (here == null && doubts.Length > 0)
+                {
+                    var answer = await AskAboutDoubtsAsync(place!, doubts);
+                    if (answer == DialogChoice.Cancel) return;
+                    run = answer == DialogChoice.Confirm;
+                }
+                if (connection == null)
+                {
+                    // Nothing goes there: the tab opens without a connection, so F5 asks for one instead of running it here.
+                    connection = TabConnection.None;
+                    if (here != null)
+                        note = $"This query ran on {place}. The open query tab was connected to {here} and no saved connection goes there, so the query was opened but not run. To run it where it ran, connect its tab there and press F5."
+                            + (place!.IsPortUnknown ? " " + PortUnknown : "");
+                    else if (run)
+                        note = $"This query ran on {place}. Connect its tab to that server and database and it runs.";
+                    run = run && here == null;
+                }
+            }
+        }
+
+        // Spec 043 (R11): the editor runs the new tab once it is connected (the entry's kind and place go with it, so another
+        // connection opens it without running it). No ?autorun in the address: the flag is the tab's.
+        var tab = await QueryTabs.OpenInNewTabAsync(sql, TabNameOf(entry), autorun: run, autorunKind: entry.Kind,
+            connection: connection, autorunPlace: place);
+        if (tab == null) return;
+        if (note != null) QueryTabs.Say(tab, note);
         Nav.NavigateTo("/");
+    }
+
+    /// <summary>GR-1: why the place History holds may not be where the query started. Such a query is not run without a question.</summary>
+    private static string[] DoubtsAbout(HistoryPlace place, string sql)
+    {
+        var doubts = new List<string>();
+        if (place.Kind == AkmlSql.Core.DatabaseKind.SqlServer && WebHistoryLogic.ChangesDatabaseOnTheWay(sql))
+            doubts.Add($"The query changes its database with USE. History may hold the database it ended in: check that it is to start in {place.Database}.");
+        if (place.IsPortUnknown) doubts.Add(PortUnknown);
+        return doubts.ToArray();
+    }
+
+    /// <summary>A PostgreSQL run recorded before the port was: the server can be one that a connection goes to, on another port.</summary>
+    private static readonly string PortUnknown = $"History does not hold the port of this server. Port {SavedSqlConnection.DefaultPostgresPort} is assumed.";
+
+    private Task<DialogChoice> AskAboutDoubtsAsync(HistoryPlace place, string[] doubts) => Dialogs.ChooseAsync(new DialogRequest
+    {
+        Title = "Run where it ran before?",
+        Message = $"History says that this query ran on {place}.",
+        Details = doubts,
+        ConfirmLabel = "Run it there",
+        AlternateLabel = "Open without running",
+        DialogId = "history-reexecute-place",
+    });
+
+    /// <summary>
+    /// GR-1: a connection to <paramref name="place"/>: that of an open query tab, a saved one, or the active tab's with the other
+    /// database (never a shared connection's: what it may open is in the saved list). Null when there is none.
+    /// </summary>
+    private async Task<TabConnection?> ConnectionToAsync(HistoryPlace place)
+    {
+        var open = QueryTabs.Tabs.Where(t => !t.IsClosing).Select(t => t.Session).ToList();
+        if (open.FirstOrDefault(s => s is { IsConnected: true, Binding: not null } && place.Is(s.Kind, s.Server, s.Database)) is { } there)
+            return On(there);
+        if (open.FirstOrDefault(s => s is { IsConnected: false, Binding: { } b } && place.Is(b.Kind, HistoryPlace.ServerText(b.Kind, b.Server, b.Port), b.Database)) is { } waiting)
+            return new TabConnection(waiting.Binding);
+
+        IReadOnlyList<SavedSqlConnection> saved = Array.Empty<SavedSqlConnection>();
+        if (Services.GetService(typeof(ISavedSqlConnectionStore)) is ISavedSqlConnectionStore store)
+        {
+            try { saved = await store.ListAsync(); }
+            catch (Exception ex) { Diagnostics.Log(DiagnosticLevel.Warn, "history", $"Saved connections could not be read: {ex.Message}"); }
+        }
+        var match = WebHistoryLogic.FindConnectionFor(saved, place);
+        if (match != null && place.IsDatabase(match.Database)) return new TabConnection(ConnectionBinding.FromSaved(match));
+
+        if (QueryTabs.Active?.Session is { IsConnected: true, SharedConnectionId: null, Binding: not null } active && place.IsServer(active.Kind, active.Server))
+            return On(active);
+        return match == null ? null : new TabConnection(ConnectionBinding.FromSaved(match, place.Database));
+
+        TabConnection On(SqlSessionState session)
+        {
+            var binding = session.Binding!.Clone();
+            binding.Database = place.Database;
+            return new TabConnection(binding, session.SharedConnectionId == null ? session.SessionId : null);
+        }
     }
 
     // Spec 043 (FR-013): at 20 tabs a new one is refused with the limit named — unless the active tab is empty and takes it.
@@ -1006,16 +1502,14 @@ else if (_selected == null)
     /// Spec 042 (FR-070): on restore, name the saved connection the entry ran on when it still exists. Said only when it helps - the
     /// active connection is of the other kind, or on another server or database. Nothing is connected or run on the user's behalf.
     /// </summary>
-    private async Task SuggestConnectionAsync(HistoryEntryDto entry, bool notRun = false)
+    private async Task SuggestConnectionAsync(HistoryEntryDto entry)
     {
         var kind = AkmlSql.Core.DatabaseKindNames.FromInt(entry.Kind);
         var ranWhere = $"{WebHistoryLogic.KindLabel(entry.Kind)} {entry.Server}/{entry.Database}";
-        var active = SqlConn.IsConnected && SqlConn.Kind == kind
-            && string.Equals(SqlConn.Server, entry.Server, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(SqlConn.Database, entry.Database, StringComparison.OrdinalIgnoreCase);
+        var active = SqlConn.IsConnected && HistoryPlace.Of(entry)?.Is(SqlConn.Kind, SqlConn.Server, SqlConn.Database) == true;
         var sameKind = SqlConn.IsConnected && SqlConn.Kind == kind;
         if (active) return;
-        if (!notRun && sameKind && string.IsNullOrWhiteSpace(entry.Server)) return;
+        if (sameKind && string.IsNullOrWhiteSpace(entry.Server)) return;
 
         SavedSqlConnection? match = null;
         if (Services.GetService(typeof(ISavedSqlConnectionStore)) is ISavedSqlConnectionStore store)
@@ -1025,55 +1519,123 @@ else if (_selected == null)
         }
 
         // Same kind and nothing saved to point to: the query simply opens on whatever is connected, as it always did.
-        if (match == null && sameKind && !notRun) return;
+        if (match == null && sameKind) return;
 
         var text = match != null
             ? $"This query ran on {ranWhere}. Saved connection: “{match.Name}”. Connect to it to run the query where it ran."
             : $"This query ran on {ranWhere}. No saved connection matches it.";
-        if (notRun) text += " It was opened but not run.";
         Notifications.Notify(text, NotificationKind.Info);
     }
+
+    private string _exportFormat = string.Empty;
+    private int _exporting;   // the entries that are being exported; 0: none
 
     private async Task OnExportChanged(ChangeEventArgs e)
     {
         var fmt = e.Value?.ToString();
         if (string.IsNullOrEmpty(fmt)) return;
-        try
+        // UI test 2026-12-29: back on "Export…" at once. The box kept the format, and a browser reports no change when the same one is
+        // chosen again. The page is drawn with the format first: only a value that differs from the one drawn before reaches the browser.
+        _exportFormat = fmt;
+        await Task.Yield();
+        _exportFormat = string.Empty;
+        if (_exporting > 0) return;   // HS-1: one export at a time; a second choice wrote a second file
+        if (_entries.Count == 0)
         {
-            var (name, mime, content) = BuildExport(fmt);
-            _downloadModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-download.js");
-            await _downloadModule.InvokeVoidAsync("downloadBase64", name, mime,
-                Convert.ToBase64String(Encoding.UTF8.GetBytes(content)));
-            Notifications.Notify($"Exported {_entries.Count} entries ({fmt}).", NotificationKind.Success);
+            Notifications.Notify("There are no entries to export.", NotificationKind.Info);
+            return;
         }
-        catch (Exception ex) { Diagnostics.Log(DiagnosticLevel.Warn, "history", $"Export failed: {ex.Message}"); }
+        _exporting = _entries.Count;
+        StateHasChanged();
+        try { await ExportAsync(fmt); }
+        catch (Exception ex)
+        {
+            Diagnostics.Log(DiagnosticLevel.Warn, "history", $"Export failed: {ex.Message}");
+            Notifications.Notify("The export could not be saved.", NotificationKind.Error);
+        }
+        finally { _exporting = 0; }
     }
 
-    private (string name, string mime, string content) BuildExport(string fmt)
+    private async Task ExportAsync(string fmt)
     {
-        switch (fmt)
+        // The file is saved and the message shown also when the person has gone to another page by then: the export was given up without a word.
+        var listed = _entries.ToList();   // a search may replace the list meanwhile
+        var entries = await WholeEntriesAsync(listed);
+        if (entries == null)
         {
-            case "json":
-                var json = System.Text.Json.JsonSerializer.Serialize(_entries,
-                    new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-                return ("history.json", "application/json", json);
-            case "sql":
-                var sb = new StringBuilder();
-                foreach (var e in _entries)
-                {
-                    sb.AppendLine($"-- {e.ExecutedAt}  {e.Server}/{e.Database}");
-                    sb.AppendLine(e.SqlText);
-                    sb.AppendLine("GO");
-                    sb.AppendLine();
-                }
-                return ("history.sql", "text/plain", sb.ToString());
-            default: // csv
-                var csv = new StringBuilder("ExecutedAt,Server,Database,Status,DurationMs,RowCount,Sql\n");
-                foreach (var e in _entries)
-                    csv.AppendLine(string.Join(",", Csv(e.ExecutedAt), Csv(e.Server), Csv(e.Database),
-                        e.Status.ToString(), e.DurationMs.ToString(), e.RowCount.ToString(), Csv(e.SqlText)));
-                return ("history.csv", "text/csv", csv.ToString());
+            Notifications.Notify("Nothing was exported: the engine did not send the full text of every entry. Try again.", NotificationKind.Error);
+            return;
         }
+        int gone = listed.Count - entries.Count;
+        if (entries.Count == 0)
+        {
+            Notifications.Notify("Nothing was exported: the entries are no longer in History.", NotificationKind.Info);
+            if (!_disposed) await LoadAsync(true);
+            return;
+        }
+        var (name, mime, content) = await BuildExportAsync(fmt, entries);
+        await using var download = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-download.js");
+        await download.InvokeVoidAsync("downloadBytes", name, content, mime);
+        var left = gone == 0 ? null : gone == 1 ? " 1 entry is no longer in History and was left out." : $" {gone:N0} entries are no longer in History and were left out.";
+        Notifications.Notify($"Exported {Entries(entries.Count)} ({fmt}).{left}", NotificationKind.Success);
+        if (gone > 0 && !_disposed) await LoadAsync(true);
+    }
+
+    /// <summary>The entries with their whole text. A search result holds its first 500 characters: exported, a script stopped in the
+    /// middle, often before its WHERE. HS-1: an entry deleted meanwhile is left out; one gone used to cost the whole file. Null when the
+    /// engine did not answer: a file without some of the entries must not look like all of them.</summary>
+    private async Task<List<HistoryEntryDto>?> WholeEntriesAsync(List<HistoryEntryDto> listed)
+    {
+        const int excerpt = 500;
+        var cut = listed.Where(e => e.SqlText.Length >= excerpt).Select(e => e.Id).ToArray();
+        if (cut.Length == 0) return listed;
+        if (await HistorySvc.GetFullSqlAsync(cut, CancellationToken.None) is not { } texts) return null;
+        var whole = new List<HistoryEntryDto>(listed.Count);
+        foreach (var entry in listed)
+        {
+            if (entry.SqlText.Length < excerpt) { whole.Add(entry); continue; }
+            if (!texts.TryGetValue(entry.Id, out var sql)) continue;
+            var copy = MessagePack.MessagePackSerializer.Deserialize<HistoryEntryDto>(MessagePack.MessagePackSerializer.Serialize(entry));
+            copy.SqlText = sql;
+            whole.Add(copy);
+        }
+        return whole;
+    }
+
+    private const int ExportPart = 1 << 20;
+
+    /// <summary>The file, in parts of about a megabyte: as one text, a few hundred very long queries held the page for half a minute.</summary>
+    private static async Task<(string name, string mime, byte[][] content)> BuildExportAsync(string fmt, List<HistoryEntryDto> entries)
+    {
+        if (fmt == "json")
+            return ("history.json", "application/json", new[]
+            {
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(entries, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+            });
+        bool sql = fmt == "sql";
+        var parts = new List<byte[]>();
+        var text = new StringBuilder(sql ? string.Empty : "ExecutedAt,Server,Database,Status,DurationMs,RowCount,Sql\n");
+        foreach (var e in entries)
+        {
+            if (sql)
+            {
+                text.AppendLine($"-- {e.ExecutedAt}  {e.Server}/{e.Database}");
+                text.AppendLine(e.SqlText);
+                text.AppendLine("GO");
+                text.AppendLine();
+            }
+            else
+            {
+                text.AppendLine(string.Join(",", Csv(e.ExecutedAt), Csv(e.Server), Csv(e.Database),
+                    e.Status.ToString(), e.DurationMs.ToString(), e.RowCount.ToString(), Csv(e.SqlText)));
+            }
+            if (text.Length < ExportPart) continue;
+            parts.Add(Encoding.UTF8.GetBytes(text.ToString()));
+            text.Clear();
+            await Task.Delay(1);   // the page draws and answers in between
+        }
+        parts.Add(Encoding.UTF8.GetBytes(text.ToString()));
+        return sql ? ("history.sql", "text/plain", parts.ToArray()) : ("history.csv", "text/csv", parts.ToArray());
     }
 
     private static string Csv(string? v) => "\"" + (v ?? string.Empty).Replace("\"", "\"\"") + "\"";
@@ -1105,7 +1667,7 @@ else if (_selected == null)
     private RowView RowFor(HistoryEntryDto e) =>
         _rowViews.TryGetValue(e.Id, out var v) ? v : BuildRowView(e, DateTime.Now);
 
-    private static RowView BuildRowView(HistoryEntryDto e, DateTime now) =>
+    private RowView BuildRowView(HistoryEntryDto e, DateTime now) =>
         new(DisplayNameFor(e), MetaFor(e.ExecutionCount, e.VersionCount),
             WebHistoryLogic.DateBucket(e.ExecutedAt, now), RelativeTime(e.ExecutedAt), ServerDb(e), SnippetFor(e));
 
@@ -1139,40 +1701,38 @@ else if (_selected == null)
         return e.Server ?? e.Database ?? "";
     }
 
-    private static string RelativeTime(string? iso)
+    private string RelativeTime(string? iso)
     {
         if (!DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)) return "";
         var local = dt.ToLocalTime();
         var elapsed = DateTime.Now - local;
         if (elapsed.TotalMinutes < 1) return "just now";
         if (elapsed.TotalMinutes < 60) return $"{(int)elapsed.TotalMinutes}m ago";
+        if (ReadOnly) return Stamp(iso);
         if (elapsed.TotalHours < 24) return local.ToString("HH:mm", CultureInfo.CurrentCulture);
         if (local.Date == DateTime.Today.AddDays(-1)) return "Yesterday " + local.ToString("HH:mm", CultureInfo.CurrentCulture);
-        return local.ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture);
+        return Stamp(iso);
     }
 
-    private static string AbsTime(string? iso)
-    {
-        if (!DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)) return "";
-        return dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture);
-    }
+    private static DateTimeOffset? Moment(string? iso) =>
+        DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : null;
 
-    private static string VersionTime(string? saved)
-    {
-        if (!DateTime.TryParse(saved, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
-            return saved ?? "";
-        return dt.ToLocalTime().ToString("MMM dd, HH:mm", CultureInfo.CurrentCulture);
-    }
+    // UI test 2026-12-29, VA-3: one's own history is in local time; another user's is in UTC, with the zone named, so the same
+    // statement can be found in Activity.
+    private string Stamp(string? iso) => ReadOnly ? AdminTime.StampWithZone(Moment(iso), none: "") : LocalTime.Stamp(Moment(iso));
+
+    private string AbsTime(string? iso) => Moment(iso) is not { } at ? "" : ReadOnly ? $"{AdminTime.Seconds(at)} {AdminTime.Zone}" : LocalTime.Seconds(at);
+
+    private string VersionTime(string? saved) => Moment(saved) == null ? saved ?? "" : Stamp(saved);
+
+    private bool _disposed;
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         SqlConn.StateChanged -= OnConnChanged;
         Bridge.StateChanged -= OnBridgeStateChanged;
-        if (_downloadModule != null)
-        {
-            try { await _downloadModule.DisposeAsync(); }
-            catch (JSDisconnectedException) { }
-        }
+        _searchPause?.Cancel();
         if (_ui != null)
         {
             try { await _ui.DisposeAsync(); }

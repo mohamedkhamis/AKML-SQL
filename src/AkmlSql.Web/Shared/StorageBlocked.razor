@@ -1,0 +1,106 @@
+@*
+    UI test 2026-12-29, CN-20: what the app shows in place of everything else when this browser does not let it store data. It
+    used to start anyway and end in an empty page that said "Reload the page", which never helped. Nothing else runs then: no
+    service that reads a store, no connection to the engine.
+*@
+@using AkmlSql.Web.Services
+@inject NavigationManager Nav
+
+<PageTitle>AKML SQL</PageTitle>
+<main class="akml-storage" data-testid="storage-blocked">
+    <div class="akml-storage-card">
+        <h1 id="storage-title" class="akml-storage-title">@Title</h1>
+        <div id="storage-text" class="akml-storage-text">
+        @switch (Problem.Name)
+        {
+            case StorageProblem.UpgradeBlocked:
+                <p>Another tab still runs the version of AKML SQL from before the update. Close the other tabs and windows of this app, then reload.</p>
+                break;
+            case StorageProblem.NewerVersion:
+                <p>What is stored in this browser was written by a newer version of AKML SQL, and this page is an older copy. Reload without the cache (Ctrl+F5) to get the newer one.</p>
+                <p>If this page comes back, the server has an older version than before. Install the newer version there, or remove this site's data in the browser's settings: that deletes the settings, connections and query tabs kept in this browser.</p>
+                break;
+            case StorageProblem.Full:
+                <p>AKML SQL keeps your settings, connections and query tabs in this browser, and there is no room left for them. Free some disk space, then reload.</p>
+                break;
+            default:
+                <p>AKML SQL keeps your settings, connections and query tabs in this browser, as cookies and site data. This browser does not allow that for <strong dir="ltr">@Origin</strong>.</p>
+                <p>In the browser's settings, allow cookies and site data for this address. If this is a private window, try a normal one. Then reload.</p>
+                break;
+        }
+        </div>
+        <div>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="storage-reload" @ref="_reload"
+                    aria-describedby="storage-title storage-text" @onclick="Reload">Reload</button>
+        </div>
+        <p class="akml-storage-detail" data-testid="storage-detail">The browser said: <span dir="ltr">@Detail</span></p>
+    </div>
+</main>
+
+<style>
+    .akml-storage {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        box-sizing: border-box;
+        padding: var(--akml-scalar-spacing-m);
+        background-color: var(--akml-surface-canvas);
+        color: var(--akml-text-primary);
+        font-family: var(--akml-type-chrome-family);
+        font-size: var(--akml-type-chrome-size);
+    }
+    .akml-storage-card {
+        display: flex;
+        flex-direction: column;
+        gap: var(--akml-scalar-spacing-m);
+        width: min(520px, 100%);
+        box-sizing: border-box;
+        padding: var(--akml-scalar-spacing-l);
+        background-color: var(--akml-surface-panel);
+        border: 1px solid var(--akml-border-default);
+        overflow-wrap: anywhere;
+    }
+    .akml-storage-text { display: flex; flex-direction: column; gap: var(--akml-scalar-spacing-m); }
+    .akml-storage-card p { margin: 0; line-height: 1.5; }
+    .akml-storage-title {
+        margin: 0;
+        font-family: var(--akml-type-chrometitle-family);
+        font-size: 18px;
+        font-weight: var(--akml-type-chrometitle-weight);
+    }
+    .akml-storage-detail { color: var(--akml-text-secondary); }
+</style>
+
+@code {
+    [Parameter, EditorRequired] public StorageProblem Problem { get; set; } = default!;
+
+    private ElementReference _reload;
+
+    private string Title => Problem.Name switch
+    {
+        StorageProblem.UpgradeBlocked => "Close the other AKML SQL tabs",
+        StorageProblem.NewerVersion => "This page is out of date",
+        StorageProblem.Full => "No room to store data in this browser",
+        _ => "This browser does not let AKML SQL store data",
+    };
+
+    private string Origin => new Uri(Nav.BaseUri).GetLeftPart(UriPartial.Authority);
+
+    private string Detail => string.IsNullOrWhiteSpace(Problem.Message) ? Problem.Name : Problem.Name + ": " + Problem.Message;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            await _reload.FocusAsync();
+        }
+        catch (JSException)
+        {
+            // Only the focus: the page reads the same without it.
+        }
+    }
+
+    private void Reload() => Nav.NavigateTo(Nav.Uri, forceLoad: true);
+}

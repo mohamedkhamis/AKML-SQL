@@ -3,6 +3,7 @@ using AkmlSql.Core.Team;
 using AkmlSql.Web.Pages;
 using AkmlSql.Web.Services;
 using AkmlSql.Web.Shared;
+using AkmlSql.Web.Shared.Library;
 using AkmlSql.Web.Tests.Bridge;
 using AkmlSql.Web.Tests.Team;
 using Bunit;
@@ -182,6 +183,46 @@ public sealed class SavedQueriesReviewFixTests : IDisposable
         page.InvokeAsync(() => _dialogs.Pending.SetResult("Morning orders"));
 
         page.WaitForAssertion(() => Assert.Equal("Morning orders", page.Find($"{Row(q)} .akml-library-row-name").TextContent));
+    }
+
+    // ── ER-4 (UI test 2026-12-29): a name the folder already has, for Rename and Move to ──────────────
+
+    [Fact]
+    public void Rename_warns_when_the_folder_has_the_name_and_blocks_nothing()
+    {
+        var sales = _library.AddFolder("Sales");
+        var q = _library.Add("Daily orders", "SELECT 1;");
+        _library.Add("Monthly", "SELECT 2;");
+        _library.Add("Yearly", "SELECT 3;", sales.Id);
+        var page = Page();
+        _fakeDialogs.PromptAnswer = _ => null;
+        page.Find($"{Row(q)} [data-testid=library-more]").Click(Pointer);
+        page.WaitForElement("[data-testid=library-rename]").Click();
+
+        page.WaitForAssertion(() => Assert.Single(_fakeDialogs.Prompts));
+        var ask = _fakeDialogs.Prompts.Single();
+        Assert.Equal("This folder already has a saved query named “MONTHLY”. Renaming keeps both.", ask.Warn!(" MONTHLY "));
+        Assert.Null(ask.Validate!("Monthly"));
+        Assert.Null(ask.Warn!("DAILY ORDERS"));   // its own name
+        Assert.Null(ask.Warn!("Yearly"));         // in another folder
+        Assert.Null(ask.Warn!(" "));
+    }
+
+    [Theory]
+    [InlineData("daily ORDERS", "Moved Daily orders to My queries / Sales. That folder already had a saved query of that name, and now has both.")]
+    [InlineData("Yearly", "Moved Daily orders to My queries / Sales.")]
+    public void Move_to_says_when_the_folder_had_the_name(string there, string said)
+    {
+        var sales = _library.AddFolder("Sales");
+        var q = _library.Add("Daily orders", "SELECT 1;");
+        _library.Add(there, "SELECT 2;", sales.Id);
+        var page = Page();
+        page.Find($"{Row(q)} [data-testid=library-more]").Click(Pointer);
+        page.WaitForElement("[data-testid=library-move]").Click();
+        page.WaitForElement($"[data-testid=library-move-to-{sales.Id}]").Click();
+
+        page.WaitForAssertion(() => Assert.Contains(_notifications.Sent, n => n.Text == said));
+        Assert.Equal(sales.Id, _library.Queries.Single(x => x.Id == q.Id).FolderId);
     }
 
     // ── PS5: a folder name that is taken ────────────────────────────────────────────────────────────────
@@ -381,5 +422,25 @@ public sealed class SavedQueriesReviewFixTests : IDisposable
         Assert.Contains("akml-empty", empty.ClassList);
         Assert.Equal("No saved query selected", empty.QuerySelector(".akml-empty-title")!.TextContent.Trim());
         Assert.Contains("Select a saved query to see its text here.", empty.TextContent);
+    }
+
+    // ── UI test 2026-12-29, LQ-35: a Restore answered after its dialog was closed ───────────────────────
+
+    [Fact]
+    public async Task The_late_answer_of_a_Restore_leaves_the_versions_of_another_query_open()
+    {
+        var orders = _library.Add("Daily orders", "SELECT 1;");
+        var stock = _library.Add("Stock", "SELECT 2;");
+        var page = Page();
+        page.Find($"{Row(orders)} [data-testid=library-versions]").Click();
+        var restored = page.FindComponent<LibraryVersionsDialog>().Instance.OnRestored;
+        page.Find("[data-testid=library-versions-close]").Click();
+        page.WaitForAssertion(() => Assert.Empty(page.FindAll("[data-testid=library-versions-dialog]")));
+        page.Find($"{Row(stock)} [data-testid=library-versions]").Click();
+
+        await page.InvokeAsync(() => restored.InvokeAsync(new QueryHeaderDto { Id = orders.Id, FolderId = orders.FolderId, Name = "Daily orders", Version = 2 }));
+
+        Assert.Contains("Stock", page.Find("#library-versions-title").TextContent);
+        Assert.Contains(_notifications.Sent, n => n.Text.Contains("Restored as version 2 of Daily orders."));
     }
 }

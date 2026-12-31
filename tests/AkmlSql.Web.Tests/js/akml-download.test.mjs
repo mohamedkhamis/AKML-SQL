@@ -47,6 +47,11 @@ test('binary chunks become one download without base64 or text conversion', () =
     assert.deepEqual(revoked, ['blob:1']);
 });
 
+test('binary chunks take the type they are given', () => {
+    downloadBytes('history.sql', [new Uint8Array([65])], 'text/plain');
+    assert.equal(created[0].type, 'text/plain');
+});
+
 test('downloads the text under the given name and type', () => {
     downloadText('orders-audit.csv', 'text/csv', 'a,b\r\n1,2\r\n', false);
 

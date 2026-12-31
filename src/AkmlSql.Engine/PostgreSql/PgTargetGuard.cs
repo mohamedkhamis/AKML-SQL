@@ -56,6 +56,11 @@ internal static class PgTargetGuard
         "The root certificate must be given as a full local path on the engine machine (for example C:\\certs\\root.crt); " +
         "relative, network (UNC) and non-canonical paths are not accepted.";
 
+    /// <summary>The same refusal for a connection of Team mode, where the engine is called the AKML server.</summary>
+    internal const string TeamCertificatePathRefused =
+        "The root certificate must be given as a full local path on the AKML server (for example C:\\certs\\root.crt); " +
+        "relative, network (UNC) and non-canonical paths are not accepted.";
+
     /// <summary>Null when the engine may open <paramref name="connectionString"/> for the current request, otherwise the refusal.</summary>
     public static PgTargetRefusal? Check(string connectionString) =>
         Check(connectionString, fromBridge: BridgeSourceIp.Current is not null);

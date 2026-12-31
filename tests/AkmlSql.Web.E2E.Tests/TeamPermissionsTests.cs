@@ -44,20 +44,20 @@ public sealed class TeamPermissionsTests(ITestOutputHelper output)
 
         // V15: nothing in the script runs; Messages lists line 3.
         await RunAsync(session, "SELECT 1 AS a;\nSELECT 2 AS b;\nUPDATE dbo.NoSuchTable SET x = 1;");
-        await ExpectRefusalAsync(page, "Line 3: UPDATE needs the \"Run data-change statements\" permission. Nothing in the script was run.");
+        await ExpectRefusalAsync(page, "Line 3: UPDATE needs the \"Run data-change statements\" permission.");
         Assert.Equal(0, await page.Locator("[data-testid='results-pane'] [data-testid='results-cell-0-0']").CountAsync());
         output.WriteLine("V15: the UPDATE on line 3 refused; nothing ran.");
 
         // V16: a procedure is refused, then runs with a custom role, while a GRANT stays refused as administration.
         await RunAsync(session, "EXEC dbo.MonthlyReport;");
-        await ExpectRefusalAsync(page, "Line 1: EXEC needs the \"Run procedures\" permission. Nothing in the script was run.");
+        await ExpectRefusalAsync(page, "Line 1: EXEC needs the \"Run procedures\" permission.");
         var reporting = await CreateRoleAsync(admin, "Reporting", TeamPermissions.RunRead, TeamPermissions.RunProcedures, TeamPermissions.AiUse);
         await SetRolesAsync(admin, ana.Id, BuiltInRoles.Analyst, personal, reporting);
         await RunAsync(session, "EXEC sp_who;");
         await Assertions.Expect(page.Locator("[data-testid='results-pane'] [data-testid='results-cell-0-0']")).ToBeVisibleAsync(new() { Timeout = 60_000 });
         await Assertions.Expect(page.GetByTestId("status-outcome")).Not.ToContainTextAsync("Not run: permission");
         await RunAsync(session, "GRANT SELECT ON SCHEMA::dbo TO public;");
-        await ExpectRefusalAsync(page, "Line 1: GRANT needs the \"Run administration statements\" permission. Nothing in the script was run.");
+        await ExpectRefusalAsync(page, "Line 1: GRANT needs the \"Run administration statements\" permission.");
         output.WriteLine("V16: EXEC refused, then ran with run procedures; GRANT refused.");
 
         // V17: taking ai.use away hides the AI button without a reload; giving it back shows it again.
@@ -66,7 +66,7 @@ public sealed class TeamPermissionsTests(ITestOutputHelper output)
         await SetRolesAsync(admin, ana.Id, noAi, personal);
         await Assertions.Expect(page.GetByTestId("ai-button")).ToHaveCountAsync(0, new() { Timeout = 30_000 });
         await RunAsync(session, "EXEC sp_who;");
-        await ExpectRefusalAsync(page, "Line 1: EXEC needs the \"Run procedures\" permission. Nothing in the script was run.");
+        await ExpectRefusalAsync(page, "Line 1: EXEC needs the \"Run procedures\" permission.");
         await SetRolesAsync(admin, ana.Id, BuiltInRoles.Analyst, personal);
         await Assertions.Expect(page.GetByTestId("ai-button")).ToBeVisibleAsync(new() { Timeout = 30_000 });
         output.WriteLine("V17: role changes applied to the next action; the AI button went and came back without a reload.");
@@ -82,7 +82,11 @@ public sealed class TeamPermissionsTests(ITestOutputHelper output)
     {
         await Assertions.Expect(page.GetByTestId("status-outcome")).ToContainTextAsync("Not run: permission", Within);
         await Assertions.Expect(page.GetByTestId("results-tab-messages")).ToHaveAttributeAsync("aria-selected", "true");
-        await Assertions.Expect(page.Locator("[data-testid='results-pane'] [data-testid='messages-list']")).ToContainTextAsync(text, Within);
+        var messages = page.Locator("[data-testid='results-pane'] [data-testid='messages-list']");
+        await Assertions.Expect(messages).ToContainTextAsync(text, Within);
+        // UI test 2026-12-29, GR-16: said once, above the list.
+        await Assertions.Expect(messages.GetByTestId("messages-refusal-summary"))
+            .ToHaveTextAsync("Nothing in the script was run. An administrator can change your access.", new() { Timeout = Within.Timeout });
     }
 
     private static async Task<string> CreateRoleAsync(TeamTestClient admin, string name, params string[] permissions)

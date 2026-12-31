@@ -25,6 +25,7 @@
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject IDialogService Dialogs
+@inject IServiceProvider Services
 
 @if (_open)
 {
@@ -52,11 +53,11 @@
                         {
                             var idx = row.Index;
                             var action = row.Match.Action;
-                            var available = action.IsAvailable;
+                            var why = ReasonOf(action);
+                            var available = why == null;
                             <div class="akml-cmd-row @(idx == _selected ? "selected" : "") @(available ? "" : "disabled")"
                                  id="@RowId(idx)" role="option" aria-selected="@(idx == _selected ? "true" : "false")"
                                  aria-disabled="@(available ? null : "true")"
-                                 title="@action.WhyUnavailable"
                                  aria-checked="@(action.IsChecked == null ? null : action.IsOn ? "true" : "false")"
                                  data-testid="command-palette-row" data-action-id="@action.Id"
                                  @onclick="@(() => RunAsync(action))"
@@ -70,17 +71,24 @@
                                 {
                                     <span class="akml-cmd-icon"><Icon Name="@action.Icon" Size="14" /></span>
                                 }
-                                <span class="akml-cmd-name">
-                                    @foreach (var seg in HighlightSegments(row.Match))
+                                <span class="akml-cmd-text">
+                                    <span class="akml-cmd-name">
+                                        @foreach (var seg in HighlightSegments(row.Match))
+                                        {
+                                            if (seg.Matched)
+                                            {
+                                                <span class="akml-cmd-match">@seg.Text</span>
+                                            }
+                                            else
+                                            {
+                                                @seg.Text
+                                            }
+                                        }
+                                    </span>
+                                    @if (why != null)
                                     {
-                                        if (seg.Matched)
-                                        {
-                                            <span class="akml-cmd-match">@seg.Text</span>
-                                        }
-                                        else
-                                        {
-                                            @seg.Text
-                                        }
+                                        @* In sight, not only a tooltip: a keyboard has none (UI test 2026-12-29, GR-17). *@
+                                        <span class="akml-cmd-why" data-testid="command-palette-reason">@why</span>
                                     }
                                 </span>
                                 @if (!string.IsNullOrEmpty(row.Match.Action.Meta))
@@ -97,8 +105,11 @@
                 }
             </div>
 
+            <div class="akml-visually-hidden" role="status">@_refusal</div>
+
             <div class="akml-cmd-footer">
-                <span><kbd aria-label="Up"><Icon Name="arrow-up" Size="12" /></kbd><kbd aria-label="Down"><Icon Name="arrow-down" Size="12" /></kbd> navigate</span>
+                @* Hidden text, not aria-label, which a kbd may not have (UI test 2026-12-29, VA-9). *@
+                <span><kbd><Icon Name="arrow-up" Size="12" /><span class="akml-visually-hidden">Up</span></kbd><kbd><Icon Name="arrow-down" Size="12" /><span class="akml-visually-hidden">Down</span></kbd> navigate</span>
                 <span><kbd>Enter</kbd> run</span>
                 <span><kbd>Esc</kbd> close</span>
             </div>
@@ -191,9 +202,10 @@
         background-color: var(--akml-surface-selectionstrong);
         color: var(--akml-text-onaccent);
     }
-    /* Keep muted/meta text legible against the strong selection fill. */
+    /* Keep muted/meta text legible against the strong selection fill: at full strength, faded it had 4.19:1 (VA-9). */
     .akml-cmd-row.selected .akml-cmd-meta,
-    .akml-cmd-row.selected .akml-cmd-shortcut { color: var(--akml-text-onaccent); opacity: 0.85; }
+    .akml-cmd-row.selected .akml-cmd-shortcut,
+    .akml-cmd-row.selected .akml-cmd-why { color: var(--akml-text-onaccent); }
     .akml-cmd-row.selected .akml-cmd-match { color: var(--akml-text-onaccent); }
 
     .akml-cmd-icon {
@@ -205,10 +217,17 @@
     .akml-cmd-row.selected .akml-cmd-icon { color: var(--akml-text-onaccent); }
     /* Spec 041 (R38): an unavailable command is shown but greyed and cannot be run. */
     .akml-cmd-row.disabled { cursor: default; color: var(--akml-text-disabled); }
-    .akml-cmd-row.disabled.selected { color: var(--akml-text-onaccent); opacity: 0.7; }
+    .akml-cmd-row.disabled.selected { color: var(--akml-text-onaccent); }
 
+    .akml-cmd-text { flex: 1 1 auto; min-width: 0; }
+    .akml-cmd-why {
+        display: block;
+        color: var(--akml-text-secondary);
+        font-size: 12px;
+        white-space: normal;
+    }
     .akml-cmd-name {
-        flex: 1 1 auto;
+        display: block;
         overflow: hidden;
         text-overflow: ellipsis;
     }
@@ -239,7 +258,6 @@
     }
     .akml-cmd-footer kbd {
         font-family: var(--akml-type-editor-family);
-        background-color: var(--akml-surface-hover);
         border: 1px solid var(--akml-border-default);
         border-radius: var(--akml-scalar-radius-xs);
         padding: 0 4px;
@@ -259,6 +277,11 @@
     private ElementReference _inputRef;
     private bool _focusOnNextRender;
 
+    // Why the command that Enter or a click just chose did not run, for screen readers (it is in the row for everyone else).
+    private string? _refusal;
+
+    private IEngineBridge? _bridge;
+
     private IJSObjectReference? _module;
     private DotNetObjectReference<CommandPalette>? _selfRef;
 
@@ -274,12 +297,24 @@
 
     protected override async Task OnInitializedAsync()
     {
+        // The palette goes with the workspace, which the sign-in page can replace at any await here (UI test 2026-12-29, SI-1).
+        var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-command-palette.js");
+        if (_disposed) { await module.DisposeAsync(); return; }
+        _module = module;
         _selfRef = DotNetObjectReference.Create(this);
-        _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-command-palette.js");
         await _module.InvokeVoidAsync("init", _selfRef);
+        if (_disposed) return;
 
         _staticRegistration = Registry.Register(BuildStaticActions());
         Registry.Changed += OnRegistryChanged;
+        _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
+        if (_bridge != null) _bridge.StateChanged += OnBridgeChanged;
+    }
+
+    /// <summary>UI test 2026-12-29: the end of the session closes the palette; it stood over the sign-in page.</summary>
+    private void OnBridgeChanged(BridgeState state)
+    {
+        if (state == BridgeState.SignInRequired) _ = InvokeAsync(() => Close(restoreFocus: false));
     }
 
     /// <summary>JS-invokable entry point. Called from akml-command-palette.js after it has already
@@ -291,12 +326,13 @@
         // Re-entrant guard: pressing Ctrl/Cmd+P again while already open must NOT reset the query
         // or selection (matches VS Code). The JS focus-stash is likewise guarded so the editor's
         // focus isn't clobbered by the palette's own input on the second press.
-        if (_open) return Task.CompletedTask;
+        if (_open || _bridge?.State == BridgeState.SignInRequired) return Task.CompletedTask;
         return InvokeAsync(async () =>
         {
             _commandMode = commandMode;
             _query = string.Empty;
             _selected = 0;
+            _refusal = null;
             _open = true;
             _objectActions = new();          // cleared until the (async) flatten lands
             Recompute();                     // show Recent/Actions/Files instantly — do NOT block on schema
@@ -310,13 +346,15 @@
         });
     }
 
-    private void Close()
+    private void Close() => Close(restoreFocus: true);
+
+    private void Close(bool restoreFocus)
     {
         if (!_open) return;
         _open = false;
         StateHasChanged();
         // Hand focus back to whatever held it when we opened (typically the CodeMirror editor).
-        if (_module != null)
+        if (restoreFocus && _module != null)
         {
             _ = _module.InvokeVoidAsync("restoreFocus");
         }
@@ -331,6 +369,7 @@
     {
         _query = e.Value?.ToString() ?? string.Empty;
         _selected = 0;
+        _refusal = null;
         Recompute();
     }
 
@@ -360,6 +399,7 @@
 
     private void Move(int delta)
     {
+        _refusal = null;
         if (_results.Count == 0) { _selected = 0; return; }
         // Wrap around per the keyboard contract.
         _selected = (_selected + delta + _results.Count) % _results.Count;
@@ -377,8 +417,9 @@
     private async Task RunAsync(CommandAction action)
     {
         // Spec 041 (R38, FR-027): an unavailable command (Execute while a query runs) is shown but never
-        // run; the palette stays open so the user sees why nothing happened.
-        if (!action.IsAvailable) return;
+        // run; the palette stays open so the user sees why nothing happened: the reason is in the row.
+        _refusal = ReasonOf(action);
+        if (_refusal != null) return;
         Registry.RecordUsed(action.Id);
         Close();
         try
@@ -390,6 +431,13 @@
             // A failing command must not bring down the host; the action itself owns user-facing
             // error surfacing (status text, diagnostics). The palette stays closed regardless.
         }
+    }
+
+    /// <summary>Why <paramref name="action"/> cannot run now, as a sentence; null when it can.</summary>
+    private static string? ReasonOf(CommandAction action)
+    {
+        if (action.IsAvailable) return null;
+        return action.WhyUnavailable?.TrimEnd('.') is { Length: > 0 } why ? why + "." : "Not available right now.";
     }
 
     // ── Ranking ──────────────────────────────────────────────────────────────────────────────
@@ -547,7 +595,7 @@
                 Title = th.Title,
                 Group = CommandGroup.Action,
                 Icon = "palette",
-                Run = () => Theme.SetAsync(mode),
+                Run = () => SetThemeAsync(mode, th.Title),
             };
         }
 
@@ -599,6 +647,20 @@
             Meta = "/snippets",
             Run = () => { Nav.NavigateTo("/snippets"); return Task.CompletedTask; },
         };
+    }
+
+    /// <summary>
+    /// Sets the theme and says so in the status bar. A Windows contrast theme wins over the choice, so nothing is seen to change
+    /// (UI test 2026-12-29, VA-1): that is told as Settings › General does, in a message, which a narrow status bar would cut off.
+    /// </summary>
+    private async Task SetThemeAsync(ThemeMode mode, string title)
+    {
+        await Theme.SetAsync(mode);
+        var hidden = mode != ThemeMode.HighContrast && _module != null && await _module.InvokeAsync<bool>("contrastThemeOn");
+        if (hidden && Services.GetService(typeof(INotificationService)) is INotificationService notifications)
+            notifications.Notify(title + ". While a Windows contrast theme is on, high contrast is shown; your choice applies when it is off.",
+                NotificationKind.Info, TimeSpan.FromSeconds(10));
+        else (Services.GetService(typeof(IWorkspaceStatus)) as IWorkspaceStatus)?.SetNotice(title + ".");
     }
 
     // ── Rendering helpers ──────────────────────────────────────────────────────────────────────
@@ -687,9 +749,13 @@
         }
     }
 
+    private bool _disposed;
+
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         Registry.Changed -= OnRegistryChanged;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeChanged;
         _staticRegistration?.Dispose();
         try
         {

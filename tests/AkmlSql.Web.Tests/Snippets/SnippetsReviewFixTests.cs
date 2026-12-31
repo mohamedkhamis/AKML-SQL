@@ -33,6 +33,39 @@ public sealed class SnippetsReviewFixTests : BunitContext
         return page;
     }
 
+    private sealed class SlowList : ISnippetStore
+    {
+        public TaskCompletionSource<IReadOnlyList<WebSnippet>> Answer { get; } = new();
+        public Task<IReadOnlyList<WebSnippet>> ListAsync() => Answer.Task;
+        public Task<IReadOnlyList<WebSnippet>> ListAsync(AkmlSql.Core.DatabaseKind kind) => Answer.Task;
+        public Task<WebSnippet?> GetByIdAsync(string id) => Task.FromResult<WebSnippet?>(null);
+        public Task<WebSnippet?> GetByShortcodeAsync(string shortcode) => Task.FromResult<WebSnippet?>(null);
+        public Task<WebSnippet?> GetByShortcodeAsync(string shortcode, AkmlSql.Core.DatabaseKind kind) => Task.FromResult<WebSnippet?>(null);
+        public Task SaveAsync(WebSnippet snippet) => Task.CompletedTask;
+        public Task DeleteAsync(string id) => Task.CompletedTask;
+        public event Action? Changed { add { } remove { } }
+    }
+
+    /// <summary>UI test 2026-12-29. RT-3: the empty form of New closed when the list came after it. RT-4: "Loading snippets…" stood in the
+    /// list box, which holds options only.</summary>
+    [Fact]
+    public async Task A_form_opened_while_the_list_is_read_stays_open_when_it_comes()
+    {
+        var store = new SlowList();
+        Services.AddSingleton<ISnippetStore>(store);
+        var page = Render<SnippetsPage>();
+        Assert.Equal("status", page.Find("[data-testid=snippet-loading]").GetAttribute("role"));
+        Assert.Empty(page.Find("[data-testid=snippet-list]").Children);
+
+        page.Find("[data-testid=snippet-new]").Click();
+        Assert.Empty(page.FindAll("[data-testid=snippet-editor-empty]"));
+        await page.InvokeAsync(() => store.Answer.SetResult(new[] { new WebSnippet { Metadata = new() { Id = "m1", Shortcode = "mine", Title = "Mine" } } }));
+
+        page.WaitForElement("[data-shortcode=mine]");
+        Assert.Empty(page.FindAll("[data-testid=snippet-loading]"));
+        Assert.Equal("", page.Find("#akml-snippet-shortcode").GetAttribute("value") ?? "");
+    }
+
     private static void SelectBuiltIn(IRenderedComponent<SnippetsPage> page, string shortcode) =>
         page.FindAll($"[data-testid=snippet-row][data-shortcode={shortcode}]")[0].Click();
 

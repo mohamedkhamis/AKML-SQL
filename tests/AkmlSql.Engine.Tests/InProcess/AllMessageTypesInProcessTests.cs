@@ -55,6 +55,8 @@ public sealed class AllMessageTypesInProcessTests
         "Error",
         // Spec 048: an engine -> web notification (request id 0), never a request.
         "AccountNotice",
+        // UI test 2026-12-29, LN-2: the same, sent by the transport before a big frame.
+        "AnswerComing",
     };
 
     /// <summary>

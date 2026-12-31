@@ -53,6 +53,7 @@ public sealed class ConnectionPickerPinTests : BunitContext
 
     public ConnectionPickerPinTests()
     {
+        JSInterop.SetupModule("./js/akml-ui.js").Mode = JSRuntimeMode.Loose;
         Services.AddSingleton<IEngineBridge>(_bridge);
         Services.AddSingleton(_store);
         Services.AddSingleton<IPairingTokenVault>(_vault);
@@ -68,6 +69,60 @@ public sealed class ConnectionPickerPinTests : BunitContext
         cut.Find("[data-testid='engine-add-host']").Input(host);
         cut.Find("[data-testid='engine-add-port']").Change(port.ToString());
         return cut;
+    }
+
+    // UI test 2026-12-29, CN-9: an address that never answers held the page for 110 s, without a word and without a way out.
+    [Fact]
+    public void An_attempt_without_an_answer_says_so_runs_once_and_can_be_stopped()
+    {
+        var auto = new FakeEngineAutoConnect();
+        Services.AddSingleton<IEngineAutoConnect>(auto);
+        _bridge.Dial = async ct => { _bridge.SetState(BridgeState.Connecting); try { await Task.Delay(-1, ct); } finally { _bridge.SetState(BridgeState.Failed); } return null!; };
+        var cut = OpenAddForm("localhost", 59417);
+
+        cut.Find("[data-testid='engine-add-pair']").Click();
+        cut.WaitForAssertion(() => Assert.Equal("Connecting to localhost:59417…", cut.Find("[data-testid='engine-connecting']").TextContent));
+        Assert.Equal("true", cut.Find("[data-testid='engine-add-pair']").GetAttribute("aria-disabled"));
+        cut.Find("[data-testid='engine-add-pair']").Click();
+        Assert.Single(_bridge.Handshakes);
+        Assert.Equal(0, auto.Starts);
+
+        cut.Find("[data-testid='engine-add-cancel']").Click();
+
+        cut.WaitForAssertion(() => Assert.Null(cut.Find("[data-testid='engine-add-pair']").GetAttribute("aria-disabled")));
+        Assert.Equal("59417", cut.Find("[data-testid='engine-add-port']").GetAttribute("value"));   // what was typed stays
+        Assert.Empty(cut.FindAll("[data-testid='engine-add-error'], [data-testid='engine-connect-diagnosis']"));
+        Assert.Equal(string.Empty, cut.Find("[data-testid='engine-connecting']").TextContent);
+        Assert.Equal(1, auto.Starts);   // back to the engine the page was using
+
+        cut.Find("[data-testid='engine-add-cancel']").Click();
+        Assert.Empty(cut.FindAll("[data-testid='engine-add-pair']"));
+    }
+
+    [Fact]
+    public void An_attempt_that_ran_out_of_time_names_the_address()
+    {
+        _bridge.Dial = _ => Task.FromException<HandshakeResponse>(new TaskCanceledException());
+        var cut = OpenAddForm("localhost", 59417);
+
+        cut.Find("[data-testid='engine-add-pair']").Click();
+
+        cut.WaitForAssertion(() => Assert.Contains("The engine at localhost:59417 did not answer within 15 seconds.",
+            cut.Find("[data-testid='engine-connect-diagnosis']").TextContent, StringComparison.Ordinal));
+        Assert.Null(cut.Find("[data-testid='engine-add-pair']").GetAttribute("aria-disabled"));
+    }
+
+    [Fact]
+    public async Task Leaving_the_page_ends_the_attempt()
+    {
+        var ended = new TaskCompletionSource();
+        _bridge.Dial = async ct => { try { await Task.Delay(-1, ct); } finally { ended.SetResult(); } return null!; };
+        var cut = OpenAddForm("localhost", 59417);
+        cut.Find("[data-testid='engine-add-pair']").Click();
+
+        await DisposeComponentsAsync();
+
+        await ended.Task.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
     [Theory]

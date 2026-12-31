@@ -56,6 +56,7 @@ public sealed class SignInHandler(TeamServices team) : TeamHandlerBase(team), IR
             return new SignInResponse { Status = outcome.Status, Message = outcome.Message };
 
         var (sessionId, token) = Team.Sessions.Create(outcome.User.Id, source, request.BrowserLabel);
+        Team.Sessions.RememberPage(sessionId, BridgeConnection.SignInPage);
         BridgeConnection.SetPrincipal(new TeamPrincipal(outcome.User.Id, sessionId));
         BridgeConnection.SetAuthenticated(true);
         return new SignInResponse
@@ -122,15 +123,24 @@ public sealed class PasswordChangeHandler(TeamServices team) : TeamHandlerBase(t
         // an attempt on a locked account) counts towards it, as a failed sign-in does.
         var source = BridgeSourceIp.Current?.ToString();
         if (Team.Throttle.IsThrottled(source))
-            return Task.FromResult(new PasswordChangeResponse { Ok = false, Message = SignInService.ThrottledText });
+            return Task.FromResult(new PasswordChangeResponse { Ok = false, Message = SignInService.ThrottledText, CurrentPasswordRefused = true });
         var result = Team.Accounts.ChangeOwnPassword(me.UserId, request.CurrentPassword, request.NewPassword, source);
         if (!result.Ok)
         {
-            if (result.Message is AccountTexts.CurrentPasswordWrong or AccountTexts.TooManyWrongPasswords) Team.Throttle.RecordFailure(source);
-            return Task.FromResult(new PasswordChangeResponse { Ok = false, Problems = result.Problems.ToArray(), Message = result.Message });
+            var failedAttempt = result.Message is AccountTexts.CurrentPasswordWrong or AccountTexts.TooManyWrongPasswords;
+            if (failedAttempt) Team.Throttle.RecordFailure(source);
+            return Task.FromResult(new PasswordChangeResponse
+            {
+                Ok = false,
+                Problems = result.Problems.ToArray(),
+                Message = result.Message,
+                CurrentPasswordRefused = failedAttempt || result.Message == AccountTexts.CurrentPasswordMissing,
+            });
         }
 
         Team.Sessions.EndAllOf(me.UserId, "password_changed", exceptSessionId: me.SessionId);
+        // The other tabs of this browser share the session and may be asking for the new password too (UI test 2026-12-29, AD-2).
+        Team.Notifier.PermissionsChanged(me.UserId);
         return Task.FromResult(new PasswordChangeResponse { Ok = true, Message = "Your password was changed." });
     }
 }

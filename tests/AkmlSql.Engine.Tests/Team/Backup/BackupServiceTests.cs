@@ -42,12 +42,39 @@ public sealed class BackupServiceTests : IDisposable
         Assert.True(Call(new() { Action = BackupActions.BackupNow }).Ok);
         var after = Call(new()).Status!; Assert.Null(after.LastError); Assert.NotNull(after.LastSuccessUtc);
     }
+    // The copy of a database asks for its lock once and gave up at once: seen in a full test run on a busy computer.
+    [Fact]
+    public async Task A_database_that_is_locked_for_a_moment_does_not_fail_the_backup()
+    {
+        Assert.True(Call(new() { Action = BackupActions.SetPassphrase, Passphrase = BackupArchiveTests.Phrase }).Ok);
+        var path = Path.Combine(_h.Kit.Folder, "locked.akmlbackup");
+        var other = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _h.Team.Location.TeamDbPath, Pooling = false }.ToString());
+        other.Open();
+        using (var hold = other.CreateCommand())
+        {
+            hold.CommandText = "PRAGMA locking_mode=EXCLUSIVE; BEGIN IMMEDIATE; CREATE TABLE t (x); ROLLBACK;";
+            hold.ExecuteNonQuery();
+        }
+        var release = Task.Run(async () => { await Task.Delay(700); other.Dispose(); });
+
+        await (Task)BackupArchiveTests.Call("CreateSnapshotAsync", _h.Team, path, "manual")!;
+
+        await release;
+        Assert.True(new FileInfo(path).Length > 0);
+    }
     /// <summary>Code review of PR #262 (second round): a share was accepted, and the engine (LocalSystem) then authenticated to
     /// that host as the computer account at the check and at every scheduled backup. It is refused before the path is touched.</summary>
     [Theory]
     [InlineData(@"\\attacker-host\share\x")]
     [InlineData("//attacker-host/share/x")]
     [InlineData(@"\\?\UNC\attacker-host\share\x")]
+    // UI test 2026-12-29, AD-24: spellings Windows reads as the same share. Local names only, in case one gets through.
+    [InlineData(@"/\localhost\akml-no-such-share\x")]
+    [InlineData(@"\/localhost/akml-no-such-share/x")]
+    [InlineData(@"\\.\UNC\localhost\akml-no-such-share\x")]
+    [InlineData(@"\??\UNC\localhost\akml-no-such-share\x")]
+    [InlineData(@"/\?\UNC\localhost\akml-no-such-share\x")]
+    [InlineData("//?/unc/localhost/akml-no-such-share/x")]
     public void A_network_share_is_refused_before_anything_touches_it(string folder)
     {
         Assert.True(BackupService.IsNetworkPath(folder));
@@ -57,6 +84,148 @@ public sealed class BackupServiceTests : IDisposable
         Assert.Equal(BackupService.NetworkFolderText, reply.Message);
         Assert.False(BackupService.IsNetworkPath(Path.Combine(_h.Kit.Folder, "archives")));
         Assert.False(BackupService.IsNetworkPath(@"\\?\C:\backups"));   // the alias check refuses this one, with its own words
+    }
+
+    /// <summary>UI test 2026-12-29, AD-24: a share stored before the check fails every backup, so the failure has to name the reason.</summary>
+    [Fact]
+    public void A_share_stored_before_the_check_makes_backups_fail_with_the_real_reason()
+    {
+        _h.Kit.Exec("UPDATE backup_status SET folder=$f WHERE id=1", ("$f", @"\\localhost\akml-no-such-share\x"));
+
+        var reply = Call(new() { Action = BackupActions.BackupNow });
+
+        Assert.False(reply.Ok);
+        Assert.Contains(BackupService.NetworkFolderText, reply.Message);
+        Assert.Equal(reply.Message, reply.Status!.LastError);
+    }
+
+    /// <summary>UI test 2026-12-29, AD-24: a link to another place is found from the top, before anything below it is opened.</summary>
+    [Fact]
+    public void A_folder_below_a_junction_is_refused_and_not_created()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var real = Directory.CreateDirectory(Path.Combine(_h.Kit.Folder, "behind")).FullName;
+        var link = Path.Combine(_h.Kit.Folder, "junction");
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{real}\"")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!) mklink.WaitForExit();
+        try
+        {
+            foreach (var folder in new[] { link, Path.Combine(link, "a", "b") })
+                Assert.False(Call(new() { Action = BackupActions.SetFolder, Folder = folder }).Ok);
+            Assert.Empty(Directory.GetFileSystemEntries(real));
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    /// <summary>UI test 2026-12-29, ER-6: a relative path, a folder of the web page, a full disk: one sentence for all of them.</summary>
+    [Fact]
+    public void Every_refused_folder_says_what_is_wrong_with_it()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var web = Directory.CreateDirectory(Path.Combine(_h.Kit.Folder, "page")).FullName;
+        _h.Team.Backups.WebRoot = web;
+        var file = Path.Combine(_h.Kit.Folder, "report.txt"); File.WriteAllText(file, "x");
+        var missing = Enumerable.Range('D', 23).Select(c => (char)c + ":").Last(d => !Directory.Exists(d + "\\"));
+        var good = _h.Kit.Folder;
+        var expected = new (string? Folder, string Message)[]
+        {
+            (null, BackupFolderException.NotFull), ("  ", BackupFolderException.NotFull), ("backups", BackupFolderException.NotFull),
+            (@"C:backups", BackupFolderException.NotFull), (@"\backups", BackupFolderException.NotFull),
+            (Path.Combine(web, "a"), BackupFolderException.WebFiles), (web.ToUpperInvariant(), BackupFolderException.WebFiles),
+            (_h.Team.Location.Root, BackupFolderException.TeamStore), (Path.Combine(_h.Team.Location.Root, "mine"), BackupFolderException.TeamStore),
+            // "Copy as path" in Windows gives the path in quotes, with its drive.
+            ("\"" + good + "\\backups\"", BackupFolderException.Quotes), ("  \"" + good + "\"", BackupFolderException.Quotes), ("\"backups", BackupFolderException.Quotes),
+            (good + "\\a\"b", BackupFolderException.Characters),
+            (missing + @"\backups", BackupFolderException.NoDrive(missing)),
+            (file, BackupFolderException.IsFile("report.txt")), (Path.Combine(file, "a"), BackupFolderException.IsFile("report.txt")),
+            (good + @"\a:b", BackupFolderException.Characters), (Path.Combine(good, "a*"), BackupFolderException.Characters),
+            (Path.Combine(good, "wh\0t"), BackupFolderException.Characters), (Path.Combine(good, "tab\tbed"), BackupFolderException.Characters),
+            (Path.Combine(good, new string('n', 256)), BackupFolderException.TooLong), (@"C:\" + string.Join('\\', Enumerable.Repeat(new string('n', 200), 170)), BackupFolderException.TooLong),
+            (@"\\?\" + good, BackupFolderException.Alias), (good + @"\a \b", BackupFolderException.Alias), (good + @"..\a", BackupFolderException.Alias), (@"\\server\share", BackupFolderException.Network),
+        };
+
+        foreach (var (folder, message) in expected)
+        {
+            var reply = Call(new() { Action = BackupActions.SetFolder, Folder = folder });
+            Assert.False(reply.Ok, folder);
+            Assert.True(message == reply.Message, $"{folder?[..Math.Min(80, folder.Length)]}: {reply.Message}");
+        }
+        Assert.Equal(_h.Team.Location.DefaultBackupFolder, Call(new()).Status!.Folder);
+        Assert.Empty(Directory.GetFileSystemEntries(web));
+    }
+
+    [Fact]
+    public void A_folder_the_account_may_not_write_to_says_so_when_it_is_chosen_and_when_a_backup_fails()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var directory = Directory.CreateDirectory(Path.Combine(_h.Kit.Folder, "read-only"));
+        Assert.True(Call(new() { Action = BackupActions.SetFolder, Folder = directory.FullName }).Ok);
+        var before = directory.GetAccessControl(); var denied = directory.GetAccessControl();
+        using var identity = WindowsIdentity.GetCurrent();
+        denied.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles, AccessControlType.Deny));
+        directory.SetAccessControl(denied);
+        try
+        {
+            Assert.Equal(BackupFolderException.NotAllowed, Call(new() { Action = BackupActions.SetFolder, Folder = directory.FullName }).Message);
+            var backup = Call(new() { Action = BackupActions.BackupNow });
+            Assert.False(backup.Ok);
+            Assert.Equal("The backup folder cannot be used. " + BackupFolderException.NotAllowed, backup.Message);
+            Assert.Equal(backup.Message, backup.Status!.LastError);
+        }
+        finally { directory.SetAccessControl(before); }
+    }
+
+    /// <summary>UI test 2026-12-29, ER-6: the empty folders on the way to a folder that cannot be used stayed on the server.</summary>
+    [Theory]
+    [InlineData("a")]      // it is made, and nothing can be written in it
+    [InlineData(@"a\b")]   // "a" is made, "b" cannot be
+    public void A_folder_that_cannot_be_used_leaves_nothing_behind(string below)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var directory = Directory.CreateDirectory(Path.Combine(_h.Kit.Folder, "inherits"));
+        var before = directory.GetAccessControl(); var denied = directory.GetAccessControl();
+        using var identity = WindowsIdentity.GetCurrent();
+        denied.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories,
+            InheritanceFlags.ContainerInherit, PropagationFlags.InheritOnly, AccessControlType.Deny));
+        directory.SetAccessControl(denied);
+        try
+        {
+            var reply = Call(new() { Action = BackupActions.SetFolder, Folder = Path.Combine(directory.FullName, below) });
+
+            Assert.Equal(BackupFolderException.NotAllowed, reply.Message);
+            Assert.Empty(Directory.GetFileSystemEntries(directory.FullName));
+        }
+        finally { directory.SetAccessControl(before); }
+    }
+
+    [Theory]
+    [InlineData(0x80070070, BackupFolderException.DiskFull)]
+    [InlineData(0x80070027, BackupFolderException.DiskFull)]
+    [InlineData(0x80070013, BackupFolderException.WriteProtected)]
+    [InlineData(0x8007007B, BackupFolderException.Characters)]
+    [InlineData(0x80070015, BackupFolderException.Unusable)]   // not ready: nothing more is known
+    public void What_Windows_answers_is_said_in_words(uint code, string message)
+    {
+        var said = BackupFolderException.From(new IOException("There is not enough space on X:\\secret\\path", unchecked((int)code))).Message;
+        Assert.Equal(message, said);
+    }
+
+    /// <summary>The folder that was typed is not what is wrong, so the answer does not say it is.</summary>
+    [Fact]
+    public void A_web_folder_behind_a_link_is_not_blamed_on_the_folder_that_was_typed()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var real = Directory.CreateDirectory(Path.Combine(_h.Kit.Folder, "real-page")).FullName;
+        var link = Path.Combine(_h.Kit.Folder, "page-link");
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{real}\"")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!) mklink.WaitForExit();
+        try
+        {
+            _h.Team.Backups.WebRoot = link;
+            Assert.Equal(BackupFolderException.OwnFolders, Call(new() { Action = BackupActions.SetFolder, Folder = Path.Combine(_h.Kit.Folder, "archives") }).Message);
+            Assert.Equal(BackupFolderException.Link, Call(new() { Action = BackupActions.SetFolder, Folder = Path.Combine(link, "a") }).Message);
+        }
+        finally { Directory.Delete(link); }
     }
 
     [Fact]

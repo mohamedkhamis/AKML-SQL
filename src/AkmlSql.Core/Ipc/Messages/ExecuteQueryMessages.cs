@@ -177,6 +177,13 @@ namespace AkmlSql.Core.Ipc.Messages
         /// </summary>
         [Key(13)]
         public bool DefaultsKnown { get; set; }
+
+        /// <summary>
+        /// UI test 2026-12-29, ER-2: the size of the reply stopped the rows, not the row limit, so a higher limit fetches no more.
+        /// Only with <see cref="Truncated"/>; false for a set cut at the row limit and from an older engine.
+        /// </summary>
+        [Key(14)]
+        public bool CutBySize { get; set; }
     }
 
     /// <summary>Engine → Browser: the full execute outcome (NEVER null — a missing frame hangs the bridge).</summary>
@@ -258,6 +265,13 @@ namespace AkmlSql.Core.Ipc.Messages
         /// </summary>
         [Key(15)]
         public string? ConnectionStamp { get; set; }
+
+        /// <summary>
+        /// UI test 2026-12-29 (AD-17): with <see cref="ExecuteStatus.Cancelled"/>, why the engine stopped the run itself — its
+        /// connection was taken away, changed or closed. Null when the user cancelled it, and from older engines.
+        /// </summary>
+        [Key(16)]
+        public string? StoppedReason { get; set; }
     }
 
     /// <summary>Spec 041 (R20) — one server or engine message of an execute, in stream order.</summary>
@@ -405,7 +419,9 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(5)]
         public string? Value { get; set; }
 
-        /// <summary>Spec 042 (R11): the PostgreSQL type name (<c>format_type</c> text) used for the <c>$n::type</c> cast; null for SQL Server.</summary>
+        /// <summary>The column's declared type (<see cref="ExecuteResultSet.ColumnSqlTypes"/>). Spec 042 (R11): the PostgreSQL write
+        /// casts to it (<c>$n::type</c>). SQL Server: it decides how a fetched value is compared in the WHERE (UI test 2026-12-29,
+        /// GR-3, GR-5, GR-11), which <see cref="ProviderType"/> cannot: that is read off the CLR type. Null when not known.</summary>
         [Key(6)]
         public string? TypeName { get; set; }
     }
@@ -438,7 +454,21 @@ namespace AkmlSql.Core.Ipc.Messages
     public static class CrudTexts
     {
         public const string RowChanged =
-            "This row was changed by someone else since you loaded it. Run the query again to see the current values, then edit it again.";
+            "This row was changed or deleted by someone else since you loaded it. Run the query again to see the current values, then edit it again.";
+
+        /// <summary>UI test 2026-12-29, GR-11 and GR-4: the cell held the size of a value too long to load, and the text typed is still
+        /// that size text or a part of it. Saving it would replace the value with it.</summary>
+        public static string OnlyTheSize(string size) =>
+            $"The grid has only the size of this value, {size}: the value itself is too long to load here. " +
+            "To replace it, clear the cell and type the whole new value. To change a part of it, use an UPDATE statement.";
+
+        /// <summary>UI test 2026-12-29, PO-1: the grid knows only the bytes of a CLR type of the database, and SQL Server may store any.</summary>
+        public static string TypeOfTheDatabase(string type) =>
+            $"The grid shows only the bytes of this value, because its type, {type}, is defined in the database. " +
+            "To change it, use an UPDATE statement, or set it to NULL here.";
+
+        /// <summary>PO-1: SQL Server could not read the bytes as a hierarchyid, geography or geometry (error 6522), without its .NET stack.</summary>
+        public static string InvalidClrValue(string type, string reason) => $"SQL Server reports an invalid {type} value: {reason}";
     }
 
     /// <summary>Browser → Engine: apply a batch of grid edits against one base table, one transaction.</summary>
@@ -534,6 +564,11 @@ namespace AkmlSql.Core.Ipc.Messages
         /// the apply (any #temp/SET/transaction state the edits assumed was lost). Surfaced, not swallowed.</summary>
         [Key(3)]
         public bool ConnectionWasReset { get; set; }
+
+        /// <summary>UI test 2026-12-29, GR-7: refused because the rows were read through another connection than the session has now.
+        /// Sending the same edits again cannot help, so the grid locks the result. False from older engines.</summary>
+        [Key(4)]
+        public bool OtherConnection { get; set; }
     }
 
     /// <summary>Status codes for <see cref="ExecuteQueryResult.Status"/> / <see cref="ApplyChangesResult.Status"/>.</summary>
@@ -548,7 +583,8 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Spec 041 — a batch that never ran (the connection closed, or an earlier batch timed out).</summary>
         public const int Skipped = 5;
 
-        /// <summary>Spec 041 — client-only: the bridge dropped before the reply came.</summary>
+        /// <summary>Spec 041 — the bridge dropped before the reply came. The engine sends it in an ApplyChangesResult only: the
+        /// database connection dropped during the commit, so the changes may have been saved.</summary>
         public const int Disconnected = 6;
 
         /// <summary>Spec 041 — client-only: no reply within the deadline.</summary>
@@ -561,6 +597,9 @@ namespace AkmlSql.Core.Ipc.Messages
     /// </summary>
     public static class ExecuteLimits
     {
+        /// <summary>The most rows one result can have, whatever the request asks.</summary>
+        public const int MaxRowsCeiling = 100_000;
+
         /// <summary>The longest one command may run, whatever the request asks.</summary>
         public const int CommandTimeoutCeilingSeconds = 600;
 

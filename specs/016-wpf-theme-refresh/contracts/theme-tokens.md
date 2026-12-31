@@ -62,6 +62,7 @@ Foreground colors. Each token has an implicit minimum contrast contract against 
 | `BorderSubtle` | `Akml.Brush.Border.Subtle` | Internal separators inside cards/panels. | `#EAEAEA` | `#2A2D3A` | `SystemColors.ControlDarkBrush` |
 | `BorderFocus` | `Akml.Brush.Border.Focus` | Keyboard-focus ring on inputs and buttons. | `#0078D4` | `#4F8CFF` | `SystemColors.HotTrackBrush` |
 | `BorderSplitter` | `Akml.Brush.Border.Splitter` | `GridSplitter` thumb color. | `#CCCCCC` | `#3A3F4E` | `SystemColors.ControlDarkBrush` |
+| `BorderControl` | `Akml.Brush.Border.Control` | The edge of a box or list the user types in or picks from; 3:1 against the page and the box. Added after the UI test of 2026-12-29 (SS-9), with the web edition's values. | `#74859C` | `#6B7C93` | `SystemColors.WindowFrameBrush` |
 
 ## Accent group
 

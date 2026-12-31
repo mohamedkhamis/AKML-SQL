@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AKML SQL — Web edition</title>
+    <title>AKML SQL</title>
     <base href="/" />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <!--
@@ -38,6 +38,8 @@
     <!-- Wake signals for the engine auto-connect loop. Loaded before Blazor so the global exists
          by the time MainLayout's first render calls akmlEngineWake.register. -->
     <script src="js/akml-engine-wake.js"></script>
+    <!-- The icon sprite, which Shared/Icon.razor refers to within the page. -->
+    <script src="js/akml-icons.js"></script>
     <script src="_framework/blazor.webassembly.js"></script>
 </body>
 </html>

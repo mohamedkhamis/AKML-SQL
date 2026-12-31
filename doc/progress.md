@@ -3145,3 +3145,26 @@ claim limits legacy import to one engine and account, which can resume an interr
 The full Release solution built successfully. The Web suite passed 2,917 tests, Core passed 1,750 with
 three skipped, and the Team engine suite passed 880 with eight skipped. After the final refusal-message
 change, all 137 connection and statement tests passed. Both two-tab Chromium scenarios passed across reloads.
+
+### 2026-12-29 UI test and its fixes (2026-12-30 and 31)
+
+A UX and UI test of the installed build 1.26.1210.1155 with Northwind found 207 issues (12 High, 84 Medium,
+111 Low). The report, with the state of every issue, is
+[ui-test-report-2026-12-29.md](WEB/ui-test-report-2026-12-29.md). All 207 are fixed.
+
+The High ones: signing out, turning Team mode on or off and removing the engine ask before unsaved work goes,
+and open query tabs move into the account. A tab keeps its connection while a query runs. History runs a query
+where it ran before, or asks. The grid keeps line breaks, saves `datetime` values and does not edit a value of
+which it has only the size. Two snippets with one shortcode are two files. Security saves the second change too.
+A password that is due covers the page and does not lose it. A new backup passphrase is typed twice.
+
+Two decisions of the owner: a browser saves only the setting that changed, and AI agents stay in the browser
+when Team mode is turned on.
+
+New testers repeated every issue on the merged build and five reviewers read the whole change. What they found is
+fixed too, except the open points in section 11 of the report. On the final code
+18,695 .NET and 586 JavaScript tests passed and 12 were skipped. In the whole browser suite 242 of 256 tests passed, 10 were
+skipped, and 4 fail where Northwind has no `Fax`, `CustOrderHist` and `Invoices`. The build 1.26.1231.0848 was
+installed over 1.26.1210.1155 and checked live, in the browser and in SSMS 22. The live check in SSMS found that
+typing at a normal speed could still turn `WHERE o.` into `WHERE OrderID.`. A dot now completes only a variable, and
+an answer of the engine is shown only for the name it was asked for.

@@ -88,6 +88,14 @@ sections present, leaves absent sections unchanged, counts unknown properties (e
 nested object carries `[JsonExtensionData]`) and unknown sections, and marks imported providers
 `HasKey=false` ("Needs key").
 
+As built after the UI test of 2026-12-29: an agent's `endpoint` is written without its user part, query and
+fragment, which can hold a key (AI-16); only Azure's `api-version` stays. Import keeps the full address of an agent
+that differs only in those parts; another address replaces it, and the import says so when such a part went with it. A
+key in the path is not left out: the export names the agent when the path has a long code. A stored key stays only with its provider and, for a custom endpoint, its server
+(AI-12). Import adds agents up to the limit of 20 and updates the ones that exist (AI-15). When the file alone has more than 20 agents, the advice is
+to add one by hand, because importing it again brings back the agents just deleted. A dialog says what was left
+out or removed.
+
 ---
 
 ## 2. Grid state (per result set, in memory)

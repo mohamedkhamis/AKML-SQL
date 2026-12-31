@@ -116,6 +116,24 @@ public sealed class SavedQueriesPageTests : IDisposable
         Assert.Equal("Daily orders", page.Find("[data-testid=library-preview-name]").TextContent);
     }
 
+    /// <summary>UI test 2026-12-29 (VA-3): year first; and a reviewer reads the zone, as in Activity.</summary>
+    [Fact]
+    public void Dates_are_year_first_in_local_time_and_in_UTC_for_a_reviewer()
+    {
+        var at = new DateTimeOffset(2026, 12, 3, 21, 5, 0, TimeSpan.Zero);
+        var q = _library.Add("Daily orders", "SELECT 1;");
+        q.ModifiedUtc = at;
+        _team.As("owner", TeamPermissions.ActivityReview);
+        _admin.DirectoryUsers = new[] { new DirectoryUserDto { Id = "ana", Username = "ana", DisplayName = "Ana" } };
+        _library.Reviewed["ana"] = new List<QueryDto> { new() { Id = "qa", FolderId = "root-ana", Name = "Hers", SqlText = "SELECT 2;", Version = 3, ModifiedUtc = at, ModifiedBy = "Ana" } };
+        var page = Page();
+
+        Assert.Contains($"Version 1 · {LocalTime.Stamp(at)} by Me", page.Find(Row(q)).TextContent);
+
+        page.WaitForElement("[data-testid=library-review-user]").Change("ana");
+        page.WaitForAssertion(() => Assert.Contains("Version 3 · 2026-12-03 21:05 UTC by Ana", page.Find("[data-testid=library-query-qa]").TextContent));
+    }
+
     [Fact]
     public void Every_node_has_an_empty_state()
     {
@@ -335,7 +353,7 @@ public sealed class SavedQueriesPageTests : IDisposable
             InputFileContent.CreateFromText("SELECT 1;", "one.sql"),
             InputFileContent.CreateFromText("SELECT 2;", "two.sql"));
 
-        page.WaitForAssertion(() => Assert.Contains(_notifications.Sent, n => n.Text == "Imported 2."));
+        page.WaitForAssertion(() => Assert.Contains(_notifications.Sent, n => n.Text == "Imported 2 to My queries."));
         var files = Assert.Single(_library.Imports);
         Assert.Equal(new[] { "one.sql", "two.sql" }, files.Select(f => f.Name));
         Assert.Equal("SELECT 1;", files[0].Content);
@@ -392,6 +410,10 @@ public sealed class SavedQueriesPageTests : IDisposable
         Assert.Empty(page.FindAll("[data-testid=library-new-folder]"));
         Assert.Empty(page.FindAll("[data-testid=library-import]"));
         Assert.All(_library.Sent<LibraryRequest>().SkipWhile(r => r.ForUserId == null), r => Assert.Equal("ana", r.ForUserId));
+
+        // UI test 2026-12-29, LQ-28: an opened one says whose it is.
+        row.QuerySelector("[data-testid=library-open]")!.Click();
+        page.WaitForAssertion(() => Assert.Contains(_notifications.Sent, n => n.Text.StartsWith("This is a copy of Ana's query.", StringComparison.Ordinal)));
 
         page.Find("[data-testid=library-review-leave]").Click();
         page.WaitForAssertion(() => Assert.Empty(page.FindAll("[data-testid=library-review-banner]")));

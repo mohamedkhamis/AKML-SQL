@@ -25,7 +25,7 @@ public sealed class AuditSearchHandler(TeamServices team) : TeamHandlerBase(team
         var result = log.Search(request);
         if (request.ForExport && request.Offset == 0 && request.SnapshotId == null)
             log.Write(new() { Event = AuditEvents.AuditExported, Outcome = AuditOutcomes.Succeeded, UserId = me.UserId,
-                Details = System.Text.Json.JsonSerializer.Serialize(new { request.UserId, request.Events, request.ConnectionName, request.FromUtc, request.ToUtc, request.Text, result.Total, result.SnapshotId }) });
+                Details = System.Text.Json.JsonSerializer.Serialize(new { request.UserId, request.Events, request.ConnectionName, request.FromUtc, request.ToUtc, request.Text, request.FailedOnly, result.Total, result.SnapshotId }) });
         return Task.FromResult(result);
     }
 }

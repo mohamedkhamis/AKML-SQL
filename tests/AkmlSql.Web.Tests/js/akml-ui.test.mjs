@@ -32,6 +32,10 @@ beforeEach(() => {
     globalThis.document = {
         activeElement: null,
         contains(el) { return el !== null && el.detached !== true; },
+        // One open panel: it holds every element made with that panel's selector (the second argument of element()).
+        querySelectorAll: (sel) => [{ contains: (el) => el.closest(sel) !== null }],
+        addEventListener() { },
+        removeEventListener() { },
         body: {
             appendChild(el) { appended.push(el); el.attached = true; },
         },
@@ -429,6 +433,11 @@ test('keyboard help is added inside the main landmark of the control it describe
         fire('focusout', {});
         assert.equal(main.children[0].removed, true);
 
+        // Pressed, it keeps the focus (Execute while a query runs): the help goes, or it stands over the editor.
+        fire('focusin', { target: owner });
+        fire('click', { target: owner });
+        assert.equal(main.children[1].removed, true);
+
         // A control outside <main> (none today) still gets its help, on the page body.
         const outside = helpOwner(null);
         fire('focusin', { target: outside });
@@ -437,6 +446,42 @@ test('keyboard help is added inside the main landmark of the control it describe
         ui.disposeHelpTooltips();
         globalThis.document = savedDoc;
         globalThis.window = savedWindow;
+    }
+});
+
+// UI test 2026-12-29, RT-8: "A query is running" stood under Execute until the focus moved, long after the run.
+test('keyboard help goes when the title of its control changes', () => {
+    const { doc, fire } = helpDocument();
+    const main = { children: [], appendChild(el) { this.children.push(el); } };
+    const watches = [];
+    const saved = { document: globalThis.document, window: globalThis.window, MutationObserver: globalThis.MutationObserver };
+    globalThis.document = doc;
+    globalThis.window = { innerWidth: 1440, innerHeight: 900 };
+    globalThis.MutationObserver = class {
+        constructor(changed) { this.changed = changed; watches.push(this); }
+        observe(el, options) { this.el = el; this.options = options; }
+        disconnect() { this.el = null; }
+    };
+    try {
+        ui.installHelpTooltips();
+        const execute = helpOwner(main);
+        execute.title = 'A query is running';
+        fire('focusin', { target: execute });
+        assert.equal(main.children[0].textContent, 'A query is running');
+        assert.equal(watches[0].el, execute);
+        assert.deepEqual(watches[0].options, { attributes: true, attributeFilter: ['title'] });
+
+        execute.title = 'Execute (F5)';
+        watches[0].changed();
+        assert.equal(main.children[0].removed, true);
+        assert.equal(execute.getAttribute('aria-describedby'), null);
+        assert.equal(watches[0].el, null);   // no longer watched
+
+        fire('focusin', { target: execute });
+        assert.equal(main.children[1].textContent, 'Execute (F5)');
+    } finally {
+        ui.disposeHelpTooltips();
+        Object.assign(globalThis, saved);
     }
 });
 
@@ -541,6 +586,14 @@ test('trapListKeys is idempotent per element and tolerates a missing one', () =>
 });
 
 // ── clampToViewport (context menus) ───────────────────────────────────────────────────────────
+test('a menu longer than the window scrolls on the side with more room (UI test 2026-12-29, ER-3)', () => {
+    assert.equal(ui.menuHeightLimit(82, 400, 900), null);        // fits below
+    assert.equal(ui.menuHeightLimit(850, 400, 900), null);       // fits above
+    assert.equal(ui.menuHeightLimit(82, 2000, 900), 814);        // under the toolbar button, down to the edge
+    assert.equal(ui.menuHeightLimit(700, 2000, 900), 696);       // above
+    assert.equal(ui.menuHeightLimit(82, 2000, 200), 160);        // a very low window
+});
+
 test('clampToViewport keeps a menu inside the window, flipping at the right and bottom edges', () => {
     assert.deepEqual(ui.clampToViewport(10, 20, 200, 100, 1000, 800), { left: 10, top: 20 });
     // Would overflow right: open to the left of the pointer instead.
@@ -549,6 +602,25 @@ test('clampToViewport keeps a menu inside the window, flipping at the right and 
     assert.deepEqual(ui.clampToViewport(10, 780, 200, 100, 1000, 800), { left: 10, top: 680 });
     // Bigger than the window: pinned to the top-left margin.
     assert.deepEqual(ui.clampToViewport(10, 10, 2000, 2000, 1000, 800), { left: 4, top: 4 });
+});
+
+test('a menu anchored to its button moves into the window (UI test 2026-12-29, GR-14)', () => {
+    assert.equal(ui.shiftInto(500, 774, 1440), 0);
+    assert.equal(ui.shiftInto(-159, 115, 800), 163);
+    assert.equal(ui.shiftInto(700, 974, 800), -178);
+    assert.equal(ui.shiftInto(100, 500, 300), -96);   // wider than the window: its start is seen
+
+    const before = globalThis.window;
+    globalThis.window = { ...before, innerWidth: 800 };
+    try {
+        const menu = left => ({ style: { translate: '5px 0' }, getBoundingClientRect() { return { left, right: left + 274 }; } });
+        const out = menu(-159), inside = menu(300);
+        ui.keepInWindow(out);
+        ui.keepInWindow(inside);
+        ui.keepInWindow(null);
+        assert.equal(out.style.translate, '163px 0');
+        assert.equal(inside.style.translate, '');
+    } finally { globalThis.window = before; }
 });
 
 // Spec 041 (T175) — the Open command clicks the editor's hidden file input, as the toolbar's Open label does.

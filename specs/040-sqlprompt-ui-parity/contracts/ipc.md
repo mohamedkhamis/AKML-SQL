@@ -24,7 +24,7 @@
 | Key | Field | Type | Used by | Meaning |
 |---|---|---|---|---|
 | 0–8 | *(unchanged)* | | | Action, EntryIds, ExportFormat, ExportPath, Filter, NewName, IsOpen, SqlText, KeepFavorites |
-| **9** | `GroupScope` | `bool?` | Delete, ToggleFavorite, GetVersions | `true` = act on the whole query session of `EntryIds[0]`. `null`/`false` = per id, as today |
+| **9** | `GroupScope` | `bool?` | Delete, CountDeletion, ToggleFavorite, GetVersions, RemoveOlderThan, CountOlder | `true` = act on every run of the row of `EntryIds[0]` (Delete, CountDeletion: of each id; RemoveOlderThan, CountOlder: see code 10). `null`/`false` = per id, as today. **A row** is one query session on one kind of server; without a session, one content hash on one kind of server; in Team mode of one user. List, counts, versions, star and Delete all go by it (UI test 2026-12-29, HS-2) |
 | **10** | `SessionKey` | `string?` | SetOpenStatus, SaveVersion | Shell document session key; identifies every row of the session |
 | **11** | `OwnerPid` | `int?` | SetOpenStatus, ReconcileOpen | Shell process id that owns the open state |
 | **12** | `OpenSessionKeys` | `string[]?` | ReconcileOpen | Session keys of documents open in that shell right now |
@@ -35,12 +35,16 @@
 |---|---|---|---|
 | 0–10 | *(unchanged)* | existing | |
 | 1 | `ToggleFavorite` | changed | With `GroupScope`: sets all rows to `1 - MAX(group)`. Response `IsFavorite` = the new state |
-| 2 | `Delete` | changed | With `GroupScope`: one transaction deleting the group's versions, rows and session. Response `DeletedCount` = rows removed. `DeletedCount` is now also set for per-id Delete |
+| 2 | `Delete` | changed | With `GroupScope`: one transaction deleting the row's versions and runs, and the session when no run on the other kind of server needs it. Response `DeletedCount` = rows removed. `DeletedCount` is now also set for per-id Delete |
 | 7 | `GetVersions` | changed | With `GroupScope`: runs and snapshots of the group, de-duplicated by content hash, newest first, id tiebreak |
 | 8 | `SetOpenStatus` | changed | With `SessionKey` + `OwnerPid`: sets `is_open` and `open_pid` on every row of that session (open) or clears both (close) |
 | **11** | **`ReconcileOpen`** | new | `OwnerPid`, `OpenSessionKeys`. Closes:<br>- rows with `open_pid = OwnerPid` whose session isn't in the list;<br>- rows whose `open_pid` isn't a running process.<br>Response:<br>- `Success`;<br>- **`RestorableEntryIds`**: the representative entry id of every group closed *because its owner process was gone*, i.e. the queries open when SSMS last exited or crashed. Newest first.<br>The shell sends it once after the engine connects; the restore service reads `RestorableEntryIds`. |
 | **12** | **`GetFilterValues`** | new | No input. Response `Servers`, `Databases` (distinct, non-empty, sorted, capped at 500 each) |
 | **13** | **`GetEntries`** | new (T142) | `EntryIds`. Response **`Entries`**: those entries with their full text, query name (`TabTitle`), server, database and `SessionKey`, in the order asked; unknown ids left out; at most 500. Restore on start reads the queries it reopens with it |
+| **14** | **`CountDeletion`** | new (HS-3) | `EntryIds`, `GroupScope` as for Delete. Changes nothing. Response **`RunCount`** (runs that ran, without drafts) and **`VersionCount`**: what that Delete would take now, for the question before it. In Team mode ids none of which is the caller's answer 0 and 0, deleted or foreign alike; a review is refused. An older engine answers with an error or neither key: the question then says "All its runs and versions" |
+| 10 | `RemoveOlderThan` | changed (HS-2) | `EntryIds[0]` is the reference. With `GroupScope`: the rows whose newest run is before the reference's time, each with all its runs, versions and the session no run needs any more; no run of any other row. Response `EntryCount` = rows, `DeletedCount` = their runs; a reference that does not exist answers `Success = false`, "Entry not found". Without it: every run before the reference, as before, and `EntryCount` is null. `KeepFavorites` (default true) keeps every run of a row that has a starred one. An older engine ignores `GroupScope` here |
+| **15** | **`CountOlder`** | new (HS-2) | `EntryIds[0]`, `KeepFavorites`, `GroupScope` as for RemoveOlderThan. Changes nothing. Response **`EntryCount`**: the rows (without `GroupScope`: the runs) that it would remove now. Refused where RemoveOlderThan is. An older engine answers "Unknown action": the question then names no number and says that single runs go |
+| 3 | `Export` | changed | `Filter` means what it means for HistorySearch, with every key of it; its `Deduplicate` says whether "starred" and "open" describe rows or runs. Every matching run is written, with its whole text |
 | 7 | `GetVersions` | changed (T137) | With `GroupScope`, each version also carries the `Server` and `Database` it ran on (a snapshot: its run's) |
 
 ### `HistoryActionResponse`
@@ -53,6 +57,9 @@
 | **10** | `Databases` | `string[]?` | GetFilterValues |
 | **11** | `RestorableEntryIds` | `long[]?` | ReconcileOpen: entries that were open at the last exit (restore on start) |
 | **12** | `Entries` | `HistoryEntryDto[]?` | GetEntries |
+| **13** | `RunCount` | `int?` | CountDeletion |
+| **14** | `VersionCount` | `int?` | CountDeletion |
+| **15** | `EntryCount` | `int?` | CountOlder; RemoveOlderThan with `GroupScope` |
 
 ### `HistoryVersionDto`
 
@@ -61,6 +68,8 @@
 | 0–2 | *(unchanged)* | | Id, SqlText, SavedAt |
 | **3** | `Server` | `string?` | GetVersions with `GroupScope`: where the version ran. Null from older engines |
 | **4** | `Database` | `string?` | Same |
+| **5** | `Kind` | `int?` | Same: the `DatabaseKind`. Null from older engines: the entry's |
+| **6** | `IsEntry` | `bool?` | Whether this version is the run of `EntryIds[0]`. With a search or a filter an entry is the newest run that matches, often not the newest version (HS-1). Null from older engines: compare the texts (`HistoryEntryVersions.For`) |
 
 ### Retired: session recovery (50 `SessionSave`, 51 `SessionRestore`, 52 `SessionDelete`)
 

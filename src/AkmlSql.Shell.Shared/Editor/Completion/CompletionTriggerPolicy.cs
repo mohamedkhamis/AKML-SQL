@@ -45,6 +45,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
     ///   FROM, JOIN, GROUP BY …), flagged with <c>contextTrigger</c>.</item>
     /// <item>"Trigger delay (ms)" 0 (the default) means immediate; otherwise the box opens that
     ///   long after the last keystroke. A dot is always immediate: the columns are what was asked for.</item>
+    /// <item>Typing in a number opens nothing (<see cref="IsInNumber"/>).</item>
     /// </list>
     /// </summary>
     internal static class CompletionTriggerPolicy
@@ -70,5 +71,56 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         }
 
         private static bool IsIdentifierStart(char c) => char.IsLetter(c) || c == '_' || c == '@' || c == '#';
+
+        /// <summary>
+        /// True when the character that was just typed ends the name before it, so that the box has to close: a star, an
+        /// operator, a closing bracket. In <c>SELECT o.*</c>, Enter wrote a column behind the star. An opening [ or " belongs
+        /// to the name that follows, and the box stays for it. In [Sales-2019] the hyphen closes the box too, and the next letter
+        /// opens it for the whole name.
+        /// </summary>
+        /// <param name="typed">The character that was just typed.</param>
+        /// <param name="name">What is typed of the name so far.</param>
+        public static bool EndsName(char typed, string name) =>
+            !CompletionController.IsIdentifierChar(typed) && typed != '.' && typed != '[' && (typed != '"' || name.Length > 0);
+
+        /// <summary>
+        /// True when the last character before the caret, the one that was just typed, belongs to a number: <c>10.</c>,
+        /// <c>.5</c>, <c>0x1F</c>, <c>1e3</c>. Nothing is to be completed there: <c>&gt; 1.1</c> and Enter wrote
+        /// <c>&gt; 1.AddressLine1</c>.
+        /// </summary>
+        public static bool IsInNumber(Func<int, char> charAt, int caret)
+        {
+            var end = caret;
+            var dot = end > 0 && charAt(end - 1) == '.';
+            if (dot) end--;
+
+            var start = end;
+            while (start > 0 && CompletionController.IsIdentifierChar(charAt(start - 1))) start--;
+            if (start < end) return char.IsDigit(charAt(start)) && !IsInQuotedName(charAt, start);
+
+            if (!dot) return false;
+            while (end > 0 && char.IsWhiteSpace(charAt(end - 1))) end--;
+            if (end == 0) return true;
+
+            // A name, ], ", ) or another dot (Northwind..) owns what follows. After an operator or a comma the dot starts a number.
+            // A name can end in $ (Sheet1$, from Excel); on its own that is the sign of an amount.
+            var before = charAt(end - 1);
+            if (before == '$' && end > 1) before = charAt(end - 2);
+            return !CompletionController.IsIdentifierChar(before)
+                   && before != ']' && before != '"' && before != ')' && before != '.';
+        }
+
+        /// <summary>True when the text before <paramref name="start"/> is a name that was opened with [ or ": <c>[Sales 2019Q</c>.</summary>
+        private static bool IsInQuotedName(Func<int, char> charAt, int start)
+        {
+            var i = start - 1;
+            while (i >= 0 && CompletionController.IsBracketedNameChar(charAt(i))) i--;
+            if (i < 0 || charAt(i) != '"') return i >= 0 && charAt(i) == '[';
+
+            var opens = true;
+            while (--i >= 0 && charAt(i) != '\n')
+                if (charAt(i) == '"') opens = !opens;
+            return opens;
+        }
     }
 }

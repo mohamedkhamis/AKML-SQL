@@ -44,6 +44,8 @@ namespace AkmlSql.Shell.Shared.Ui.Theme
         public const string BorderDefault  = "Akml.Brush.Border.Default";
         public const string BorderStrong   = "Akml.Brush.Border.Strong";
         public const string BorderSubtle   = "Akml.Brush.Border.Subtle";
+        /// <summary>The edge of a box or list the user works in: 3:1 on the window and on the box's own fill.</summary>
+        public const string BorderControl  = "Akml.Brush.Border.Control";
         public const string BorderFocus    = "Akml.Brush.Border.Focus";
         public const string BorderSplitter = "Akml.Brush.Border.Splitter";
 
@@ -155,7 +157,7 @@ namespace AkmlSql.Shell.Shared.Ui.Theme
             SurfaceSelection, SurfaceSelectionStrong,
             TextPrimary, TextSecondary, TextDisabled, TextPlaceholder,
             TextLink, TextOnAccent, TextOnDanger,
-            BorderDefault, BorderStrong, BorderSubtle, BorderFocus, BorderSplitter,
+            BorderDefault, BorderStrong, BorderSubtle, BorderControl, BorderFocus, BorderSplitter,
             AccentPrimary, AccentPrimaryHover, AccentPrimaryPressed,
             StatusSuccess, StatusWarning, StatusDanger, StatusInfo,
             EditorMarginBackground, EditorSpinnerStroke,

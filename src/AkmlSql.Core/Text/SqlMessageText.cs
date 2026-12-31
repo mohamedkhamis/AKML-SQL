@@ -56,6 +56,8 @@ namespace AkmlSql.Core.Text
         public static string ForPostgres(ExecuteMessageDto message)
         {
             if (message == null) return string.Empty;
+            // A script AKML refused (Team mode) never reached the server: its SQLSTATE only marks the line as a script line.
+            if (Team.StatementRefusalTexts.IsRefusalText(message.Text)) return message.Text;
             var text = "SQLSTATE " + (message.SqlState ?? string.Empty) + ": " + (message.Text ?? string.Empty);
             if (!string.IsNullOrEmpty(message.Detail)) text += NewLine + "DETAIL: " + message.Detail;
             if (!string.IsNullOrEmpty(message.Hint)) text += NewLine + "HINT: " + message.Hint;

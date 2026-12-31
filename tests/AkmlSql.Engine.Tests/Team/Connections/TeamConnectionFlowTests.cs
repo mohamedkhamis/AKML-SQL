@@ -4,6 +4,7 @@ using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Server;
 using AkmlSql.Engine.Team;
+using AkmlSql.Engine.Team.Audit;
 using AkmlSql.Engine.Team.Connections;
 using AkmlSql.Engine.Team.Sessions;
 using AkmlSql.Engine.Tests.Pairing;
@@ -178,6 +179,24 @@ public sealed class TeamConnectionFlowTests : IDisposable
         Assert.Equal("Line 1: SELECT reaches the database HR — Sales (prod) is limited to Sales, SalesArchive. Nothing in the script was run.",
             Assert.Single(threePart.MessageDetails, m => m.Kind == ExecuteMessageKind.Error).Text);
         Assert.False(StatementRefusalTexts.IsRefusal(allowed));
+    }
+
+    /// <summary>UI test 2026-12-29, AD-19: a refusal is recorded under the connection's name, as a run is, so an auditor's filter by
+    /// that name finds both. It was recorded under the connection's internal id.</summary>
+    [Fact]
+    public void A_refusal_and_a_run_are_audited_under_the_same_connection()
+    {
+        var audit = new TeamTestKit.CapturingAuditLog();
+        _h.Team.Audit = audit;
+        var (_, ana, _) = _h.SignedInUser("ana", BuiltInRoles.Analyst);
+        Connect(ana, SharedConnect("tab-1"));
+
+        Run(ana, "tab-1", "SELECT 1;");
+        Run(ana, "tab-1", "DELETE FROM dbo.T;");
+        var run = Assert.Single(audit.Of(AuditEvents.StatementRun));
+        var refused = Assert.Single(audit.Of(AuditEvents.StatementRefused));
+        Assert.Equal("Sales (prod)", refused.ConnectionName);
+        Assert.Equal((run.ConnectionName, run.Server, run.Database), (refused.ConnectionName, refused.Server, refused.Database));
     }
 
     private ExecuteQueryResult Run(TeamPrincipal principal, string sessionId, string sql) =>

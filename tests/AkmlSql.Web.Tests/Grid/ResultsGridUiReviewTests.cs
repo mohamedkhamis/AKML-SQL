@@ -59,7 +59,7 @@ public sealed class ResultsGridUiReviewTests : IDisposable
         };
         var cut = _host.Context.Render<ResultSetGrid>(p => p
             .Add(x => x.Set, EditableSet())
-            .Add(x => x.OnApplyFailed, (string message) => failed = message));
+            .Add(x => x.OnApplyFailed, (GridApplyFailure failure) => failed = failure.Message));
         Edit(cut, 0, 2, "-5");
         Edit(cut, 1, 1, "BRAVO");
 
@@ -73,6 +73,30 @@ public sealed class ResultsGridUiReviewTests : IDisposable
         });
         Assert.NotNull(failed);
         Assert.Contains("2 pending changes", cut.Find("[data-testid=results-applybar]").TextContent);   // still there to correct
+    }
+
+    /// <summary>UI test 2026-12-29, RT-9: F5 pressed in an open cell ran the query again, and the typed value was gone without a question.</summary>
+    [Fact]
+    public async Task A_value_typed_in_a_cell_that_is_still_open_counts_as_a_change_before_a_run()
+    {
+        var pane = _host.Context.Render<ResultsPaneComponent>(p => p
+            .Add(x => x.Result, new ExecuteQueryResult { Status = ExecuteStatus.Ok, ResultSets = new[] { EditableSet() } }));
+        pane.Find("[data-testid=results-cell-0-1]").DoubleClick();
+        pane.Find("[data-testid=results-cell-input]").Input("ALPHA");
+        Assert.Equal(0, pane.Instance.PendingEditCount);
+
+        await pane.InvokeAsync(() => pane.Instance.FinishEditingAsync());
+
+        Assert.Equal(1, pane.Instance.PendingEditCount);
+        Assert.Equal("ALPHA", pane.Find("[data-testid=results-cell-0-1]").TextContent.Trim());
+        Assert.Empty(pane.FindAll("[data-testid=results-cell-input]"));
+
+        // A cell that was only opened is not a change.
+        pane.Find("[data-testid=results-cell-1-1]").DoubleClick();
+        await pane.InvokeAsync(() => pane.Instance.FinishEditingAsync());
+
+        Assert.Equal(1, pane.Instance.PendingEditCount);
+        Assert.Empty(pane.FindAll("[data-testid=results-cell-input]"));
     }
 
     // ── EG3 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -158,7 +182,28 @@ public sealed class ResultsGridUiReviewTests : IDisposable
     [InlineData(0, "more rows were not fetched")]
     public void The_cap_says_a_lower_bound_or_an_unknown_count_in_words(int omitted, string expected)
     {
-        Assert.StartsWith(expected, ResultsFooterText.Capped(omitted));
+        Assert.StartsWith(expected, ResultsFooterText.Capped(new ExecuteResultSet { Truncated = true, RowsOmitted = omitted }));
+    }
+
+    // UI test 2026-12-29, ER-2: "raise rows in the toolbar" under a result that is cut by its size, which no row limit changes.
+    [Fact]
+    public void A_result_cut_by_its_size_says_so_under_the_grid_and_before_it_is_saved()
+    {
+        var set = ReadOnlySet();
+        (set.Truncated, set.CutBySize, set.RowsOmitted) = (true, true, 409);
+        var cut = _host.Render(set);
+
+        var capped = cut.Find("[data-testid=results-truncated]").TextContent.Trim();
+        Assert.Equal("409 more rows were not fetched: the result is too large to fetch whole, so select fewer or shorter columns", capped);
+        Assert.StartsWith("The result was too large to fetch whole: only the ", ResultsFooterText.SavedPart(set));
+
+        // Five short rows after a large result are cut too: the results of a run share the room.
+        cut = _host.Context.Render<ResultSetGrid>(p => p.Add(x => x.Set, set).Add(x => x.SetIndex, 0).Add(x => x.OneOfSeveral, true));
+        Assert.Equal("409 more rows were not fetched: the results of this run are together too large to fetch whole, so select fewer or shorter columns, "
+            + "or run fewer statements at once", cut.Find("[data-testid=results-truncated]").TextContent.Trim());
+        Assert.StartsWith("The results of the run were together too large to fetch whole: only the ", ResultsFooterText.SavedPart(set, oneOfSeveral: true));
+        set.CutBySize = false;
+        Assert.StartsWith("The result was cut at the row limit: only the ", ResultsFooterText.SavedPart(set));
     }
 
     // ── EG15 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────

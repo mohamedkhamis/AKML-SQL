@@ -193,6 +193,8 @@ public class GridTextFormatsTests
     [InlineData("sql_variant", ClrTypeHint.Variant, GridValueKind.Unknown)]
     [InlineData("", ClrTypeHint.Int64, GridValueKind.Number)]
     [InlineData("", ClrTypeHint.String, GridValueKind.Text)]
+    [InlineData("geography", ClrTypeHint.Binary, GridValueKind.Binary)]        // SQL Server's: the engine sends its bytes (PO-1)
+    [InlineData("geography", ClrTypeHint.ServerText, GridValueKind.Text)]      // PostGIS: text the server wrote
     public void The_kind_comes_from_the_declared_type_then_the_hint(string declared, int hint, GridValueKind expected)
     {
         Assert.Equal(expected, GridTextFormats.KindOf(SqlTypeName.Parse(declared), hint));

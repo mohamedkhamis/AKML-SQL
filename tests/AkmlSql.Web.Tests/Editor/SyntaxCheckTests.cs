@@ -64,6 +64,30 @@ public sealed class SyntaxCheckTests
         Assert.Equal("Parse succeeded.", SyntaxCheck.Outcome(valid));
     }
 
+    /// <summary>UI test 2026-12-29, ER-7 (O1): "Parse failed: 1 syntax error." stood in the status bar for a script that parses and
+    /// only was not checked; Messages had the true reason.</summary>
+    [Theory]
+    [InlineData(ExecuteStatus.Error, "Parse does not check a script that sets PARSEONLY: …", 0, null, "Not parsed: see Messages.")]
+    [InlineData(ExecuteStatus.TimedOut, "The command was stopped after 30 seconds, its time limit.", 0, null, "Not parsed: see Messages.")]
+    [InlineData(ExecuteStatus.NoConnection, null, 0, null, "Not parsed: see Messages.")]
+    [InlineData(ExecuteStatus.Disconnected, null, 0, null, "Not parsed: see Messages.")]
+    [InlineData(ExecuteStatus.Cancelled, null, 0, null, "Parse was cancelled by user.")]
+    [InlineData(ExecuteStatus.Error, "Incorrect syntax near 'FROM'.", 102, null, "Parse failed: 1 syntax error.")]
+    [InlineData(ExecuteStatus.Error, "syntax error at or near \"FRM\"", 0, "42601", "Parse failed: 1 syntax error.")]
+    [InlineData(ExecuteStatus.Error, "A fatal scripting error occurred.\n" + AkmlSql.Engine.Parser.TsqlParserService.GoSeparatorError, 0, null, "Parse failed: 1 syntax error.")]
+    public void Only_a_syntax_error_is_called_one(int status, string? text, int number, string? sqlState, string expected)
+    {
+        var result = new ExecuteQueryResult
+        {
+            Status = status,
+            ErrorMessage = text,
+            MessageDetails = text == null ? Array.Empty<ExecuteMessageDto>()
+                : new[] { new ExecuteMessageDto { Kind = ExecuteMessageKind.Error, Text = text, Number = number, SqlState = sqlState } },
+        };
+
+        Assert.Equal(expected, SyntaxCheck.Outcome(result));
+    }
+
     [Fact]
     public void A_GO_repeat_count_is_not_a_syntax_error()
     {
@@ -95,7 +119,6 @@ public sealed class SyntaxCheckTests
 
         status.Show(parsed);
         Assert.Equal("Parse failed: 1 syntax error.", status.Outcome);
-        Assert.Equal(WorkspaceStatus.ParseFailedOne, status.Snapshot().Outcome);   // a tab switch keeps it
 
         status.Begin();
         Assert.Equal(WorkspaceStatus.RunningText, status.Outcome);

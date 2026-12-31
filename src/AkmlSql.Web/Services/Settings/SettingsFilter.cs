@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace AkmlSql.Web.Services.Settings;
@@ -11,6 +12,14 @@ namespace AkmlSql.Web.Services.Settings;
 public sealed record SettingsFilter(string Text)
 {
     public static SettingsFilter None { get; } = new(string.Empty);
+
+    /// <summary>
+    /// UI test 2026-12-29, CA-6: the sections and rows with an open form that holds unsaved text (<see cref="SettingsHolds"/>), as it was
+    /// when the text of the filter was typed: they stay. A form saved meanwhile goes with the next change, not under the user's hands.
+    /// </summary>
+    public IReadOnlyCollection<string> Kept { get; init; } = Array.Empty<string>();
+
+    public bool Keeps(string id) => Kept.Contains(id);
 
     public bool IsActive => !string.IsNullOrWhiteSpace(Text);
 

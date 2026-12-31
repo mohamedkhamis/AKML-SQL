@@ -62,6 +62,23 @@ public sealed class ConnectDialogTeamTests : BunitContext
         Assert.Contains("My dev box", cut.Find("[data-testid=conn-personal-p1]").TextContent);
     }
 
+    /// <summary>UI test 2026-12-29 (VA-2): a connection's name takes its direction from its own letters, in the list, the form and the box.</summary>
+    [Fact]
+    public async Task Names_follow_their_own_direction()
+    {
+        _team.SharedList[0].Name = AkmlSql.Web.Tests.Shell.NameText.Arabic;
+        _team.PersonalList[0].Name = AkmlSql.Web.Tests.Shell.NameText.Arabic;
+        _team.CanAddPersonal = true;
+        _account.As("ana", TeamPermissions.RunRead, TeamPermissions.ConnectionsPersonal);
+        var cut = await OpenAsync();
+        cut.WaitForElement("[data-testid=conn-shared-s1]").Click();
+        cut.WaitForElement("[data-testid=conn-shared-pane]");
+        AkmlSql.Web.Tests.Shell.NameText.AssertFollowsItsOwnDirection(cut);
+
+        cut.Find("[data-testid=conn-personal-p1]").Click();
+        Assert.Equal("auto", cut.WaitForElement("[data-testid=conn-name-input]").GetAttribute("dir"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -74,6 +91,8 @@ public sealed class ConnectDialogTeamTests : BunitContext
 
         cut.WaitForElement("[data-testid=conn-shared-s1]");
         Assert.Equal(personal ? 1 : 0, cut.FindAll("[data-testid=conn-new-btn]").Count);
+        Assert.Empty(cut.FindAll("[data-testid=conn-save-btn]"));   // UI test 2026-12-29, CN-14: it opens on the shared connection
+        if (personal) cut.Find("[data-testid=conn-new-btn]").Click();
         Assert.Equal(personal ? 1 : 0, cut.FindAll("[data-testid=conn-save-btn]").Count);
     }
 
@@ -169,6 +188,23 @@ public sealed class ConnectDialogTeamTests : BunitContext
         }
     }
 
+    // UI test 2026-12-29, CN-1: a tab's connection does not change under its own run, on a shared connection either.
+    [Fact]
+    public async Task A_shared_connection_is_not_connected_while_the_tab_runs_a_query()
+    {
+        _sql.ActiveSession = new SqlSessionState { IsBusy = true };
+        _account.As("ana", TeamPermissions.RunRead);
+        var cut = await OpenAsync();
+        cut.WaitForElement("[data-testid=conn-shared-s1]").Click();
+        cut.WaitForElement("[data-testid=conn-shared-pane]");
+
+        cut.Find("[data-testid=conn-connect-btn]").Click();
+
+        cut.WaitForAssertion(() => Assert.Equal("Wait for the current run to finish.", cut.Find("[data-testid=conn-message]").TextContent.Trim()));
+        Assert.Empty(_sql.Connected);
+        Assert.NotEmpty(cut.FindAll("[data-testid=connection-manager]"));
+    }
+
     // UI review 2026-12-03, TM1: a shared row's allowed databases are a line of their own, not drawn over "server · level".
     [Fact]
     public async Task A_shared_rows_server_level_and_allowed_databases_are_separate_lines()
@@ -179,7 +215,7 @@ public sealed class ConnectDialogTeamTests : BunitContext
         var row = cut.WaitForElement("[data-testid=conn-shared-s1]");
 
         var sub = Assert.Single(row.QuerySelectorAll(".akml-connmgr-row-sub"));
-        Assert.Equal("sql01 · Read only", sub.TextContent.Trim());
+        Assert.Equal("Read only · sql01", sub.TextContent.Trim());   // UI test 2026-12-29, CN-15: the level first
         var allowed = row.QuerySelector("[data-testid=conn-shared-allowed]")!;
         Assert.Contains("akml-connmgr-row-allowed", allowed.ClassList);
         Assert.DoesNotContain("akml-connmgr-row-sub", allowed.ClassList);
@@ -256,6 +292,126 @@ public sealed class ConnectDialogTeamTests : BunitContext
         Assert.NotEqual("sql09", cut.FindAll("[data-testid=conn-server-input]").FirstOrDefault()?.GetAttribute("value"));
     }
 
+    // UI test 2026-12-29, CN-14: the query of that tab waits for this dialog. Another server that stood ready behind Connect - the
+    // first shared connection, the user's most recent one, or this computer - would run it on one careless press.
+    [Theory]
+    [InlineData(true, "Pick a connection from the list, or add one with Add connection.")]
+    [InlineData(false, "Pick a shared connection from the list. Adding your own connections needs the “Add personal connections” permission. Ask an administrator.")]
+    public async Task Nothing_is_ready_to_connect_after_a_tabs_shared_connection_was_taken_away(bool personal, string text)
+    {
+        _team.CanAddPersonal = personal;
+        _account.As("dev", TeamPermissions.RunRead, TeamPermissions.ConnectionsPersonal);
+        _account.CanManageTeamHere = true;   // Windows authentication on this computer would need no password
+        await Services.GetRequiredService<ISavedSqlConnectionStore>().SetActiveIdAsync(TeamSavedSqlConnectionStore.FromPersonal(_team.PersonalList.Single()).Id);
+        var gone = new ConnectionBinding { Kind = DatabaseKind.SqlServer, Server = "sql09", Database = "Payroll", SharedConnectionId = "gone" };
+        var cut = Render<ConnectionManagerModal>();
+
+        await cut.InvokeAsync(() => _controller.Open(new SqlSessionState("tab-1"), gone));
+
+        cut.WaitForElement("[data-testid=connection-manager]");
+        cut.WaitForAssertion(() => Assert.Contains("no longer available", cut.Find("[data-testid=conn-message]").TextContent));
+        Assert.Equal(text, string.Join(" ", cut.Find("[data-testid=conn-no-form]").TextContent.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+        Assert.Empty(cut.FindAll(".akml-connmgr-row.selected"));
+        Assert.Empty(cut.FindAll("[data-testid=conn-server-input], [data-testid=conn-shared-pane], [data-testid=conn-save-btn]"));
+        Assert.True(cut.Find("[data-testid=conn-test-btn]").HasAttribute("disabled"));
+        var connect = cut.Find("[data-testid=conn-connect-btn]");
+        Assert.True(connect.HasAttribute("disabled"));
+        Assert.Equal(personal ? "Pick a connection first" : "Pick a shared connection first", connect.GetAttribute("title"));
+        connect.Click();
+        Assert.Empty(_sql.Connected);
+
+        cut.Find("[data-testid=conn-shared-s1]").Click();   // the choice
+
+        cut.WaitForElement("[data-testid=conn-shared-pane]");
+        Assert.False(cut.Find("[data-testid=conn-connect-btn]").HasAttribute("disabled"));
+        Assert.Empty(cut.FindAll("[data-testid=conn-no-form]"));
+        if (!personal) return;
+        cut.Find("[data-testid=conn-new-btn]").Click();
+        Assert.NotEmpty(cut.FindAll("[data-testid=conn-server-input]"));
+    }
+
+    // UI test 2026-12-29, CN-3 and CN-6: a tab that lost its connection opens the dialog on what is left of it, with the reason.
+    [Theory]
+    [InlineData("changed", "My dev box was changed. Check it, then connect.")]
+    [InlineData("removed", "The connection this tab used was removed. Connect with these details, or pick another connection.")]
+    [InlineData("permission", "You no longer have permission to use your own connections. Pick a shared connection.")]
+    [InlineData("renamed", null)]
+    public async Task A_tab_that_lost_a_connection_of_the_users_own_says_why(string change, string? message)
+    {
+        _account.As("dev", TeamPermissions.RunRead, TeamPermissions.ConnectionsPersonal);
+        var row = _team.PersonalList.Single();
+        var used = ConnectionBinding.FromSaved(TeamSavedSqlConnectionStore.FromPersonal(row));
+        _team.CanAddPersonal = change != "permission";
+        row.RowVersion++;
+        if (change == "changed") row.Server = "newbox";
+        if (change == "renamed") row.Name = "Renamed";
+        if (change == "removed") _team.PersonalList.Clear();
+        var cut = Render<ConnectionManagerModal>();
+
+        await cut.InvokeAsync(() => _controller.Open(new SqlSessionState("tab-1"), used));
+
+        cut.WaitForElement("[data-testid=connection-manager]");
+        if (change == "permission") Assert.Empty(cut.FindAll("[data-testid=conn-shared-pane], .akml-connmgr-row.selected"));   // the user picks
+        else Assert.Equal(change == "changed" ? "newbox" : "devbox", cut.Find("[data-testid=conn-server-input]").GetAttribute("value"));
+        cut.WaitForAssertion(() => Assert.Equal(message, cut.FindAll("[data-testid=conn-message]").FirstOrDefault()?.TextContent.Trim()));
+        Assert.Equal(change == "removed" ? 1 : 0, cut.FindAll("[data-testid=conn-not-saved-note]").Count);
+    }
+
+    // Review of CX-4: here the reason took the place of the question, and the password was typed into Display name, in clear text.
+    [Theory]
+    [InlineData("changed", DatabaseKind.SqlServer)]
+    [InlineData("removed", DatabaseKind.SqlServer)]
+    [InlineData("changed", DatabaseKind.PostgreSql)]
+    [InlineData("removed", DatabaseKind.PostgreSql)]
+    public async Task A_run_on_a_changed_or_removed_connection_of_the_users_own_asks_in_the_password_box(string change, DatabaseKind kind)
+    {
+        var module = JSInterop.SetupModule("./js/akml-connection-manager.js");
+        module.Mode = JSRuntimeMode.Loose;
+        _sql.EngineSupportsPostgres = true;
+        _team.CanAddPersonal = true;
+        _account.As("dev", TeamPermissions.RunRead, TeamPermissions.ConnectionsPersonal);
+        var row = _team.PersonalList.Single();
+        if (kind == DatabaseKind.PostgreSql)
+        {
+            row.Kind = ConnectionKinds.PostgreSql;
+            row.Port = 5432;
+        }
+        var used = ConnectionBinding.FromSaved(TeamSavedSqlConnectionStore.FromPersonal(row));
+        row.RowVersion++;
+        if (change == "changed") row.Server = "newbox";
+        else _team.PersonalList.Clear();
+        var closed = new List<bool>();
+        _controller.Closed += closed.Add;
+        var cut = Render<ConnectionManagerModal>();
+
+        await cut.InvokeAsync(() => _controller.Open(new SqlSessionState("tab-1"), used));
+
+        cut.WaitForElement("[data-testid=connection-manager]");
+        Assert.Equal("#conn-pg-password, #conn-password", module.Invocations["focusFirst"].Single().Arguments[1]);
+        Assert.Equal("Enter the password to reconnect.", cut.Find("[data-testid=conn-password-wanted]").TextContent);
+        Assert.Contains(change == "changed" ? "was changed. Check it, then connect." : "was removed.", cut.Find("[data-testid=conn-message]").TextContent);
+        cut.Find("input[type=password]").Input("s3cret");
+        cut.Find("input[type=password]").KeyDown("Enter");
+        cut.WaitForAssertion(() => Assert.Equal(new[] { true }, closed));   // the waiting run goes on
+        Assert.Equal("s3cret", Assert.Single(_sql.Connected).Password);
+    }
+
+    [Theory]
+    [InlineData("Payroll", "Sales", "Sales (prod) no longer allows Payroll. Pick another database.")]
+    [InlineData("salesarchive", "SalesArchive", null)]
+    public async Task A_tab_on_a_shared_connection_keeps_its_database_or_says_it_is_no_longer_allowed(string used, string shown, string? message)
+    {
+        _account.As("ana", TeamPermissions.RunRead);
+        var cut = Render<ConnectionManagerModal>();
+
+        await cut.InvokeAsync(() => _controller.Open(new SqlSessionState("tab-1"),
+            new ConnectionBinding { Kind = DatabaseKind.SqlServer, Server = "sql01", Database = used, SharedConnectionId = "s1" }));
+
+        cut.WaitForElement("[data-testid=conn-shared-pane]");
+        cut.WaitForAssertion(() => Assert.Equal(shown, cut.Find("[data-testid=conn-shared-database]").GetAttribute("value")));
+        cut.WaitForAssertion(() => Assert.Equal(message, cut.FindAll("[data-testid=conn-message]").FirstOrDefault()?.TextContent.Trim()));
+    }
+
     // UI review 2026-12-03, EG2: while Test waits the dialog says so and the button keeps focus (a disabled button dropped it
     // to the page body, where Escape no longer reached the dialog); a second press does nothing.
     [Fact]
@@ -305,7 +461,8 @@ public sealed class ConnectDialogTeamTests : BunitContext
         _team.RaiseRevoked("Your access to Sales (prod) was removed.", tab.Session.SessionId, "someone-elses-tab");
 
         Assert.Equal(("Your access to Sales (prod) was removed.", tab.Session.SessionId), (sql.RevokedText, sql.RevokedSession));
-        Assert.Contains(notifications.Sent, n => n.Text == "Your access to Sales (prod) was removed.");
+        // UI test 2026-12-29, CN-5: nobody has to look at the corner within four seconds.
+        Assert.Contains(notifications.Staying, n => n.Text == "Your access to Sales (prod) was removed.");
     }
 
     private sealed class NoDownloads : IFileDownloader

@@ -19,7 +19,10 @@
 
     var mode = null;
     try { mode = window.localStorage.getItem(MIRROR_KEY); } catch (e) { /* storage blocked: follow the OS */ }
-    var theme = mode && mode !== 'system' && Object.prototype.hasOwnProperty.call(THEMES, mode) ? mode : detectOsTheme();
+    // A Windows contrast theme comes before the choice, as in akml-theme.js (UI test 2026-12-29, VA-1).
+    var forced = typeof window.matchMedia === 'function' && window.matchMedia('(forced-colors: active)').matches;
+    var theme = forced ? 'high-contrast'
+        : mode && mode !== 'system' && Object.prototype.hasOwnProperty.call(THEMES, mode) ? mode : detectOsTheme();
 
     var link = document.getElementById('akml-theme-css');
     if (link) link.setAttribute('href', THEMES[theme]);

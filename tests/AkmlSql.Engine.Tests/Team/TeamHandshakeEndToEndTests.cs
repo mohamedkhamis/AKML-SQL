@@ -110,6 +110,41 @@ public sealed class TeamHandshakeEndToEndTests : IAsyncLifetime
         Assert.NotEqual(MessageTypes.Error, (await RoundTripAsync(second, MessageTypes.AccountGetRequest, new AccountGetRequest())).MessageType);
     }
 
+    // UI test 2026-12-29, SI-21: a link that drops gave a session nobody used another idle period, by the page's own handshake
+    // and the reads after it. A page that is opened, a Ping and what comes later still count.
+    [Fact]
+    public async Task A_page_that_connects_again_by_itself_is_no_activity()
+    {
+        CreateUser("alice", mustChange: false);
+        var page = Guid.NewGuid().ToString("N");
+        SignInResponse signIn;
+        using (var first = await ConnectAsync())
+        {
+            await HandshakeAsync(first, token: null, page);
+            signIn = Parse<SignInResponse>(await RoundTripAsync(first, MessageTypes.SignInRequest,
+                new SignInRequest { Username = "alice", Password = UserPassword }));
+        }
+        var session = signIn.Account!.SignInSessionId;
+        DateTimeOffset LastActivity() => _kit.Services.Sessions.Get(session)!.LastActivityUtc;
+        var signedInAt = LastActivity();
+
+        _kit.Advance(TimeSpan.FromMinutes(10));
+        using (var again = await ConnectAsync())
+        {
+            Assert.Equal(HandshakeStatus.Ok, (await HandshakeAsync(again, signIn.SessionToken, page)).Status);
+            await RoundTripAsync(again, MessageTypes.ProfileList, new object());
+            Assert.Equal(signedInAt, LastActivity());
+
+            await RoundTripAsync(again, MessageTypes.Ping, new object());
+            Assert.Equal(_kit.Now, LastActivity());
+        }
+
+        _kit.Advance(TimeSpan.FromMinutes(10));
+        using var opened = await ConnectAsync();
+        await HandshakeAsync(opened, signIn.SessionToken);   // another page: somebody opened it
+        Assert.Equal(_kit.Now, LastActivity());
+    }
+
     [Fact]
     public async Task Every_refused_row_is_refused_over_the_bridge_even_for_the_owner()
     {
@@ -203,9 +238,9 @@ public sealed class TeamHandshakeEndToEndTests : IAsyncLifetime
         return client;
     }
 
-    private async Task<HandshakeResponse> HandshakeAsync(ClientWebSocket client, string? token) =>
+    private async Task<HandshakeResponse> HandshakeAsync(ClientWebSocket client, string? token, string? page = null) =>
         Parse<HandshakeResponse>(await RoundTripAsync(client, MessageTypes.HandshakeRequest,
-            new HandshakeRequest { ProtocolVersionMin = 1, ProtocolVersionMax = 1, SessionToken = token, ClientInstanceId = Guid.NewGuid().ToString("N") }));
+            new HandshakeRequest { ProtocolVersionMin = 1, ProtocolVersionMax = 1, SessionToken = token, ClientInstanceId = page ?? Guid.NewGuid().ToString("N") }));
 
     private int _nextId;
 

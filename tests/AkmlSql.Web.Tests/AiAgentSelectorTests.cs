@@ -1,5 +1,6 @@
 using AkmlSql.Web.Services;
 using AkmlSql.Web.Shared;
+using AkmlSql.Web.Tests.Shell;
 using Bunit;
 using Bunit.TestDoubles;
 using Microsoft.AspNetCore.Components;
@@ -45,6 +46,15 @@ public sealed class AiAgentSelectorTests : BunitContext
             "Local · Ollama · llama3",           // a local provider needs no key
             AiAgentSelector.ManageText,
         }, OptionTexts(cut));
+    }
+
+    // UI test 2026-12-29, VA-2.
+    [Fact]
+    public void An_Arabic_agent_name_takes_its_direction_from_its_own_letters()
+    {
+        _vault.Configs[0].DisplayName = NameText.Arabic;
+
+        NameText.AssertFollowsItsOwnDirection(Render<AiAgentSelector>());
     }
 
     [Fact]

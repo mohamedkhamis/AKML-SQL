@@ -42,9 +42,12 @@ public sealed class TeamEnableHandler(TeamServices team) : TeamHandlerBase(team)
     {
         var result = await Team.Mode.EnableAsync(new TeamEnableArgs(
             request.OwnerUsername, request.OwnerDisplayName, request.OwnerPassword, request.BackupPassphrase,
-            BridgeConnection.IsOnServer, BridgeSourceIp.Current?.ToString(), BrowserLabel: "Turned Team mode on")).ConfigureAwait(false);
+            BridgeConnection.IsOnServer, BridgeSourceIp.Current?.ToString(), BrowserLabel: string.IsNullOrWhiteSpace(request.BrowserLabel) ? "Turned Team mode on" : request.BrowserLabel)).ConfigureAwait(false);
         if (!result.Ok)
-            return new TeamEnableResponse { Ok = false, Problems = result.Problems.ToArray(), Message = result.Message };
+            return new TeamEnableResponse
+            {
+                Ok = false, Problems = result.Problems.ToArray(), Message = result.Message, ProblemFields = result.ProblemFields?.ToArray(),
+            };
 
         BridgeConnection.SetPrincipal(new TeamPrincipal(AkmlSql.Engine.Team.TeamStore.OwnerUserId, result.SessionId));
         BridgeConnection.SetAuthenticated(true);
@@ -66,7 +69,8 @@ public sealed class TeamDisableHandler(TeamServices team) : TeamHandlerBase(team
 
     public async Task<TeamDisableResponse> HandleAsync(TeamDisableRequest request, RpcContext ctx, CancellationToken ct)
     {
-        var result = await Team.Mode.DisableAsync(new TeamDisableArgs(SignedIn?.UserId, BridgeConnection.IsOnServer, request.Confirm))
+        var caller = SignedIn;
+        var result = await Team.Mode.DisableAsync(new TeamDisableArgs(caller?.UserId, BridgeConnection.IsOnServer, request.Confirm, CallerSessionId: caller?.SessionId))
             .ConfigureAwait(false);
         return new TeamDisableResponse { Ok = result.Ok, Message = result.Message };
     }

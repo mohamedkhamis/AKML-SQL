@@ -62,5 +62,64 @@ namespace AkmlSql.Shell.Shared.Tests
             Assert.Equal(TriggerDecision.None, CompletionTriggerPolicy.Decide('a', false, Settings(auto: false)));
             Assert.Equal(TriggerDecision.None, CompletionTriggerPolicy.Decide('a', false, Settings(enabled: false)));
         }
+
+        /// <summary>UI test of 2026-12-29: <c>SELECT o.*</c> and Enter gave <c>o.*OrderID</c>, because the box stayed open.</summary>
+        [Theory]
+        [InlineData('*')]
+        [InlineData('=')]
+        [InlineData('+')]
+        [InlineData('-')]
+        [InlineData('/')]
+        [InlineData('<')]
+        [InlineData(']')]
+        [InlineData('\'')]
+        [InlineData('"')]
+        public void An_operator_or_a_closing_character_ends_the_name(char typed)
+            => Assert.True(CompletionTriggerPolicy.EndsName(typed, "Cust"));
+
+        [Fact]
+        public void An_opening_bracket_or_quote_belongs_to_the_name_that_follows()
+        {
+            Assert.False(CompletionTriggerPolicy.EndsName('[', ""));
+            Assert.False(CompletionTriggerPolicy.EndsName('"', ""));
+            Assert.True(CompletionTriggerPolicy.EndsName('*', ""));
+        }
+
+        /// <summary>The caret is at the end; its last character is the one just typed.</summary>
+        [Theory]
+        [InlineData("WHERE UnitPrice > 10.")]
+        [InlineData("WHERE UnitPrice > .")]
+        [InlineData("SELECT 2*.")]
+        [InlineData("VALUES (1, .")]
+        [InlineData("SELECT 0x")]
+        [InlineData("SELECT 1e")]
+        [InlineData("SELECT 1.5e")]
+        [InlineData("SELECT TOP 10")]
+        [InlineData("SELECT [Unit Price] - 10.")]
+        [InlineData("SELECT \"Unit Price\" - 10.")]
+        [InlineData("SELECT $.")]
+        [InlineData(".")]
+        public void Nothing_opens_inside_a_number(string typed)
+            => Assert.True(CompletionTriggerPolicy.IsInNumber(i => typed[i], typed.Length));
+
+        [Theory]
+        [InlineData("WHERE o.")]
+        [InlineData("SELECT * FROM T2.")]
+        [InlineData("SELECT @1.")]
+        [InlineData("SELECT * FROM #1.")]
+        [InlineData("SELECT * FROM [Order Details].")]
+        [InlineData("SELECT * FROM \"Order Details\".")]
+        [InlineData("SELECT * FROM Northwind..")]
+        [InlineData("SELECT (SELECT @x).")]
+        [InlineData("SELECT * FROM dbo\r\n    .")]
+        [InlineData("SELECT o")]
+        [InlineData("SELECT * FROM [2026s")]
+        [InlineData("SELECT * FROM [Sales 2019Q")]
+        [InlineData("SELECT \"a\", \"Sales 2019Q")]
+        [InlineData("SELECT * FROM dbo.Sheet1$ WHERE Sheet1$.")]
+        [InlineData("SELECT ")]
+        [InlineData("")]
+        public void A_name_is_no_number(string typed)
+            => Assert.False(CompletionTriggerPolicy.IsInNumber(i => typed[i], typed.Length));
     }
 }

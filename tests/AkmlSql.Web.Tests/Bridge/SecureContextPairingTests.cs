@@ -30,6 +30,7 @@ public sealed class SecureContextPairingTests : BunitContext
 
     public SecureContextPairingTests()
     {
+        JSInterop.SetupModule("./js/akml-ui.js").Mode = JSRuntimeMode.Loose;
         Services.AddSingleton<IEngineBridge>(_bridge);
         Services.AddSingleton(_store);
         Services.AddSingleton<IPairingTokenVault>(new FakePairingTokenVault());

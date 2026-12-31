@@ -553,7 +553,7 @@ public class FormatRequestHandler(ProfileManager profileManager)
         catch (Exception ex)
         {
             Log.Error(ex, "Profile save failed");
-            return new ProfileSaveResponse { Success = false, ErrorMessage = ex.Message };
+            return new ProfileSaveResponse { Success = false, ErrorMessage = FileErrorText.For(ex) };
         }
     }
 
@@ -601,7 +601,7 @@ public class FormatRequestHandler(ProfileManager profileManager)
         catch (Exception ex)
         {
             Log.Error(ex, "Profile get failed ({Name})", request.Name);
-            return new ProfileGetResponse { Success = false, ErrorMessage = ex.Message };
+            return new ProfileGetResponse { Success = false, ErrorMessage = FileErrorText.For(ex) };
         }
     }
 
@@ -639,7 +639,7 @@ public class FormatRequestHandler(ProfileManager profileManager)
         catch (Exception ex)
         {
             Log.Error(ex, "Profile reset failed ({Name})", request.Name);
-            return new ProfileResetResponse { Success = false, ErrorMessage = ex.Message };
+            return new ProfileResetResponse { Success = false, ErrorMessage = FileErrorText.For(ex) };
         }
     }
 
@@ -657,7 +657,7 @@ public class FormatRequestHandler(ProfileManager profileManager)
         catch (Exception ex)
         {
             Log.Error(ex, "Profile delete failed");
-            return new ProfileDeleteResponse { Success = false, ErrorMessage = ex.Message };
+            return new ProfileDeleteResponse { Success = false, ErrorMessage = FileErrorText.For(ex) };
         }
     }
 
@@ -677,7 +677,7 @@ public class FormatRequestHandler(ProfileManager profileManager)
         catch (Exception ex)
         {
             Log.Error(ex, "Profile rename failed ({Old} -> {New})", request.OldName, request.NewName);
-            return new ProfileRenameResponse { Success = false, ErrorMessage = ex.Message };
+            return new ProfileRenameResponse { Success = false, ErrorMessage = FileErrorText.For(ex) };
         }
     }
 
@@ -696,7 +696,7 @@ public class FormatRequestHandler(ProfileManager profileManager)
         catch (Exception ex)
         {
             Log.Error(ex, "Profile duplicate failed ({Source} -> {New})", request.SourceName, request.NewName);
-            return new DuplicateProfileResponse { Success = false, ErrorMessage = ex.Message };
+            return new DuplicateProfileResponse { Success = false, ErrorMessage = FileErrorText.For(ex) };
         }
     }
 

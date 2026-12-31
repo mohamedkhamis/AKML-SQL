@@ -31,20 +31,26 @@ public sealed record TeamEnableArgs(
 /// <summary>What turning Team mode off is given; <c>BySupport</c>, the support tool (an elevated administrator on the server).</summary>
 /// <param name="CallerUserId">Who asks; needs <c>team.manage</c>.</param>
 /// <param name="Confirm">Must be <c>TURN OFF</c>.</param>
-public sealed record TeamDisableArgs(string? CallerUserId, bool IsOnServer, string? Confirm, bool BySupport = false);
+/// <param name="CallerSessionId">The caller's sign-in session, checked again: the store may have been changed since the request came in.</param>
+public sealed record TeamDisableArgs(string? CallerUserId, bool IsOnServer, string? Confirm, bool BySupport = false, string? CallerSessionId = null);
 
-/// <summary>The outcome of a transition; turning on also gives the caller an owner session.</summary>
+/// <summary>The outcome of a transition; turning on also gives the caller an owner session. <c>ProblemFields</c>: beside each
+/// problem of a first turn-on, the <see cref="TeamEnableFields"/> it is about.</summary>
 public sealed record TeamTransitionResult(
     bool Ok,
     IReadOnlyList<string> Problems,
     string? Message,
     string? SessionToken = null,
     string? SessionId = null,
-    UserRecord? Account = null)
+    UserRecord? Account = null,
+    IReadOnlyList<string>? ProblemFields = null)
 {
     public static TeamTransitionResult Refused(params string[] problems) => new(false, problems, problems.FirstOrDefault());
 
-    public static TeamTransitionResult Refused(IReadOnlyList<string> problems) => new(false, problems, problems.FirstOrDefault());
+    public static TeamTransitionResult Refused(string field, IEnumerable<string> problems) => Refused(problems.Select(p => (field, p)).ToList());
+
+    public static TeamTransitionResult Refused(IReadOnlyList<(string Field, string Text)> problems) =>
+        new(false, problems.Select(p => p.Text).ToList(), problems.Select(p => p.Text).FirstOrDefault(), ProblemFields: problems.Select(p => p.Field).ToList());
 }
 
 /// <summary>The words of Team mode refusals, shown as they are.</summary>
@@ -95,6 +101,9 @@ public sealed class TeamModeService : IDisposable
     private readonly TeamStore _store;
     private readonly TeamServices? _team;
     private readonly object _lock = new();
+    // A poll that read a turn-on of this engine before the engine had noted it took it for the support tool's, and closed the
+    // connection of the browser that had just turned Team mode on (found with the UI test of 2026-12-29).
+    private readonly object _ownWrite = new();
     private readonly SemaphoreSlim _transition = new(1, 1);
     private Timer? _poll;
     private string _state = TeamStates.Never;
@@ -191,13 +200,7 @@ public sealed class TeamModeService : IDisposable
     {
         try
         {
-            var previous = State;
-            if (Refresh())
-            {
-                var current = State;
-                ApplyOutsideChange(previous, current);
-                Reloaded?.Invoke(previous, current);
-            }
+            TakeOutsideChange();
         }
         catch (Exception ex)
         {
@@ -306,7 +309,7 @@ public sealed class TeamModeService : IDisposable
         await _transition.WaitAsync().ConfigureAwait(false);
         try
         {
-            Refresh();
+            TakeOutsideChange();
             if (IsOn) return TeamTransitionResult.Refused(TeamModeTexts.AlreadyOn);
             var firstTime = State == TeamStates.Never;
 
@@ -361,10 +364,15 @@ public sealed class TeamModeService : IDisposable
         await _transition.WaitAsync().ConfigureAwait(false);
         try
         {
-            Refresh();
+            var changed = TakeOutsideChange();
             if (!IsOn) return TeamTransitionResult.Refused(TeamModeTexts.NotOn);
             if (!args.BySupport)
             {
+                // The request was let in before the change, which the poll may have applied meanwhile: the session it came with may be
+                // one the tool has ended.
+                var valid = args.CallerSessionId is { } session ? team.Sessions.Check(session, args.CallerUserId ?? string.Empty).IsValid : !changed;
+                if (!valid)
+                    return TeamTransitionResult.Refused(Access.AccessGuard.SessionEndedText);
                 var access = string.IsNullOrEmpty(args.CallerUserId) ? null : team.Permissions.Get(args.CallerUserId!);
                 if (access == null || !access.Permissions.Contains(TeamPermissions.TeamManage))
                     return TeamTransitionResult.Refused(TeamModeTexts.NeedsTeamManage);
@@ -394,12 +402,46 @@ public sealed class TeamModeService : IDisposable
 
     // ---------------------------------------------------------------- helpers
 
+    /// <summary>
+    /// Reads the state and applies what somebody else changed in the store (the support tool). The poll and both transitions come
+    /// through here: a transition that only read the new state took the change over without a word, and the next poll saw nothing
+    /// new. True when there was such a change.
+    /// </summary>
+    private bool TakeOutsideChange()
+    {
+        string previous, current;
+        lock (_ownWrite)
+        {
+            previous = State;
+            var epoch = StoreEpoch;
+            if (!Refresh()) return false;
+            current = State;
+            try
+            {
+                ApplyOutsideChange(previous, current);   // all of it before a transition can write the next state
+            }
+            catch
+            {
+                lock (_lock) _epoch = epoch;   // the next poll reads the sessions again
+                throw;
+            }
+        }
+        Reloaded?.Invoke(previous, current);
+        return true;
+    }
+
     private static TeamTransitionResult? SetUpOwner(TeamServices team, TeamEnableArgs args)
     {
+        // UI test 2026-12-29, SI-9: everything is checked before anything is written, and one answer names every problem.
         var username = args.OwnerUsername?.Trim() ?? string.Empty;
-        var problems = new List<string>(PasswordPolicy.Check(args.OwnerPassword ?? string.Empty, username, team.Policy.Get().PasswordMinLength));
+        var display = string.IsNullOrWhiteSpace(args.OwnerDisplayName) ? username : args.OwnerDisplayName!;
+        var problems = new List<(string Field, string Text)>();
+        if (!AccountStore.IsUsername(username)) problems.Add((TeamEnableFields.Username, AccountTexts.UsernameRule));
+        if (!string.IsNullOrWhiteSpace(args.OwnerDisplayName) && !AccountStore.IsDisplayName(display)) problems.Add((TeamEnableFields.DisplayName, AccountTexts.DisplayNameRule));
+        problems.AddRange(PasswordPolicy.Check(args.OwnerPassword ?? string.Empty, username, team.Policy.Get().PasswordMinLength)
+            .Select(text => (TeamEnableFields.Password, text)));
         if (string.IsNullOrEmpty(args.BackupPassphrase) || args.BackupPassphrase.Length < BackupKeyStore.MinPassphraseLength)
-            problems.Add(BackupKeyStore.TooShortText);
+            problems.Add((TeamEnableFields.Passphrase, BackupKeyStore.TooShortText));
         if (problems.Count > 0) return TeamTransitionResult.Refused(problems);
 
         team.Store.EnsureCreated();
@@ -407,18 +449,18 @@ public sealed class TeamModeService : IDisposable
         var update = team.Accounts.Update(owner.Id, new UserEdit
         {
             Username = username,
-            DisplayName = string.IsNullOrWhiteSpace(args.OwnerDisplayName) ? username : args.OwnerDisplayName!,
+            DisplayName = display,
             Email = owner.Email,
             RoleIds = owner.RoleIds.Contains(BuiltInRoles.Administrator) ? owner.RoleIds : owner.RoleIds.Append(BuiltInRoles.Administrator).ToList(),
             RowVersion = owner.RowVersion,
         }, TeamStore.OwnerUserId);
-        if (!update.Ok) return TeamTransitionResult.Refused(update.Problems);
+        if (!update.Ok) return TeamTransitionResult.Refused(TeamEnableFields.Username, update.Problems);
 
         var password = team.Accounts.SetPasswordChecked(TeamStore.OwnerUserId, args.OwnerPassword!, mustChange: false);
-        if (!password.Ok) return TeamTransitionResult.Refused(password.Problems);
+        if (!password.Ok) return TeamTransitionResult.Refused(TeamEnableFields.Password, password.Problems);
 
         var backup = team.BackupKey.SetPassphrase(args.BackupPassphrase);
-        return backup.Count > 0 ? TeamTransitionResult.Refused(backup) : null;
+        return backup.Count > 0 ? TeamTransitionResult.Refused(TeamEnableFields.Passphrase, backup) : null;
     }
 
     /// <summary>
@@ -441,10 +483,10 @@ public sealed class TeamModeService : IDisposable
 
         team.Throttle.RecordFailure(args.SourceAddress);
         if (owner != null) team.Accounts.CountWrongPassword(owner, args.SourceAddress);
-        return RefusedTurnOn(team, args, "wrong_owner_password", TeamModeTexts.OwnerPasswordWrong);
+        return RefusedTurnOn(team, args, "wrong_owner_password", TeamModeTexts.OwnerPasswordWrong, TeamEnableFields.Password);
     }
 
-    private static TeamTransitionResult RefusedTurnOn(TeamServices team, TeamEnableArgs args, string reason, string text)
+    private static TeamTransitionResult RefusedTurnOn(TeamServices team, TeamEnableArgs args, string reason, string text, string field = "")
     {
         team.Audit.Write(new AuditEvent
         {
@@ -455,19 +497,36 @@ public sealed class TeamModeService : IDisposable
             SourceAddress = args.SourceAddress,
             Details = JsonSerializer.Serialize(new { reason }),
         });
-        return TeamTransitionResult.Refused(text);
+        return TeamTransitionResult.Refused(field, new[] { text });
     }
 
     private void WriteState(string state)
     {
-        using (var conn = _store.Open())
+        bool changedMeanwhile;
+        lock (_ownWrite)
         {
-            TeamStore.Exec(conn,
-                "UPDATE team_state SET state = $s, activated_utc = COALESCE(activated_utc, CASE WHEN $s = 'on' THEN $t END), " +
-                "store_epoch = store_epoch + 1 WHERE id = 1", null,
-                ("$s", state), ("$t", TeamStore.Iso(_store.Now())));
+            var epoch = StoreEpoch;
+            using (var conn = _store.Open())
+            {
+                TeamStore.Exec(conn,
+                    "UPDATE team_state SET state = $s, activated_utc = COALESCE(activated_utc, CASE WHEN $s = 'on' THEN $t END), " +
+                    "store_epoch = store_epoch + 1 WHERE id = 1", null,
+                    ("$s", state), ("$t", TeamStore.Iso(_store.Now())));
+            }
+            NoteOwnWrite();
+            changedMeanwhile = StoreEpoch != epoch + 1;
         }
-        NoteOwnWrite();
+        // The support tool wrote too since this transition read the state. The transition closes the connections itself.
+        if (changedMeanwhile && _team is { } team) ReadAgain(team, closeEnded: false);
+    }
+
+    /// <summary>Forgets what this process remembers of the store, which somebody else changed.</summary>
+    private static void ReadAgain(TeamServices team, bool closeEnded)
+    {
+        team.Policy.Invalidate();
+        team.Connections.Shared.Invalidate();
+        team.Permissions.InvalidateAll();
+        team.Sessions.Reload(closeEnded);
     }
 
     /// <summary>What every transition into <paramref name="state"/> does outside the store, in-app or from the support tool.</summary>
@@ -502,20 +561,17 @@ public sealed class TeamModeService : IDisposable
     private void ApplyOutsideChange(string previous, string current)
     {
         if (_team is not { } team) return;
-        team.Policy.Invalidate();   // the tool may have changed the policy too…
-        team.Connections.Shared.Invalidate();   // …or the store's shared connections
         var stateChanged = previous != current;
         if (stateChanged && (current == TeamStates.On || previous == TeamStates.On))
         {
             // The connections close with the transition's reason; the sessions the tool ended are then only reloaded.
             ApplySideEffects(team, current, exceptCurrent: false);
-            team.Sessions.Reload(closeEnded: false);
+            ReadAgain(team, closeEnded: false);
             Log.Information("TeamModeService: the support tool changed Team mode {Previous} -> {Current}", previous, current);
         }
         else
         {
-            team.Sessions.Reload();
-            team.Permissions.InvalidateAll();
+            ReadAgain(team, closeEnded: true);
         }
     }
 

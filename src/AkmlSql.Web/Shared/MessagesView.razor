@@ -14,6 +14,10 @@
 @using AkmlSql.Web.Services
 
 <div class="akml-messages" role="log" aria-label="Messages" data-testid="messages-list">
+    @if (_refusal != null)
+    {
+        <div class="akml-messages-line" data-testid="messages-refusal-summary">@_refusal</div>
+    }
     @for (int i = 0; i < _lines.Count; i++)
     {
         var index = i;
@@ -69,6 +73,7 @@
 
     private List<Line> _lines = new();
     private string? _completion;
+    private string? _refusal;
 
     private Task NavigateAsync(int line, int? column)
     {
@@ -79,15 +84,20 @@
     protected override void OnParametersSet()
     {
         var result = Result;
+        _refusal = AkmlSql.Core.Team.StatementRefusalTexts.AboveTheList(result);
         var lines = new List<Line>();
         var details = result.MessageDetails ?? Array.Empty<ExecuteMessageDto>();
         if (details.Length > 0)
         {
+            // UI test 2026-12-29, GR-16: a refused script (Team mode) says once, above its statements, that nothing was run and who
+            // can help: under a long list nobody saw it.
+            var refused = AkmlSql.Core.Team.StatementRefusalTexts.IsRefusal(result);
             foreach (var m in details)
             {
                 // A notice or warning from PostgreSQL is information with a level in its text, never an error.
                 var notice = m.Kind == ExecuteMessageKind.Info && !string.IsNullOrEmpty(m.SqlState);
-                lines.Add(new Line(SqlMessageText.Format(m), m.Kind == ExecuteMessageKind.Error, m.Kind == ExecuteMessageKind.System,
+                var text = refused && m.Kind == ExecuteMessageKind.Error ? AkmlSql.Core.Team.StatementRefusalTexts.InAList(m.Text) : SqlMessageText.Format(m);
+                lines.Add(new Line(text, m.Kind == ExecuteMessageKind.Error, m.Kind == ExecuteMessageKind.System,
                     ExecuteLineMapper.DocumentLine(SelectionStartLine, result, m),
                     ExecuteLineMapper.DocumentColumn(SelectionStartColumn, m),
                     IsNotice: notice,
@@ -110,7 +120,9 @@
             int at = lines.Count;
             if (Kind == AkmlSql.Core.DatabaseKind.PostgreSql)
                 while (at > 0 && lines[at - 1].IsSystem) at--;
-            lines.Insert(at, new Line(WorkspaceStatus.CancelledText, false, true, null));
+            // UI test 2026-12-29, AD-17: unless the engine stopped it, which the user did not ask for: then why it did.
+            lines.Insert(at, string.IsNullOrEmpty(result.StoppedReason) ? new Line(WorkspaceStatus.CancelledText, false, true, null)
+                : new Line("The query was stopped. " + result.StoppedReason, true, false, null));
         }
         else if (lines.Count == 0)
         {

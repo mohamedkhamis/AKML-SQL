@@ -69,6 +69,13 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>Spec 048 (research R23): the caller's peer address is one of this computer's, so it may turn Team mode on or off.</summary>
         [Key(12)] public bool CanManageTeamHere { get; set; }
+
+        /// <summary>
+        /// UI test 2026-12-29, CN-10: a value the engine takes when it starts. A page that comes back to the same engine compares it: another
+        /// value means that the engine was restarted and holds none of the page's sessions, the same one that only the link was
+        /// down. Null from an older engine: not known.
+        /// </summary>
+        [Key(13)] public string? InstanceId { get; set; }
     }
 
     /// <summary>

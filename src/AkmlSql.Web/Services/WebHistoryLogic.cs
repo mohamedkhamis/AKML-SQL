@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AkmlSql.Core.Ipc.Messages;
+using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace AkmlSql.Web.Services;
 
@@ -31,14 +32,18 @@ public static class WebHistoryLogic
     /// <summary>Distinct, case-insensitive, sorted server and database names present in the entries
     /// (for the source/server filter menu) — empty values dropped. Mirrors the desktop
     /// <c>RefreshDropdownsFromEntries</c> approach (no distinct-source IPC needed).</summary>
+    /// <param name="entries">The rows in the list.</param>
+    /// <param name="server">The server the list is filtered by. UI test 2026-12-29, RT-20: it stays among the names, also when no row has it: the
+    /// box said "All servers" while the filter was on, and could not be set back.</param>
+    /// <param name="database">The same for the database.</param>
     public static (IReadOnlyList<string> servers, IReadOnlyList<string> databases) DeriveSources(
-        IEnumerable<HistoryEntryDto> entries)
+        IEnumerable<HistoryEntryDto> entries, string? server = null, string? database = null)
     {
         var list = entries as IReadOnlyCollection<HistoryEntryDto> ?? entries.ToList();
-        var servers = list.Select(e => e.Server).Where(s => !string.IsNullOrEmpty(s))
+        var servers = list.Select(e => e.Server).Prepend(server).Where(s => !string.IsNullOrEmpty(s))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(s => s, StringComparer.OrdinalIgnoreCase).Cast<string>().ToList();
-        var databases = list.Select(e => e.Database).Where(s => !string.IsNullOrEmpty(s))
+        var databases = list.Select(e => e.Database).Prepend(database).Where(s => !string.IsNullOrEmpty(s))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(s => s, StringComparer.OrdinalIgnoreCase).Cast<string>().ToList();
         return (servers, databases);
@@ -46,32 +51,59 @@ public static class WebHistoryLogic
 
     // ── Spec 042 (FR-070): the kind of an entry ─────────────────────────────────────────────────────────
 
-    /// <summary>The History search box after its <c>kind:</c> term is taken out (spec 042, FR-070).</summary>
+    /// <summary>The History search box after its terms are taken out (<c>kind:</c> spec 042, FR-070; the others UI test 2026-12-29, RT-19).</summary>
     /// <param name="Text">The search text left over, words separated by single spaces; null when nothing is left.</param>
     /// <param name="Kind">The <see cref="AkmlSql.Core.DatabaseKind"/> the <c>kind:</c> term named; null when there was none.</param>
-    public readonly record struct WebHistorySearch(string? Text, int? Kind);
+    /// <param name="Server">What <c>server:</c> named.</param>
+    /// <param name="Database">What <c>db:</c> or <c>database:</c> named.</param>
+    /// <param name="Name">What the name of the query must contain (<c>name:</c>).</param>
+    /// <param name="Starred"><c>starred:true</c>: only starred queries.</param>
+    public readonly record struct WebHistorySearch(string? Text, int? Kind, string? Server = null, string? Database = null, string? Name = null, bool Starred = false);
 
     /// <summary>
-    /// Splits a <c>kind:</c> term out of the search box: <c>kind:postgresql</c>, <c>kind:pg</c>, <c>kind:sqlserver</c>,
-    /// <c>kind:mssql</c> (any case, the value may be quoted). It is not for the full-text index, so it is not left in the text.
+    /// Splits the terms out of the search box: <c>kind:postgresql</c>, <c>kind:pg</c>, <c>kind:sqlserver</c>,
+    /// <c>kind:mssql</c>, and <c>server:</c>, <c>db:</c>, <c>database:</c>, <c>name:</c>, <c>starred:true</c> (any case, the value may be
+    /// quoted). They are not for the full-text index, so they are not left in the text.
     /// A term with a value that names no kind, a quoted phrase that contains one, and everything else stay as the text.
-    /// The last kind term wins.
+    /// The last term of a sort wins. One that has no value yet is left out: the page searches while one types, and the list emptied
+    /// at the colon (UI test 2026-12-29, GR-15). The box names all these terms, and only <c>kind:</c> was read (RT-19).
     /// </summary>
     public static WebHistorySearch ParseSearch(string? search)
     {
         if (string.IsNullOrWhiteSpace(search)) return new WebHistorySearch(null, null);
 
         int? kind = null;
+        string? server = null, database = null, name = null;
+        var starred = false;
         var kept = new List<string>();
         foreach (var token in SplitTokens(search))
         {
             if (TryReadKindTerm(token, out var named))
                 kind = named;
-            else
+            else if (ValueOf(token, "server:") is { } s) server = s.Length > 0 ? s : server;
+            else if ((ValueOf(token, "db:") ?? ValueOf(token, "database:")) is { } d) database = d.Length > 0 ? d : database;
+            else if (ValueOf(token, "name:") is { } n) name = n.Length > 0 ? n : name;
+            else if (ValueOf(token, "starred:") is { } star && (star.Length == 0 || TryReadYes(star, out starred))) { }
+            else if (!token.Equals("kind:", StringComparison.OrdinalIgnoreCase))
                 kept.Add(token);
         }
 
-        return new WebHistorySearch(kept.Count == 0 ? null : string.Join(" ", kept), kind);
+        return new WebHistorySearch(kept.Count == 0 ? null : string.Join(" ", kept), kind, server, database, name, starred);
+    }
+
+    /// <summary>What follows <paramref name="prefix"/>, without its quotes; empty when nothing does yet, null when it is another word.</summary>
+    private static string? ValueOf(string token, string prefix)
+    {
+        if (!token.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+        var value = token.Substring(prefix.Length);
+        return (value.Length >= 2 && value[0] == '"' && value[^1] == '"' ? value[1..^1] : value.TrimStart('"')).Trim();
+    }
+
+    /// <summary><c>starred:false</c> filters nothing, as in SSMS.</summary>
+    private static bool TryReadYes(string value, out bool yes)
+    {
+        yes = value.Equals("true", StringComparison.OrdinalIgnoreCase) || value.Equals("yes", StringComparison.OrdinalIgnoreCase) || value == "1";
+        return yes || value.Equals("false", StringComparison.OrdinalIgnoreCase) || value.Equals("no", StringComparison.OrdinalIgnoreCase) || value == "0";
     }
 
     private static bool TryReadKindTerm(string token, out int kind)
@@ -121,14 +153,47 @@ public static class WebHistoryLogic
         if (string.IsNullOrWhiteSpace(server)) return null;
 
         var sameServer = saved
-            .Where(c => c.Kind == kind && string.Equals(ServerOf(c), server.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Where(c => new HistoryPlace(kind, server.Trim(), database ?? string.Empty).IsServer(c.Kind, ServerOf(c)))
             .ToList();
         return sameServer.FirstOrDefault(c => string.Equals(c.Database, database, StringComparison.OrdinalIgnoreCase))
                ?? sameServer.FirstOrDefault();
     }
 
-    private static string ServerOf(AkmlSql.Web.Services.SavedSqlConnection c) =>
-        c.Kind == AkmlSql.Core.DatabaseKind.PostgreSql ? c.Server.Trim() + ":" + c.EffectivePort : c.Server.Trim();
+    /// <summary>
+    /// UI test 2026-12-29, GR-1: the saved connection that can go back to <paramref name="place"/>: one on the same server and database,
+    /// else one on the same server that may open the database (a shared connection can be limited to some). Null when none can.
+    /// </summary>
+    public static SavedSqlConnection? FindConnectionFor(IEnumerable<SavedSqlConnection> saved, HistoryPlace place)
+    {
+        var sameServer = saved.Where(c => place.IsServer(c.Kind, ServerOf(c))).ToList();
+        return sameServer.FirstOrDefault(c => place.IsDatabase(c.Database))
+               ?? sameServer.FirstOrDefault(c => c.AllowedDatabases.Length == 0 || c.AllowedDatabases.Any(place.IsDatabase));
+    }
+
+    private static string? ServerOf(SavedSqlConnection c) => HistoryPlace.ServerText(c.Kind, c.Server, c.Port);
+
+    /// <summary>
+    /// UI test 2026-12-29, GR-1: whether where <paramref name="sql"/> starts matters and it does not stay there: a <c>USE</c> after
+    /// another statement. An entry of an earlier release names the database such a script ended in, so running it again by itself
+    /// would start it on the wrong one. A script that begins with its <c>USE</c> runs in the same place from anywhere.
+    /// </summary>
+    public static bool ChangesDatabaseOnTheWay(string? sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql) || sql.IndexOf("use", StringComparison.OrdinalIgnoreCase) < 0) return false;
+        List<TSqlParserToken> code;
+        try
+        {
+            code = new TSql170Parser(initialQuotedIdentifiers: true).GetTokenStream(new System.IO.StringReader(sql), out _)
+                .Where(t => t.TokenType is not (TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment
+                    or TSqlTokenType.Semicolon or TSqlTokenType.Go or TSqlTokenType.EndOfFile))
+                .ToList();
+        }
+        catch (Exception) { return true; }   // it holds the word and cannot be read: ask
+        if (code.Count == 0 || code[0].TokenType == TSqlTokenType.Use) return false;
+        // OPTION (USE HINT (…)) and OPTION (USE PLAN …) name no database.
+        return code.Skip(1).Where((t, i) => t.TokenType == TSqlTokenType.Use
+            && (i + 2 >= code.Count || !(code[i + 2].TokenType == TSqlTokenType.Plan || string.Equals(code[i + 2].Text, "HINT", StringComparison.OrdinalIgnoreCase)))).Any();
+    }
 
     /// <summary>Row count for the history record: summed result rows for a SELECT; otherwise the DML
     /// rows-affected (which is 0/-1 for a SELECT, so reads take the summed path).</summary>

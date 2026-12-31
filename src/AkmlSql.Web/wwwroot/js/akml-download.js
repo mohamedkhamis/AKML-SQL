@@ -31,8 +31,8 @@ export function downloadText(filename, mimeType, text, withBom) {
 }
 
 /** Download ordered binary chunks, preserving their bytes without a base64 conversion. */
-export function downloadBytes(filename, chunks) {
-    saveBlob(filename, new Blob(chunks, { type: 'application/octet-stream' }));
+export function downloadBytes(filename, chunks, mimeType) {
+    saveBlob(filename, new Blob(chunks, { type: mimeType || 'application/octet-stream' }));
 }
 
 function saveBlob(filename, blob) {

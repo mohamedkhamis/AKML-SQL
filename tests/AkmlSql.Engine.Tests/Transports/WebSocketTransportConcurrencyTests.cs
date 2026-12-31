@@ -117,6 +117,27 @@ public sealed class WebSocketTransportConcurrencyTests
         }
     }
 
+    /// <summary>UI test 2026-12-29, LN-2: a browser sees a frame only when it is complete. A big one is announced, so that the page does not
+    /// take a slow line for a dead one.</summary>
+    [Fact]
+    public async Task A_big_answer_is_announced_and_a_small_one_is_not()
+    {
+        var (transport, port) = await StartAsync((msg, ct) => Task.FromResult<RpcMessage?>(Reply(msg, new byte[msg.MessageType == SlowType ? 1024 * 1024 : 1000])));
+        try
+        {
+            using var client = await ConnectAsync(port);
+            await SendAsync(client, new RpcMessage { MessageType = FastType, RequestId = 1 });
+            Assert.Equal(1, (await ReceiveAsync(client, TimeSpan.FromSeconds(5))).RequestId);
+
+            await SendAsync(client, new RpcMessage { MessageType = SlowType, RequestId = 2 });
+            var notice = await ReceiveAsync(client, TimeSpan.FromSeconds(5));
+            Assert.Equal((MessageTypes.AnswerComing, 0), (notice.MessageType, notice.RequestId));
+            Assert.InRange(MessagePackSerializer.Deserialize<AkmlSql.Core.Ipc.Messages.AnswerComingMessage>(notice.Payload).Bytes, 1024 * 1024, 1024 * 1024 + 100);
+            Assert.Equal(2, (await ReceiveAsync(client, TimeSpan.FromSeconds(5))).RequestId);
+        }
+        finally { await transport.DisposeAsync(); }
+    }
+
     [Fact]
     public async Task A_notification_is_applied_before_a_request_read_after_it()
     {

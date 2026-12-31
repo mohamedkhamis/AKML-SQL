@@ -40,8 +40,14 @@ internal sealed class FakeEngineBridge : IEngineBridge
     public Task<HandshakeResponse> ConnectAsync(EngineConnection connection, string? bearerToken, string? pairingPin, CancellationToken ct)
     {
         Handshakes.Add((connection.Host, connection.Port, bearerToken, pairingPin));
+        if (Dial != null) return Dial(ct);
         return Task.FromResult(Answer(bearerToken, pairingPin));
     }
+
+    /// <summary>A handshake that takes its time: overrides <see cref="Answer"/>.</summary>
+    public Func<CancellationToken, Task<HandshakeResponse>>? Dial { get; set; }
+
+    public EngineConnection? ConnectedEngine { get; set; }
 
     /// <summary>The engine's answer to a SQL Server connection test, which every SQL Server connect now starts with.</summary>
     public TestSqlConnectionResponse TestSqlReply { get; set; } = new() { Ok = true };
@@ -49,11 +55,22 @@ internal sealed class FakeEngineBridge : IEngineBridge
     /// <summary>Spec 047 — every request sent, in order (type and payload).</summary>
     public List<(int Type, object Request)> Requests { get; } = new();
 
-    public Task<TResponse> SendAsync<TRequest, TResponse>(int requestMessageType, TRequest request, CancellationToken ct)
+    /// <summary>UI test 2026-12-29, LN-2: a request whose answer waits for this task; null answers at once.</summary>
+    public Func<int, Task?>? Hold { get; set; }
+
+    public async Task<TResponse> SendAsync<TRequest, TResponse>(int requestMessageType, TRequest request, CancellationToken ct)
         where TRequest : class
         where TResponse : class
     {
         Requests.Add((requestMessageType, request));
+        if (Hold?.Invoke(requestMessageType) is { } held) await held;
+        return await AnswerAsync<TRequest, TResponse>(requestMessageType, request);
+    }
+
+    private Task<TResponse> AnswerAsync<TRequest, TResponse>(int requestMessageType, TRequest request)
+        where TRequest : class
+        where TResponse : class
+    {
         if (RequestAnswer != null) return Task.FromResult((TResponse)RequestAnswer(requestMessageType, request)!);
         return Task.FromResult(requestMessageType == AkmlSql.Core.Ipc.MessageTypes.TestSqlConnection ? (TResponse)(object)TestSqlReply : default!);
     }
@@ -76,8 +93,18 @@ internal sealed class FakeEngineBridge : IEngineBridge
     /// from a real bridge mismatch detection.</summary>
     public void FireMismatch(TlsFingerprintMismatch m) => FingerprintMismatchDetected?.Invoke(m);
 
-    // Suppress unused-event-warning while keeping the contract.
-    private void _suppressUnused() { RetryScheduled?.Invoke(null); }
+    /// <summary>UI test 2026-12-29, CN-9: the bridge dials a lost engine by itself, and when it tries next.</summary>
+    public bool IsReconnecting { get; private set; }
+    public DateTimeOffset? NextRetryAt { get; private set; }
+    public int Wakes { get; private set; }
+    public void RetryNow() => Wakes++;
+
+    public void SetReconnecting(bool reconnecting, DateTimeOffset? next = null)
+    {
+        IsReconnecting = reconnecting;
+        NextRetryAt = next;
+        RetryScheduled?.Invoke(next);
+    }
 }
 
 internal sealed class FakeSchemaSync : ISchemaSync

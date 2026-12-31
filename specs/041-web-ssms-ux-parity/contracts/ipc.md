@@ -122,6 +122,7 @@ separator error (`GO SELECT 2`, `GO;`, `GO 0`) → Error with one message and no
 | 1 | `ColumnSqlTypes` | now the **declared** type: `nvarchar(50)`, `nvarchar(max)`, `varbinary(max)`, `decimal(10,2)`, `datetime2(3)`, `time(0)`, `datetimeoffset(7)`, `char(5)`, `binary(2)`; bare for `int bigint smallint tinyint bit date datetime smalldatetime money smallmoney float real uniqueidentifier xml text ntext image timestamp sql_variant` and UDTs (`dbo.MyType`). Old engines send bare names; `SqlTypeName.Parse` accepts both. |
 | 6 | `Provenance[i].Precision` / `Scale` (keys 9/10) | **null** when SqlClient reports the 255 sentinel (fixes Apply on `date`/`money` columns) |
 | **11** | `BatchIndex` | int; the batch that produced the set |
+| **14** | `CutBySize` | bool (UI test 2026-12-29, ER-2); with `Truncated`: the size of the reply stopped the rows, not the row limit |
 
 ### `ExecuteMessageDto` (new)
 

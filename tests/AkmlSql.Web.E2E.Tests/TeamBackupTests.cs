@@ -62,6 +62,7 @@ public sealed class TeamBackupTests(ITestOutputHelper output)
         await Assertions.Expect(page.GetByTestId("admin-backup-failed")).ToBeVisibleAsync();
         await page.GotoAsync(browser.Origin + "/admin/backups");
         await page.GetByTestId("admin-backup-passphrase").FillAsync(Phrase);
+        await page.GetByTestId("admin-backup-passphrase-confirm").FillAsync(Phrase);
         await page.GetByTestId("admin-backup-passphrase-save").ClickAsync();
         await Assertions.Expect(page.GetByTestId("admin-backup-passphrase")).ToHaveValueAsync("");
         await Assertions.Expect(page.GetByTestId("admin-backup-failed")).ToBeVisibleAsync();

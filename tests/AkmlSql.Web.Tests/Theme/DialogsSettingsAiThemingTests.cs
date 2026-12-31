@@ -89,6 +89,17 @@ public sealed class DialogsSettingsAiThemingTests
     }
 
     [Fact]
+    public void The_chosen_and_hovered_AI_template_inverts_its_name_in_high_contrast()
+    {
+        // UI test 2026-12-29 (AI-2): CanvasText on CanvasText, a black pill without a word.
+        var css = Css("wwwroot/css/components/settings.css");
+        const string hc = "[data-akml-theme=\"high-contrast\"] ";
+        Assert.True(Covered(css, "--akml-text-onaccent",
+            hc + ".akml-agents__template:hover", hc + ".akml-agents__template.is-on",
+            hc + ".akml-agents__template:hover *", hc + ".akml-agents__template.is-on *"));
+    }
+
+    [Fact]
     public void A_hovered_finding_inverts_its_text_in_high_contrast()
     {
         // The browser check measured the hovered warning's rule id at 1:1 (CanvasText on CanvasText).

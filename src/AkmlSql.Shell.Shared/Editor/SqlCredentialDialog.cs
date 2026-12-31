@@ -121,7 +121,7 @@ namespace AkmlSql.Shell.Shared.Editor
                 Margin = new Thickness(0, 10, 0, 4)
             });
             _passwordBox = new PasswordBox { Padding = new Thickness(8, 6, 8, 6), FontSize = 13 };
-            _passwordBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderDefault);
+            _passwordBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderControl);
             root.Children.Add(_passwordBox);
 
             _statusText = new TextBlock

@@ -3,6 +3,7 @@
     session-only override, so the next run uses what was just set.
 *@
 @using AkmlSql.Web.Services
+@implements IDisposable
 @inject IExecutionSettingsStore Store
 @inject INotificationService Notifications
 
@@ -31,27 +32,26 @@
     {
         await Store.ReloadAsync();
         _settings = await Store.GetAsync();
+        Store.Changed += OnChanged;
     }
+
+    // UI test 2026-12-29, ST-1: settings taken over from the account show here.
+    private void OnChanged() => _ = InvokeAsync(async () => { _settings = await Store.GetAsync(); StateHasChanged(); });
+
+    public void Dispose() => Store.Changed -= OnChanged;
 
     private async Task SaveAsync(Action<ExecutionSettings> change, string message)
     {
-        var next = new ExecutionSettings
-        {
-            MaxRows = _settings.MaxRows,
-            CommandTimeoutSeconds = _settings.CommandTimeoutSeconds,
-            ShowColumnTypes = _settings.ShowColumnTypes,
-            RetainLineBreaksOnCopy = _settings.RetainLineBreaksOnCopy,
-        };
-        change(next);
-        await Store.SetAsync(next);   // clears the toolbar's session override (R52)
-        _settings = next;
+        // What the page shows may be older than what another window or the account has (CA-2). Clears the toolbar's session override (R52).
+        await Store.UpdateAsync(change);
+        _settings = await Store.GetAsync();
         Notifications.Notify(message, NotificationKind.Success);
     }
 
     // SettingNumber hands over a whole number within the range only.
-    private Task OnMaxRowsAsync(int v) => SaveAsync(s => s.MaxRows = v, $"Default row limit: {v:N0} rows.");
+    private Task OnMaxRowsAsync(int v) => SaveAsync(s => s.MaxRows = v, $"Default row limit: {v:N0} {(v == 1 ? "row" : "rows")}.");
 
-    private Task OnTimeoutAsync(int v) => SaveAsync(s => s.CommandTimeoutSeconds = v, $"Command timeout: {v} seconds.");
+    private Task OnTimeoutAsync(int v) => SaveAsync(s => s.CommandTimeoutSeconds = v, $"Command timeout: {v} {(v == 1 ? "second" : "seconds")}.");
 
     private Task OnShowTypesAsync(ChangeEventArgs e)
     {

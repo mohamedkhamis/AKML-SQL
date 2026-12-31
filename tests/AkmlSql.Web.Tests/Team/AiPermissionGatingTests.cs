@@ -183,5 +183,65 @@ public sealed class AiPermissionGatingTests : BunitContext
         _team.RaiseChanged();
 
         cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=ai-not-permitted]")));
+        // UI test 2026-12-29 (AI-22): the whole section, not "Loading…" for ever. With no agent yet the form is open.
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid=ai-agents]")));
+        Assert.DoesNotContain("Loading…", cut.Markup);
+        Assert.Single(cut.FindAll("[data-testid=ai-agent-form]"));
+        Assert.Contains("Global default", cut.Markup);
+        Assert.Contains("Enable ghost text", cut.Markup);
+    }
+
+    [Theory]
+    [InlineData("details")]
+    [InlineData("form")]
+    [InlineData("read late in the details")]
+    [InlineData("read late in the form")]
+    public async Task A_key_on_screen_is_gone_when_the_permission_comes_back(string where)
+    {
+        var late = where.Contains("late");
+        var show = where.EndsWith("form") ? "[data-testid=ai-agent-key-toggle]" : "[data-testid=ai-agent-key-show]";
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        var db = new InMemoryIndexedDbAdapter();
+        var crypto = new SlowCrypto();
+        var vault = new AiKeyVault(db, crypto);
+        await vault.SaveAgentAsync(new AiProviderConfig { Id = "a1", ProviderId = "anthropic", DisplayName = "Claude", Model = "m" }, "SECRET-KEY");
+        Services.AddSingleton<IAiKeyVault>(vault);
+        Services.AddSingleton<IAiPreference>(new AiPreference(db));
+        Services.AddSingleton<IAiFeatureSettings>(new Settings());
+        Services.AddSingleton<IAiClientFactory>(new CountingClient());
+        Services.AddSingleton<IDialogService>(new FakeDialogService());
+        Services.AddSingleton<INotificationService>(new FakeNotificationService());
+        Services.AddSingleton<ITeamAccount>(_ => _team);
+        _team.As("ana", TeamPermissions.AiUse);
+        var cut = Render<AiAssistanceSection>();
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid=ai-agent-key-show]")));
+        if (where.EndsWith("form")) cut.Find("[data-testid=ai-agent-edit]").Click();
+        if (!late) crypto.Reading.SetResult();
+        cut.Find(show).Click();
+        if (!late) cut.WaitForAssertion(() => Assert.Contains("SECRET-KEY", cut.Markup));
+
+        _team.Account!.Permissions = new[] { TeamPermissions.RunRead };
+        _team.RaiseChanged();
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid=ai-not-permitted]")));
+        if (late) await cut.InvokeAsync(crypto.Reading.SetResult);
+        _team.Account!.Permissions = new[] { TeamPermissions.AiUse };
+        _team.RaiseChanged();
+
+        cut.WaitForAssertion(() => Assert.Null(cut.Find(show).GetAttribute("aria-disabled")));
+        Assert.DoesNotContain("SECRET-KEY", cut.Markup);
+    }
+
+    /// <summary>A browser that has not finished reading a key yet.</summary>
+    private sealed class SlowCrypto : IWebCryptoWrapper
+    {
+        private readonly InMemoryWebCryptoWrapper _inner = new();
+        public TaskCompletionSource Reading { get; } = new();
+        public Task<WrappedSecret> WrapAsync(string plaintext, string aadString) => _inner.WrapAsync(plaintext, aadString);
+        public async Task<string> UnwrapAsync(WrappedSecret wrapped)
+        {
+            await Reading.Task;
+            return await _inner.UnwrapAsync(wrapped);
+        }
+        public Task<string> Sha256HexAsync(string text) => _inner.Sha256HexAsync(text);
     }
 }

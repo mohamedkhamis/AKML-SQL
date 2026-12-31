@@ -52,6 +52,31 @@ public sealed class SnippetsInEditorTests(ITestOutputHelper output)
         await page.Keyboard.TypeAsync(text, new() { Delay = 60 });
     }
 
+    /// <summary>UI test 2026-12-29, SN-7: on a phone the list is above the form, both are wide enough, every button can be reached.</summary>
+    [SkippableFact]
+    public async Task On_a_phone_the_list_is_above_the_form()
+    {
+        await using var web = await StartWebOrSkipAsync();
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await TryLaunchAsync(playwright);
+        Skip.If(browser == null, "Playwright browsers are not installed.");
+        await using var context = await browser!.NewContextAsync(new() { ViewportSize = new() { Width = 375, Height = 812 } });
+        var page = await context.NewPageAsync();
+
+        await page.GotoAsync(web.Url + "snippets");
+        await Id(page, "snippet-row").First.ClickAsync(new() { Timeout = 60_000 });
+
+        var list = (await Id(page, "snippet-list").BoundingBoxAsync())!;
+        var body = (await page.Locator("#akml-snippet-body").BoundingBoxAsync())!;
+        Assert.True(list.Height >= 150, $"The list is {list.Height} px high.");
+        Assert.True(body.Y >= list.Y + list.Height, "The form is not below the list.");
+        Assert.True(body.Width >= 300, $"The body box is {body.Width} px wide.");
+        var duplicate = Id(page, "snippet-duplicate");
+        await duplicate.ScrollIntoViewIfNeededAsync();
+        await Assertions.Expect(duplicate).ToBeInViewportAsync(new() { Ratio = 1 });
+        Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth"));
+    }
+
     [SkippableFact]
     public async Task A_user_snippet_expands_on_Tab_and_stops_once_deleted()
     {

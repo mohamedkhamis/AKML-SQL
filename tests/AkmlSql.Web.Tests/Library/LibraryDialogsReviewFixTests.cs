@@ -53,6 +53,48 @@ public sealed class LibraryDialogsReviewFixTests : IDisposable
 
     private string? Preferred(int call) => _ui.Invocations["focusFirst"][call].Arguments.ElementAtOrDefault(1) as string;
 
+    /// <summary>UI test 2026-12-29 (VA-3): year first in local time; in a review UTC, named in the column's heading. Someone who
+    /// may only view a shared folder reviews nobody: local time, as in the row the dialog was opened from.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Versions_say_when_they_were_saved_year_first(bool review, bool readOnly)
+    {
+        var at = new DateTimeOffset(2026, 12, 3, 21, 5, 0, TimeSpan.Zero);
+        var q = TwoVersions();
+        _library.Versions[q.Id][1].SavedUtc = at;
+        q.ModifiedUtc = at;
+        _library.Reviewed["ana"] = new List<QueryDto> { q };
+        var dialog = _ctx.Render<LibraryVersionsDialog>(p => p
+            .Add(c => c.Query, Header(q))
+            .Add(c => c.ReadOnly, readOnly)
+            .Add(c => c.ForUserId, review ? "ana" : null));
+
+        var row = dialog.WaitForElement("[data-testid=library-version-2]");
+        Assert.Equal(review ? "2026-12-03 21:05" : LocalTime.Stamp(at), row.QuerySelectorAll("td")[2].TextContent);
+        Assert.Equal(review ? "Saved (UTC)" : "Saved", dialog.FindAll("[data-testid=library-versions-list] th")[2].TextContent);
+    }
+
+    /// <summary>UI test 2026-12-29, RT-10: a colleague saved version 3 after the page read the query at version 2. Version 2 was called
+    /// the current one and could not be restored, and version 3 could.</summary>
+    [Fact]
+    public void The_newest_version_in_the_list_is_the_current_one()
+    {
+        var q = TwoVersions();
+        _library.Versions[q.Id].Add(new VersionDto { Version = 3, Name = q.Name, SavedUtc = DateTimeOffset.UtcNow, SqlText = "SELECT 3;", Length = 9 });
+
+        var dialog = Versions(q);
+
+        Assert.Equal("3 (current)", dialog.FindAll("[data-testid=library-version-3] td")[1].TextContent.Trim());
+        Assert.Equal("2", dialog.FindAll("[data-testid=library-version-2] td")[1].TextContent.Trim());
+        dialog.Find("[data-testid=library-version-pick-2]").Change(true);
+        Assert.False(dialog.Find("[data-testid=library-versions-restore]").HasAttribute("disabled"));
+        dialog.Find("[data-testid=library-version-pick-2]").Change(false);
+        dialog.Find("[data-testid=library-version-pick-3]").Change(true);
+        Assert.True(dialog.Find("[data-testid=library-versions-restore]").HasAttribute("disabled"));
+    }
+
     // ── PS6: the Versions dialog and the focus ──────────────────────────────────────────────────────────
 
     [Fact]
@@ -142,7 +184,10 @@ public sealed class LibraryDialogsReviewFixTests : IDisposable
             CanLink: false,
             Link: false,
             LinkDescription: null,
-            LinkUnavailableReason: "Connect the tab to link its connection.");
+            LinkUnavailableReason: "Connect the tab to link its connection.")
+        {
+            Existing = _library.Queries.Where(q => !_library.Deleted.Contains(q.Id)).Select(Header).ToArray(),
+        };
         return _ctx.Render<LibrarySaveDialog>(p => p
             .Add(c => c.Question, question)
             .Add(c => c.OnDone, EventCallback.Factory.Create<LibrarySaveAnswer?>(this, a => done?.Invoke(a))));
@@ -186,19 +231,7 @@ public sealed class LibraryDialogsReviewFixTests : IDisposable
     }
 
     [Fact]
-    public void A_deleted_query_of_that_name_does_not_count()
-    {
-        var q = _library.Add("Top customers", "SELECT 1;");
-        _library.Deleted.Add(q.Id);
-
-        var dialog = SaveDialog("Top customers", FakeLibrary.RootId);
-
-        dialog.WaitForAssertion(() => Assert.NotEmpty(_library.Sent<LibraryRequest>()));
-        Assert.Empty(dialog.FindAll("[data-testid=library-save-name-taken]"));
-    }
-
-    [Fact]
-    public void Without_a_library_to_ask_the_dialog_opens_as_before()
+    public void Without_a_library_the_dialog_opens_as_before()
     {
         using var bare = new BunitContext();
         bare.JSInterop.Mode = JSRuntimeMode.Loose;

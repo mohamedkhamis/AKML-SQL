@@ -1,0 +1,73 @@
+@*
+    UI test 2026-12-29, CN-9 and SI-16: the server is out of reach and the page dials by itself. When the next try comes, and a
+    button that makes it now. On the cover over the workspace and on the sign-in page. The seconds are outside every live region:
+    a screen reader is not told each of them.
+*@
+@using System.Threading
+@using AkmlSql.Web.Services
+@implements IDisposable
+@inject IEngineBridge Bridge
+@inject IServiceProvider Services
+
+<div class="akml-server-retry">
+    <span data-testid="server-retry-when">@When</span>
+    <button type="button" class="akml-btn" data-testid="server-retry-now" aria-disabled="@(Trying ? "true" : null)" @onclick="TryNowAsync">Try now</button>
+</div>
+
+<style>
+    .akml-server-retry { display: flex; align-items: center; justify-content: space-between; gap: var(--akml-scalar-spacing-m); min-height: 28px; }
+</style>
+
+@code {
+    /// <summary>A press shows for this long at least: a server that is stopped refuses in a few milliseconds.</summary>
+    private static readonly TimeSpan ShownFor = TimeSpan.FromMilliseconds(700);
+
+    private Timer? _tick;
+    private bool _pressed, _disposed;
+
+    private IEngineAutoConnect? AutoConnect => Services.GetService(typeof(IEngineAutoConnect)) as IEngineAutoConnect;
+
+    /// <summary>After a link drop the bridge dials, before the first connection auto-connect does; never both.</summary>
+    private DateTimeOffset? NextTry => Bridge.IsReconnecting ? Bridge.NextRetryAt : AutoConnect?.LastFailure?.NextAttemptAt;
+
+    private bool Trying => _pressed || Bridge.State == BridgeState.Connecting || (Bridge.IsReconnecting && Bridge.NextRetryAt == null)
+        || NextTry <= DateTimeOffset.UtcNow;
+
+    private string When => Trying ? "Trying now…"
+        : NextTry is { } next ? $"Next try in {Math.Max(1, (int)Math.Ceiling((next - DateTimeOffset.UtcNow).TotalSeconds))} s."
+        : string.Empty;
+
+    protected override void OnInitialized()
+    {
+        Bridge.StateChanged += OnBridgeChanged;
+        Bridge.RetryScheduled += OnRetryScheduled;
+        if (AutoConnect is { } auto) auto.FailureChanged += Refresh;
+        _tick = new Timer(_ => Refresh(), null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+    }
+
+    private void OnBridgeChanged(BridgeState _) => Refresh();
+    private void OnRetryScheduled(DateTimeOffset? _) => Refresh();
+    private void Refresh() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
+
+    private async Task TryNowAsync()
+    {
+        if (Trying) return;
+        _pressed = true;
+        try
+        {
+            if (AutoConnect is { } auto) await auto.RetryNowAsync();
+            else Bridge.RetryNow();
+            await Task.Delay(ShownFor);
+        }
+        finally { _pressed = false; }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Bridge.StateChanged -= OnBridgeChanged;
+        Bridge.RetryScheduled -= OnRetryScheduled;
+        if (AutoConnect is { } auto) auto.FailureChanged -= Refresh;
+        _tick?.Dispose();
+    }
+}

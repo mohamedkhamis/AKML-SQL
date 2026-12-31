@@ -17,8 +17,9 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     DB_VERSION, STORES, GLOBAL_STORES,
-    get, set, add, del, list, listGlobal, clear, isTabSignedOut,
-    openDb, selectUserDatabase, selectedUserDatabase, deleteUserDatabase, _resetForTests,
+    get, set, add, del, list, listGlobal, clear, isTabSignedOut, markTeamModeEnded, takeTeamModeEnded,
+    openDb, selectUserDatabase, selectedUserDatabase, deleteUserDatabase, announceSignIn, watchSignIns, _resetForTests,
+    compareExchange, unremovedData, forgetUnremoved, removeUnremoved, finishRemoval,
 } from '../../../src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js';
 
 const USER_DB = 'AkmlSqlWeb.u.0123456789abcdef';
@@ -29,11 +30,29 @@ test('unreadable tab storage requires sign-in', () => {
     assert.equal(isTabSignedOut(), true);
 });
 
+// UI test 2026-12-29, SI-22
+test('that Team mode ended is taken once, and never throws without tab storage', () => {
+    const kept = new Map();
+    setGlobal('sessionStorage', { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: k => kept.delete(k) });
+    assert.equal(takeTeamModeEnded(), 0);
+    for (const end of [1, 2]) {
+        markTeamModeEnded(end);
+        assert.equal(takeTeamModeEnded(), end);
+        assert.equal(takeTeamModeEnded(), 0);
+    }
+
+    setGlobal('sessionStorage', { getItem() { throw new Error('no'); }, setItem() { throw new Error('no'); } });
+    markTeamModeEnded(1);
+    assert.equal(takeTeamModeEnded(), 0);
+});
+
 let databases;   // name -> { version, stores: Map<storeName, Map<key, value>>, connections: [] }
 let opens;
 let blockedDeletes;   // delete requests waiting for the last open connection
 let posted;           // what was said on the BroadcastChannel
 let reloads;          // location.reload() calls, of any tab
+let full = false;     // the disk is full: a request succeeds and its transaction is aborted
+let refuses = false;  // the disk is full, and a write is refused at once
 
 // Node's BroadcastChannel is a read-only-looking global: replace it for a test.
 function setGlobal(name, value) {
@@ -64,6 +83,11 @@ let tabs = 0;
 // Another tab of the same browser: its own module state (connections, selection) over the same databases and channel.
 async function openTab() {
     return import(`../../../src/AkmlSql.Web/wwwroot/js/akml-indexeddb.js?tab=${++tabs}`);
+}
+
+function storageArea() {
+    const items = new Map();
+    return { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value), removeItem: key => items.delete(key) };
 }
 
 // Lets every queued callback of the stand-ins run.
@@ -100,10 +124,22 @@ function connection(name) {
             if (conn.closed) throw new Error('InvalidStateError: the connection is closed');
             if (!db.stores.has(store)) throw new Error(`NotFoundError: no store ${store} in ${name}`);
             const records = db.stores.get(store);
+            // A readwrite transaction ends after its requests: completed, or aborted when the disk is full (CN-11).
+            const transaction = { error: null, oncomplete: null, onabort: null };
+            setImmediate(() => {
+                if (!full) { transaction.oncomplete?.(); return; }
+                transaction.error = { name: 'QuotaExceededError', message: '' };
+                transaction.onabort?.();
+            });
             return {
                 objectStore: () => ({
+                    transaction,
                     get: (key) => succeed(request(), records.has(key) ? records.get(key) : undefined),
-                    put: (value, key) => { records.set(key, value); return succeed(request()); },
+                    put: (value, key) => {
+                        if (refuses) throw new DOMException('Quota.', 'QuotaExceededError');
+                        records.set(key, value);
+                        return succeed(request());
+                    },
                     add: (value, key) => {
                         const req = request();
                         if (records.has(key)) {
@@ -145,6 +181,8 @@ beforeEach(() => {
     blockedDeletes = [];
     posted = [];
     reloads = 0;
+    full = refuses = false;
+    setGlobal('localStorage', storageArea());
     const tabStorage = new Map();
     setGlobal('sessionStorage', {
         getItem: key => tabStorage.get(key) ?? null,
@@ -178,6 +216,7 @@ beforeEach(() => {
             });
             return req;
         },
+        databases: async () => [...databases].map(([name, db]) => ({ name, version: db.version })),
         deleteDatabase(name) {
             const req = request();
             queueMicrotask(() => {
@@ -499,4 +538,186 @@ test('a delete held up for good stops waiting after five seconds, and the page s
     await set('diagnostics', 'ring', 'late');
     assert.equal(records(USER_DB, 'diagnostics').size, 0);
     assert.equal(selectedUserDatabase(), null);
+});
+
+// UI test 2026-12-29, CD-2
+test('another tab hears of a sign-in, also one without a user database, and looks when it is shown again', async () => {
+    const listeners = new Map();
+    setGlobal('document', {
+        visibilityState: 'hidden',
+        addEventListener: (type, f) => listeners.set(type, f),
+        removeEventListener: (type, f) => { if (listeners.get(type) === f) listeners.delete(type); },
+    });
+    let looks = 0;
+    const page = { invokeMethodAsync(name) { assert.equal(name, 'OnSignInsChangedAsync'); looks++; return looks === 2 ? Promise.reject(new Error('gone')) : Promise.resolve(); } };
+    const other = await openTab();
+    const watch = watchSignIns(page);
+
+    announceSignIn();                   // its own is no news
+    await settled();
+    assert.equal(looks, 0);
+    other.announceSignIn();
+    await settled();
+    assert.equal(looks, 1);
+    other.selectUserDatabase(OTHER_DB);
+    await other.deleteUserDatabase(OTHER_DB);
+    await settled();
+    assert.equal(looks, 1, 'a removed database is another message');
+
+    listeners.get('visibilitychange')();
+    assert.equal(looks, 1, 'hidden');
+    document.visibilityState = 'visible';
+    listeners.get('visibilitychange')();
+    await settled();
+    assert.equal(looks, 2);
+
+    watch.dispose();
+    other.announceSignIn();
+    await settled();
+    assert.equal(looks, 2);
+    assert.equal(listeners.size, 0);
+    other._resetForTests();
+});
+
+// UI test 2026-12-29, CN-11: the request of a write succeeds and the browser aborts its transaction, because the disk is full.
+test('a write whose transaction is aborted fails, and says that the storage is full', async () => {
+    full = true;
+    await assert.rejects(set('editorTabs', 'a', '1'), /^Error: QuotaExceededError: /);
+    await assert.rejects(add('editorTabs', 'b', '1'), /^Error: QuotaExceededError: /);
+    full = false;
+    await set('editorTabs', 'a', '2');
+    assert.equal(await get('editorTabs', 'a'), '2');
+});
+
+// UI test 2026-12-29, FS-1: the remembered sign-in is written with compareExchange, and .NET sees only the message of an error.
+test('a compare-and-exchange that a full disk stops fails with the name of the error, whether it is refused at once or aborted', async () => {
+    await set('teamAuth', 'engine:1', 'old');
+    refuses = true;
+    await assert.rejects(compareExchange('teamAuth', 'engine:1', 'old', 'new'), /^Error: QuotaExceededError: /);
+    refuses = false;
+    full = true;
+    await assert.rejects(compareExchange('teamAuth', 'engine:1', 'old', 'new'), /^Error: QuotaExceededError: /);
+});
+
+test('a full disk still lets a record go, and only the one that was read', async () => {
+    await set('teamAuth', 'engine:1', 'old');
+    refuses = true;
+    assert.equal(await compareExchange('teamAuth', 'engine:1', 'another', null), false);
+    assert.equal(await get('teamAuth', 'engine:1'), 'old');
+    assert.equal(await compareExchange('teamAuth', 'engine:1', 'old', null), true);
+    assert.equal(await get('teamAuth', 'engine:1'), null);
+});
+
+// FS-1: "removed" is only said of a database that the browser says is gone; until then the pages that follow name it.
+test('a removed database leaves nothing to tell', async () => {
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+
+    assert.equal(await deleteUserDatabase(USER_DB, 'dev'), true);
+    assert.deepEqual(await unremovedData(), []);
+});
+
+test('a database that another window keeps is named until it is gone', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+    const holder = connection(USER_DB);
+
+    const removal = deleteUserDatabase(USER_DB, 'dev');
+    await settled();
+    t.mock.timers.tick(5000);
+    assert.equal(await removal, false);
+
+    const next = await openTab();   // the page after the reload, or another person's tab tomorrow
+    assert.deepEqual(await next.unremovedData(), [{ database: USER_DB, username: 'dev' }]);
+    holder.close();                 // the waiting delete goes through
+    await settled();
+    assert.deepEqual(await next.unremovedData(), []);
+    assert.equal(await next.removeUnremoved(USER_DB), true, 'gone meanwhile is gone');
+});
+
+test('a second try behind one that still waits gives up too', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await openDb(USER_DB);
+    connection(USER_DB);
+    globalThis.indexedDB.deleteDatabase = () => request();   // a browser says nothing about a request that waits for another one
+    const removal = deleteUserDatabase(USER_DB, 'dev');
+    await settled();
+    t.mock.timers.tick(5000);
+    assert.equal(await removal, false);
+});
+
+test('a database that its owner uses again is no longer to be removed', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await openDb(USER_DB);
+    await openDb(OTHER_DB);
+    connection(USER_DB);
+    connection(OTHER_DB);
+    const removals = [deleteUserDatabase(USER_DB, 'dev'), deleteUserDatabase(OTHER_DB)];
+    await settled();
+    t.mock.timers.tick(5000);
+    assert.deepEqual(await Promise.all(removals), [false, false]);
+
+    forgetUnremoved(USER_DB);
+    assert.deepEqual(await unremovedData(), [{ database: OTHER_DB, username: null }]);
+    assert.equal(await removeUnremoved(USER_DB), false, 'new work is not removed');
+    assert.equal(databases.has(USER_DB), true);
+});
+
+// The next page of the owner would open the database behind the deletion that waits, and say for ever that it connects.
+test('a removal that another window holds up is still to be finished when the owner signs in again', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+    const holder = connection(USER_DB);
+    const removal = deleteUserDatabase(USER_DB, 'dev');
+    await settled();
+    t.mock.timers.tick(5000);
+    await removal;
+
+    const next = await openTab();
+    const answer = next.finishRemoval(USER_DB);
+    await settled();
+    t.mock.timers.tick(5000);
+    assert.equal(await answer, false);
+    assert.deepEqual(await next.unremovedData(), [{ database: USER_DB, username: 'dev' }], 'the sign-in page goes on naming it');
+    assert.equal(opens.length, 1, 'nothing opens it behind the deletion');
+
+    holder.close();
+    await settled();
+    assert.equal(await next.finishRemoval(USER_DB), true);
+    assert.equal(databases.has(USER_DB), false);
+});
+
+test('nothing is removed at the sign-in of somebody who asked for no removal', async () => {
+    selectUserDatabase(USER_DB);
+    await set('profiles', 'p1', 'mine');
+
+    assert.equal(await finishRemoval(USER_DB), true);
+    assert.equal(await get('profiles', 'p1'), 'mine');
+    await assert.rejects(() => finishRemoval('AkmlSqlWeb'));
+});
+
+test('a browser that refuses to remove a database does not keep its owner out', async () => {
+    await openDb(USER_DB);
+    globalThis.indexedDB.deleteDatabase = () => {
+        const req = request();
+        queueMicrotask(() => req.onerror?.({ target: req }));
+        return req;
+    };
+    assert.equal(await deleteUserDatabase(USER_DB, 'dev'), false);
+    assert.equal(await finishRemoval(USER_DB), true);
+});
+
+test('a removal is remembered for this tab where the browser keeps nothing longer, and said where databases are not listed', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    setGlobal('localStorage', { getItem() { throw new Error('no'); }, setItem() { throw new Error('no'); }, removeItem() { throw new Error('no'); } });
+    delete globalThis.indexedDB.databases;
+    await openDb(USER_DB);
+    connection(USER_DB);
+    const removal = deleteUserDatabase(USER_DB, 'dev');
+    await settled();
+    t.mock.timers.tick(5000);
+    assert.equal(await removal, false);
+    assert.deepEqual(await unremovedData(), [{ database: USER_DB, username: 'dev' }]);
 });

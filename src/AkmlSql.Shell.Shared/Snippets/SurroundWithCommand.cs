@@ -113,6 +113,7 @@ namespace AkmlSql.Shell.Shared.Snippets
                         {
                             SessionId      = ctx.SessionId,
                             Shortcode      = chosen.Shortcode,
+                            SnippetId      = chosen.Id, // two snippets can share a shortcode (UI test 2026-12-29, SN-1)
                             SelectedText   = selectionText, // the Tab-expand path never sets this
                             FormatOnExpand = false
                         },

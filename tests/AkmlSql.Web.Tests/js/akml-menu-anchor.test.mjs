@@ -17,6 +17,12 @@ test('a box with no size is no anchor', () => {
     assert.equal(anchor.anchorBelow(null), null);
 });
 
+test('cornerOf reads the menu button itself, focused or not (UI test 2026-12-29, ER-3)', () => {
+    assert.deepEqual(anchor.cornerOf({ getBoundingClientRect: () => rect(8, 50, 171, 28) }), [8, 82]);
+    assert.equal(anchor.cornerOf({ getBoundingClientRect: () => rect(0, 0, 0, 0) }), null);
+    assert.equal(anchor.cornerOf(null), null);
+});
+
 test('focusedCorner reads the focused element', () => {
     const button = { getBoundingClientRect: () => rect(758, 101, 28, 26) };
     const doc = { body: {}, activeElement: button };

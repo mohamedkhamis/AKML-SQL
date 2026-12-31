@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.JSInterop;
 
 namespace AkmlSql.Web.Services;
 
@@ -297,7 +298,8 @@ internal sealed class AiKeyVault : IAiKeyVault
         if (!string.IsNullOrEmpty(raw))
         {
             var zeroed = new PersistedConfig { Config = new AiProviderConfig { Id = agentId } };
-            await WriteAsync(agentId, zeroed).ConfigureAwait(false);
+            try { await WriteAsync(agentId, zeroed).ConfigureAwait(false); }
+            catch (JSException) { }   // UI test 2026-12-29, CA-4: a full browser stores nothing, but it still deletes
         }
         await _store.DeleteAsync(StoreNames.AiKeys, agentId).ConfigureAwait(false);
     }
@@ -309,10 +311,10 @@ internal sealed class AiKeyVault : IAiKeyVault
 
         var id = string.IsNullOrEmpty(config.Id) ? config.ProviderId : config.Id;
         var existing = await ReadAsync(id).ConfigureAwait(false);
-        // A custom endpoint's key never follows an import (or anything else) to another server.
+        // A key never follows an import (or anything else) to another provider or, for a custom endpoint, another server.
+        // UI test 2026-12-29, AI-12: asked for every provider; an import that made a Groq agent a Gemini one kept the Groq key.
         bool hasKey = existing != null && existing.Config.HasKey && !string.IsNullOrEmpty(existing.Ciphertext)
-                      && (config.ProviderId != AiProviders.Custom
-                          || AiProviders.KeyFollows(existing.Config.ProviderId, existing.Config.Endpoint, config.ProviderId, config.Endpoint));
+                      && AiProviders.KeyFollows(existing.Config.ProviderId, existing.Config.Endpoint, config.ProviderId, config.Endpoint);
         var record = new PersistedConfig
         {
             Config = new AiProviderConfig
@@ -343,6 +345,10 @@ internal sealed class AiKeyVault : IAiKeyVault
         var provider = SafeDeserialize(recordJson)?.Config?.ProviderId;
         return string.IsNullOrEmpty(provider) ? null : provider;
     }
+
+    /// <summary>The agent in a stored record, or null (no key: that stays wrapped).</summary>
+    internal static AiProviderConfig? ConfigOf(string? recordJson) =>
+        string.IsNullOrEmpty(recordJson) ? null : SafeDeserialize(recordJson)?.Config;
 
     private async Task<PersistedConfig> WrapAsync(AiProviderConfig config, string apiKeyPlain)
     {

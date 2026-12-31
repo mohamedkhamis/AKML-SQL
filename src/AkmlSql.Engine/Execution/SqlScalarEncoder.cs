@@ -150,6 +150,7 @@ namespace AkmlSql.Engine.Execution
                 case SqlDbType.VarBinary:
                 case SqlDbType.Image:
                 case SqlDbType.Timestamp:
+                case SqlDbType.Udt:   // hierarchyid, geography, geometry: their bytes (UI test 2026-12-29, PO-1)
                     return ClrTypeHint.Binary;
                 case SqlDbType.Date:
                 case SqlDbType.DateTime:
@@ -162,8 +163,8 @@ namespace AkmlSql.Engine.Execution
                     // Correct mapping — but in PRACTICE this is rarely emitted: ResolveSqlDbType infers
                     // the SqlDbType from the reader's CLR field type, which is System.Object for a variant
                     // column → InferSqlDbType returns NVarChar. So a variant cell typically surfaces as
-                    // invariant text and round-trips as a string (its per-cell underlying type is not
-                    // preserved — an accepted limitation).
+                    // invariant text and round-trips as a string; an edit reads the type the cell holds
+                    // and keeps it (VariantTypes).
                     return ClrTypeHint.Variant;
                 default:
                     return ClrTypeHint.String;

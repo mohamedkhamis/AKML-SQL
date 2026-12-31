@@ -172,6 +172,41 @@ public sealed class SharedConnectionAdminHandlerTests : IDisposable
         Assert.Empty(_probed);
     }
 
+    /// <summary>UI test 2026-12-29 (AD-10): the server had been changed by someone else, and the administrator who had changed
+    /// nothing was asked for the password "to test a changed server".</summary>
+    [Fact]
+    public void Test_of_a_form_older_than_the_stored_definition_says_that_it_was_changed_and_opens_nothing()
+    {
+        var form = _sales.ToDto();
+        var changed = _sales.ToDto();
+        changed.Server = "sql99";
+        Assert.True(Store.Update(changed, "Another-Password-4").Ok);
+
+        var reply = Test(form);
+
+        Assert.False(reply.Ok);
+        Assert.True(reply.Conflict);
+        Assert.Equal(ConnectionTexts.Conflict, reply.Message);
+        Assert.Null(reply.Test);
+        Assert.Empty(_probed);
+
+        Assert.True(Test(form, newPassword: "Typed-Password-3").Ok);   // a typed password belongs to the form as it is
+    }
+
+    [Fact]
+    public void Test_with_the_stored_password_of_a_deleted_connection_says_that_it_is_gone()
+    {
+        var form = _sales.ToDto();
+        Assert.True(Store.Delete(_sales.Id).Ok);
+
+        var reply = Test(form);
+
+        Assert.False(reply.Ok);
+        Assert.Equal(ConnectionTexts.NotFound, reply.Message);
+        Assert.Null(reply.Test);
+        Assert.Empty(_probed);
+    }
+
     [Fact]
     public void Test_of_another_server_does_not_use_the_stored_password_when_the_id_comes_in_the_form_only()
     {

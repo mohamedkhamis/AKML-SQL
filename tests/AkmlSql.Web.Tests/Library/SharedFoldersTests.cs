@@ -165,4 +165,126 @@ public sealed class SharedFoldersTests : AdminPageTestBase
         Assert.Contains("New shared folder", empty.TextContent);
         Assert.Equal("saved-queries", page.Find("[data-testid=admin-folders-open-library]").GetAttribute("href"));
     }
+
+    // ── UI test 2026-12-29, LQ-29: Administration › Shared folders leads to the folder and says that access was saved. ──
+
+    private IRenderedComponent<AdminFolders> AdminPage()
+    {
+        Team.As("admin", TeamPermissions.UsersManage);
+        Admin.DirectoryUsers = new[] { new DirectoryUserDto { Id = "id-creator", DisplayName = "Creator", Username = "creator" } };
+        var page = Ctx.Render<AdminFolders>();
+        page.WaitForElement("[data-testid=admin-folders]");
+        return page;
+    }
+
+    [Fact]
+    public void A_row_links_to_its_own_folder_and_names_what_it_shows()
+    {
+        Shared();
+        var page = AdminPage();
+
+        var link = page.Find("[data-testid=admin-folder-row-shared] [data-testid=admin-folder-open]");
+        Assert.Equal("saved-queries?folder=shared", link.GetAttribute("href"));
+        Assert.Contains("Reports", link.GetAttribute("aria-label"));
+        Assert.StartsWith(link.TextContent.Trim(), link.GetAttribute("aria-label"));
+        Assert.Equal("Who has access", page.FindAll("[data-testid=admin-folders] th")[2].TextContent);
+        Assert.Equal("Who has access", page.FindAll("[data-testid=admin-folder-row-shared] td")[2].GetAttribute("data-label"));
+        Assert.Contains("Reports", page.Find("[data-testid=admin-folder-access]").GetAttribute("aria-label"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Saving_who_has_access_is_confirmed_with_the_folders_name(bool fromAdministration)
+    {
+        Shared();
+        IRenderedComponent<IComponent> page = fromAdministration ? AdminPage() : Ctx.Render<SavedQueries>();
+        if (!fromAdministration) page.Find("[data-testid=library-folder-shared]").Click();
+        page.Find(fromAdministration ? "[data-testid=admin-folder-access]" : "[data-testid=folder-grants]").Click();
+        page.WaitForElement("[data-testid=folder-grants-empty]");
+
+        page.Find("[data-testid=folder-grant-principal]").Change("role:" + BuiltInRoles.Analyst);
+        page.Find("[data-testid=folder-grants-save]").Click();
+
+        page.WaitForAssertion(() => Assert.Empty(page.FindAll("[data-testid=folder-grants-editor]")));
+        Assert.Equal(("Saved who has access to Reports. Added Analyst: view.", NotificationKind.Success), Assert.Single(_notifications.Sent));
+    }
+
+    /// <summary>UI test 2026-12-29, LE-3: the folder was deleted meanwhile. The page reads the library again, says so once, and the
+    /// focus stays in the page.</summary>
+    [Theory]
+    [InlineData(true)]    // refused when the list is read
+    [InlineData(false)]   // refused when it is saved
+    public void Who_has_access_of_a_folder_that_is_gone_closes_and_the_tree_loses_it(bool whenOpened)
+    {
+        var ui = Ctx.JSInterop.SetupModule("./js/akml-ui.js");
+        ui.Mode = JSRuntimeMode.Loose;
+        Shared();
+        var page = Ctx.Render<SavedQueries>();
+        page.Find("[data-testid=library-folder-shared]").Click();
+        void Delete()
+        {
+            _library.Folders.RemoveAll(f => f.Kind == FolderKinds.Shared);
+            _library.GrantsAnswer = _ => new FolderGrantsResponse { Message = "You do not have access to this folder." };
+        }
+
+        if (whenOpened) Delete();
+        page.Find("[data-testid=folder-grants]").Click();
+        if (!whenOpened)
+        {
+            page.WaitForElement("[data-testid=folder-grants-empty]");
+            Delete();
+            page.Find("[data-testid=folder-grants-save]").Click();
+        }
+
+        page.WaitForAssertion(() => Assert.Empty(page.FindAll("[data-testid=folder-grants-editor]")));
+        Assert.Empty(page.FindAll("[data-testid=library-folder-shared]"));
+        Assert.Equal("Reports was deleted meanwhile, or you no longer have access to it.", page.Find("[data-testid=library-error]").TextContent);
+        Assert.Empty(_notifications.Sent);
+        page.WaitForAssertion(() => Assert.Equal(".akml-library-node[aria-current]", ui.Invocations["focusIfLost"].Last().Arguments[1]));
+    }
+
+    /// <summary>LE-3: the person still sees the folder and may no longer say who has access. The button that opened the dialog went when
+    /// the library was read again, and with it the place the focus goes back to.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Who_has_access_closes_into_the_tree_when_its_button_is_gone(bool byKey)
+    {
+        var ui = Ctx.JSInterop.SetupModule("./js/akml-ui.js");
+        ui.Mode = JSRuntimeMode.Loose;
+        var folder = Shared();
+        var page = Ctx.Render<SavedQueries>();
+        page.Find("[data-testid=library-folder-shared]").Click();
+        page.Find("[data-testid=folder-grants]").Click();
+        page.WaitForElement("[data-testid=folder-grants-empty]");
+        folder.Access = FolderAccessLevels.View;
+        _library.GrantsAnswer = _ => new FolderGrantsResponse { Message = "Only the folder's owner or an administrator can change who has access." };
+        page.Find("[data-testid=folder-grants-save]").Click();
+        page.WaitForAssertion(() => Assert.Empty(page.FindAll("[data-testid=folder-grants]")));
+        Assert.NotNull(page.Find("[data-testid=folder-grants-editor]"));
+
+        if (byKey) page.Find("[data-testid=folder-grants-editor]").KeyDown("Escape");
+        else page.Find("[data-testid=folder-grants-cancel]").Click();
+
+        Assert.Empty(page.FindAll("[data-testid=folder-grants-editor]"));
+        page.WaitForAssertion(() => Assert.Equal(".akml-library-node[aria-current]", ui.Invocations["focusIfLost"].Last().Arguments[1]));
+    }
+
+    [Fact]
+    public void Who_has_access_stays_open_when_its_folder_is_still_there()
+    {
+        Shared();
+        var page = Ctx.Render<SavedQueries>();
+        page.Find("[data-testid=library-folder-shared]").Click();
+        page.Find("[data-testid=folder-grants]").Click();
+        page.WaitForElement("[data-testid=folder-grants-empty]");
+        _library.GrantsAnswer = _ => new FolderGrantsResponse { Conflict = true, Message = "Changed meanwhile." };
+
+        page.Find("[data-testid=folder-grants-save]").Click();
+
+        page.WaitForAssertion(() => Assert.Contains("Changed meanwhile.", page.Find("[data-testid=folder-grants-error]").TextContent));
+        Assert.NotNull(page.Find("[data-testid=folder-grants-editor]"));
+        Assert.NotNull(page.Find("[data-testid=library-folder-shared]"));
+    }
 }

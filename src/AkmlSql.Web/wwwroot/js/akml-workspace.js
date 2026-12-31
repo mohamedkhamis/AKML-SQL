@@ -98,14 +98,17 @@ export function initKeys(dotNetRef, bindings) {
             repeat: e.repeat,
             altGraph: typeof e.getModifierState === 'function' && e.getModifierState('AltGraph'),
         };
-        const modalOpen = !!document.querySelector('[aria-modal="true"]');
+        // While the server is out of reach the page is covered (TeamGate). The page's keys stay its own but run nothing: F5
+        // typed for Execute must not reload the page and drop the results (UI test 2026-12-29, CN-9).
+        const covered = !!document.querySelector('.akml-team-workspace[inert]');
+        const modalOpen = !covered && !!document.querySelector('[aria-modal="true"]');
         const r = resolveKey(_bindings, { ..._keyState, modalOpen }, evt, Date.now());
         _keyState = r.state;
         if (!r.claim) return;
         // SYNCHRONOUS — before any await, or the browser acts first.
         e.preventDefault();
         e.stopPropagation();
-        if (r.commandId && _keyRef) {
+        if (r.commandId && _keyRef && !covered) {
             _keyRef.invokeMethodAsync('OnWorkspaceKey', r.commandId).catch(() => { /* page gone */ });
         }
     };

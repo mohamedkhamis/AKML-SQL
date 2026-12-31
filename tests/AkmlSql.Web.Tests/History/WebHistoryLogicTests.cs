@@ -45,6 +45,19 @@ public class WebHistoryLogicTests
         Assert.Equal(new[] { "D1", "D2" }, databases);
     }
 
+    /// <summary>UI test 2026-12-29, RT-20: the box said "All databases" while the list was filtered by one that no row had any more.</summary>
+    [Fact]
+    public void The_chosen_server_and_database_stay_among_the_names()
+    {
+        var entries = new[] { new HistoryEntryDto { Server = "S1", Database = "NORTHWIND" } };
+
+        var (servers, databases) = WebHistoryLogic.DeriveSources(entries, "s0", "Northwind");
+
+        Assert.Equal(new[] { "s0", "S1" }, servers);
+        Assert.Equal(new[] { "Northwind" }, databases);   // as it was chosen: the box shows the entry with that value
+        Assert.Equal((0, 0), (WebHistoryLogic.DeriveSources(Array.Empty<HistoryEntryDto>()).servers.Count, WebHistoryLogic.DeriveSources(Array.Empty<HistoryEntryDto>()).databases.Count));
+    }
+
     [Fact]
     public void DeriveRowCount_Select_SumsResultRows()
     {

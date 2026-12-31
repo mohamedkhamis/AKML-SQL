@@ -108,6 +108,20 @@ public sealed class GrantRevokeTests : IDisposable
         Assert.Empty(Notices(_ritaNotices, AccountNoticeKinds.ConnectionRevoked));
     }
 
+    /// <summary>UI test 2026-12-29, AD-17: what runs is stopped with the same reason its user is told.</summary>
+    [Fact]
+    public void A_running_query_is_stopped_with_the_reason()
+    {
+        var connection = _h.Engine.Context.SessionConnections!.GetOrCreate("ana-tab", "Server=nowhere.invalid");
+        using var running = new CancellationTokenSource();
+        connection.RegisterQuery("q", running);
+
+        WhileOpen(() => SetGrants(Grant(PrincipalTypes.User, _rita.Id, GrantLevels.Read)));
+
+        Assert.True(running.IsCancellationRequested);
+        Assert.Equal("Your access to Sales (prod) was removed.", connection.StoppedReasonOf("q"));
+    }
+
     [Fact]
     public void Editing_the_allowed_databases_disconnects_only_sessions_using_a_removed_database()
     {

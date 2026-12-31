@@ -12,6 +12,9 @@ internal sealed class DialogAdminClient(FakeTeamAdminClient inner) : ITeamAdminC
 {
     public TaskCompletionSource? Gate { get; set; }
 
+    /// <summary>While set, only the list of shared connections waits for it.</summary>
+    public TaskCompletionSource? HoldList { get; set; }
+
     /// <summary>A reply to give instead of the fake's own; null lets the fake answer.</summary>
     public Func<SharedConnectionAdminRequest, SharedConnectionAdminResponse?>? ConnectionAnswer { get; set; }
 
@@ -24,8 +27,11 @@ internal sealed class DialogAdminClient(FakeTeamAdminClient inner) : ITeamAdminC
     public Task<UserAdminResponse> UsersAsync(UserAdminRequest request) => HeldAsync(inner.UsersAsync(request));
     public Task<RoleAdminResponse> RoleActionAsync(RoleAdminRequest request) => HeldAsync(inner.RoleActionAsync(request));
 
-    public Task<SharedConnectionAdminResponse> ConnectionsAsync(SharedConnectionAdminRequest request) =>
-        ConnectionAnswer?.Invoke(request) is { } refused ? Task.FromResult(refused) : HeldAsync(inner.ConnectionsAsync(request));
+    public async Task<SharedConnectionAdminResponse> ConnectionsAsync(SharedConnectionAdminRequest request)
+    {
+        if (HoldList is { } list && request.Action == SharedConnectionAdminActions.List) await list.Task;
+        return ConnectionAnswer?.Invoke(request) ?? await HeldAsync(inner.ConnectionsAsync(request));
+    }
 
     public Task<SessionListResponse> ListSessionsAsync(string? userId = null) => inner.ListSessionsAsync(userId);
     public Task<SessionEndResponse> EndSessionsAsync(string[] sessionIds, string? userId = null) => inner.EndSessionsAsync(sessionIds, userId);

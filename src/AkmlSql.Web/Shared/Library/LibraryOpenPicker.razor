@@ -1,120 +1,301 @@
 @*
     Spec 048 (T084, web-ui.md §6): "Open saved query…" (Ctrl+K, Ctrl+O) — a palette-style list over the library. It starts
-    with the most recently changed queries; typing searches name, description and text. Up and Down move through the list,
-    Enter opens the one marked, Escape closes.
+    with the most recently changed queries; typing searches name, description and text. In the search box Up and Down move
+    through the list and Enter opens the one marked; Escape closes.
+    UI test 2026-12-29: Enter opens what the box says, not what the list showed before (LQ-6), and only from the box (LQ-7: on
+    Cancel it opened a query); the list scrolls with the mark (LQ-8), says when it is cut (LQ-13) and where a query is (LQ-21).
+    Tab stays inside and the focus goes back (LQ-5). After a pick it stays until the query is open, and the editor has the keyboard
+    then: given back at once, it was in the tab before, and what was typed next went into the wrong query. Closing the list while the
+    query is on its way takes the pick back.
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
-@implements IDisposable
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
 @inject ILibraryService Library
+@inject IJSRuntime JS
 
-<div class="akml-scrim" @onclick="CloseAsync">
-    <div class="akml-dialog akml-picker" role="dialog" aria-modal="true" aria-labelledby="library-open-title" data-testid="library-open-picker"
+<div class="akml-scrim" @onclick="CancelAsync">
+    <div @ref="_panel" class="akml-dialog akml-picker akml-library-open" role="dialog" aria-modal="true" aria-labelledby="library-open-title" tabindex="-1" data-testid="library-open-picker"
          @onclick:stopPropagation="true" @onkeydown="OnKeyDownAsync">
         <div class="akml-dialog-header"><h2 class="akml-dialog-title" id="library-open-title">Open saved query</h2></div>
         <div class="akml-dialog-body">
-            <input @ref="_input" type="search" class="akml-input" placeholder="Search saved queries…" spellcheck="false"
-                   role="combobox" aria-expanded="true" aria-controls="library-open-list" aria-autocomplete="list"
-                   aria-activedescendant="@(_items.Count > 0 ? ItemId(_active) : null)" aria-label="Search saved queries"
-                   data-testid="library-open-search" value="@_text" @oninput="OnInput" />
+            <input @ref="_input" type="search" class="akml-input" placeholder="Search saved queries…" spellcheck="false" dir="auto"
+                   role="combobox" aria-expanded="@(_items.Count > 0 ? "true" : "false")" aria-controls="library-open-list" aria-autocomplete="list"
+                   aria-activedescendant="@(Marked >= 0 ? ItemId(Marked) : null)" aria-label="Search saved queries"
+                   data-testid="library-open-search" value="@_text" @oninput="OnInput" @onkeydown="OnSearchKeyDownAsync" />
             @if (_message != null)
             {
-                <p class="akml-hint" data-testid="library-open-message">@_message</p>
+                <p class="akml-hint" role="status" data-testid="library-open-message">@_message</p>
             }
-            <ul class="akml-picker-list" id="library-open-list" role="listbox" aria-label="Saved queries">
+            @* tabindex -1: a list that scrolls is a tab stop of its own in Chromium, between the box and Cancel. *@
+            <ul @ref="_list" class="akml-picker-list" id="library-open-list" tabindex="-1" role="listbox" aria-label="Saved queries" hidden="@(_items.Count == 0)">
                 @for (int i = 0; i < _items.Count; i++)
                 {
                     var index = i;
                     var item = _items[index];
-                    <li id="@ItemId(index)" class="akml-picker-item @(index == _active ? "is-active" : null)" role="option"
-                        aria-selected="@(index == _active ? "true" : "false")" data-testid="@($"library-open-item-{item.Id}")"
-                        @onclick="() => PickAsync(item)">
-                        <span class="akml-picker-title">@item.Name</span>
-                        <span class="akml-picker-code">@(item.Excerpt ?? item.Database)</span>
+                    <li @key="item.Id" id="@ItemId(index)" class="akml-picker-item @(index == Marked ? "is-active" : null)" role="option"
+                        aria-selected="@(index == Marked ? "true" : "false")" data-testid="@($"library-open-item-{item.Id}")"
+                        @onclick="() => PickAsync(item)" @onmousedown:preventDefault="true">
+                        <span class="akml-library-open-line">
+                            <span class="akml-picker-title" dir="auto" title="@item.Name">@item.Name</span>
+                            <span class="akml-library-open-detail akml-library-open-database" title="@item.Database">@item.Database</span>
+                        </span>
+                        <span class="akml-library-open-line akml-library-open-detail">
+                            @if (_folders.TryGetValue(item.FolderId, out var folder))
+                            {
+                                <span class="akml-library-open-folder" data-testid="library-open-folder"><MenuLabel Text="@folder" /></span>
+                            }
+                            <span class="akml-library-open-saved" title="@item.ModifiedBy">@LocalTime.Stamp(item.ModifiedUtc)@if (!string.IsNullOrEmpty(item.ModifiedBy)) {<text> by <span dir="auto">@item.ModifiedBy</span></text>}</span>
+                        </span>
+                        @if (Excerpt(item) is { } excerpt)
+                        {
+                            <span class="akml-library-excerpt" data-testid="library-open-excerpt">@excerpt</span>
+                        }
                     </li>
                 }
             </ul>
         </div>
         <div class="akml-dialog-footer">
-            <button type="button" class="akml-btn" data-testid="library-open-cancel" @onclick="CloseAsync">Cancel</button>
+            <p class="akml-hint akml-library-open-status" role="status" data-testid="library-open-status">@Status</p>
+            <button type="button" class="akml-btn" data-testid="library-open-cancel" @onclick="CancelAsync">Cancel</button>
         </div>
     </div>
 </div>
 
 @code {
-    /// <summary>The query chosen: its id.</summary>
-    [Parameter] public EventCallback<string> OnPick { get; set; }
+    /// <summary>Opens the chosen query (its id) and says whether it is on screen; opens nothing once the token is cancelled (the list was closed).</summary>
+    [Parameter] public Func<string, CancellationToken, Task<bool>>? OnPick { get; set; }
 
     [Parameter] public EventCallback OnClose { get; set; }
 
+    /// <summary><c>akml-ui.js</c>, when the page has it already: the box takes the keyboard without waiting for it.</summary>
+    [Parameter] public IJSObjectReference? Ui { get; set; }
+
+    /// <summary>The most queries the list shows.</summary>
+    private const int Limit = 50;
+
+    /// <summary>The pause in the typing before the engine is asked, and how long an answer may take before the footer says so.</summary>
+    private const int PauseMs = 200, SlowMs = 300;
+
+    private ElementReference _panel;
     private ElementReference _input;
+    private ElementReference _list;
+    private DialogFocus? _focus;
     private string _text = string.Empty;
-    private List<QueryHeaderDto> _items = new();
-    private int _active;
+    private IReadOnlyList<QueryHeaderDto> _items = Array.Empty<QueryHeaderDto>();
+    private Dictionary<string, string> _folders = new();
     private string? _message;
-    private CancellationTokenSource? _delay;
+
+    /// <summary>The words the list is the answer to; null before the first answer and after a failed one.</summary>
+    private string? _answered;
+
+    /// <summary>All the queries that match <see cref="_answered"/>.</summary>
+    private int _total;
+
+    /// <summary>The words the engine is searching for now.</summary>
+    private string? _asked;
+
+    /// <summary>The marked query; while the list is out of date, the steps up and down to take in the one that comes.</summary>
+    private int _active;
+
+    private bool _openFirst;
+    private bool _slow;
+    private bool _reveal;
+    private bool _picked;
+    private CancellationTokenSource? _reading;
+    private readonly CancellationTokenSource _closing = new();
+
+    private string Words => _text.Trim();
+
+    /// <summary>The list is the answer to what the box says now.</summary>
+    private bool UpToDate => _answered == Words;
+
+    private int Marked => UpToDate && _items.Count > 0 ? _active : -1;
 
     private static string ItemId(int index) => $"library-open-item-{index}";
 
-    protected override async Task OnInitializedAsync()
-    {
-        var tree = await Library.TreeAsync();
-        if (!tree.Ok) { _message = tree.Message ?? "Saved queries could not be read."; return; }
-        _items = tree.Queries.OrderByDescending(q => q.ModifiedUtc).Take(50).ToList();
-        _message = _items.Count == 0 ? "No saved queries yet." : null;
-    }
+    /// <summary>The matching part of the text; nothing when it only repeats the name.</summary>
+    private static string? Excerpt(QueryHeaderDto item) =>
+        string.IsNullOrWhiteSpace(item.Excerpt) || item.Name.Contains(item.Excerpt.Trim('…', ' '), StringComparison.Ordinal) ? null : item.Excerpt;
+
+    private string? Status =>
+        _slow ? (_picked ? "Opening…" : _asked is { Length: > 0 } ? "Searching…" : "Loading…")
+        : _total <= _items.Count ? null
+        : _answered is { Length: > 0 } ? $"First {_items.Count} of {_total}. Type more to narrow the list."
+        : $"The {_items.Count} most recently changed of {_total}. Type to search them all.";
+
+    protected override Task OnInitializedAsync() => ReadAsync();
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
-        try { await _input.FocusAsync(); }
-        catch (Exception) { /* not attached */ }
+        if (firstRender)
+        {
+            _focus = new DialogFocus(JS);
+            await _focus.OpenAsync(Ui, _panel, _input);
+        }
+        if (_focus?.Ui is not { } ui) return;
+        try
+        {
+            if (firstRender)
+            {
+                await ui.InvokeVoidAsync("suppressEnterDefault", _input);
+                await ui.InvokeVoidAsync("trapUpDown", _input);
+            }
+            if (_reveal && Marked >= 0)
+            {
+                _reveal = false;
+                await ui.InvokeVoidAsync("revealInList", _list, ItemId(Marked));
+            }
+        }
+        catch (JSDisconnectedException) { /* tab closing */ }
+        catch (JSException) { /* element gone */ }
     }
 
-    private async Task OnInput(ChangeEventArgs e)
+    private Task OnInput(ChangeEventArgs e)
     {
         _text = e.Value?.ToString() ?? string.Empty;
-        _delay?.Cancel();
-        _delay?.Dispose();
-        _delay = new CancellationTokenSource();
-        var token = _delay.Token;
-        try { await Task.Delay(200, token); }
-        catch (TaskCanceledException) { return; }
-        var text = _text.Trim();
-        var reply = text.Length == 0 ? await Library.TreeAsync() : await Library.SearchAsync(text, limit: 50);
-        if (token.IsCancellationRequested) return;
-        if (!reply.Ok) { _message = reply.Message ?? "The search failed."; _items.Clear(); return; }
-        _items = (text.Length == 0 ? reply.Queries.OrderByDescending(q => q.ModifiedUtc) : reply.Queries.AsEnumerable()).Take(50).ToList();
+        _openFirst = false;
         _active = 0;
-        _message = _items.Count == 0 ? (text.Length == 0 ? "No saved queries yet." : $"No saved query matches “{text}”.") : null;
+        if (!UpToDate) return ReadAsync(PauseMs);
+        // Back to the words the list answers (a letter typed and removed): what is on its way is not wanted any more.
+        StopReading();
+        _reveal = true;
+        return Task.CompletedTask;
     }
 
-    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    private void StopReading()
     {
+        _reading?.Cancel();
+        _reading?.Dispose();
+        _reading = null;
+        _asked = null;
+        _slow = false;
+    }
+
+    /// <summary>Fills the list for what the box says now, after <paramref name="pause"/> ms. A newer call takes its place.</summary>
+    private async Task ReadAsync(int pause = 0)
+    {
+        StopReading();
+        _reading = new CancellationTokenSource();
+        var token = _reading.Token;
+        if (pause > 0)
+        {
+            try { await Task.Delay(pause, token); }
+            catch (TaskCanceledException) { return; }
+        }
+        var words = _asked = Words;
+        var request = words.Length == 0 ? TreeAsync() : Library.SearchAsync(words, limit: Limit);
+        if (await Task.WhenAny(request, Task.Delay(SlowMs)) != request && !token.IsCancellationRequested)
+        {
+            _slow = true;
+            StateHasChanged();
+        }
+        var reply = await request;
+        if (token.IsCancellationRequested) return;
+        StopReading();
+        var open = _openFirst;
+        _openFirst = false;
+        if (!reply.Ok)
+        {
+            _message = reply.Message ?? (words.Length == 0 ? "Saved queries could not be read." : "The search failed.");
+            (_items, _total, _active, _answered) = (Array.Empty<QueryHeaderDto>(), 0, 0, null);
+            return;
+        }
+        _items = (words.Length == 0 ? reply.Queries.OrderByDescending(q => q.ModifiedUtc) : reply.Queries.AsEnumerable()).Take(Limit).ToList();
+        _total = words.Length == 0 ? reply.Queries.Length : reply.Total;
+        _answered = words;
+        _message = _items.Count > 0 ? null : words.Length == 0 ? "No saved queries yet." : $"No saved query matches “{words}”.";
+        _active = _items.Count == 0 ? 0 : (_active % _items.Count + _items.Count) % _items.Count;
+        _reveal = true;
+        if (open && _items.Count > 0) await PickAsync(_items[_active]);
+    }
+
+    /// <summary>The whole library, with the folders the rows name; they are kept also when a search was quicker.</summary>
+    private async Task<LibraryResponse> TreeAsync()
+    {
+        var tree = await Library.TreeAsync();
+        if (tree.Ok) _folders = LibraryEditorFlow.FolderPaths(tree.Folders);
+        return tree;
+    }
+
+    private async Task OnSearchKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.IsComposing) return;
         switch (e.Key)
         {
-            case "Escape":
-                await CloseAsync();
+            case "ArrowDown":
+                Move(1);
                 break;
-            case "ArrowDown" when _items.Count > 0:
-                _active = (_active + 1) % _items.Count;
+            case "ArrowUp":
+                Move(-1);
                 break;
-            case "ArrowUp" when _items.Count > 0:
-                _active = (_active - 1 + _items.Count) % _items.Count;
-                break;
-            case "Enter" when _items.Count > 0:
-                await PickAsync(_items[Math.Clamp(_active, 0, _items.Count - 1)]);
+            case "Enter" when !e.Repeat:
+                await EnterAsync();
                 break;
         }
     }
 
-    private Task PickAsync(QueryHeaderDto item) => OnPick.InvokeAsync(item.Id);
-
-    private Task CloseAsync() => OnClose.InvokeAsync();
-
-    public void Dispose()
+    private void Move(int step)
     {
-        _delay?.Cancel();
-        _delay?.Dispose();
+        if (!UpToDate) { _active += step; return; }
+        if (_items.Count == 0) return;
+        _active = (_active + step + _items.Count) % _items.Count;
+        _reveal = true;
+    }
+
+    /// <summary>Opens the marked query. When the box says something else than the list, the search is finished first and its first match opens.</summary>
+    private async Task EnterAsync()
+    {
+        if (UpToDate)
+        {
+            if (_items.Count > 0) await PickAsync(_items[_active]);
+            return;
+        }
+        _openFirst = Words.Length > 0;   // an empty box names no query
+        if (_asked != Words) await ReadAsync();
+    }
+
+    private async Task PickAsync(QueryHeaderDto item)
+    {
+        if (_picked) return;
+        _picked = true;
+        StopReading();
+        var opened = false;
+        try
+        {
+            var opening = OnPick?.Invoke(item.Id, _closing.Token) ?? Task.FromResult(false);
+            if (await Task.WhenAny(opening, Task.Delay(SlowMs)) != opening && !_closing.IsCancellationRequested)
+            {
+                _slow = true;
+                StateHasChanged();
+            }
+            opened = await opening;
+        }
+        finally
+        {
+            await CloseAsync(opened);
+        }
+    }
+
+    /// <summary>Once: the end of a pick does nothing more when the list was closed meanwhile; by then another one may be open.</summary>
+    private async Task CloseAsync(bool opened)
+    {
+        if (_closing.IsCancellationRequested) return;
+        _closing.Cancel();
+        StopReading();   // an Enter that still waits for its search opens nothing
+        if (_focus != null) await _focus.CloseAsync(toEditor: opened);
+        await OnClose.InvokeAsync();
+    }
+
+    private Task CancelAsync() => CloseAsync(opened: false);
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
+
+    public async ValueTask DisposeAsync()
+    {
+        _closing.Cancel();   // taken away without an answer (the session ended): the pick opens nothing either
+        StopReading();
+        if (_focus != null) await _focus.DisposeAsync();
     }
 }

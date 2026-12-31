@@ -116,6 +116,26 @@ public sealed class EngineStoppedWordingTests : BunitContext
         Assert.Equal("Reconnecting · trying now… Open Diagnostics for the engine's log.", cut.Find("[data-testid=status-pill]").GetAttribute("title"));
     }
 
+    // UI test 2026-12-29, CN-9: with the schema in the cache the pill says "Cached", and nothing said when the page tries again.
+    [Fact]
+    public void While_the_bridge_dials_again_there_is_one_Retry_that_counts()
+    {
+        _bridge.SetReconnecting(true, DateTimeOffset.UtcNow.AddSeconds(30));
+        _bridge.SetState(BridgeState.Disconnected);   // any pill but Reconnecting, whose words count already
+
+        var cut = Render<StatusBar>();
+
+        Assert.Matches(@"^Retry \((30|29)s\)$", cut.Find("[data-testid=engine-retry]").TextContent.Trim());
+        cut.Find("[data-testid=engine-retry]").Click();
+        Assert.Equal(1, _auto.Retries);
+
+        _bridge.SetState(BridgeState.Reconnecting);
+        Assert.NotNull(Assert.Single(cut.FindAll("[data-testid=engine-retry]")));
+        _bridge.SetReconnecting(false);
+        _bridge.SetState(BridgeState.Open);
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=engine-retry]")));
+    }
+
     [Fact]
     public void Offline_says_what_still_works_without_repeating_the_pill()
     {
@@ -147,7 +167,8 @@ public sealed class EngineStoppedWordingTests : BunitContext
         public EngineConnectFailure? LastFailure => Failure;
         public event Action? FailureChanged { add { } remove { } }
         public Task StartAsync() => Task.CompletedTask;
-        public Task RetryNowAsync() => Task.CompletedTask;
+        public int Retries { get; private set; }
+        public Task RetryNowAsync() { Retries++; return Task.CompletedTask; }
         public Task<LocalPairResult> PairLocalEngineAsync() =>
             Task.FromResult(new LocalPairResult(false, "localhost:47291", LocalPairFailure.NotReachable));
     }

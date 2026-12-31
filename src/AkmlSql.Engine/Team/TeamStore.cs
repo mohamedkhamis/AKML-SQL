@@ -75,6 +75,21 @@ public sealed class TeamStore
         }
     }
 
+    /// <summary>The <c>metadata</c> key a restore writes, with its time.</summary>
+    public const string RestoredKey = "restored_utc";
+
+    /// <summary>
+    /// UI test 2026-12-29, AD-22: why the store has no row for a session. No row is ever deleted, so the session began in a store
+    /// that this one replaced: by a restore when it says so, otherwise nobody knows (<c>unknown</c>).
+    /// </summary>
+    public static string MissingSessionReason(SqliteConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM metadata WHERE key = $k";
+        cmd.Parameters.AddWithValue("$k", RestoredKey);
+        return cmd.ExecuteScalar() == null ? "unknown" : "restored";
+    }
+
     /// <summary>ISO-8601 UTC text, the way every time is stored.</summary>
     public static string Iso(DateTimeOffset value) => value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
@@ -83,8 +98,14 @@ public sealed class TeamStore
             ? DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
             : null;
 
+    /// <summary>How often the store was opened (test seam, LE-1): each time costs 10 ms and more, so no request may do it per person.</summary>
+    internal int Opens => Volatile.Read(ref _opens);
+
+    private int _opens;
+
     private SqliteConnection OpenRaw()
     {
+        Interlocked.Increment(ref _opens);
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();

@@ -33,7 +33,7 @@ namespace AkmlSql.Shell.Shared.Tests
             [nameof(PageTheme.ButtonHover)] = ThemeTokens.SurfaceHover,
             [nameof(PageTheme.Selected)] = ThemeTokens.AccentPrimary,
             [nameof(PageTheme.Border)] = ThemeTokens.BorderDefault,
-            [nameof(PageTheme.ComboBorder)] = ThemeTokens.BorderDefault,
+            [nameof(PageTheme.ComboBorder)] = ThemeTokens.BorderControl,
             [nameof(PageTheme.FgPrimary)] = ThemeTokens.TextPrimary,
             [nameof(PageTheme.FgSecondary)] = ThemeTokens.TextSecondary,
             [nameof(PageTheme.FgAccent)] = ThemeTokens.TextLink,

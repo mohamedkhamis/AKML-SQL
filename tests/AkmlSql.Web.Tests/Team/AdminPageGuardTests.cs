@@ -37,7 +37,7 @@ public sealed class AdminPageGuardTests : AdminPageTestBase
 
         Assert.Contains("permission", cut.Find("[data-testid=admin-not-available-reason] strong").ParentElement!.TextContent);
         Assert.Equal("editor", cut.Find("[data-testid=admin-not-available-editor]").GetAttribute("href"));
-        Assert.Empty(cut.FindAll(".akml-admin-nav"));   // no Administration page to list
+        Assert.Empty(cut.FindAll("[data-testid=admin-not-available-first]"));   // no Administration page to offer
         Assert.Empty(Admin.Calls);
     }
 
@@ -62,9 +62,8 @@ public sealed class AdminPageGuardTests : AdminPageTestBase
         var cut = Ctx.Render<AdminUsers>();
 
         Assert.Contains(TeamPermissions.Label(TeamPermissions.UsersManage), cut.Find("[data-testid=admin-not-available-reason]").TextContent);
-        Assert.NotNull(cut.Find("[data-testid=admin-nav-activity]"));
-        Assert.NotNull(cut.Find("[data-testid=admin-nav-folders]"));
-        Assert.Empty(cut.FindAll("[data-testid=admin-nav-users]"));
+        // The list itself is the layout's (AdminLayoutTests).
+        Assert.Equal(new[] { "folders", "activity" }, AdminPages.AllowedFor(Team).Select(p => p.Id));
         var first = cut.Find("[data-testid=admin-not-available-first]");
         Assert.Equal("admin/folders", first.GetAttribute("href"));
         Assert.Equal("Open Shared folders", first.TextContent.Trim());
@@ -77,6 +76,10 @@ public sealed class AdminPageGuardTests : AdminPageTestBase
         var folders = AdminPages.Find("folders")!;
 
         Assert.Equal("any administration permission", AdminPages.PermissionText(folders));
+        Team.As("dev", TeamPermissions.RunRead);
+        var refused = Ctx.Render<AdminPage>(p => p.Add(x => x.PageId, "folders").Add(x => x.Title, "Shared folders"));
+        Assert.Equal("Shared folders needs any administration permission, which your account does not have.",
+            refused.Find("[data-testid=admin-not-available-reason]").TextContent.Trim());
         Assert.Equal("Manage shared connections and grants", AdminPages.PermissionText(AdminPages.Find("connections")!));
     }
 
@@ -124,8 +127,8 @@ public sealed class AdminPageGuardTests : AdminPageTestBase
 
         var users = Ctx.Render<AdminUsers>();
         Assert.NotNull(users.Find("[data-testid=admin-page-users]"));
-        Assert.NotNull(users.Find("[data-testid=admin-nav-users]"));
-        Assert.Empty(users.FindAll("[data-testid=admin-nav-team-mode]"));
+        Assert.Contains(AdminPages.AllowedFor(Team), p => p.Id == "users");
+        Assert.DoesNotContain(AdminPages.AllowedFor(Team), p => p.Id == "team-mode");
 
         var calls = Admin.Calls.Count;
         var teamMode = Ctx.Render<AdminTeamMode>();

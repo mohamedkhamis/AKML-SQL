@@ -32,7 +32,7 @@ public sealed class ChatMessageViewTests : BunitContext
     {
         var cut = RenderView("## Steps\n\nUse **COUNT** on `Orders`.\n\n1. first\n2. second\n\n- a\n- b");
 
-        Assert.Equal("Steps", cut.Find("h5").TextContent);
+        Assert.Equal("Steps", cut.Find("h3").TextContent);   // under the h2 of the chat, whatever level the model used (AI-9)
         var paragraph = cut.Find("p.akml-chat-p");
         Assert.Equal("COUNT", paragraph.QuerySelector("strong")!.TextContent);
         Assert.Equal("Orders", paragraph.QuerySelector("code.akml-chat-inline")!.TextContent);

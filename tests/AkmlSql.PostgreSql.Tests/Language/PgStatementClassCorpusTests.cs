@@ -64,6 +64,20 @@ public sealed class PgStatementClassCorpusTests
         Assert.Equal(verb, Assert.Single(PgStatementClassifier.Classify(sql).Statements).Verb);
     }
 
+    /// <summary>UI test 2026-12-29, GR-12: a script that does not parse says where and why, as the T-SQL classifier does.</summary>
+    [Theory]
+    [InlineData("SELECT * FRM orders;", 1, 10, "syntax error at or near \"FRM\"")]
+    [InlineData("SELECT 1;\nSELECT '😀' AS a;\nSELEC 2;", 3, 1, "syntax error at or near \"SELEC\"")]
+    [InlineData("SELECT (1", 1, 10, "syntax error at end of input")]
+    public void A_script_that_does_not_parse_carries_the_parsers_error(string sql, int line, int column, string message)
+    {
+        var classification = PgStatementClassifier.Classify(sql);
+
+        Assert.False(classification.Parseable);
+        var error = Assert.Single(classification.SyntaxErrors);
+        Assert.Equal((line, column, message), (error.Line, error.Column, error.Message));
+    }
+
     [Fact]
     public void Lines_count_characters_outside_the_basic_plane_once()
     {

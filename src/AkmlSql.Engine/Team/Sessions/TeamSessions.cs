@@ -1,10 +1,13 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.Team.Access;
 using AkmlSql.Engine.Team.Audit;
+using Microsoft.Data.Sqlite;
 using Serilog;
 
 namespace AkmlSql.Engine.Team.Sessions;
@@ -26,6 +29,9 @@ public interface ITeamSessionEnvironment
 
     /// <summary>Closes the engine session's database connection (cancelling what runs) and marks it disconnected.</summary>
     void CloseEngineSession(string engineSessionId);
+
+    /// <summary>Sends an <c>AccountNotice</c> to the bridge connections of this sign-in session.</summary>
+    void Notify(string signInSessionId, string kind, string? text);
 }
 
 /// <summary>The engine's <see cref="ITeamSessionEnvironment"/>: <see cref="BridgeConnection"/> and the shared <see cref="RpcContext"/>.</summary>
@@ -48,6 +54,9 @@ public sealed class EngineSessionEnvironment : ITeamSessionEnvironment
     {
         if (_context() is { } ctx) AkmlSql.Engine.Team.Connections.TeamConnections.CloseEngineSession(ctx, engineSessionId);
     }
+
+    public void Notify(string signInSessionId, string kind, string? text) =>
+        BridgeConnection.NotifySignInSession(signInSessionId, TeamNotifier.Frame(kind, text));
 }
 
 /// <summary>A sign-in session as the engine holds it (never the token).</summary>
@@ -62,7 +71,8 @@ public sealed record TeamSessionInfo(
 /// <summary>
 /// Spec 048 (T055, research R5/R8, data-model §1.5): sign-in sessions. A token is 32 random bytes (base64url) and only its
 /// SHA-256 is stored. Every request is served from memory: <see cref="Check"/> and <see cref="Validate"/> count as activity,
-/// which is written to the store every 60 s and on dispose. Idle and maximum age are worked out from the current policy, so a
+/// except for what a page sends by itself; it is written to the store every 60 s and on dispose. The browsers of a session that
+/// goes idle in a minute are warned (UI test 2026-12-29, SI-21). Idle and maximum age are worked out from the current policy, so a
 /// shorter policy takes effect at the next sweep (every 15 s). A session with a running query is not idle (FR-012).
 /// <see cref="End"/> marks sessions ended, closes their browsers' connections and closes the engine sessions bound to them
 /// within the call (SC-005). Sessions are rows, so they survive a restart (FR-016).
@@ -107,7 +117,7 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
         var id = Guid.NewGuid().ToString("N");
         var now = _clock();
         var policy = _policy.Get();
-        var label = browserLabel is { Length: > 100 } ? browserLabel[..100] : browserLabel;
+        var label = CleanLabel(browserLabel);
 
         lock (_loadLock)
         {
@@ -125,42 +135,69 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
         return (id, token);
     }
 
-    /// <summary>The valid session a token belongs to (and counts as activity), or null.</summary>
-    public TeamSessionInfo? Validate(string? token)
+    /// <summary>The label is the browser's own word and is shown in lists: one line, no direction marks, at most 100 characters.</summary>
+    private static string? CleanLabel(string? label)
     {
+        if (label == null) return null;
+        var clean = string.Concat(label.Where(c => !char.IsControl(c) && char.GetUnicodeCategory(c) is not (UnicodeCategory.Format
+            or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Surrogate))).Trim();
+        return clean.Length > 100 ? clean[..100] : clean;
+    }
+
+    /// <summary>The valid session a token belongs to (and counts as activity), or null.</summary>
+    public TeamSessionInfo? Validate(string? token) => Validate(token, null, out _);
+
+    /// <summary>
+    /// The valid session a token belongs to, or null. UI test 2026-12-29, SI-21: it counts as activity, except when a page that
+    /// used the session before connects again (<paramref name="reconnected"/>), which it does by itself after a link drop.
+    /// </summary>
+    /// <param name="page">The page's own id (<c>HandshakeRequest.ClientInstanceId</c>); null or unusable counts as a new page.</param>
+    public TeamSessionInfo? Validate(string? token, string? page, out bool reconnected)
+    {
+        reconnected = false;
         if (string.IsNullOrEmpty(token)) return null;
         EnsureLoaded();
         var maps = _maps;
         if (!maps.IdByHash.TryGetValue(HashOf(token), out var id) || !maps.ById.TryGetValue(id, out var entry)) return null;
         if (ExpiryReason(entry, _clock(), _policy.Current()) != null) return null;
-        Touch(entry);
+        reconnected = BridgeConnection.IsValidId(page) && !entry.AddPage(page!);
+        if (reconnected) entry.IdleWarned = false;   // the page dropped the warning with the link: the next sweep says it again
+        else Touch(entry);
         return entry.Info;
     }
 
-    /// <summary>Why a token is not valid, in the words of data-model §1.5 (<c>signed_out</c> for one the engine does not know).</summary>
+    /// <summary>SI-21: the page that signed in, so that its first reconnect is known as one.</summary>
+    public void RememberPage(string sessionId, string? page)
+    {
+        if (BridgeConnection.IsValidId(page) && ById.TryGetValue(sessionId, out var entry)) entry.AddPage(page!);
+    }
+
+    /// <summary>Why a token is not valid, in the words of data-model §1.5 (<see cref="TeamStore.MissingSessionReason"/> for one the store does not know).</summary>
     public string WhyNotValid(string? token)
     {
-        if (string.IsNullOrEmpty(token)) return "signed_out";
+        if (string.IsNullOrEmpty(token)) return "unknown";
         EnsureLoaded();
         var maps = _maps;
         if (maps.IdByHash.TryGetValue(HashOf(token), out var id) && maps.ById.TryGetValue(id, out var entry))
             return ExpiryReason(entry, _clock(), _policy.Current()) ?? "valid";
 
         using var conn = _store.OpenIfExists();
-        if (conn == null) return "signed_out";
+        if (conn == null) return "unknown";
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT end_reason FROM sessions WHERE token_hash = $h";
         cmd.Parameters.AddWithValue("$h", HashOf(token));
-        return cmd.ExecuteScalar() as string ?? "signed_out";
+        return cmd.ExecuteScalar() as string ?? TeamStore.MissingSessionReason(conn);
     }
 
-    public SignInSessionCheck Check(string sessionId, string userId)
+    public SignInSessionCheck Check(string sessionId, string userId) => Check(sessionId, userId, isActivity: true);
+
+    public SignInSessionCheck Check(string sessionId, string userId, bool isActivity)
     {
         EnsureLoaded();
         if (!ById.TryGetValue(sessionId, out var entry) || !string.Equals(entry.UserId, userId, StringComparison.Ordinal))
-            return SignInSessionCheck.Ended(EndReasonInStore(sessionId) ?? "signed_out");
+            return SignInSessionCheck.Ended(EndReasonInStore(sessionId));
         if (ExpiryReason(entry, _clock(), _policy.Current()) is { } reason) return SignInSessionCheck.Ended(reason);
-        Touch(entry);
+        if (isActivity) Touch(entry);
         return SignInSessionCheck.ValidSession;
     }
 
@@ -198,6 +235,7 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
         EnsureLoaded();
         var now = _clock();
         var ended = new List<Entry>();
+        var names = new Dictionary<string, string?>(StringComparer.Ordinal);
         lock (_loadLock)
         {
             var maps = _maps;
@@ -218,23 +256,23 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
                 TeamStore.Exec(conn,
                     "UPDATE sessions SET ended_utc = $t, end_reason = $r, last_activity_utc = $l WHERE id = $id AND ended_utc IS NULL", tx,
                     ("$t", TeamStore.Iso(now)), ("$r", reason), ("$l", TeamStore.Iso(entry.LastActivity)), ("$id", entry.Id));
+                // For the audit: it opens the store for each name it is not given (UI test 2026-12-29, LE-1).
+                if (!names.ContainsKey(entry.UserId)) names[entry.UserId] = NameOf(conn, tx, entry.UserId);
             }
             tx.Commit();
         }
 
         var ids = ended.Select(e => e.Id).ToList();
         if (closeOutside) CloseOutside(ids, reason);
-        foreach (var entry in ended)
+        _audit.WriteAll(ended.Select(entry => new AuditEvent
         {
-            _audit.Write(new AuditEvent
-            {
-                Event = AuditEvents.SessionEnded,
-                Outcome = AuditOutcomes.Succeeded,
-                UserId = entry.UserId,
-                Target = "session:" + entry.Id,
-                Details = JsonSerializer.Serialize(new { reason }),
-            });
-        }
+            Event = AuditEvents.SessionEnded,
+            Outcome = AuditOutcomes.Succeeded,
+            UserId = entry.UserId,
+            Username = names.GetValueOrDefault(entry.UserId),
+            Target = "session:" + entry.Id,
+            Details = JsonSerializer.Serialize(new { reason }),
+        }).ToList());
         return ended.Count;
     }
 
@@ -268,7 +306,11 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
                 Touch(entry);   // a running statement is activity (FR-012)
                 continue;
             }
-            if (reason == null) continue;
+            if (reason == null)
+            {
+                WarnBeforeIdle(entry, now, policy);
+                continue;
+            }
             if (!expired.TryGetValue(reason, out var list)) expired[reason] = list = new List<string>();
             list.Add(entry.Id);
         }
@@ -310,7 +352,7 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
             gone = before.ById.Keys.Where(id => !fresh.ById.ContainsKey(id)).ToList();
         }
         if (gone.Count == 0 || !closeEnded) return;
-        foreach (var group in gone.GroupBy(id => EndReasonInStore(id) ?? "signed_out"))
+        foreach (var group in gone.GroupBy(EndReasonInStore))
             CloseOutside(group.ToList(), group.Key);
     }
 
@@ -380,16 +422,48 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
             entry.LastActivity = now;
             entry.Dirty = true;
         }
+        if (entry.IdleWarned)
+        {
+            entry.IdleWarned = false;
+            Notify(entry, AccountNoticeKinds.IdleCleared, null);
+        }
     }
 
-    private string? EndReasonInStore(string sessionId)
+    /// <summary>How long before the end the browsers are warned; the sweep makes it 45 to 60 seconds.</summary>
+    private static readonly TimeSpan IdleWarningTime = TimeSpan.FromSeconds(60);
+
+    internal const string IdleWarningText =
+        "You will be signed out in about a minute, because nothing was done here for a while. Press a key or click anywhere to stay signed in.";
+
+    private void WarnBeforeIdle(Entry entry, DateTimeOffset now, AkmlSql.Core.Ipc.Messages.TeamPolicyDto policy)
+    {
+        var last = entry.LastActivity;
+        if (entry.IdleWarned || last.AddMinutes(policy.IdleMinutes) - now > IdleWarningTime || HasRunningQuery(entry.Id)) return;
+        entry.IdleWarned = true;
+        // A request that came in just now saw no warning to take back.
+        if (entry.LastActivity != last) entry.IdleWarned = false;
+        else Notify(entry, AccountNoticeKinds.IdleWarning, IdleWarningText);
+    }
+
+    private void Notify(Entry entry, string kind, string? text) => Safely(() => _env.Notify(entry.Id, kind, text), "notice");
+
+    private static string? NameOf(SqliteConnection conn, SqliteTransaction tx, string userId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT username FROM users WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", userId);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    private string EndReasonInStore(string sessionId)
     {
         using var conn = _store.OpenIfExists();
-        if (conn == null) return null;
+        if (conn == null) return "unknown";
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT end_reason FROM sessions WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", sessionId);
-        return cmd.ExecuteScalar() as string;
+        return cmd.ExecuteScalar() as string ?? TeamStore.MissingSessionReason(conn);
     }
 
     private void EnsureLoaded()
@@ -462,6 +536,8 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
     {
         private long _lastActivityTicks;
         private int _dirty;
+        private bool _idleWarned;
+        private readonly HashSet<string> _pages = new(StringComparer.Ordinal);
 
         public Entry(string id, string tokenHash, string userId, DateTimeOffset created, string? sourceAddress, string? browserLabel)
         {
@@ -484,6 +560,27 @@ public sealed class TeamSessions : ISignInSessionCheck, IDisposable
         {
             get => new(Interlocked.Read(ref _lastActivityTicks), TimeSpan.Zero);
             set => Interlocked.Exchange(ref _lastActivityTicks, value.UtcTicks);
+        }
+
+        /// <summary>
+        /// Notes a page that uses the session (every load of a page is a new one); false when it did before. A session with very
+        /// many page loads forgets the old ones, whose next reconnect then counts as activity once.
+        /// </summary>
+        public bool AddPage(string page)
+        {
+            lock (_pages)
+            {
+                if (_pages.Contains(page)) return false;
+                if (_pages.Count >= 200) _pages.Clear();
+                return _pages.Add(page);
+            }
+        }
+
+        /// <summary>Its browsers show that it is about to go idle.</summary>
+        public bool IdleWarned
+        {
+            get => Volatile.Read(ref _idleWarned);
+            set => Volatile.Write(ref _idleWarned, value);
         }
 
         public bool Dirty

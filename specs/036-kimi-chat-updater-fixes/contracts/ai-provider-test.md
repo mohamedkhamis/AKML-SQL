@@ -14,7 +14,13 @@ AiProviderTestRequest
   [Key(1)] ApiKey   : string   see "Key encoding" below
   [Key(2)] Endpoint : string?  optional; required for azure, defaulted for kimi/ollama
   [Key(3)] Model    : string   required
+  [Key(4)] ServiceName : string?  optional; the name the messages use for the service
 ```
+
+**As built after the UI test of 2026-12-29 (SS-8)**: `ServiceName` is new. The shell sends the template's
+service for a known address ("Groq"), else the agent's name, so a Custom agent is no longer called
+`'custom'` in the messages. An older shell sends no name: the engine then names a custom agent from its
+endpoint (the known service, or host and port) and every other provider by its id, as before.
 
 ## Response — Engine → Shell, `MessageTypes.AiProviderTestResult = 177`
 

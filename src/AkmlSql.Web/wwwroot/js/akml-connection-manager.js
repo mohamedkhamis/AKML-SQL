@@ -24,6 +24,9 @@ export function stashFocus() {
 /** Move focus into the modal, preferring `preferSelector` (the first form field). */
 export const focusFirst = ui.focusFirst;
 
+/** Move focus back into the panel when the control that had it went away. */
+export const focusIfLost = ui.focusIfLost;
+
 /** Keep Tab inside the panel. */
 export const trapTab = ui.trapTab;
 

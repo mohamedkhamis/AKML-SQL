@@ -36,10 +36,12 @@ public sealed class HistoryTeamTests : BunitContext
         public Dictionary<string, HistoryEntryDto[]> ByUser { get; } = new();
         public List<HistorySearchRequest> Searches { get; } = new();
         public bool IsAvailable => true;
+        public bool Fails { get; set; }
 
         public Task<HistorySearchResponse> SearchAsync(HistorySearchRequest request, CancellationToken ct)
         {
             Searches.Add(request);
+            if (Fails) return Task.FromResult(new HistorySearchResponse { Success = false });
             var entries = ByUser.GetValueOrDefault(request.ForUserId ?? "me") ?? Array.Empty<HistoryEntryDto>();
             return Task.FromResult(new HistorySearchResponse { Success = true, Entries = entries, TotalCount = entries.Length });
         }
@@ -51,19 +53,21 @@ public sealed class HistoryTeamTests : BunitContext
         public Task<int> RemoveOlderThanAsync(long anchorId, bool keepFavorites, CancellationToken ct) => Task.FromResult(0);
         public Task<string?> GetFullSqlAsync(long id, CancellationToken ct) =>
             Task.FromResult<string?>(ByUser.Values.SelectMany(v => v).First(e => e.Id == id).SqlText);
-        public Task<HistoryVersionDto[]> GetVersionsAsync(long id, CancellationToken ct) => Task.FromResult(Array.Empty<HistoryVersionDto>());
+        public HistoryVersionDto[] Versions { get; set; } = Array.Empty<HistoryVersionDto>();
+        public Task<HistoryVersionDto[]> GetVersionsAsync(long id, CancellationToken ct) => Task.FromResult(Versions);
         public Task<(string left, string right)?> GetDiffAsync(long a, long b, CancellationToken ct) => Task.FromResult<(string, string)?>(("a", "b"));
     }
 
     private readonly FakeHistory _history = new();
     private readonly FakeTeamAccount _team = new();
     private readonly FakeTeamAdminClient _admin = new();
+    private readonly FakeEngineBridge _bridge = new();
 
     public HistoryTeamTests()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
         var adapter = new InMemoryIndexedDbAdapter();
-        var bridge = new FakeEngineBridge();
+        var bridge = _bridge;
         bridge.SetState(BridgeState.Open);
         Services.AddSingleton<IHistoryService>(_history);
         Services.AddSingleton<IEngineBridge>(bridge);
@@ -112,6 +116,48 @@ public sealed class HistoryTeamTests : BunitContext
         _team.As("ben", TeamPermissions.RunRead);
         Render<HistoryPage>();
         Assert.All(_history.Searches, s => Assert.Null(s.ForUserId));
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29 (VA-3, finding 114): one's own history is in local time; another user's is in UTC, and says so, as in
+    /// Activity, where the same statement is looked up.
+    /// </summary>
+    [Fact]
+    public void A_reviewer_reads_the_times_in_UTC_with_the_zone_named()
+    {
+        _team.As("owner", TeamPermissions.ActivityReview);
+        _history.Versions = new[] { new HistoryVersionDto { Id = 1, SqlText = "SELECT 1", SavedAt = "2026-11-26T09:00:05Z" } };
+        var at = new DateTimeOffset(2026, 11, 26, 9, 0, 0, TimeSpan.Zero);
+        var page = Page();
+        page.Find("[data-testid=history-row]").Click();
+        page.WaitForAssertion(() => Assert.Equal(LocalTime.Stamp(at), page.Find("[data-testid=history-version] .akml-hist-vtime").TextContent));
+        Assert.Equal(LocalTime.Seconds(at), page.Find(".akml-hist-ptime").TextContent);
+        Assert.Contains(LocalTime.Stamp(at), page.Find("[data-testid=history-row]").TextContent);
+
+        page.Find("[data-testid=history-user]").Change("ana");
+        page.WaitForAssertion(() => Assert.Contains("2026-11-26 09:00 UTC", page.Find("[data-testid=history-row]").TextContent));
+        page.Find("[data-testid=history-row]").Click();
+        page.WaitForAssertion(() => Assert.Equal("2026-11-26 09:00 UTC", page.Find("[data-testid=history-version] .akml-hist-vtime").TextContent));
+        Assert.Equal("2026-11-26 09:00:00 UTC", page.Find(".akml-hist-ptime").TextContent);
+    }
+
+    /// <summary>UI test 2026-12-29 (VA-2): the name of a tab and of a person takes its direction from its own letters.</summary>
+    [Fact]
+    public void Names_follow_their_own_direction()
+    {
+        _team.As("owner", TeamPermissions.ActivityReview);
+        _admin.DirectoryUsers = new[] { new DirectoryUserDto { Id = "ana", Username = "ana", DisplayName = AkmlSql.Web.Tests.Shell.NameText.Arabic } };
+        var entry = Entry(1, "SELECT 1");
+        entry.TabTitle = AkmlSql.Web.Tests.Shell.NameText.Arabic;
+        _history.ByUser["me"] = _history.ByUser["ana"] = new[] { entry };
+        var page = Page();
+        page.Find("[data-testid=history-row]").Click();
+        page.WaitForAssertion(() => Assert.Contains(AkmlSql.Web.Tests.Shell.NameText.Arabic, page.Find(".akml-hist-pname").TextContent));
+        AkmlSql.Web.Tests.Shell.NameText.AssertFollowsItsOwnDirection(page);
+
+        page.WaitForElement("[data-testid=history-user]").Change("ana");
+        page.WaitForElement("[data-testid=history-review-banner]");
+        AkmlSql.Web.Tests.Shell.NameText.AssertFollowsItsOwnDirection(page);
     }
 
     [Fact]
@@ -193,6 +239,117 @@ public sealed class HistoryTeamTests : BunitContext
         Assert.Null(_history.Searches.Last().ForUserId);
         Assert.Empty(page.FindAll("[data-testid=history-review-banner]"));
         Assert.NotEmpty(page.FindAll("[data-testid=history-row-favorite]"));
+    }
+
+    // ── UI test 2026-12-29, CB-2 ─────────────────────────────────────────────────────────────────────────────
+
+    private static string Words(IRenderedComponent<HistoryPage> page, string testId) =>
+        System.Text.RegularExpressions.Regex.Replace(page.Find($"[data-testid={testId}]").TextContent, "\\s+", " ").Trim();
+
+    /// <summary>The line was a flex box with a gap, so the name and each part of the sentence stood apart: "Nour (newbie) . It is".</summary>
+    [Fact]
+    public void The_sentence_of_the_review_is_one_piece_beside_the_icon_and_the_way_back()
+    {
+        _team.As("owner", TeamPermissions.ActivityReview);
+        var page = Page();
+        page.WaitForElement("[data-testid=history-user] option[value=ana]");
+        page.Find("[data-testid=history-user]").Change("ana");
+
+        page.WaitForAssertion(() => Assert.Equal("You are reviewing the history of Ana (ana). It is read-only.",
+            Assert.Single(page.FindAll("[data-testid=history-review-banner] > span")).TextContent));
+        Assert.Equal("Back to my history", page.Find("[data-testid=history-review-leave]").TextContent.Trim());
+    }
+
+    [Fact]
+    public void Back_to_my_history_ends_the_review_also_in_the_address()
+    {
+        _team.As("owner", TeamPermissions.ActivityReview);
+        var nav = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        nav.NavigateTo("/history?user=ana");
+        var page = Page();
+        page.WaitForElement("[data-testid=history-review-leave]").Click();
+
+        page.WaitForAssertion(() => Assert.Empty(page.FindAll("[data-testid=history-review-banner]")));
+        page.WaitForAssertion(() => Assert.Contains("mine", page.Find("[data-testid=history-row]").TextContent));
+        Assert.Null(_history.Searches.Last().ForUserId);
+        Assert.EndsWith("/history", nav.Uri);   // a reload must not open the review again
+        Assert.Equal("", page.Find("[data-testid=history-user]").GetAttribute("value") ?? "");
+        page.WaitForAssertion(() => Assert.Contains(JSInterop.Invocations["focusById"], i => Equals(i.Arguments[0], "akml-hist-user")));
+
+        page.Find("[data-testid=history-user]").Change("ana");
+        page.WaitForElement("[data-testid=history-review-banner]");
+        Assert.EndsWith("/history?user=ana", nav.Uri);
+    }
+
+    /// <summary>
+    /// Review of CB-2: a session that ends leaves the address, and the next reviewer who signed in on that tab read, and was recorded for,
+    /// the review of the one before. Nothing may be asked for that person, also not while it is found out whose address it is.
+    /// </summary>
+    [Fact]
+    public async Task The_review_in_the_address_of_the_reviewer_before_is_not_opened_for_the_next_one()
+    {
+        var script = JSInterop.SetupModule("./js/akml-library-list.js");
+        var owner = script.Setup<string?>("addressOwner", _ => true);
+        _team.As("owner", TeamPermissions.ActivityReview);
+        var nav = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        nav.NavigateTo("/history?user=ana");
+        var page = Render<HistoryPage>();
+        await page.InvokeAsync(() => _bridge.SetState(BridgeState.Open));   // a reconnect
+        page.Render();                                                       // and the layout draws itself again
+        Assert.DoesNotContain(_history.Searches, s => s.ForUserId != null);
+        Assert.Empty(page.FindAll("[data-testid=history-review-banner]"));
+
+        await page.InvokeAsync(() => owner.SetResult("id-auditor"));
+
+        page.WaitForAssertion(() => Assert.Contains("mine", page.Find("[data-testid=history-row]").TextContent));
+        Assert.All(_history.Searches, s => Assert.Null(s.ForUserId));
+        Assert.EndsWith("/history", nav.Uri);
+        Assert.Empty(page.FindAll("[data-testid=history-review-banner]"));
+
+        await page.InvokeAsync(() => nav.NavigateTo("/history?user=gone"));   // a link this person follows
+        page.WaitForAssertion(() => Assert.Equal("gone", _history.Searches.Last().ForUserId));
+    }
+
+    [Theory]
+    [InlineData("id-owner")]   // a reload, or the same person signs in again
+    [InlineData(null)]         // the link of Activity
+    public void Ones_own_review_opens_from_the_address_which_is_then_this_persons(string? before)
+    {
+        var script = JSInterop.SetupModule("./js/akml-library-list.js");
+        script.Setup<string?>("addressOwner", _ => true).SetResult(before);
+        _team.As("owner", TeamPermissions.ActivityReview);
+        Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>().NavigateTo("/history?user=ana");
+        var page = Render<HistoryPage>();
+        page.WaitForElement("[data-testid=history-review-banner]");
+        Assert.All(_history.Searches, s => Assert.Equal("ana", s.ForUserId));
+        page.WaitForAssertion(() => Assert.Equal(new object?[] { "id-owner", "ana", "history" }, script.Invocations["ownAddress"].Last().Arguments));
+        Assert.Equal(new object?[] { "ana", "history" }, script.Invocations["addressOwner"].Last().Arguments);
+
+        page.WaitForElement("[data-testid=history-user] option[value=gone]");
+        page.Find("[data-testid=history-user]").Change("gone");
+        page.WaitForAssertion(() => Assert.Equal(new object?[] { "id-owner", "gone", "history" }, script.Invocations["ownAddress"].Last().Arguments));
+    }
+
+    /// <summary>"Run a query in the editor (F5) and it appears here" is wrong there: the reviewer's query goes to the reviewer's history.</summary>
+    [Fact]
+    public void A_person_without_history_is_named_and_one_whose_history_could_not_be_read_is_not_called_empty()
+    {
+        _team.As("owner", TeamPermissions.ActivityReview);
+        _history.ByUser["ana"] = Array.Empty<HistoryEntryDto>();
+        var page = Page();
+        page.WaitForElement("[data-testid=history-user] option[value=ana]");
+        page.Find("[data-testid=history-user]").Change("ana");
+        page.WaitForAssertion(() => Assert.Equal("Ana has no history yet.", Words(page, "history-empty")));
+
+        _history.Fails = true;
+        page.Find("[data-testid=history-user]").Change("gone");
+        page.WaitForAssertion(() => Assert.Equal("The history could not be read. Press Refresh to try again.", Words(page, "history-empty")));
+        Assert.Equal("", page.Find("[data-testid=history-count]").TextContent);   // not "0 entries": nothing was counted
+
+        _history.Fails = false;
+        _history.ByUser["me"] = Array.Empty<HistoryEntryDto>();
+        page.Find("[data-testid=history-user]").Change("");
+        page.WaitForAssertion(() => Assert.Equal("No history yet. Run a query in the editor (F5) and it appears here.", Words(page, "history-empty")));
     }
 
     [Fact]

@@ -18,6 +18,14 @@ internal static class AiProviders
     public static bool IsLocal(string? providerId) =>
         providerId is "ollama" or "lmstudio";
 
+    /// <summary>
+    /// True when an agent's requests stay on this computer: Ollama, LM Studio, or a custom endpoint on a loopback address
+    /// (vLLM, llama.cpp). What Settings calls "runs on your machine" is what Fully local allows (UI test 2026-12-29, AI-8).
+    /// </summary>
+    public static bool RunsLocally(string? providerId, string? endpoint) =>
+        IsLocal(providerId)
+        || (providerId == Custom && AiProviderTemplates.IsLoopbackHost(AiProviderTemplates.HostOf(endpoint)));
+
     /// <summary>The provider ids the browser edition offers (Kimi is reached as a custom endpoint here).</summary>
     public static bool IsSupported(string? providerId) =>
         providerId is "openai" or "anthropic" or "gemini" or "azure" or "ollama" or "lmstudio" or Custom;

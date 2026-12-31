@@ -14,8 +14,9 @@
         <div class="akml-text-compare-label" data-testid="text-compare-left-label">@LeftLabel</div>
         <div class="akml-text-compare-label" data-testid="text-compare-right-label">@RightLabel</div>
     }
-    <pre class="akml-hist-preview" data-testid="text-compare-left">@Side(left: true)</pre>
-    <pre class="akml-hist-preview" data-testid="text-compare-right">@Side(left: false)</pre>
+    @* A side that scrolls is reached with Tab and read by its name (UI test 2026-12-29, LQ-31: axe on a long text). *@
+    <pre class="akml-hist-preview" tabindex="0" role="group" aria-label="@(LeftLabel ?? "Older text")" data-testid="text-compare-left">@Side(left: true)</pre>
+    <pre class="akml-hist-preview" tabindex="0" role="group" aria-label="@(RightLabel ?? "Newer text")" data-testid="text-compare-right">@Side(left: false)</pre>
 </div>
 
 @code {

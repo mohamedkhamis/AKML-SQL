@@ -29,7 +29,7 @@
 @* Only while there is something to lose: a clean page navigates at once, with no round trip through the lock. *@
 @if (_dirty)
 {
-    <NavigationLock OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" ConfirmExternalNavigation="true" />
+    <UnsavedLock OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" What="the format style" />
 }
 
 <div class="akml-styles" data-testid="styles-page">
@@ -41,9 +41,9 @@
         </span>
         <span class="akml-page-spacer"></span>
         <div class="akml-page-actions" data-testid="page-actions">
-            <button type="button" class="akml-btn" @onclick="NewStyleAsync" data-testid="style-new">New</button>
+            <button type="button" class="akml-btn" @onclick="NewStyleAsync" data-testid="style-new"><Icon Name="plus" /><span>New</span></button>
             <label class="akml-btn" data-testid="style-import-label">
-                Import SQL Prompt style
+                <Icon Name="upload" /><span>Import SQL Prompt style</span>
                 <InputFile OnChange="ImportAsync" accept=".json" class="akml-visually-hidden" data-testid="style-import" />
             </label>
         </div>
@@ -63,35 +63,46 @@
 
     <div class="akml-styles-body">
         @* ── style list ── *@
-        <nav class="akml-styles-list" data-testid="style-list" aria-label="Styles">
-            @foreach (var group in Groups())
+        <nav class="akml-styles-list" data-testid="style-list" aria-label="Styles" @ref="_listRef">
+            <ListState Loaded="_listRead" TestId="styles-list">
+            @foreach (var group in Groups().Where(g => g.Styles.Count > 0))
             {
-                <div class="akml-styles-group">@group.Title</div>
+                <div class="akml-list-group akml-styles-group">@group.Title</div>
                 @foreach (var s in group.Styles)
                 {
                     <button class="akml-styles-row @(s.Id == _selectedId ? "selected" : "")"
                             data-testid="style-row" data-style="@s.Name"
                             @onclick="() => ClickStyleAsync(s.Id)">
-                        <span class="akml-styles-name">@s.Name</span>
+                        <span class="akml-styles-name" dir="auto">@s.Name</span>
                         @if (s.Source == "team") { <span class="akml-styles-badge">Team</span> }
+                        else if (s.Origin != ProfileOrigin.BuiltIn && _publishedStyles.Contains(s.Name))
+                        {
+                            @* UI test 2026-12-29, WD-4: one's own style comes before the team's of the same name, which the list then leaves out. *@
+                            <span class="akml-styles-badge" data-testid="style-published" title="The team has a style with this name. What you change here reaches the team only when you publish it, which replaces the team's style.">In the team</span>
+                        }
                         @if (s.Id == _activeId)
                         {
-                            <span class="akml-styles-badge active" title="Used by the editor's Format command">active</span>
+                            <span class="akml-styles-badge active" title="Used by the editor's Format command">Active</span>
                         }
                         @if (s.IsCustomizedBuiltIn)
                         {
-                            <span class="akml-styles-badge" title="A built-in style you have edited">edited</span>
+                            <span class="akml-styles-badge" title="A built-in style you have edited">Edited</span>
                         }
                         @if (!s.IsSqlPromptStyle && !s.IsSummary)
                         {
-                            <span class="akml-styles-badge muted" title="Written in AKML's own model; saving it here makes it a SQL Prompt style">classic</span>
+                            <span class="akml-styles-badge muted" title="Written in AKML's own model; saving it here makes it a SQL Prompt style">Classic</span>
                         }
                     </button>
                 }
             }
+            </ListState>
         </nav>
 
-        @if (_document == null)
+        @if (_document == null && _opening)
+        {
+            <p class="akml-styles-empty" role="status" data-testid="style-loading">Loading…</p>
+        }
+        else if (_document == null)
         {
             <div class="akml-styles-empty">Select a style, or click <strong>New</strong>.</div>
         }
@@ -101,7 +112,7 @@
             <nav class="akml-styles-tree" data-testid="style-pages" aria-label="Option pages">
                 @foreach (var category in SqlPromptOptionCatalog.Categories)
                 {
-                    <div class="akml-styles-category">@category</div>
+                    <div class="akml-list-group akml-styles-category">@category</div>
                     @foreach (var section in SqlPromptOptionCatalog.Sections.Where(x => x.Category == category))
                     {
                         var changed = section.Options.Count(o => _document.Get(o.Path) != o.Default);
@@ -110,7 +121,7 @@
                             <span>@section.Label</span>
                             @if (changed > 0)
                             {
-                                <span class="akml-styles-count" title="@changed option(s) differ from SQL Prompt's default">@changed</span>
+                                <span class="akml-styles-count" title="@(changed == 1 ? "1 option differs" : $"{changed} options differ") from SQL Prompt's default">@changed</span>
                             }
                         </button>
                     }
@@ -119,39 +130,39 @@
 
             @* ── options + preview ── *@
             <section class="akml-styles-main">
-                <div class="akml-styles-toolbar">
-                    <strong class="akml-styles-title" data-testid="style-name">@_document.Name</strong>
+                <div class="akml-styles-toolbar" @ref="_toolbar">
+                    <strong class="akml-styles-title" dir="auto" data-testid="style-name">@_document.Name</strong>
                     @if (_dirty)
                     {
                         <span class="akml-styles-dirty" data-testid="style-dirty">unsaved changes</span>
                     }
                     <span class="akml-styles-spacer"></span>
-                    <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" disabled="@(Selected?.IsReadOnly == true || (!_dirty && _selectedId != null))" title="@(Selected?.IsReadOnly == true ? "Team styles are read-only. Save as makes your own copy." : !_dirty && _selectedId != null ? "No unsaved changes to save" : null)" data-testid="style-save">Save</button>
+                    <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" disabled="@(Selected?.IsReadOnly == true)" aria-disabled="@(Busy || NothingToSave ? "true" : null)" title="@(Selected?.IsReadOnly == true ? "Team styles are read-only. Save as makes your own copy." : Busy ? _doing + "…" : !_dirty && _selectedId != null ? "No unsaved changes to save" : null)" data-testid="style-save">Save</button>
                     <button class="akml-btn" @onclick="SaveAsAsync" data-testid="style-saveas">Save as…</button>
                     @if (_dirty)
                     {
-                        <button class="akml-btn" @onclick="DiscardAsync" data-testid="style-discard">Discard changes</button>
+                        <button class="akml-btn" aria-disabled="@(Busy ? "true" : null)" @onclick="DiscardAsync" data-testid="style-discard">Discard changes</button>
                     }
                     @if (_selectedId != null && _selectedId != _activeId)
                     {
-                        <button class="akml-btn" @onclick="SetActiveAsync" data-testid="style-set-active">Use in editor</button>
+                        <button class="akml-btn" aria-disabled="@(Busy ? "true" : null)" @onclick="SetActiveAsync" data-testid="style-set-active">Use in editor</button>
                     }
                     <button class="akml-btn" @onclick="ExportAsync" data-testid="style-export">Export .json</button>
                     @if (Selected is { IsReadOnly: false } sel && sel.Origin != ProfileOrigin.BuiltIn)
                     {
-                        <button class="akml-btn" @onclick="RenameAsync" data-testid="style-rename">Rename</button>
-                        <button class="akml-btn akml-btn--destructive" @onclick="DeleteAsync" data-testid="style-delete">Delete</button>
+                        <button class="akml-btn" aria-disabled="@(Busy ? "true" : null)" @onclick="RenameAsync" data-testid="style-rename">Rename…</button>
+                        <button class="akml-btn akml-btn--destructive" aria-disabled="@(Busy ? "true" : null)" @onclick="DeleteAsync" data-testid="style-delete">Delete…</button>
                     }
                     @if (Selected is { IsCustomizedBuiltIn: true })
                     {
-                        <button class="akml-btn" @onclick="ResetAsync" data-testid="style-reset">Reset to built-in</button>
+                        <button class="akml-btn" aria-disabled="@(Busy ? "true" : null)" @onclick="ResetAsync" data-testid="style-reset">Reset to built-in…</button>
                     }
                     @if (CanPublish && Selected is { } published)
                     {
                         if (published.Source == "team" || _publishedStyles.Contains(published.Name))
-                        { <button type="button" class="akml-btn" data-testid="style-unpublish" @onclick="() => PublishAsync(true)">Remove from team</button> }
+                        { <button type="button" class="akml-btn" data-testid="style-unpublish" aria-disabled="@(_publishing || Busy ? "true" : null)" @onclick="() => PublishAsync(true)">Remove from team…</button> }
                         if (published.Source != "team" && published.Origin != ProfileOrigin.BuiltIn)
-                        { <button type="button" class="akml-btn" data-testid="style-publish" @onclick="() => PublishAsync(false)">Publish to team</button> }
+                        { <button type="button" class="akml-btn" data-testid="style-publish" aria-disabled="@(_publishing || Busy ? "true" : null)" @onclick="() => PublishAsync(false)">Publish to team</button> }
                     }
                 </div>
                 @if (Selected?.IsReadOnly == true) { <p class="akml-hint">Team styles are read-only. Save as makes your own copy.</p> }
@@ -165,7 +176,7 @@
                 }
 
                 <div class="akml-styles-split">
-                    <div class="akml-styles-options @(Selected?.IsReadOnly == true ? "is-readonly" : null)" data-testid="options-@_sectionId"
+                    <div class="akml-styles-options @(Selected?.IsReadOnly == true ? "is-readonly" : null)" data-testid="options-@_sectionId" @ref="_optionsRef"
                          tabindex="0" role="region" aria-label="Style options">
                         @{ var current = SqlPromptOptionCatalog.Sections.First(x => x.Id == _sectionId); }
                         @* Spec 047 (WEB-009): the headings follow the page's h1 (they were h3/h4: axe heading-order). *@
@@ -212,7 +223,7 @@
                                         {
                                             <button type="button" class="akml-option-reset" disabled="@(Selected?.IsReadOnly == true)" title="Back to SQL Prompt's default (@DefaultLabel(option))"
                                                     aria-label="@($"Reset {option.Label} to SQL Prompt's default")"
-                                                    data-testid="reset-@option.Path" @onclick="() => Change(option, option.Default)"><Icon Name="rotate-ccw" Size="12" /></button>
+                                                    data-testid="reset-@option.Path" @onclick="() => ResetOption(option)"><Icon Name="rotate-ccw" Size="12" /></button>
                                         }
                                     </div>
                                     <div class="akml-option-help">
@@ -271,7 +282,6 @@
     .akml-styles-status.error { color: var(--akml-statustext-danger); }
     .akml-styles-body { flex: 1 1 auto; display: grid; grid-template-columns: 220px 190px 1fr; min-height: 0; }
     .akml-styles-list, .akml-styles-tree { display: flex; flex-direction: column; overflow: auto; background-color: var(--akml-surface-panel); border-right: 1px solid var(--akml-border-default); }
-    .akml-styles-group, .akml-styles-category { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) 2px; color: var(--akml-text-secondary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
     .akml-styles-row, .akml-styles-page { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: transparent; border: 0; color: inherit; font: inherit; padding: 5px var(--akml-scalar-spacing-m); cursor: pointer; }
     .akml-styles-row:hover, .akml-styles-page:hover { background-color: var(--akml-surface-hover); }
     .akml-styles-row.selected, .akml-styles-page.selected { background-color: var(--akml-surface-hover); box-shadow: inset 3px 0 0 var(--akml-accent-primary); }
@@ -281,7 +291,7 @@
     [data-akml-theme="high-contrast"] .akml-styles-page.selected, [data-akml-theme="high-contrast"] .akml-styles-page:hover { color: var(--akml-text-onaccent); }
     [data-akml-theme="high-contrast"] .akml-styles-row.selected, [data-akml-theme="high-contrast"] .akml-styles-page.selected { box-shadow: none; }
     .akml-styles-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .akml-styles-badge { font-size: 10px; padding: 0 5px; border-radius: 8px; border: 1px solid var(--akml-border-default); color: var(--akml-text-secondary); }
+    .akml-styles-badge { flex: none; white-space: nowrap; font-size: 10px; padding: 0 5px; border-radius: 8px; border: 1px solid var(--akml-border-default); color: var(--akml-text-secondary); }
     .akml-styles-badge.active { color: var(--akml-text-onaccent); background-color: var(--akml-accent-primary); border-color: transparent; }
     /* Spec 047 (WEB-008): no opacity, which took the text under 4.5:1 (most on a selected row); italic keeps it apart. */
     .akml-styles-badge.muted { color: var(--akml-text-secondary); font-style: italic; }
@@ -302,8 +312,9 @@
     .akml-styles-options h3 { margin: var(--akml-scalar-spacing-m) 0 var(--akml-scalar-spacing-xs); font-size: 12px; color: var(--akml-text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
     .akml-option { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--akml-border-subtle); }
     .akml-option.changed .akml-option-label { font-weight: 600; }
-    .akml-option.disabled { opacity: 0.55; }
-    .akml-styles-options.is-readonly .akml-option.disabled { opacity: 1; }
+    /* Not the help: it says what turns the option on (UI test 2026-12-29, WD-3: 2.5:1 dimmed). */
+    .akml-option.disabled :is(.akml-option-label, .akml-option-control) { opacity: 0.55; }
+    .akml-styles-options.is-readonly .akml-option.disabled :is(.akml-option-label, .akml-option-control) { opacity: 1; }
     .akml-option-control { display: flex; align-items: center; gap: 4px; }
     /* UI review 2026-12-03 (TH5): controls are outlined with the 3:1 control border. */
     .akml-option-control select, .akml-option-control input[type=number] { background-color: var(--akml-surface-input); color: var(--akml-text-primary); border: 1px solid var(--akml-border-control); border-radius: var(--akml-scalar-radius-xs); padding: 2px 4px; font: inherit; max-width: 230px; }
@@ -342,12 +353,116 @@
     private ITeamAccount? Team => Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
     private bool CanPublish => Team is { IsTeamOn: true } && Team.HasPermission(TeamPermissions.TeamPublish);
     private readonly HashSet<string> _publishedStyles = new(StringComparer.OrdinalIgnoreCase);
+    private bool _publishing;
+    private ElementReference _listRef;
+    private IJSObjectReference? _ui;
+
+    /// <summary>
+    /// UI test 2026-12-29, SN-4 and SN-6: the team gets what is on the screen, so unsaved changes are saved first (after
+    /// asking); taking a style away from everyone asks too.
+    /// </summary>
     private async Task PublishAsync(bool remove)
     {
-        if (!CanPublish || Selected is not { } item || Services.GetService(typeof(ITeamAdminClient)) is not ITeamAdminClient admin) return;
-        var result = await admin.ContentAsync(new() { Action = remove ? TeamContentActions.UnpublishStyle : TeamContentActions.PublishStyle, Name = item.Name });
-        SetStatus(result.Ok ? remove ? "Removed from team." : "Published to team." : result.Message ?? "The style could not be published.", !result.Ok);
-        await ReloadAsync();
+        if (!CanPublish || _publishing || Busy || Selected is not { } item || Services.GetService(typeof(ITeamAdminClient)) is not ITeamAdminClient admin) return;
+        _publishing = true;
+        try
+        {
+            var saveFirst = !remove && _dirty;
+            // What the team has under this name may be somebody else's, and it changes for everyone. One question for both when there are changes to save.
+            var replaces = saveFirst && _publishedStyles.Contains(item.Name);
+            if (remove && !await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Remove from team",
+                Message = $"Remove the style “{item.Name}” from the team? It disappears for everyone, and whoever formats with it goes back to Khamis Style. "
+                    + "This cannot be undone; whoever published it can publish their own copy again.",
+                ConfirmLabel = "Remove",
+                Destructive = true,
+            })) return;
+            if (saveFirst && (!await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = replaces ? "Replace the team's style" : "Publish to team",
+                Message = replaces
+                    ? $"The team already has a style “{item.Name}”. Save your changes and replace it with this version? Everyone who formats with it gets this one."
+                    : $"“{item.Name}” has unsaved changes. Save them and publish this version to the team?",
+                ConfirmLabel = replaces ? "Save and replace" : "Save and publish",
+            }) || !await SaveAsync())) return;
+
+            var result = await admin.ContentAsync(new() { Action = remove ? TeamContentActions.UnpublishStyle : TeamContentActions.PublishStyle, Name = item.Name, Replace = replaces });
+            if (result.Exists)
+            {
+                if (!await Dialogs.ConfirmAsync(new DialogRequest
+                {
+                    Title = "Replace the team's style",
+                    Message = $"The team already has a style “{item.Name}”, and it is not the same as yours. Replace it with yours? Everyone who formats with it gets your version.",
+                    ConfirmLabel = "Replace",
+                }))
+                {
+                    await ReloadAsync();   // the page did not know that the team has it
+                    if (saveFirst) SetStatus($"Saved “{item.Name}”. It was not published: the team keeps the style it has.");
+                    return;
+                }
+                result = await admin.ContentAsync(new() { Action = TeamContentActions.PublishStyle, Name = item.Name, Replace = true });
+            }
+            var status = result.Ok ? remove ? $"Removed “{item.Name}” from the team." : $"Published “{item.Name}” to the team."
+                : (!saveFirst ? "" : LostAnswer.Is(result.Message) ? $"Saved “{item.Name}”. " : $"Saved “{item.Name}”, but it was not published: ") + (result.Message ?? (remove ? "The style could not be removed." : "The style could not be published."));
+            await ReloadAsync();
+            if (remove && result.Ok)
+            {
+                if (Selected == null) await OpenActiveAsync();   // what was open is gone, not a copy to go on with
+                _focusRow = true;
+            }
+            SetStatus(status, !result.Ok);
+        }
+        finally { _publishing = false; }
+    }
+
+    private async Task OpenActiveAsync()
+    {
+        _document = null;
+        _selectedId = null;
+        _dirty = false;
+        var next = _styles.FirstOrDefault(s => s.Id == _activeId) ?? _styles.FirstOrDefault();
+        if (next != null) await SelectAsync(next.Id);
+    }
+
+    // The button that was pressed has gone with its style: the open style's row takes the keyboard, once it is in the page.
+    private bool _focusRow;
+
+    // The same for a button that goes with its press (Discard changes, Use in editor, Reset), but focus that is somewhere stays there.
+    private bool _catchFocus;
+    private string? _catchFocusOption;   // and for the reset of one option: the box beside it
+    private ElementReference _optionsRef;
+    private ElementReference _toolbar;
+    private string? _heldToolbar;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // WD-1: Use in editor goes with its press, and the second click of a double click opened Save as….
+        if (_document != null && _heldToolbar != _toolbar.Id)
+        {
+            _heldToolbar = _toolbar.Id;
+            try
+            {
+                _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                if (_ui != null) await _ui.InvokeVoidAsync("holdSecondPress", _toolbar);
+            }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+            catch (InvalidOperationException) { }
+        }
+        if (!_focusRow && !_catchFocus && _catchFocusOption == null) return;
+        var (move, option) = (_focusRow ? "focusFirst" : "focusIfLost", _focusRow || _catchFocus ? null : _catchFocusOption);
+        _focusRow = _catchFocus = false;
+        _catchFocusOption = null;
+        try
+        {
+            _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (option != null) await _ui.InvokeVoidAsync(move, _optionsRef, "#" + option);
+            else await _ui.InvokeVoidAsync(move, _listRef, ".akml-styles-row.selected");
+        }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
     }
     private const long MaxImportBytes = 1024 * 1024;
 
@@ -355,6 +470,9 @@
     private const string NewLine = "\n";
 
     private IReadOnlyList<ProfileRecord> _styles = Array.Empty<ProfileRecord>();
+
+    /// <summary>UI test 2026-12-29, AD-50: the first list is read, and the first style is still being opened.</summary>
+    private bool _listRead, _opening = true;
     private string? _selectedId;
     private string _activeId = string.Empty;
     private SqlPromptStyleDocument? _document;   // what is being edited
@@ -385,22 +503,90 @@
     {
         Store.StylesChanged += OnStylesChanged;
         await ReloadAsync();
+        _listRead = true;
+        StateHasChanged();
         var initial = _styles.FirstOrDefault(s => s.Id == _activeId) ?? _styles.FirstOrDefault();
         if (initial != null) await SelectAsync(initial.Id);
+        _opening = false;
     }
 
-    private void OnStylesChanged() => _ = InvokeAsync(async () => { await ReloadAsync(); StateHasChanged(); });
+    private void OnStylesChanged() => _ = InvokeAsync(async () => { await ReloadAsync(); await SettleAsync(); ForgetLostLine(); StateHasChanged(); });
+
+    private bool _saysLineLost;   // the status says that a style did not open because the line to the engine went
+
+    /// <summary>UI test 2026-12-29: the line is back, and the message goes. The style is not opened: by the time its answer came, the person could
+    /// have changed the open one or chosen another.</summary>
+    private void ForgetLostLine()
+    {
+        if (_saysLineLost && Store.EngineStylesAvailable && Store.EngineStylesError == null) SetStatus(null);
+    }
+
+    // ── a change whose answer is late, or never comes (UI test 2026-12-29, LN-1 and LN-2) ─────────────────
+
+    /// <summary>What is on its way to the store: "Saving “x”". What would change or replace a stored style waits for it (WD-1).</summary>
+    private string? _doing;
+
+    private bool Busy => _doing != null;
+
+    /// <summary>True, and said, when a change is still on its way: the second press is answered, not only ignored.</summary>
+    private bool StillBusy()
+    {
+        if (_doing != null) SetStatus($"Still {char.ToLowerInvariant(_doing[0])}{_doing[1..]}…");
+        return Busy;
+    }
+
+    private Task<T> SayWhenSlowAsync<T>(Task<T> change) => SlowAnswer.SayAsync(change, SayDoing);
+
+    private void SayDoing()
+    {
+        if (_doing != null && _status?.StartsWith("Still ", StringComparison.Ordinal) != true) SetStatus(_doing + "…");
+        StateHasChanged();
+    }
+
+    /// <summary>A change without an answer.</summary>
+    /// <param name="NewName">The name of a new style, which must not be made a second time meanwhile.</param>
+    /// <param name="Made">Whether the engine made it, as it lists its styles now.</param>
+    /// <param name="Then">What follows an answer; it says what was done.</param>
+    /// <param name="No">What is said when it was not made. Null when that cannot be known yet: the engine may still be at work on it.</param>
+    private sealed record LostChange(string? NewName, Func<Task<bool>> Made, Func<Task> Then, string? No);
+
+    private LostChange? _lost;
+    private bool _settling;
+
+    /// <summary>The page read the list again: it shows whether the change without an answer was made.</summary>
+    private async Task SettleAsync()
+    {
+        if (_lost is not { } lost || _settling || !Store.EngineStylesAvailable || Store.EngineStylesError != null) return;
+        _settling = true;
+        try
+        {
+            var made = await lost.Made();
+            if (_lost != lost) return;
+            _lost = null;
+            if (made) await lost.Then();
+            else if (lost.No != null) SetStatus(lost.No, error: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException) { }   // the line went again: the next list settles it
+        finally { _settling = false; }
+    }
+
+    /// <summary>A change failed. When only its answer is missing, the page finds out what became of it.</summary>
+    private void Failed(Exception ex, LostChange lost)
+    {
+        SetStatus(ErrorText(ex), error: true);
+        if (ex is not UnansweredException) return;
+        _lost = ex.InnerException is OperationCanceledException ? lost with { No = null } : lost;
+        // The engine took longer than the page waits, and the line is still there: no reconnect will bring the list.
+        if (Store.EngineStylesAvailable) OnStylesChanged();
+    }
 
     private async Task ReloadAsync()
     {
         _styles = await Store.ListAsync();
         _activeId = await Store.GetActiveIdAsync();
-        _publishedStyles.Clear();
-        if (CanPublish && Services.GetService(typeof(ITeamAdminClient)) is ITeamAdminClient admin)
-        {
-            var content = await admin.ContentAsync(new());
-            if (content.Ok) _publishedStyles.UnionWith(content.Styles);
-        }
+        var published = CanPublish && Services.GetService(typeof(ITeamAdminClient)) is ITeamAdminClient admin ? await admin.ContentAsync(new()) : null;
+        _publishedStyles.Clear();   // after the answer, or the marks went and came back with every reload
+        if (published is { Ok: true }) _publishedStyles.UnionWith(published.Styles);
     }
 
     private IEnumerable<(string Title, List<ProfileRecord> Styles)> Groups()
@@ -448,7 +634,9 @@
         catch (Exception ex)
         {
             // An engine style whose engine is slow, busy or gone: say so instead of failing the page.
-            SetStatus($"That style could not be loaded: {(ex is OperationCanceledException ? "the engine did not answer in time" : ex.Message.TrimEnd('.'))}.", error: true);
+            SetStatus(ex is EngineLinkLostException ? $"That style could not be loaded. {ErrorText(ex)}"
+                : $"That style could not be loaded: {(ex is OperationCanceledException ? "the engine did not answer in time" : ex.Message.TrimEnd('.'))}.", error: true);
+            _saysLineLost = ex is EngineLinkLostException;
             return false;
         }
         if (opened is not { } style)
@@ -506,6 +694,13 @@
         _dirty = _saved == null || !_document.FormatsLike(_saved) || _document.Name != _saved.Name;
         SetStatus(null);
         RenderPreview(markChanges: true);
+    }
+
+    private void ResetOption(SqlPromptOption option)
+    {
+        Change(option, option.Default);
+        if (IsEnabled(option)) _catchFocusOption = Id(option);
+        else _catchFocus = true;   // a dimmed box takes no focus
     }
 
     /// <summary>UI review 2026-12-03 (PS12): what the status line says when an option refuses a value.</summary>
@@ -635,7 +830,7 @@
 
     private async Task NewStyleAsync()
     {
-        if (_dirty && !await ConfirmDiscardAsync()) return;
+        if (StillBusy() || (_dirty && !await ConfirmDiscardAsync())) return;
         var name = await PromptNameAsync("New style", "It starts from SQL Prompt's defaults.", UniqueName("My style"), "Create");
         if (string.IsNullOrWhiteSpace(name)) return;
         await CreateAsync(SqlPromptStyleDocument.CreateDefault(name.Trim()));
@@ -643,9 +838,25 @@
 
     private async Task CreateAsync(SqlPromptStyleDocument document)
     {
+        if (StillBusy()) return;
+        if (_lost?.NewName is { } sent && string.Equals(sent, document.Name.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            // The engine may have it already. Without the engine the store would keep a second one in this browser.
+            if (!Store.EngineStylesAvailable)
+            {
+                SetStatus($"“{sent}” may be on the engine already: its answer was lost with the connection. This page looks for it when the connection is back.", error: true);
+                return;
+            }
+            await ReloadAsync();
+            await SettleAsync();
+            if (_styles.Any(s => s.Location == ProfileLocation.Engine && string.Equals(s.Name, sent, StringComparison.OrdinalIgnoreCase))) return;
+        }
+        var (open, edits) = (_document, _document?.Clone());
+        _doing = $"Saving “{document.Name.Trim()}”";
         try
         {
-            var saved = await Store.SaveDocumentAsync(null, document);
+            var saved = await SayWhenSlowAsync(Store.SaveDocumentAsync(null, document));
+            _lost = null;
             await ReloadAsync();
             // The new style takes the edited one's place (a "Save as" copy carries its edits; New
             // and Import asked first). If it cannot be opened, the edited style stays open and
@@ -657,32 +868,66 @@
         }
         catch (Exception ex)
         {
-            SetStatus(ErrorText(ex), error: true);
+            var name = document.Name.Trim();
+            ProfileRecord? Now() => _styles.FirstOrDefault(s => s.Location == ProfileLocation.Engine && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+            Failed(ex, new(name, () => Task.FromResult(Now() != null), async () =>
+            {
+                // It takes the place of what was open, as above, but not of what was opened or changed since.
+                var created = Now()!;
+                if (_document == open && (open == null || open.FormatsLike(edits!))) await SelectAsync(created.Id, discardEdits: true);
+                SetStatus($"Created “{created.Name}”{Where(created)}.");
+            }, $"“{name}” was not saved, because the connection was lost first. Save it again."));
         }
+        finally { _doing = null; }
     }
 
-    private async Task SaveAsync()
+    /// <summary>Shown with aria-disabled: a Save button that is disabled once the style is saved drops the keyboard to the page body.</summary>
+    private bool NothingToSave => !_dirty && _selectedId != null && Selected?.IsReadOnly != true;
+
+    /// <summary>True when the style was stored.</summary>
+    private async Task<bool> SaveAsync()
     {
-        if (_document == null) return;
+        if (_document is not { } document || (!Busy && NothingToSave) || StillBusy()) return false;
+        _doing = $"Saving “{document.Name}”";
+        var (id, name) = (_selectedId ?? ProfileStore.EnginePrefix + document.Name, document.Name);
+        var sent = document.Clone();   // an option changed while the save runs is not in it, and stays unsaved
         try
         {
-            var saved = await Store.SaveDocumentAsync(_selectedId, _document);
+            var saved = await SayWhenSlowAsync(Store.SaveDocumentAsync(_selectedId, sent));
+            _lost = null;
             await ReloadAsync();
-            _selectedId = saved.Id;
-            _saved = _document.Clone();
-            _documentIsSqlPrompt = true;
-            _dirty = false;
+            if (_document == document)
+            {
+                _selectedId = saved.Id;
+                document.Name = sent.Name;
+                _saved = sent;
+                _documentIsSqlPrompt = true;
+                _dirty = !document.FormatsLike(sent);
+            }
             SetStatus($"Saved “{saved.Name}”{Where(saved)}.");
+            return true;
         }
         catch (Exception ex)
         {
-            SetStatus(ErrorText(ex), error: true);
+            Failed(ex, new(null, async () => await Store.GetDocumentAsync(id) is { } stored && stored.FormatsLike(sent), () =>
+            {
+                if (_document == document)
+                {
+                    _saved = sent;
+                    _documentIsSqlPrompt = true;
+                    _dirty = !document.FormatsLike(sent);
+                }
+                SetStatus($"Saved “{name}”" + (_styles.FirstOrDefault(s => s.Id == id) is { } record ? Where(record) : "") + ".");
+                return Task.CompletedTask;
+            }, $"The changes to “{name}” were not saved, because the connection was lost first. Save them again."));
+            return false;
         }
+        finally { _doing = null; }
     }
 
     private async Task SaveAsAsync()
     {
-        if (_document == null) return;
+        if (_document == null || StillBusy()) return;
         var name = await PromptNameAsync("Save style as", "Save a copy of this style as:", UniqueName(_document.Name + " copy"), "Save");
         if (string.IsNullOrWhiteSpace(name)) return;
         var copy = _document.Clone();
@@ -695,28 +940,49 @@
 
     private async Task DiscardAsync()
     {
-        if (_selectedId == null) return;
-        await SelectAsync(_selectedId, discardEdits: true);
+        if (_selectedId == null || StillBusy()) return;   // the stored style is not yet what the save makes it
+        _catchFocus = await SelectAsync(_selectedId, discardEdits: true);
     }
 
     private async Task SetActiveAsync()
     {
-        if (_selectedId == null) return;
-        if (_dirty) await SaveAsync();
+        if (_selectedId == null || StillBusy()) return;
+        var document = _document;
+        if (_dirty && !await SaveAsync()) return;   // the status says why
+        if (_document != document) return;   // another style was opened meanwhile: not that one
         await Store.SetActiveIdAsync(_selectedId!);
         _activeId = await Store.GetActiveIdAsync();
         SetStatus($"The editor's Format command now uses “{_document?.Name}”.");
+        _catchFocus = true;
     }
 
     private async Task RenameAsync()
     {
-        if (_selectedId == null || _document == null) return;
-        var name = await PromptNameAsync("Rename style", $"New name for “{_document.Name}”:", _document.Name, "Rename");
-        if (string.IsNullOrWhiteSpace(name) || name.Trim() == _document.Name) return;
+        if (_selectedId is not { } id || _document is not { } document || StillBusy()) return;
+        var old = document.Name;
+        var name = await PromptNameAsync("Rename style", $"New name for “{old}”:", old, "Rename");
+        if (string.IsNullOrWhiteSpace(name) || name.Trim() == old || StillBusy()) return;
+        _doing = $"Renaming “{old}”";
         try
         {
-            var renamed = await Store.RenameAsync(_selectedId, name.Trim());
+            var renamed = await SayWhenSlowAsync(Store.RenameAsync(id, name.Trim()));
+            _lost = null;
             await ReloadAsync();
+            await RenamedAsync(id, renamed);
+        }
+        catch (Exception ex)
+        {
+            ProfileRecord? Now() => _styles.FirstOrDefault(s => s.Location == ProfileLocation.Engine && string.Equals(s.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+            Failed(ex, new(null, () => Task.FromResult(Now() != null && _styles.All(s => s.Id != id)), () => RenamedAsync(id, Now()!),
+                $"“{old}” was not renamed, because the connection was lost first. Rename it again."));
+        }
+        finally { _doing = null; }
+    }
+
+    private async Task RenamedAsync(string id, ProfileRecord renamed)
+    {
+        if (_selectedId == id && _document != null)   // another style may have been opened meanwhile
+        {
             var wasDirty = _dirty;
             var edits = _document.Clone();
             await SelectAsyncForce(renamed.Id);
@@ -726,71 +992,87 @@
                 foreach (var option in SqlPromptOptionCatalog.Options) _document.Set(option.Path, edits.Get(option.Path));
                 _dirty = !_document.FormatsLike(_saved!);
             }
-            SetStatus($"Renamed to “{renamed.Name}”.");
         }
-        catch (Exception ex)
-        {
-            SetStatus(ErrorText(ex), error: true);
-        }
+        SetStatus($"Renamed to “{renamed.Name}”.");
     }
 
     private Task<bool> SelectAsyncForce(string id) => SelectAsync(id, discardEdits: true);
 
     private async Task DeleteAsync()
     {
-        if (_selectedId == null || _document == null) return;
+        if (_selectedId is not { } id || _document is not { } document || StillBusy()) return;
+        var name = document.Name;
         if (!await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = "Delete style",
-            Message = $"Delete the style “{_document.Name}”? This cannot be undone.",
+            Message = $"Delete the style “{name}”? This cannot be undone.",
             ConfirmLabel = "Delete",
             Destructive = true,
-        })) return;
+        }) || StillBusy()) return;
+        var wasActive = id == _activeId;
+        async Task DeletedAsync()
+        {
+            _lost = null;
+            if (wasActive) await Store.SetActiveIdAsync("builtin.khamis");
+            await ReloadAsync();
+            if (_selectedId == id)   // another style may have been opened meanwhile
+            {
+                await OpenActiveAsync();
+                _focusRow = true;
+            }
+            SetStatus($"Deleted “{name}”.");
+        }
+        _doing = $"Deleting “{name}”";
         try
         {
-            var name = _document.Name;
-            await Store.DeleteAsync(_selectedId);
-            if (_selectedId == _activeId) await Store.SetActiveIdAsync("builtin.khamis");
-            await ReloadAsync();
-            _document = null;
-            _selectedId = null;
-            _dirty = false;
-            SetStatus($"Deleted “{name}”.");
-            var next = _styles.FirstOrDefault(s => s.Id == _activeId) ?? _styles.FirstOrDefault();
-            if (next != null) await SelectAsync(next.Id);
+            await SlowAnswer.SayAsync(Store.DeleteAsync(id), SayDoing);
+            await DeletedAsync();
         }
         catch (Exception ex)
         {
-            SetStatus(ErrorText(ex), error: true);
+            Failed(ex, new(null, () => Task.FromResult(_styles.All(s => s.Id != id)), DeletedAsync,
+                $"“{name}” was not deleted, because the connection was lost first. Delete it again."));
         }
+        finally { _doing = null; }
     }
 
     private async Task ResetAsync()
     {
-        if (_selectedId == null || _document == null) return;
+        if (_selectedId is not { } id || _document is not { } document || StillBusy()) return;
+        var name = document.Name;
         if (!await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = "Reset style",
-            Message = $"Discard your edits to the built-in style “{_document.Name}”?",
+            Message = $"Discard your edits to the built-in style “{name}”?",
             ConfirmLabel = "Reset",
             Destructive = true,
-        })) return;
+        }) || StillBusy()) return;
+        async Task ResetDoneAsync()
+        {
+            _lost = null;
+            if (_selectedId == id) await SelectAsyncForce(id);
+            SetStatus($"“{name}” is back to the built-in style.");
+            _catchFocus = true;
+        }
+        _doing = $"Resetting “{name}”";
         try
         {
-            await Store.ResetAsync(_selectedId);
+            await SayWhenSlowAsync(Store.ResetAsync(id));
             await ReloadAsync();
-            await SelectAsyncForce(_selectedId);
-            SetStatus($"“{_document?.Name}” is back to the built-in style.");
+            await ResetDoneAsync();
         }
         catch (Exception ex)
         {
-            SetStatus(ErrorText(ex), error: true);
+            Failed(ex, new(null, () => Task.FromResult(_styles.FirstOrDefault(s => s.Id == id) is { IsCustomizedBuiltIn: false }), ResetDoneAsync,
+                $"“{name}” was not reset, because the connection was lost first. Reset it again."));
         }
+        finally { _doing = null; }
     }
 
     private async Task ImportAsync(InputFileChangeEventArgs e)
     {
         // The imported style is opened in place of this one, exactly like New.
+        if (StillBusy()) return;
         if (_dirty && !await ConfirmDiscardAsync()) return;
         var file = e.File;
         if (file.Size > MaxImportBytes)
@@ -823,7 +1105,7 @@
         var unknown = document.UnknownKeys();
         await CreateAsync(document);
         if (unknown.Count > 0 && !_statusIsError)
-            SetStatus(_status + $" {unknown.Count} setting(s) this version does not know were kept unchanged.");
+            SetStatus(_status + (unknown.Count == 1 ? " 1 setting this version does not know was kept unchanged." : $" {unknown.Count} settings this version does not know were kept unchanged."));
     }
 
     private async Task ExportAsync()
@@ -862,13 +1144,18 @@
     /// A failed store action, for the status line. Every failure is reported there — an engine
     /// timeout (the bridge cancels after 15 s) used to escape these handlers and break the page.
     /// </summary>
-    private static string ErrorText(Exception ex) =>
-        ex is OperationCanceledException ? "The engine did not answer in time." : ex.Message;
+    internal static string ErrorText(Exception ex) =>
+        ex is OperationCanceledException ? "The engine did not answer in time."
+        : ex is EngineLinkLostException ? "Can't reach the AKML server."   // on the way to the change, which was not sent then
+        : ex is JSException refused && EditorSessionStore.FailureOf(refused) == EditorStoreFailure.StorageFull
+            ? AkmlSql.Web.Services.Settings.SettingsStorage.NotStoredText("the style", refused)   // UI test 2026-12-29, CA-4
+        : ex.Message;
 
     private void SetStatus(string? text, bool error = false)
     {
         _status = text;
         _statusIsError = error;
+        _saysLineLost = false;
     }
 
     private async Task OnBeforeInternalNavigationAsync(LocationChangingContext context)
@@ -900,6 +1187,11 @@
     {
         Store.StylesChanged -= OnStylesChanged;
         _previewDelay?.Cancel();
+        if (_ui != null)
+        {
+            try { await _ui.DisposeAsync(); }
+            catch (JSDisconnectedException) { }
+        }
         if (_downloadModule != null)
         {
             try { await _downloadModule.DisposeAsync(); }

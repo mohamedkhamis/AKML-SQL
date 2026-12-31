@@ -73,6 +73,15 @@ public sealed class DatabaseSelectorComponentTests : IDisposable
     private IRenderedComponent<DatabaseSelectorComponent> Render(bool running = false) =>
         _ctx.Render<DatabaseSelectorComponent>(p => p.Add(x => x.IsRunning, running));
 
+    // UI test 2026-12-29, CN-5: a tab whose connection was taken away kept naming its database.
+    [Fact]
+    public void A_tab_that_lost_its_connection_names_no_database()
+    {
+        _sql.IsConnected = false;
+
+        Assert.Equal("No database", Render().Find("[data-testid=db-selector]").TextContent.Trim());
+    }
+
     [Fact]
     public void It_shows_the_current_database_and_loads_the_list_only_when_opened()
     {
@@ -116,19 +125,49 @@ public sealed class DatabaseSelectorComponentTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, true, false)]   // no capability
-    [InlineData(true, false, false)]   // not connected
-    [InlineData(true, true, true)]     // a query is running
-    public void It_is_disabled_without_the_capability_a_connection_or_while_a_query_runs(bool capability, bool connected, bool running)
+    [InlineData(false, true)]   // no capability
+    [InlineData(true, false)]   // not connected
+    public void It_is_disabled_without_the_capability_or_a_connection(bool capability, bool connected)
     {
         _sql.CanChangeDatabase = capability && connected;
         _sql.IsConnected = connected;
 
-        var cut = Render(running);
+        var cut = Render();
 
         var button = cut.Find("[data-testid=db-selector]");
         Assert.True(button.HasAttribute("disabled"));
         Assert.False(string.IsNullOrEmpty(button.GetAttribute("title")));
+    }
+
+    // UI test 2026-12-29, ER-3: a run started with the focus on the box, or in its menu, left the keyboard on the page body.
+    [Fact]
+    public void While_a_query_runs_it_does_nothing_but_keeps_the_focus()
+    {
+        var cut = Render(running: true);
+
+        var button = cut.Find("[data-testid=db-selector]");
+        Assert.False(button.HasAttribute("disabled"));
+        Assert.Equal("true", button.GetAttribute("aria-disabled"));
+        Assert.Equal("Wait for the current run to finish", button.GetAttribute("title"));
+        button.Click();
+        button.KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "ArrowDown" });
+        Assert.Equal(0, _sql.ListCalls);
+    }
+
+    // ER-3: opened with a key, the list stood in the corner of the window; it opens under the box, and Down opens it too.
+    [Theory]
+    [InlineData("click")]
+    [InlineData("ArrowDown")]
+    public void The_list_opens_under_the_box(string how)
+    {
+        _ctx.JSInterop.SetupModule("./js/akml-menu-anchor.js").Setup<double[]?>("cornerOf", _ => true).SetResult(new double[] { 8, 82 });
+        var cut = Render();
+
+        if (how == "click") cut.Find("[data-testid=db-selector]").Click();
+        else cut.Find("[data-testid=db-selector]").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = how });
+
+        cut.WaitForAssertion(() => Assert.Equal("left:8px;top:82px", cut.Find("[data-testid=db-selector-list]").GetAttribute("style")));
+        Assert.Equal(1, _sql.ListCalls);
     }
 
     // Review of US1 (finding 35): the menu lists one tab's databases, and a pick never lands on another tab or under a run.

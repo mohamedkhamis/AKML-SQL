@@ -144,7 +144,7 @@ public sealed class InstalledRunFixesTests(ITestOutputHelper output)
 
         mock.ResetCaptures();
         await fix.ClickAsync();
-        await Assertions.Expect(page.Locator(".akml-ai-result pre")).ToContainTextAsync("MOCK-STREAM", new() { Timeout = 30_000 });
+        await Assertions.Expect(page.Locator(".akml-ai-result")).ToContainTextAsync("MOCK-STREAM", new() { Timeout = 30_000 });
         var sent = string.Join("\n", mock.Captures.SelectMany(c => c.GetProperty("messages").EnumerateArray())
             .Select(m => m.GetProperty("content").GetString()));
         output.WriteLine("Fix request: " + sent.Replace("\n", " ⏎ "));

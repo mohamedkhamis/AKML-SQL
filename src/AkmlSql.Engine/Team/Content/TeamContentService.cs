@@ -17,6 +17,8 @@ public sealed class TeamContentService(TeamServices team)
             if (team.Permissions.Get(userId)?.Permissions.Contains(TeamPermissions.TeamPublish) != true)
                 return new() { Ok = false, Message = "Publishing team content needs the Publish team content permission." };
             var name = request.Name;
+            // UI test 2026-12-29, SN-4: what was never saved has no name or id to publish.
+            if (string.IsNullOrWhiteSpace(name)) return new() { Ok = false, Message = "Save it first, then publish it." };
             if (!SafeName(name)) return new() { Ok = false, Message = "Choose a style or snippet name without a path." };
             try
             {
@@ -24,9 +26,16 @@ public sealed class TeamContentService(TeamServices team)
                 switch (request.Action)
                 {
                     case TeamContentActions.PublishStyle:
+                    {
                         if (!personal.Profiles.TryReadRaw(name!, out var json, out _, out var source) || source != "user") return Missing();
-                        Write(Path.Combine(team.Location.SharedFolder, "styles"), name! + ".akmlstyle", json);
+                        var folder = Path.Combine(team.Location.SharedFolder, "styles");
+                        var shared = Path.Combine(folder, name! + ".akmlstyle");
+                        // UI test 2026-12-29: a style's name is all it has, so another publisher's style of that name went without a word.
+                        if (request.Replace == false && File.Exists(shared) && File.ReadAllText(shared) != json)
+                            return new() { Ok = false, Exists = true, Message = "The team already has another style with this name." };
+                        Write(folder, name! + ".akmlstyle", json);
                         break;
+                    }
                     case TeamContentActions.UnpublishStyle:
                         Delete(Path.Combine(team.Location.SharedFolder, "styles", name! + ".akmlstyle")); break;
                     case TeamContentActions.PublishSnippet:

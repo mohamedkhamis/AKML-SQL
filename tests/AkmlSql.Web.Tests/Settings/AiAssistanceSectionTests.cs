@@ -20,12 +20,13 @@ namespace AkmlSql.Web.Tests.Settings;
 /// </summary>
 public sealed class AiAssistanceSectionTests : BunitContext
 {
-    private readonly InMemoryIndexedDbAdapter _db = new();
+    private readonly RecordingIndexedDbAdapter _db = new();
     private readonly AiKeyVault _vault;
     private readonly AiPreference _preference;
     private readonly FakeDialogService _dialogs = new();
     private readonly FakeNotificationService _notifications = new();
     private readonly FakeTester _tester = new();
+    private readonly Settings _settings = new();
 
     public AiAssistanceSectionTests()
     {
@@ -33,7 +34,7 @@ public sealed class AiAssistanceSectionTests : BunitContext
         _preference = new AiPreference(_db);
         Services.AddSingleton<IAiKeyVault>(_vault);
         Services.AddSingleton<IAiPreference>(_preference);
-        Services.AddSingleton<IAiFeatureSettings>(new Settings());
+        Services.AddSingleton<IAiFeatureSettings>(_settings);
         Services.AddSingleton<IAiClientFactory>(new Client());
         Services.AddSingleton<IAiConnectionTester>(_tester);
         Services.AddSingleton<IDialogService>(_dialogs);
@@ -92,6 +93,26 @@ public sealed class AiAssistanceSectionTests : BunitContext
         Assert.DoesNotContain("Model is required", cut.Markup);
     }
 
+    /// <summary>RT-32: the page showed the first agent as not active for a moment, with a "Set as active" that could be pressed.</summary>
+    [Fact]
+    public void The_first_agent_saved_is_never_shown_as_one_that_can_still_be_set_active()
+    {
+        var cut = Render<AiAssistanceSection>();
+        Fill(cut, "gemini", key: "test-key");
+        _settings.Slow = true;   // as in a browser: the page is drawn while the stores are read
+        var shown = new System.Collections.Concurrent.ConcurrentQueue<bool>();
+        cut.OnMarkupUpdated += (_, _) =>
+        {
+            foreach (var button in cut.FindAll("[data-testid='ai-agent-set-active']")) shown.Enqueue(button.GetAttribute("aria-disabled") == "true");
+        };
+
+        Submit(cut);
+
+        cut.WaitForAssertion(() => Assert.Equal("true", cut.Find("[data-testid='ai-agent-set-active']").GetAttribute("aria-disabled")));
+        Assert.NotEmpty(shown);
+        Assert.All(shown.ToArray(), Assert.True);
+    }
+
     [Fact]
     public void Azure_still_needs_its_deployment_name()
     {
@@ -146,6 +167,32 @@ public sealed class AiAssistanceSectionTests : BunitContext
 
         cut.WaitForAssertion(() => Assert.Contains("Another agent is already named", cut.Markup));
         Assert.Single(_vault.ListAsync().Result);
+    }
+
+    /// <summary>UI test 2026-12-29, CN-11: the browser's storage is full. An agent does not work without being stored.</summary>
+    [Fact]
+    public async Task An_agent_the_browser_cannot_store_stays_in_the_form_which_says_so()
+    {
+        var cut = RenderWith(("anthropic", "claude-sonnet-4-6", "k1"));
+        cut.Find("[data-testid='ai-agent-add']").Click();
+        Fill(cut, "gemini", "gemini-flash-latest", "k2");
+        _db.Refusal = "QuotaExceededError: The current transaction exceeded its quota limitations.";
+        Submit(cut);
+
+        cut.WaitForAssertion(() => Assert.Contains("This browser's storage is full, so Google Gemini was not saved.",
+            cut.Find("[data-testid='ai-agent-form']").TextContent));
+        Assert.Equal("k2", cut.Find("form input[type=password]").GetAttribute("value"));
+        Assert.Single(await AgentsAsync());
+
+        _db.Refusal = null;   // there is room again
+        Submit(cut);
+        cut.WaitForState(() => cut.FindAll("[data-testid='ai-agent-form']").Count == 0);
+        Assert.Equal(2, (await AgentsAsync()).Count);
+
+        _db.Refusal = "QuotaExceededError";
+        cut.Find("[data-testid='ai-agent-duplicate']").Click();
+        cut.WaitForAssertion(() => Assert.Contains(_notifications.Sent, n => n.Kind == NotificationKind.Error && n.Text.EndsWith("was not saved.")));
+        Assert.Equal(2, (await AgentsAsync()).Count);
     }
 
     [Fact]
@@ -254,6 +301,24 @@ public sealed class AiAssistanceSectionTests : BunitContext
         Assert.Equal("gemini", await _preference.GetActiveProviderAsync());
     }
 
+    /// <summary>UI test 2026-12-29, WD-1: a busy button takes the press, so the second click of a double click reaches the handler.</summary>
+    [Fact]
+    public async Task A_double_click_on_Set_as_active_says_it_once()
+    {
+        var cut = RenderWith(("anthropic", "claude-sonnet-4-6", "k1"), ("gemini", "gemini-flash-latest", "k2"));
+        var second = (await AgentsAsync())[1];
+        cut.Find($"[data-testid='ai-agent-item-{second.Id}']").Click();
+        _settings.Held = new TaskCompletionSource();
+
+        cut.Find("[data-testid='ai-agent-set-active']").Click();
+        cut.Find("[data-testid='ai-agent-set-active']").Click();
+        await cut.InvokeAsync(() => _settings.Held.SetResult());
+
+        cut.WaitForAssertion(() => Assert.Equal(second.Id, _preference.GetActiveAsync().Result));
+        await cut.InvokeAsync(() => Task.CompletedTask);
+        Assert.Single(_notifications.Sent, n => n.Text.Contains("Active agent:", StringComparison.Ordinal) && n.Text.Contains(second.DisplayName, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task A_turned_off_agent_cannot_be_made_active()
     {
@@ -360,11 +425,13 @@ public sealed class AiAssistanceSectionTests : BunitContext
 
     private sealed class Settings : IAiFeatureSettings
     {
+        public TaskCompletionSource? Held { get; set; }
+        public bool Slow { get; set; }
         public Task<AiFeatureSettings> GetAsync() => Task.FromResult(new AiFeatureSettings());
         public Task SetAsync(AiFeatureSettings settings) => Task.CompletedTask;
         public Task<AiPrivacyMode> ResolveModeAsync(string featureId) => Task.FromResult(AiPrivacyMode.FullSchema);
         public Task ResetAsync() => Task.CompletedTask;
-        public Task ReloadAsync() => Task.CompletedTask;
+        public Task ReloadAsync() => Held?.Task ?? (Slow ? Task.Delay(20) : Task.CompletedTask);
     }
 
     private sealed class Client : IAiClientFactory

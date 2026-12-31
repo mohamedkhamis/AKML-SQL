@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -46,6 +47,10 @@ public interface ILibraryService
     Task<LibraryResponse> GetVersionAsync(string queryId, int version, string? forUserId = null) =>
         ReadAsync(new LibraryRequest { Action = LibraryReadActions.GetVersion, QueryId = queryId, Version = version, ForUserId = forUserId });
 
+    /// <summary>The text of a query in Recently deleted (LQ-20); <see cref="GetAsync"/> does not find it any more.</summary>
+    Task<LibraryResponse> GetDeletedAsync(string queryId, string? forUserId = null) =>
+        ReadAsync(new LibraryRequest { Action = LibraryReadActions.GetDeleted, QueryId = queryId, ForUserId = forUserId });
+
     Task<LibraryResponse> DeletedAsync(string? forUserId = null) =>
         ReadAsync(new LibraryRequest { Action = LibraryReadActions.Deleted, ForUserId = forUserId });
 }
@@ -63,14 +68,33 @@ internal sealed class LibraryService(IEngineBridge bridge) : ILibraryService
 
     public bool IsAvailable => bridge.Advertises(Capability);
 
-    public Task<LibraryResponse> ReadAsync(LibraryRequest request) =>
-        Send(MessageTypes.LibraryRequest, request, m => new LibraryResponse { Ok = false, Message = m });
+    public async Task<LibraryResponse> ReadAsync(LibraryRequest request)
+    {
+        var reply = await Send(MessageTypes.LibraryRequest, request, m => new LibraryResponse { Ok = false, Message = m }).ConfigureAwait(false);
+        if (NamesAuthors) return reply;
+        foreach (var query in reply.Queries ?? Array.Empty<QueryHeaderDto>()) query.ModifiedBy = null;
+        foreach (var version in reply.Versions ?? Array.Empty<VersionDto>()) version.SavedBy = null;
+        if (reply.Query != null) reply.Query.ModifiedBy = null;
+        return reply;
+    }
 
-    public Task<LibraryActionResponse> ActAsync(LibraryActionRequest request) =>
-        Send(MessageTypes.LibraryActionRequest, request, m => new LibraryActionResponse { Ok = false, Status = LibraryStatuses.Refused, Message = m });
+    public async Task<LibraryActionResponse> ActAsync(LibraryActionRequest request)
+    {
+        var reply = await Send(MessageTypes.LibraryActionRequest, request, m => new LibraryActionResponse { Ok = false, Status = LibraryStatuses.Refused, Message = m },
+            LostAnswer.OfLibrary(request.Action) is { } lost ? () => new LibraryActionResponse { Ok = false, Status = NoAnswer, Message = lost } : null).ConfigureAwait(false);
+        if (!NamesAuthors && reply.Query != null) reply.Query.ModifiedBy = null;
+        return reply;
+    }
+
+    /// <summary>
+    /// Without Team mode there is one person, whom the engine calls Owner (UI test 2026-12-29, LQ-39). Taken out here, so no page, dialog
+    /// or message says who saved a query; each of them leaves the words out when there is no name.
+    /// </summary>
+    private bool NamesAuthors => bridge.TeamMode == TeamStates.On;
 
     public Task<FolderGrantsResponse> GrantsAsync(FolderGrantsRequest request) =>
-        Send(MessageTypes.FolderGrantsRequest, request, m => new FolderGrantsResponse { Message = m });
+        Send(MessageTypes.FolderGrantsRequest, request, m => new FolderGrantsResponse { Message = m },
+            LostAnswer.OfFolderGrants(request.Action) is { } lost ? () => new FolderGrantsResponse { Message = lost } : null);
 
     public async Task<LibraryActionResponse> ImportAsync(string? folderId, IReadOnlyList<ImportFileDto> files)
     {
@@ -79,7 +103,9 @@ internal sealed class LibraryService(IEngineBridge bridge) : ILibraryService
         var allSkipped = new List<string>(skipped);
         foreach (var batch in batches)
         {
-            var reply = await ActAsync(new LibraryActionRequest { Action = LibraryActions.Import, FolderId = folderId, Files = batch.ToArray() }).ConfigureAwait(false);
+            var reply = await Send(MessageTypes.LibraryActionRequest, new LibraryActionRequest { Action = LibraryActions.Import, FolderId = folderId, Files = batch.ToArray() },
+                m => new LibraryActionResponse { Ok = false, Status = LibraryStatuses.Refused, Message = m },
+                () => new LibraryActionResponse { Ok = false, Status = NoAnswer }).ConfigureAwait(false);
             if (!reply.Ok)
             {
                 // A refused batch stops the import: the files already imported stay, and the reply says why the rest did not.
@@ -128,23 +154,42 @@ internal sealed class LibraryService(IEngineBridge bridge) : ILibraryService
         return (batches, skipped);
     }
 
-    /// <summary>"Imported 12. Skipped 1: big.sql (over 10 MB)." (web-ui.md §5).</summary>
-    internal static string ImportSummary(LibraryActionResponse reply)
+    /// <summary>
+    /// A status of this class, never of the engine (UI test 2026-12-29, LQ-22, LN-1): the change was sent and the link went before the answer, so
+    /// it may have been made or not. "Nothing was imported." and "Not saved." made people do it twice.
+    /// </summary>
+    internal const string NoAnswer = "noAnswer";
+
+    /// <summary>The most skipped files a message names.</summary>
+    private const int NamedSkipped = 10;
+
+    /// <summary>"Imported 12 to My queries. Skipped 1: big.sql (over 10 MB)." (web-ui.md §5; the folder since UI test 2026-12-29, LQ-22).</summary>
+    internal static string ImportSummary(LibraryActionResponse reply, string folder)
     {
-        var text = $"Imported {reply.Imported}.";
-        if (reply.Skipped is { Length: > 0 } skipped) text += $" Skipped {skipped.Length}: {string.Join(", ", skipped)}.";
-        if (!reply.Ok && !string.IsNullOrEmpty(reply.Message)) text += " " + reply.Message;
-        return text;
+        var text = reply.Imported > 0 ? $"Imported {reply.Imported} to {folder}." : "Nothing was imported.";
+        if (reply.Status == NoAnswer)
+            text = reply.Imported > 0
+                ? $"{text} The connection was lost before the AKML server answered for the rest. Look in {folder} before you import it again: some of it may be there already."
+                : $"The connection was lost before the AKML server answered. Look in {folder} before you import the files again: they may be there already.";
+        else if (!reply.Ok) text += (reply.Imported > 0 ? " The rest was not imported. " : " ") + reply.Message;
+        if (reply.Skipped is { Length: > 0 } skipped)
+        {
+            var more = skipped.Length - NamedSkipped;
+            text += $" Skipped {skipped.Length}: {string.Join(", ", skipped.Take(NamedSkipped))}{(more > 0 ? $" and {more} more" : string.Empty)}.";
+        }
+        return text.TrimEnd();
     }
 
-    private async Task<TResponse> Send<TRequest, TResponse>(int type, TRequest request, Func<string, TResponse> refused)
+    /// <param name="unanswered">The reply when the request may have reached the engine and no answer came; without it that is a refusal too.</param>
+    private async Task<TResponse> Send<TRequest, TResponse>(int type, TRequest request, Func<string, TResponse> refused, Func<TResponse>? unanswered = null)
         where TRequest : class
         where TResponse : class
     {
+        var open = bridge.State == BridgeState.Open;
         try
         {
             return await bridge.SendAsync<TRequest, TResponse>(type, request, CancellationToken.None).ConfigureAwait(false)
-                   ?? refused("The engine did not answer.");
+                   ?? unanswered?.Invoke() ?? refused("The engine did not answer.");
         }
         catch (EngineRefusedException ex)
         {
@@ -152,7 +197,7 @@ internal sealed class LibraryService(IEngineBridge bridge) : ILibraryService
         }
         catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
         {
-            return refused("Can't reach the AKML server.");
+            return open && unanswered != null && !LostAnswer.NeverSent(ex) ? unanswered() : refused("Can't reach the AKML server.");
         }
     }
 }

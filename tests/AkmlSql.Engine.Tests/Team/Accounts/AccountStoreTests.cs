@@ -288,6 +288,24 @@ public sealed class AccountStoreTests : IDisposable
         Assert.Single(_audit.Of(AuditEvents.AccountLocked));
     }
 
+    /// <summary>UI test 2026-12-29, SI-5: Enter pressed five times with the box left empty locked a new account for 15 minutes.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public void A_missing_current_password_is_asked_for_and_is_not_a_failed_attempt(string? missing)
+    {
+        var user = Create("priya");
+
+        for (var i = 0; i < 6; i++)
+            Assert.Equal(AccountTexts.CurrentPasswordMissing, Assert.Single(_accounts.ChangeOwnPassword(user.Id, missing!, "new violet harbor one").Problems));
+
+        var after = _accounts.Get(user.Id)!;
+        Assert.Equal(0, after.FailedCount);
+        Assert.Null(after.LockedUntilUtc);
+        Assert.Empty(_audit.Of(AuditEvents.PasswordChanged));
+        Assert.True(_accounts.ChangeOwnPassword(user.Id, Temporary, "new violet harbor one").Ok);
+    }
+
     [Fact]
     public void A_disabled_administrator_does_not_count_as_another()
     {

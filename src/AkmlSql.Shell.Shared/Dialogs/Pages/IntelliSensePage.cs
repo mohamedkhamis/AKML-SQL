@@ -110,9 +110,9 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             ctx.RegisterSearch("Commit with Space", "Press Space to commit the highlighted completion item", "Toggle", rowSpaceCommit);
 
             var (rowDotCommit, chkDotCommit) = ctx.Rows.AddToggle(keysRight,
-                "Commit with Dot", "Commit and continue with a member access", chkEnabled);
-            ctx.Rows.Tip(rowDotCommit, "Press '.' to commit the highlighted completion item and continue with a member access");
-            ctx.RegisterSearch("Commit with Dot", "Press '.' to commit the highlighted completion item and continue with a member access", "Toggle", rowDotCommit);
+                "Commit with Dot", "Completes the name of a variable", chkEnabled);
+            ctx.Rows.Tip(rowDotCommit, "Press '.' to complete the highlighted variable. Anything else, such as a table alias or a schema, stays as typed");
+            ctx.RegisterSearch("Commit with Dot", "Press '.' to complete the highlighted variable", "Toggle", rowDotCommit);
 
             return new IntelliSenseControls(chkEnabled, chkAutoTrig, chkAfterDot, chkFuzzy,
                 numMaxSugg, numTrigDelay,

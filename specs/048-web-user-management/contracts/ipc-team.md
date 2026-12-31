@@ -24,6 +24,7 @@ follow the existing `HistoryAction` pattern: one request type, a string `Action`
 | `HandshakeResponse` | 10 | `string? TeamMode` | `never` · `on` · `off`; null from engines without `team.v1`. |
 | | 11 | `AccountDto? Account` | Set on an accepted Team handshake. |
 | | 12 | `bool CanManageTeamHere` | The caller's peer address is one of this computer's (R23). |
+| | 13 | `string? InstanceId` | As built after the UI test of 2026-12-29 (CN-10): this run of the engine, on an accepted handshake. A page that meets another value on a reconnect marks its connected tabs as lost and connects them again. One message that stays says so for all tabs, before any of them is connected (a tab whose password was typed waits for it), and names the tabs known to have had an open transaction. |
 | `HandshakeStatus` | — | `SignInRequired = "sign_in_required"` | Team mode is on and the token is missing, expired or ended; `ErrorMessage` says which, in words for the sign-in page. |
 
 ### 2.2 Transport gate
@@ -49,6 +50,10 @@ follow the existing `HistoryAction` pattern: one request type, a string `Action`
 | 1008 | `pairing revoked` | unchanged (spec 047) |
 
 The browser reads the reason and shows it on the sign-in page.
+
+As built after the UI test of 2026-12-29 (AD-22): `signed_out` is worded "you signed out in another tab or browser", because
+the page where Sign out was pressed shows no reason. `restored` also says that anything saved after that backup is gone,
+including a new password. A session the engine does not know has the reason `unknown`: "Your session has ended. Sign in again."
 
 ### 2.4 Page manifest (`akml-engine.json`)
 
@@ -109,7 +114,7 @@ Requests are odd; each response is the request number plus one.
 | 231/232 | `SignIn` | 0 `Username`, 1 `Password`, 2 `BrowserLabel` | 0 `Status` (`ok`·`failed`·`throttled`), 1 `SessionToken`, 2 `AccountDto Account`, 3 `Message` | pre-auth |
 | 233/234 | `SignOut` | 0 `bool Everywhere` | 0 `Ok`, 1 `int SessionsEnded` | signed in |
 | 235/236 | `AccountGet` | (empty) | 0 `Ok`, 1 `AccountDto Account`, 2 `TeamMode` | signed in, including while a password change is due |
-| 237/238 | `PasswordChange` | 0 `CurrentPassword`, 1 `NewPassword` | 0 `Ok`, 1 `Problems`, 2 `Message` | signed in, including while a password change is due |
+| 237/238 | `PasswordChange` | 0 `CurrentPassword`, 1 `NewPassword` | 0 `Ok`, 1 `Problems`, 2 `Message`, 3 `bool CurrentPasswordRefused` | signed in, including while a password change is due |
 | 239/240 | `SessionList` | 0 `string? UserId` (another user: `users.manage`) | 0 `Ok`, 1 `SessionDto[] Sessions`, 2 `Message` | signed in |
 | 241/242 | `SessionEnd` | 0 `string[] SessionIds`, 1 `string? UserId` (all of a user's sessions: `users.manage`) | 0 `Ok`, 1 `int Ended`, 2 `Message` | own sessions; others with `users.manage` |
 
@@ -120,12 +125,19 @@ Requests are odd; each response is the request number plus one.
 - **Password change.** Ending the user's *other* sessions keeps the current one; an administrator's reset ends all
   of them. The new password must differ from the current one and meet the policy.
 
+**As built after the UI test of 2026-12-29.** A `PasswordChange` without a current password answers "Enter your current
+password." and is not a failed attempt: it counts toward neither the lockout nor the limit per address, and writes no audit
+event (SI-5). `CurrentPasswordRefused` (key 3) is true when the refusal is about the current password (missing, wrong, too
+many wrong ones); otherwise `Problems` are about the new one. An engine from before the key leaves it false. An
+administrator's or the support tool's reset ends the sessions with the reason `password_reset`: "Your session has ended
+because an administrator reset your password. Ask them for the temporary password and sign in with it." (SI-13).
+
 ### 4.2 Team mode
 
 | # | Request → Response | Request keys | Response keys | Who |
 | --- | --- | --- | --- | --- |
 | 243/244 | `TeamStatus` | (empty) | 0 `Ok`, 1 `State`, 2 `bool CanManageHere`, 3 `bool Supported`, 4 `string? OwnerUsername` | any authenticated connection; feeds Settings › Team mode while off |
-| 245/246 | `TeamEnable` | 0 `OwnerUsername`, 1 `OwnerDisplayName`, 2 `OwnerPassword`, 3 `BackupPassphrase` | 0 `Ok`, 1 `Problems`, 2 `SessionToken`, 3 `AccountDto Account`, 4 `Message` | on the server only; state `never` needs keys 0–3, state `off` needs key 2 (owner password) |
+| 245/246 | `TeamEnable` | 0 `OwnerUsername`, 1 `OwnerDisplayName`, 2 `OwnerPassword`, 3 `BackupPassphrase`, 4 `BrowserLabel` (UI test 2026-12-29, SI-6; absent: the owner's session is called "Turned Team mode on") | 0 `Ok`, 1 `Problems`, 2 `SessionToken`, 3 `AccountDto Account`, 4 `Message`, 5 `string[]? ProblemFields` (UI test 2026-12-29, SI-9: the box of each entry of `Problems`: `username`, `display_name`, `password`, `passphrase`, or empty; null from an older engine) | on the server only; state `never` needs keys 0–3 and answers with every problem at once, state `off` needs key 2 (owner password) |
 | 247/248 | `TeamDisable` | 0 `string Confirm` (must be `TURN OFF`) | 0 `Ok`, 1 `Message` | `team.manage` and on the server |
 
 ### 4.3 Administration (all `team.v1`; permission in the last column)
@@ -153,6 +165,10 @@ Only the CLI produces `backup.restored` and `support.restore`, after verifying a
 Details include the archive `name`, `sizeBytes` and safe `error` text when known. A retention failure reports its
 completed archive and one failed outcome; `backup.made` is emitted after retention finishes.
 
+**As built after the UI test of 2026-12-29 (AD-18).** A successful `setPassphrase` writes `backup.passphrase_changed`,
+with `hadPassphrase` and never the passphrase. A `setFolder` that changes the folder writes `backup.folder_changed`
+with the folder before and after. A refused request writes neither.
+
 **UserAdmin request keys**:
 
 | Key | Field | Notes |
@@ -173,6 +189,9 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 2 | `Problems` |
 | 3 | `Message` |
 | 4 | `bool Conflict` |
+
+An action on an account that was deleted meanwhile answers "The account is deleted." and records nothing, sign out
+everywhere included (UI test of 2026-12-29, AD-12). Only `delete` itself succeeds again.
 
 **UserDto**:
 
@@ -207,6 +226,7 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 2 | `SharedConnectionDto Connection` | below |
 | 3 | `string? NewPassword` | write-only; an update with a blank password keeps the stored one only for the same kind, server, port, login and encryption settings (`Encrypt`, `TrustServerCertificate`, PostgreSQL SSL mode and root certificate — code review of PR #262: a weakened TLS check sent the stored password to an unverified server). `test`: the stored one is used only while the form names all of these as stored; otherwise the reply is "Type the password again to test a changed server, port, login or encryption setting." and nothing is opened (as built, review R31). A form without an id is a new connection: it needs a typed password |
 | 4 | `ConnectionGrantDto[] Grants` | below |
+| 5 | `string? GrantsVersion` | `setGrants`: the version of the list the change was made from; empty = not checked |
 
 **SharedConnectionDto**:
 
@@ -224,6 +244,7 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 9 | `bool HasPassword` | response only |
 | 10 | `Options` | JSON |
 | 11 | `RowVersion` | |
+| 12 | `bool OnEngineComputer` | response only; SQL Server: the stored server is the engine's own computer, by any of its names |
 
 **ConnectionGrantDto**: 0 `PrincipalType`, 1 `PrincipalId`, 2 `Level` (`read` · `readWrite` · `full`).
 
@@ -238,6 +259,24 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | 4 | `ConnectionTestDto Test` | 0 `Ok`, 1 `Message`, 2 `bool? LoginCanWrite` (R12; null = unknown or not checked), 3 `string? LoginWriteScope` (`database` \| `objects`, only when 2 is true; live QA 2026-12-02, QA-05) |
 | 5 | `Conflict` | |
 | 6 | `Message` | |
+| 7 | `string? GrantsVersion` | with `Grants` (`get`, `getGrants`, `setGrants`); null from an older engine |
+
+**As built after the UI test of 2026-12-29 (AD-8): `GrantsVersion`.** `setGrants` replaces the whole list, so of two
+administrators the second one silently put back what the first had removed. The version is a fingerprint of the stored grants,
+not the connection's `RowVersion`: saving grants does not make an open connection editor stale. It is compared in the
+transaction that writes. When the stored list has changed since, the reply has `Ok` false and `Conflict` true, nothing is
+stored, no tab is disconnected and the audit log keeps the refused change. A list equal to the stored one is accepted whatever
+the version, so a save whose answer was lost can be sent again.
+
+**As built after the UI test of 2026-12-29 (AD-10, AD-17).**
+
+- `test` with the stored password reads the stored definition first. When it is gone the answer is the same as for an `update`
+  of a deleted connection. When its `RowVersion` is not the one of the form, the answer has `Conflict` true and no `Test`,
+  and nothing is opened: only then is it known whether the person or somebody else changed the server. A test with a typed
+  password, or with the engine's Windows account, uses what the form says and is not compared.
+- `OnEngineComputer` is for the notice about disconnected people: on its own computer the engine always trusts the server's
+  certificate, so that setting changes nothing there. Only the engine knows its computer's names. An older engine does not
+  send it: the page then announces a disconnect that may not happen. It decides nothing else.
 
 **TeamPolicy**:
 
@@ -274,23 +313,30 @@ completed archive and one failed outcome; `backup.made` is emitted after retenti
 | --- | --- | --- |
 | 0 | `UserId` | |
 | 1 | `string[] Events` | |
-| 2 | `ConnectionName` | |
+| 2 | `ConnectionName` | contains |
 | 3 | `FromUtc` | |
 | 4 | `ToUtc` | |
 | 5 | `Text` | statement text contains |
 | 6 | `Offset` | |
 | 7 | `Limit` | at most 1,000 |
 | 8 | `bool ForExport` | audited as `audit.exported` on the first page |
+| 9 | `long? SnapshotId` | null for the first page |
+| 10 | `bool FailedOnly` | outcomes `failed` and `refused` (UI test 2026-12-29, AD-21) |
 
-**AuditSearch response keys**: 0 `AuditEntryDto[] Entries`, 1 `int Total`.
+**AuditSearch response keys**: 0 `AuditEntryDto[] Entries`, 1 `int Total`, 2 `long SnapshotId`, 3 `string? Message`,
+4 `bool FailedOnly` (the filter as the engine applied it).
 
-**As built (US7, 2026-11-27).** The request appends key 9 `long? SnapshotId`; the response appends key 2
-`long SnapshotId` and key 3 `string? Message`. The first page returns the current maximum event id. Later export
-pages pass that boundary, keeping concurrent writes out of the export; order is time descending, then id descending.
+**As built (US7, 2026-11-27).** The first page returns the current maximum event id as `SnapshotId`. Later pages
+pass that boundary, keeping concurrent writes out of the export; order is time descending, then id descending.
 The client advances by the number actually returned: the engine caps a page at 1,000 entries and a conservative
 12 MB text budget to stay within the bridge frame limit. A first export page (`ForExport`, offset 0, no snapshot)
 is searched before `audit.exported` is inserted, so it cannot include itself. An error returns `Message` and no download.
 The snapshot excludes later inserts; normal retention still applies.
+
+**As built after the UI test of 2026-12-29.** `ConnectionName` finds a part of the name, without case, as `Text` does for
+the statement; `%` and `_` are ordinary characters (AD-20). An engine from before `FailedOnly` answers `false` for it; the page
+then shows a message instead of a list of every outcome.
+`FromUtc` and `ToUtc` stay exact and inclusive; the page sends the last moment of the minute chosen in To (AD-44).
 
 **AuditEntryDto**:
 
@@ -326,7 +372,7 @@ The snapshot excludes later inserts; normal retention still applies.
 
 **`Library` (261/262), reads.**
 
-- Actions: `tree` · `search` · `get` · `versions` · `getVersion` · `deleted`.
+- Actions: `tree` · `search` · `get` · `versions` · `getVersion` · `deleted` · `getDeleted`.
 - Request keys: 0 `Action`, 1 `ForUserId` (`activity.review` only; read-only), 2 `FolderId`, 3 `QueryId`, 4 `Text`,
   5 `int Version`, 6 `Offset`, 7 `Limit`.
 
@@ -353,6 +399,9 @@ The snapshot excludes later inserts; normal retention still applies.
 | 4 | `OwnerUserId` | |
 | 5 | `Access` | `owner` · `edit` · `view` · `review` |
 | 6 | `DeletedUtc` | |
+| 7 | `int? QueryCount` | `deleted` only: the queries that go with the folder when it is purged, whenever they were deleted |
+| 8 | `int? SubfolderCount` | `deleted` only |
+| 9 | `int? DeletedEarlierCount` | `deleted` only: how many of key 7 were deleted before the folder |
 
 **QueryHeaderDto**:
 
@@ -370,8 +419,9 @@ The snapshot excludes later inserts; normal retention still applies.
 | 9 | `Version` | |
 | 10 | `Excerpt` | search hit |
 | 11 | `bool ConnectionUsable` | |
+| 13 | `DeletedUtc` | null for a live query; 12 is `SqlText` in QueryDto |
 
-**QueryDto** is the header keys 0–11 plus 12 `SqlText`.
+**QueryDto** is the header keys 0–11 and 13 plus 12 `SqlText`.
 
 **VersionDto**:
 
@@ -426,8 +476,8 @@ The snapshot excludes later inserts; normal retention still applies.
 
 - Actions: `get` · `set`, for shared roots only.
 - Request keys: 0 `Action`, 1 `FolderId`, 2 `FolderGrantDto[] Grants` (0 `PrincipalType`, 1 `PrincipalId`,
-  2 `Access`).
-- Response keys: 0 `Ok`, 1 `Grants`, 2 `Message`.
+  2 `Access`), 3 `string? GrantsVersion`.
+- Response keys: 0 `Ok`, 1 `Grants`, 2 `Message`, 3 `string? GrantsVersion`, 4 `bool Conflict`.
 - Who: the folder's owner, or an administrator.
 
 **As built (US6, 2026-11-27).** Administrator means any administration permission (the owner's explicit choice).
@@ -435,7 +485,7 @@ The snapshot excludes later inserts; normal retention still applies.
 replacement (existing users/roles, unique principals, only `view`/`edit`) before changing anything. It audits one
 `folder.grants_changed` with before/after grants; shared-folder creation and deletion write `folder.created` and
 `folder.deleted` after the transaction commits. Account deletion transfers all shared folders, including recycled
-ones, to the deleting administrator. The audit seam remains `NullAuditLog` until US7.
+ones, to the deleting administrator.
 
 **As built (review of PR #262, 2026-12-03).** `purge` of a recycled shared folder (a root or a subfolder) needs the
 root's owner or an administrator; an `edit` grant gets `refused` with a reason (R14). It writes `folder.deleted` with
@@ -443,9 +493,28 @@ root's owner or an administrator; an `edit` grant gets `refused` with a reason (
 out a grant whose account is deleted or whose role is gone (a row from an earlier deletion); `set` still validates
 everything it is sent, replaces all stored rows, and its audit `before` lists the rows it removed (R34).
 
+**As built after the UI test of 2026-12-29 (AD-8).** `GrantsVersion` works as for a shared connection: a `set` made from a list
+that has changed since is refused with `Conflict`. It covers the list `get` returns, without the grants left out above. A refused folder change is not in the audit log, like
+the other refusals of `FolderGrants`.
+
 `duplicate` accepts the existing `TargetFolderId`: the source must be readable and the destination writable. Without
 a target, a viewer's copy goes to My queries; a writer's duplicate stays in its folder. Folder DTO access uses
 `owner` for an administrator's full shared access, so existing writable-folder pickers include it. No wire keys changed.
+
+**As built after the UI test of 2026-12-29.** New: `getDeleted`, FolderDto keys 7 to 9 and `DeletedUtc` (13) of a query; an older
+engine answers `getDeleted` with a failure and sends the keys as null. `getDeleted` returns the text of a query that the caller's own
+`deleted` list shows (deleted itself, within 30 days, in a folder that is not deleted, with write access to it or as its owner), and
+otherwise says that it is no longer in Recently deleted. With `ForUserId` it is a review: it needs `activity.review` and is audited as
+`review.query` with `deleted: true` (LQ-20). A `save` that changes nothing answers `ok` with the
+current version and writes none, also from an older `BaseVersion` (LQ-10); line ends alone (CRLF, LF) are not a change. `rename` keeps `ModifiedUtc` and `ModifiedBy`,
+which name the author of the text (LQ-16); renames, moves and deletions of saved queries are not among the audited events
+(FR-046), so nothing records who renamed a shared query. `Excerpt` is a few words around the first place that shows the most of the
+words searched for, from the text, else the description, else the name; it is made in time that grows with the size of
+the text, not with FTS5's `snippet()` (LQ-2). `search` puts the queries of exactly the name searched for first, in any letter case of any alphabet (LQ-6), then
+FTS5's order. `notFound` has one sentence for an item that was deleted and one the caller
+may not see (LQ-12); a version that is not kept any more has its own. Only `get` and `save` of a query say more, and only to
+someone Recently deleted would show it to (write access, 30 days): that it was deleted, and which folder to restore when it
+went with one. A `duplicate` shortens a long name so that " (copy)" fits in the 200 characters.
 
 The access rules are in data-model §1.8 and authorization.md §4. A request the user may not make answers
 `Status = refused` with nothing changed, or for a private item of another user `notFound`, so it reveals nothing.
@@ -509,29 +578,39 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 | `ListDatabasesRequest` | 4 | `string? SharedConnectionId` | The list is filtered to the allowed databases. |
 | | 5 | `string? PersonalConnectionId` | As built (US5): the list of a personal connection, with its remembered password. |
 | | 6 | `long? PersonalRowVersion` | Same version check as connect. |
-| `HistorySearchRequest` | 16 | `string? ForUserId` | `activity.review` only; read-only review (R16). In the Team history database a `HistoryAction` naming an entry that is not the caller's is refused whole ("Entry not found"), except a read (full SQL, entries, diff, versions, filter values) by a reviewer of one other user's entries, audited as `review.history`; a change to them answers "Another user's history is read-only."; `Export` and `ReconcileOpen` answer "This history action isn't available from a browser." |
+| `HistorySearchRequest` | 16 | `string? ForUserId` | `activity.review` only; read-only review (R16). In the Team history database a `HistoryAction` naming an entry that is not the caller's is refused whole ("Entry not found"), except a read (full SQL, entries, diff, versions, filter values) by a reviewer of one other user's entries, audited as `review.history`; a change to them, `CountDeletion` and `CountOlder` answer "Another user's history is read-only."; for others `CountDeletion` of entries none of which is theirs answers 0 runs and 0 versions, deleted or foreign alike; `Export` and `ReconcileOpen` answer "This history action isn't available from a browser." |
 
 ### 4.6 Preferences and team content (`team.v1`)
 
 **`Preferences` (271/272).**
 
 - Actions: `get` · `set`.
-- Request keys: 0 `Action`, 1 `Key` (`settings`), 2 `Json` (at most 1 MB), 3 `BaseUpdatedUtc`.
+- Request keys: 0 `Action`, 1 `Key` (`settings`), 2 `Json` (at most 1 MB), 3 `BaseUpdatedUtc`, 4 `string? Patch`.
 - Response keys: 0 `Ok`, 1 `Json`, 2 `UpdatedUtc`.
-- Last-writer-wins; the response always returns what is stored.
+- `set` with `Patch`: the last writer wins per setting. Without it: `Json` replaces the document. The response always returns
+  what is stored.
+
+**As built after the UI test of 2026-12-29 (ST-1): `Patch`.** The settings that were changed, as a JSON merge patch
+(RFC 7386) over the document's `sections`: `{"queries":{"maxRows":777},"codeAnalysis":{"ruleOverrides":{"PE001":null}}}`;
+`null` removes an entry. The engine reads the stored document, applies the patch and stores the result in one write
+transaction, so two browsers saving at once both keep their change; what it stored and the browser does not know stays.
+The page sends the whole document in `Json` as well: it is stored when the account has none yet (or one without
+`sections`), and by an engine from before key 4. A patch that is not an object, or a result over 1 MB, is refused like
+any other rejected write. A page from before key 4 sends none and replaces the whole document, as before.
 
 **`TeamContent` (273/274).**
 
 - Actions: `list` · `publishStyle` · `unpublishStyle` · `publishSnippet` · `unpublishSnippet`.
-- Request keys: 0 `Action`, 1 `Name`.
-- Response keys: 0 `Ok`, 1 `Message`, 2 `string[] Styles`, 3 `string[] Snippets`.
+- Request keys: 0 `Action`, 1 `Name`, 2 `bool? Replace` (UI test of 2026-12-29; none, as an older page sends it, replaces).
+- Response keys: 0 `Ok`, 1 `Message`, 2 `string[] Styles`, 3 `string[] Snippets`, 4 `bool Exists` (UI test of 2026-12-29).
 - Who: `team.publish`; `list` is for anyone signed in.
 
 ### As built (US8, 2026-11-28): preferences and content
 
 - Preferences accepts a JSON object of at most 1,048,576 UTF-8 bytes, only under `settings`. A rejected write
   returns `Ok = false` and the existing document. The server assigns a monotonic timestamp; `BaseUpdatedUtc`
-  does not reject an older writer. The browser exports/imports only the five typed settings sections.
+  does not reject an older writer (a page saves only what changed since ST-1, see `Patch` above). The browser
+  exports/imports only the five typed settings sections.
 - TeamContent `Name` is the private style name or private snippet id when publishing. Published snippets receive
   `team.` plus that id, preserving their shortcode. `list` returns style names and published snippet ids;
   unpublish uses those returned identifiers. These identifiers prevent a publisher's private snippet and its
@@ -544,6 +623,19 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
   requests source JSON; ordinary completion summaries stay compact. Neither response exposes a server file path.
   Old request/response arrays retain their defaults and existing field positions.
 
+### As built after the UI test of 2026-12-29: publishing (SN-4, SN-5)
+
+- `publishSnippet` and `publishStyle` publish the stored version. The page saves unsaved changes first. An empty
+  name (a snippet never saved) is refused with "Save it first, then publish it."
+- A style's name is all it has. When the team has another style under the name, `publishStyle` with `Replace = false`
+  (key 2) is refused with `Exists = true`; the page asks and sends it again with `true`. The same style again is no
+  refusal. A page from before key 2 sends none and replaces the team's style, as before.
+- A snippet has one file, found by its id, so a publish after a changed shortcode sends the new shortcode and text.
+- No notification tells the other pages that team content changed. A page reads its snippet list again after its own
+  publish or removal; any other open editor reads it again when it is asked for a completion and its list is older than
+  a minute (SN-6).
+- `SnippetExpandRequest` has `SnippetId` (key 7), see `doc/ipc-api.md`.
+
 ### 4.7 Engine → browser notification
 
 **`AccountNotice` (277)**:
@@ -553,29 +645,65 @@ The access rules are in data-model §1.8 and authorization.md §4. A request the
 
 | Kind | When | Browser does |
 | --- | --- | --- |
-| `permissionsChanged` | roles, assignments or grants of this user changed | calls `AccountGet`, refreshes what is shown |
-| `connectionRevoked` | a grant the user's open engine sessions used was removed | marks those tabs disconnected with `Text` |
+| `permissionsChanged` | roles, assignments or grants of this user changed, their username or display name changed (UI test 2026-12-29, AD-36), or an administrator required a new password, or the user chose one (UI test 2026-12-29, AD-2) | calls `AccountGet`, refreshes what is shown |
+| `connectionRevoked` | a grant the user's open engine sessions used was removed, or the connection was changed or deleted | marks those tabs disconnected with `Text`; a run it stopped carries the same text (`ExecuteQueryResult` key 16, UI test 2026-12-29) |
 | `sessionEnding` | sent just before a 1008 close, when possible | shows `Text` on the sign-in page |
+| `idleWarning` | about a minute before the idle time ends the session, once, to every window of the session | shows `Text` until dismissed |
+| `idleCleared` | somebody used the session again after `idleWarning` | takes the warning away |
+
+As built after the UI test of 2026-12-29 (SI-21): a page that nobody touches keeps the link alive by itself, so these requests
+do not count as activity: SchemaChecksum, SchemaPhaseA, SchemaPhaseB, Preferences, AccountGet and ConnectionsList
+(`TeamAccessMap.IsSentByThePageItself`). The last two answer `permissionsChanged`, which is an administrator's doing.
+All of them are still checked and answered. Every other request counts. The page sends `Ping` (7) for keys, clicks and the wheel, at most every 30 seconds, because typing SQL mostly asks the engine nothing. A new request
+that the page sends on a timer belongs in that list. A handshake with a session token counts when a page is
+opened. When the same page (`ClientInstanceId`) connects again after a link drop, neither the handshake nor what the page asks in
+the 15 seconds after it counts, except `Ping`; the page sends one then if somebody was at it while the link was down. The engine
+keeps the page ids in memory, so the first reconnect after an engine restart counts once.
+A page from before this change shows no warning and sends no `Ping`.
+
+As built after the UI test of 2026-12-29 (CD-4): what an open page reads anew after `permissionsChanged` or `connectionRevoked` is no
+activity either, whichever request it is. The engine tells it by the moment: for 15 seconds after it sent one of them to a
+connection, the requests of that connection do not count, except `Ping` (`BridgeConnection.IsReadingAfterNotice`). A new page that
+reads something after a notice needs no entry in the list above. Somebody at the page is told by `Ping`, and the shortest idle
+time is 5 minutes, so the 15 seconds end nobody's session. `idleWarning` and `idleCleared` do not start them.
+
+### 4.8 A line that is dead (UI test of 2026-12-29, LN-2)
+
+A socket through which nothing comes any more stays "open" for minutes. The page finds out (`Services/LineWatch.cs`, `EngineBridge`), with
+and without Team mode:
+
+- It watches only while a request waits for its answer. Every frame from the engine is a sign of life, whatever it is about.
+- After 10 seconds without a frame it sends AccountGet (235) in Team mode and `Ping` (7) otherwise. AccountGet is no activity of the
+  person (§4.7). Any answer counts, a refusal too.
+- After 10 more seconds without a frame the page closes the socket. What waited ends as sent and not answered, and the page connects
+  again as after any lost connection. While the engine answers, a request may take as long as it needs.
+- Seconds count only while the page is awake (at most 2 per pass of 1 second), so a computer that slept or a page in the background is no
+  dead line. Neither is a request that is still leaving the browser (`WebSocket.bufferedAmount`).
+
+**`AnswerComing` (278)**: request id 0, no reply, key 0 `int Bytes`. The engine sends it just before a frame of more than 256 KB, because
+a browser hears nothing of a frame until the last byte is there. The page waits longer for that frame, by its size at 256 kbit/s. An older page
+ignores it. An older engine does not send it: there an answer of many megabytes on a line slower than about 6 Mbit/s can count as lost.
 
 ## 5. Execute and Apply in Team mode (no wire change)
 
 - **Execute.** A refused script answers `ExecuteQueryResult` with `Status = Error`, no result sets, and one Error
   `ExecuteMessageDto` per refused statement (`BatchIndex`, `Line`, `Text`). The texts are in
-  [statement-classes.md](./statement-classes.md) §4.
+  [statement-classes.md](./statement-classes.md) §4. On PostgreSQL it also carries `SqlState` (`42501`, or `42601` with
+  `Column` for a script that does not parse; UI test 2026-12-29, GR-12).
 - **Apply.** A refused Apply answers the existing failure shape with: "Editing data needs the Edit data in the
   results grid and Run data-change statements permissions on this connection."
 
 ## 6. Audit event catalogue (`audit_events.event`)
 
-**As built (US7, 2026-11-27).** Events from the implemented stories now persist in `audit.db`, including after Team
-mode is turned off. Unknown sign-in names are omitted; `details.reason=unknown_user` still records the failure,
+**As built (US7, 2026-11-27).** Events persist in `audit.db`, including after Team mode is turned off. Unknown sign-in names are omitted; `details.reason=unknown_user` still records the failure,
 following the owner's explicit privacy requirement. Known users retain a username snapshot. Source addresses come
 from the request's bridge context when the producer does not supply one. Support commands retain their Windows
 actor in `support.{verb}`; their account changes use the `support` actor.
 
 Execute writes `statement.run/started` after permission checks and before entering either provider's execution gate,
 including opening or waiting for a connection. It completes once with status, rows and elapsed time. Parse is excluded;
-a permission refusal writes `statement.refused` and runs nothing. Persisted starts from an earlier log instance read
+a permission refusal writes `statement.refused` and runs nothing, under the same connection name, server and database as
+a run (UI test 2026-12-29, AD-19; rows from before hold the shared connection's id as the name). Persisted starts from an earlier log instance read
 as `unknown`; the current instance's in-flight rows read as `started`. Grid applies record table and edit counts,
 never cell values, and can also report `cancelled` or `timed_out`. Empty edit batches produce no event.
 
@@ -619,8 +747,16 @@ sanitizer would keep a boolean under any name. Search reads its page outside the
 per reviewer, event and target for ten minutes; query opens are always recorded. Retention runs at startup and daily
 using the current policy, preserving current in-flight runs. Abandoned old starts expire normally.
 
-`backup.*` and `support.restore` are exercised when Phase 11 implements their producers (T164–T174). US7's catalogue
-gate covers the producers available through US7; this does not claim backup/restore coverage in advance.
+**As built after the UI test of 2026-12-29 (AD-5): the entry names what it is about.** `target` keeps the kind and id
+(`user:{id}`, `role:`, `connection:`, `folder:`, `query:`). When the entry is written, `AuditNameSnapshot` reads the names
+from `team.db` and puts them beside the ids: `targetName`; for a saved query `targetOwnerId` and `targetOwner`; `name` in
+each grant of `connection.grants_changed` and `folder.grants_changed`; `roleNames` beside `roles`. A person is written as
+"{display name} ({username})". The names pass the same sanitizer as the rest. If they cannot be read, the entry is
+stored without them. Details over 64 KB are not stored, so for a long list of grants the engine leaves out, in this order
+and only as far as needed: the names in the lists (`targetName` stays); the grants that did not change (`unchanged` is
+their number); both lists (`omitted: true`, with `targetName` and `reason`), which a reader shows as "Details: too long to
+be kept". Entries written before this have ids only; readers name their people and roles from the Directory, which also
+gives a person's present name where it has one.
 
 | Event | Outcome values | Target / details |
 | --- | --- | --- |
@@ -637,8 +773,10 @@ gate covers the producers available through US7; this does not claim backup/rest
 | `team.enabled` · `team.disabled` | succeeded · failed | by user or `support`; a refused turn-on is `failed` with details.reason `wrong_owner_password` · `locked` · `throttled` (review R24) |
 | `support.{verb}` | succeeded · failed | Windows account that ran it |
 | `backup.made` · `backup.failed` · `backup.restored` · `backup.downloaded` | succeeded · failed | file name, size; error text |
+| `backup.passphrase_changed` | succeeded | `hadPassphrase`: false for the first one; never the passphrase |
+| `backup.folder_changed` | succeeded | before/after folder |
 | `review.history` · `review.library` · `review.query` | succeeded | target user (and query); history and library browsing deduplicated per administrator and target per 10 minutes |
 | `statement.run` | started → succeeded · failed · cancelled · timed_out · unknown | connection, server, database, statement text (at most 64 KB), rows, duration |
 | `statement.refused` | refused | refusal list (line, class, missing permission) and statement text |
 | `grid.applied` | started → succeeded · failed · cancelled · timed_out · unknown | connection, table, row counts |
-| `audit.exported` | succeeded | filters |
+| `audit.exported` | succeeded | filters, with `FailedOnly` |

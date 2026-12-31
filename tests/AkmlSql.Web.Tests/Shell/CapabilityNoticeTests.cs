@@ -122,6 +122,47 @@ public sealed class CapabilityNoticeTests : BunitContext
         Assert.DoesNotContain("update the engine", notice.TextContent, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>UI test 2026-12-29 (CB-1): the paired engine is only down; pairing it again would not help.</summary>
+    [Theory]
+    [InlineData(BridgeState.Reconnecting, "Can't reach the engine.")]
+    [InlineData(BridgeState.Failed, "Can't reach the engine.")]
+    [InlineData(BridgeState.Disconnected, "Pair an engine first (Settings › Connections).")]
+    public void An_engine_that_is_only_away_is_not_to_be_paired_again(BridgeState state, string expected)
+    {
+        var bridge = new FakeEngineBridge();
+        bridge.SetState(state);
+        Services.AddSingleton<IEngineBridge>(bridge);
+
+        var cut = Render<CapabilityNotice>(p => p
+            .Add(x => x.Available, false)
+            .Add(x => x.EngineConnected, false)
+            .Add(x => x.Feature, "PostgreSQL")
+            .Add(x => x.RequiredCapability, Capability));
+
+        Assert.EndsWith(expected, cut.Find(".akml-capability-notice-text").TextContent.Trim());
+    }
+
+    /// <summary>Why it is not there is known only after the link says that it is not.</summary>
+    [Fact]
+    public void The_notice_follows_the_reason_that_comes_after_the_state()
+    {
+        var bridge = new FakeEngineBridge();
+        bridge.SetState(BridgeState.Failed);
+        var dialler = new FakeEngineAutoConnect();
+        Services.AddSingleton<IEngineBridge>(bridge);
+        Services.AddSingleton<IEngineAutoConnect>(dialler);
+        var cut = Render<CapabilityNotice>(p => p
+            .Add(x => x.Available, false)
+            .Add(x => x.EngineConnected, false)
+            .Add(x => x.Feature, "PostgreSQL")
+            .Add(x => x.RequiredCapability, Capability));
+        Assert.Contains("Can't reach the engine.", cut.Markup);
+
+        dialler.Fail(EngineConnectFailureKind.PairingRequired);
+
+        cut.WaitForAssertion(() => Assert.Contains("Pair an engine first", cut.Markup));
+    }
+
     [Fact]
     public void The_test_id_is_the_callers()
     {

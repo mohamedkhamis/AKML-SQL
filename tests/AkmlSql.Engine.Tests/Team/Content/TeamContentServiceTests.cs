@@ -2,6 +2,7 @@ using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
 using AkmlSql.Engine.Team;
+using AkmlSql.Engine.Team.Sessions;
 using AkmlSql.Engine.Tests.Pairing;
 using AkmlSql.Engine.Tests.Team.Handlers;
 using Xunit;
@@ -43,6 +44,73 @@ public sealed class TeamContentServiceTests : IDisposable
         Assert.Empty(Call(TeamContentActions.List).Styles); Assert.Empty(Call(TeamContentActions.List).Snippets);
         Assert.DoesNotContain(_h.Send<ProfileListRequest,ProfileListResponse>(reader, MessageTypes.ProfileList, new())!.Profiles, p => p.Name == name);
     }
+
+    /// <summary>UI test 2026-12-29, SN-5: the rename used to leave the old file behind, and publishing took that one.</summary>
+    [Theory]
+    [InlineData("apub", "zpub")]
+    [InlineData("zpub", "apub")]
+    public void Publishing_after_a_changed_shortcode_gives_the_team_the_snippet_as_saved(string before, string after)
+    {
+        void Save(string shortcode) => Assert.True(_h.Send<SnippetSaveRequest,SnippetSaveResponse>(_h.OwnerSession, MessageTypes.SnippetSave,
+            new() { SnippetJson = UserContentTests.Snippet("renamed", shortcode).Replace("SELECT ", "SELECT " + shortcode + " = ") })!.Success);
+        TeamContentResponse Publish() => _h.Send<TeamContentRequest,TeamContentResponse>(_h.OwnerSession, MessageTypes.TeamContentRequest,
+            new() { Action = TeamContentActions.PublishSnippet, Name = "renamed" })!;
+        SnippetInfo[] Shared() => _h.Send<SnippetListRequest,SnippetListResponse>(_h.OwnerSession, MessageTypes.SnippetList,
+            new() { SourceFilter = 2, IncludeContent = true })!.Snippets;
+
+        Save(before);
+        Assert.True(Publish().Ok);
+        Save(after);
+        Assert.True(Publish().Ok);
+
+        var shared = Assert.Single(Shared());
+        Assert.Equal(after, shared.Shortcode);
+        Assert.Contains("SELECT " + after + " = ", shared.SnippetJson);
+    }
+
+    /// <summary>UI test 2026-12-29: a second publisher's style of the same name replaced the first one's for everyone, without a word.</summary>
+    [Fact]
+    public void A_style_the_team_has_under_that_name_is_replaced_only_on_request()
+    {
+        var (_, second, _) = _h.SignedInUser("bea", BuiltInRoles.Administrator);
+        var name = "Shared " + Guid.NewGuid().ToString("N");
+        void Save(TeamPrincipal? session, string json) => Assert.True(_h.Send<ProfileSaveRequest,ProfileSaveResponse>(session, MessageTypes.ProfileSave,
+            new() { Name = name, ProfileJson = json })!.Success);
+        TeamContentResponse Publish(TeamPrincipal? session, bool? replace = false) => _h.Send<TeamContentRequest,TeamContentResponse>(session, MessageTypes.TeamContentRequest,
+            new() { Action = TeamContentActions.PublishStyle, Name = name, Replace = replace })!;
+        var file = Path.Combine(_h.Kit.Location.SharedFolder, "styles", name + ".akmlstyle");
+
+        // Both have a style of that name before the team has one; later the name is taken.
+        Save(_h.OwnerSession, UserContentTests.Style(name));
+        Save(second, UserContentTests.Style(name).Replace("}", " }"));
+        Assert.True(Publish(_h.OwnerSession).Ok);
+        Assert.True(Publish(_h.OwnerSession).Ok);   // the same again: nothing to ask
+        var first = File.ReadAllText(file);
+
+        var refused = Publish(second);
+        Assert.False(refused.Ok);
+        Assert.True(refused.Exists);
+        Assert.Equal("The team already has another style with this name.", refused.Message);
+        Assert.Equal(first, File.ReadAllText(file));
+
+        Assert.True(Publish(second, replace: true).Ok);
+        Assert.NotEqual(first, File.ReadAllText(file));
+
+        // A page that was open before the update does not know the question and sends no answer to it.
+        Assert.True(Publish(_h.OwnerSession, replace: null).Ok);
+        Assert.Equal(first, File.ReadAllText(file));
+    }
+
+    /// <summary>UI test 2026-12-29, SN-4: a snippet that was never saved has no id yet; the answer used to talk about paths.</summary>
+    [Fact]
+    public void Publishing_something_never_saved_says_to_save_it_first()
+    {
+        var reply = _h.Send<TeamContentRequest,TeamContentResponse>(_h.OwnerSession, MessageTypes.TeamContentRequest,
+            new() { Action = TeamContentActions.PublishSnippet, Name = null });
+        Assert.False(reply!.Ok);
+        Assert.Equal("Save it first, then publish it.", reply.Message);
+    }
+
     [Theory]
     [InlineData("../escape")]
     [InlineData("C:\\escape")]

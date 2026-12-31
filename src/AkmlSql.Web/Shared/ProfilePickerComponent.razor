@@ -8,8 +8,10 @@
 *@
 @using AkmlSql.Web.Services
 @using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.Extensions.DependencyInjection
 @inject IProfileStore ProfileStore
 @inject IDialogService Dialogs
+@inject IServiceProvider Services
 @implements IDisposable
 
 <div class="akml-profile-picker">
@@ -26,11 +28,11 @@
                 <optgroup label="@ProfileStore.EngineStylesGroupName">
                     @foreach (var p in _profiles.Where(p => p.Location == ProfileLocation.Engine))
                     {
-                        <option value="@p.Id">@OptionText(p)</option>
+                        <option dir="auto" value="@p.Id">@OptionText(p)</option>
                     }
                     @if (_unlistedEngineStyle != null)
                     {
-                        <option value="@_activeId" data-testid="profile-unlisted">@_unlistedEngineStyle (engine not answering)</option>
+                        <option dir="auto" value="@_activeId" data-testid="profile-unlisted">@_unlistedEngineStyle (engine not answering)</option>
                     }
                 </optgroup>
             }
@@ -39,7 +41,7 @@
                 <optgroup label="Built-in">
                     @foreach (var p in _profiles.Where(p => p.Location == ProfileLocation.Browser && p.Origin == ProfileOrigin.BuiltIn))
                     {
-                        <option value="@p.Id">@OptionText(p)</option>
+                        <option dir="auto" value="@p.Id">@OptionText(p)</option>
                     }
                 </optgroup>
             }
@@ -48,7 +50,7 @@
                 <optgroup label="User">
                     @foreach (var p in _profiles.Where(p => p.Location == ProfileLocation.Browser && p.Origin == ProfileOrigin.User))
                     {
-                        <option value="@p.Id">@OptionText(p)</option>
+                        <option dir="auto" value="@p.Id">@OptionText(p)</option>
                     }
                 </optgroup>
             }
@@ -57,15 +59,15 @@
                 <optgroup label="SQL Prompt">
                     @foreach (var p in _profiles.Where(p => p.Origin == ProfileOrigin.SqlPromptImport))
                     {
-                        <option value="@p.Id">@OptionText(p)</option>
+                        <option dir="auto" value="@p.Id">@OptionText(p)</option>
                     }
                 </optgroup>
             }
         }
     </select>
 
-    @* Built-in profiles are non-deletable. *@
-    @if (_active != null && _active.Origin != ProfileOrigin.BuiltIn)
+    @* Not for a built-in style, nor for one this person can only use (a team style, RT-16). *@
+    @if (_active is { IsReadOnly: false, Origin: not ProfileOrigin.BuiltIn })
     {
         <button type="button" class="akml-btn akml-btn--destructive" @onclick="DeleteActiveAsync" title="Delete this style">Delete…</button>
     }
@@ -198,29 +200,55 @@
 
         _activeId = newId;
         _resolvedId = newId;
+        _chosen = true;
         await ProfileStore.SetActiveIdAsync(newId);
         _active = _profiles?.FirstOrDefault(p => p.Id == newId);
         if (_active != null) await NotifyAsync(_active);
     }
 
+    private bool _chosen;   // a style was chosen since the deletion began
+
+    /// <summary>Back to the store's default, the same one Settings › Format and Restore defaults use. Not when another style was chosen while
+    /// the deletion was on its way: that choice was taken back.</summary>
+    private Task BackToDefaultAsync() => _chosen ? Task.CompletedTask : ProfileStore.ResetActiveAsync();
+
     private async Task DeleteActiveAsync()
     {
-        if (_active == null || _active.Origin == ProfileOrigin.BuiltIn) return;
+        if (_active is not { IsReadOnly: false, Origin: not ProfileOrigin.BuiltIn } style) return;
 
         // Spec 041 (FR-054, FR-102): the in-app confirmation, naming the style.
         var confirmed = await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = "Delete style",
-            Message = $"Delete the style “{_active.Name}”? Format SQL goes back to the default style.",
+            Message = $"Delete the style “{style.Name}”? Format SQL goes back to Khamis Style.",
             ConfirmLabel = "Delete",
             Destructive = true,
         });
         if (!confirmed) return;
 
-        await ProfileStore.DeleteAsync(_active.Id);
-        // Back to the store's default — the same one Settings › Format and Restore defaults use.
-        await ProfileStore.ResetActiveAsync();
+        Exception? failure = null;
+        _chosen = false;
+        try
+        {
+            await ProfileStore.DeleteAsync(style.Id);
+            await BackToDefaultAsync();
+        }
+        catch (Exception ex) { failure = ex; }
+
+        // Deleted elsewhere meanwhile: what was asked for has happened. Only a list the engine gave just now says so.
+        var unanswered = failure is UnansweredException;
+        if (failure != null && !unanswered && ProfileStore.EngineStylesAvailable
+            && !(await ProfileStore.ListAsync()).Any(p => p.Id == style.Id) && ProfileStore.EngineStylesError == null)
+        {
+            await BackToDefaultAsync();
+            failure = null;
+        }
         // The active style changes, so the reload notifies the editor (with the full style).
         await ReloadAsync();
+
+        // UI test 2026-12-29, RT-16: a refused or unanswered deletion took the whole page down ("Something went wrong").
+        if (failure == null) return;
+        Services.GetService<INotificationService>()?.Notify(unanswered ? failure.Message
+            : $"“{style.Name}” was not deleted. {AkmlSql.Web.Pages.Styles.ErrorText(failure)}", NotificationKind.Error);
     }
 }

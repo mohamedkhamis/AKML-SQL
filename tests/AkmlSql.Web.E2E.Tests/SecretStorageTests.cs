@@ -108,12 +108,12 @@ public sealed class SecretStorageTests(ITestOutputHelper output) : IAsyncLifetim
         output.WriteLine("upgrade: " + outcome);
 
         // The main adapter closes on versionchange as it always did; nothing the crypto module opened may hold the upgrade.
-        // (After it, the app's own start-up asks for its version, 4, below the probe's 5 and logs a VersionError: an
-        // artefact of upgrading past what this app knows. The crypto module opens without a version, so it is unaffected.)
         Assert.Equal("upgraded", outcome);
 
+        // After it the data is newer than this app knows, so the app does not start on it and says why (UI test 2026-12-29,
+        // CN-20). The crypto module opens without a version, so it is unaffected.
         await a.ReloadAsync();
-        await a.WaitForSelectorAsync("nav.akml-nav", new() { Timeout = 60_000 });
+        await Assertions.Expect(a.GetByTestId("storage-blocked")).ToContainTextAsync("This page is out of date", new() { Timeout = 60_000 });
         var ok = await a.EvaluateAsync<bool[]>(UnwrapAll, records);
         Assert.All(ok, Assert.True);
     }

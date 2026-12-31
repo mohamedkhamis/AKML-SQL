@@ -62,9 +62,10 @@ public class SnippetIndex
             categoryList.Add(snippet);
         }
 
-        // Sort shortcode lists once after building all entries (by source priority, lower = higher)
-        foreach (var list in _byShortcode.Values)
-            list.Sort((a, b) => ((int)a.Source).CompareTo((int)b.Source));
+        // Sort shortcode lists once after building all entries (by source priority, lower = higher). Snippets of one source keep
+        // the order they were loaded in (List.Sort does not), or a shortcode two of them share gives now one, now the other.
+        foreach (var (shortcode, list) in _byShortcode.ToList())
+            if (list.Count > 1) _byShortcode[shortcode] = list.OrderBy(e => (int)e.Source).ToList();
     }
 
     public Snippet? GetByShortcode(string shortcode, string dialect = SnippetDialects.SqlServer)

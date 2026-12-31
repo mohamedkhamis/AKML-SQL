@@ -19,8 +19,10 @@ stopping the service; a running engine applies mutations at its five-second poll
 
 Only restore controls AkmlSqlWebEngine, and only for the canonical default service config. It authenticates all
 archive chunks and hashes before touching the destination, refuses future schemas, keeps the old directory,
-protects keys on the new machine, ends sessions and records backup.restored before support.restore. Exit 6 means
-wrong/damaged backup; exit 7 means a newer schema; exit 5 requests elevation. A failed apply rolls the swap back.
+protects keys on the new machine, ends sessions and records backup.restored before support.restore. Exit 6 means a
+wrong passphrase, a damaged backup or a Team store still in use (the text says which, as far as the tool can know); exit 7 means a newer schema; exit 5 requests elevation;
+exit 1 means a wrong command, a backup file that was not found, a console that stands inside the Team store or a restore
+that was not confirmed. A failed apply rolls the swap back.
 
 For a server move, install AKML at the destination, copy an encrypted backup and restore there with its passphrase.
 Review database addresses, connection permissions and the destination backup folder before serving users. Daily

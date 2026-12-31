@@ -1,4 +1,5 @@
 using Xunit;
+using AkmlSql.Engine.Schema;
 using AkmlSql.Engine.Schema.Models;
 using DbIndex = AkmlSql.Engine.Schema.Models.Index;
 
@@ -98,6 +99,20 @@ public class DatabaseObjectTests
     }
 
     // ── Column.TypeDisplay ────────────────────────────────────────────────
+
+    /// <summary>UI test 2026-12-29 (found by the last testers): the catalog counts bytes, so nvarchar(60) read "nvarchar(120)" in the completion
+    /// list, in "Expand INSERT columns" and in every script made from the schema.</summary>
+    [Theory]
+    [InlineData("nvarchar", 120, "nvarchar(60)")]
+    [InlineData("nchar", 10, "nchar(5)")]
+    [InlineData("nvarchar", 8000, "nvarchar(4000)")]
+    [InlineData("nvarchar", -1, "nvarchar(MAX)")]
+    [InlineData("varchar", 120, "varchar(120)")]
+    [InlineData("char", 10, "char(10)")]
+    [InlineData("varbinary", 16, "varbinary(16)")]
+    [InlineData("varbinary", -1, "varbinary(MAX)")]
+    public void A_length_of_the_catalog_is_shown_as_the_type_is_written(string typeName, int catalogLength, string expected) =>
+        Assert.Equal(expected, new Column { TypeName = typeName, MaxLength = SchemaMetadataService.WrittenLength(typeName, catalogLength) }.TypeDisplay);
 
     [Theory]
     [InlineData("nvarchar", -1, 0, 0, "nvarchar(MAX)")]

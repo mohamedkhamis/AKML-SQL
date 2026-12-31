@@ -95,6 +95,7 @@ public sealed class PgResultSetReader
 
         set.Rows = rows.ToArray();
         set.Truncated = truncated;
+        set.CutBySize = truncated && rows.Count < maxRows;
         set.RowsOmitted = omitted;
         sink.Consume(approxBytes);
         return set;

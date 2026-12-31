@@ -87,6 +87,7 @@ public sealed class TeamPolicyHandlerTests : IDisposable
         Assert.False(stale.Ok);
         Assert.True(stale.Conflict);
         Assert.NotEqual(current.RowVersion, stale.Policy!.RowVersion);
+        Assert.Equal("Someone else changed the policy. Check the values, then save again.", Assert.Single(stale.Problems));
     }
 
     [Fact]
@@ -116,5 +117,20 @@ public sealed class TeamPolicyHandlerTests : IDisposable
 
         Assert.False(_h.Team.Sessions.Check(principal.SessionId!, userId).IsValid);
         Assert.True(_h.Team.Sessions.Check(_h.OwnerSession!.SessionId!, TeamStore.OwnerUserId).IsValid);
+    }
+
+    /// <summary>UI test 2026-12-29 (AD-16): the page says that this applies now, to everyone signed in longer, also the administrator.</summary>
+    [Fact]
+    public void A_shorter_maximum_session_time_ends_older_sessions_at_once()
+    {
+        var (userId, principal, _) = _h.SignedInUser("sid", BuiltInRoles.Developer);
+        var current = Policy(_h.OwnerSession, new TeamPolicyRequest()).Policy!;
+        _h.Kit.Advance(TimeSpan.FromMinutes(90));
+        current.MaxSessionHours = 1;
+
+        Assert.True(Policy(_h.OwnerSession, new TeamPolicyRequest { Action = "set", Policy = current }).Ok);
+
+        Assert.False(_h.Team.Sessions.Check(principal.SessionId!, userId).IsValid);
+        Assert.False(_h.Team.Sessions.Check(_h.OwnerSession!.SessionId!, TeamStore.OwnerUserId).IsValid);
     }
 }

@@ -213,6 +213,7 @@
     /* UI review 2026-12-03 (TH4): the readable warning text colour; the fill colour read 3.56:1 in light. */
     .akml-severity-warning .akml-problems-rule { color: var(--akml-statustext-warning); font-weight: bold; }
     .akml-severity-info .akml-problems-rule { color: var(--akml-status-info); }
+    .akml-problems-row:hover .akml-problems-rule { color: inherit; }   /* UI test 2026-12-29, WD-3: red is 3.74:1 on the dark hover fill */
     /* Severity glyph paired with color (not color alone) — rendered as an in-cell ::before
        so the row's 80px/1fr/40px/auto grid template is unaffected. */
     .akml-problems-rule::before { margin-right: var(--akml-scalar-spacing-xs); font-weight: bold; }

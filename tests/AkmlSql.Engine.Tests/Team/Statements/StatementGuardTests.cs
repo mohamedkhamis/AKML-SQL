@@ -219,6 +219,144 @@ public sealed class StatementGuardTests : IDisposable
         Assert.Empty(Check(_analyst, "SELECT $$DELETE FROM t$$;", DatabaseKind.PostgreSql)!);
     }
 
+    /// <summary>UI test 2026-12-29, GR-12: a typo in a PostgreSQL script is a syntax error with its place, not a missing permission.</summary>
+    [Fact]
+    public async Task A_PostgreSQL_typo_names_its_place_and_the_parsers_words()
+    {
+        var (handler, _) = Handler(DatabaseKind.PostgreSql);
+
+        var reply = await AsAsync(_analyst, () => handler.HandleAsync(Execute("SELECT 1;\nSELECT * FRM orders;"), Lookup, CancellationToken.None));
+
+        var result = MessagePackSerializer.Deserialize<ExecuteQueryResult>(reply!.Payload!);
+        var error = Assert.Single(result.MessageDetails, m => m.Kind == ExecuteMessageKind.Error);
+        Assert.Equal("Line 2, column 10: syntax error at or near \"FRM\". AKML could not read this script to check it. Nothing in the script was run.", error.Text);
+        Assert.Equal((2, 10, "42601"), (error.Line, error.Column, error.SqlState));
+        Assert.True(StatementRefusalTexts.IsRefusal(result));
+        Assert.True(StatementRefusalTexts.IsSyntaxText(error.Text));
+    }
+
+    /// <summary>UI test 2026-12-29, GR-8: in a case-sensitive database <c>T</c> is a table beside the alias <c>t</c>, and the check
+    /// does not know the database's collation. The refusal says how to write the script so that it runs.</summary>
+    [Theory]
+    [InlineData("SELECT 1 AS a INTO #e;\nUPDATE T SET a = 2 FROM #e t;", 2, "UPDATE", "T", "t")]
+    [InlineData("DELETE [W] FROM #e AS w;", 1, "DELETE", "W", "w")]
+    [InlineData("WITH r AS (SELECT a FROM #e) DELETE FROM R;", 1, "DELETE", "R", "r")]
+    public void A_target_in_another_letter_case_is_refused_and_the_refusal_says_what_to_write(string sql, int line, string verb, string typed, string meant)
+    {
+        var text = Assert.Single(Check(_analyst, sql)!).Text;
+
+        Assert.Equal($"Line {line}: {verb} needs the \"Run data-change statements\" permission. " +
+            $"AKML takes {typed} for a table: if you mean {meant}, write it the same way. Nothing in the script was run.", text);
+        Assert.Empty(Check(_analyst, sql.Replace(typed, meant, StringComparison.Ordinal))!);
+    }
+
+    /// <summary>The hint is given only where writing the name the same way would let the script run.</summary>
+    [Theory]
+    [InlineData("UPDATE T SET a = 2 FROM dbo.Customers t;")]
+    [InlineData("UPDATE dbo.T SET a = 2 FROM #e t;")]
+    [InlineData("UPDATE x SET a = 2 FROM #e t;")]
+    [InlineData("WITH r AS (SELECT a FROM #e) UPDATE R SET a = 2 FROM dbo.r AS x;")]
+    public void A_target_that_is_a_table_in_any_letter_case_gets_no_hint(string sql) =>
+        Assert.Equal("Line 1: UPDATE needs the \"Run data-change statements\" permission. Nothing in the script was run.", Assert.Single(Check(_analyst, sql)!).Text);
+
+    /// <summary>UI test 2026-12-29, GR-16: a call without EXEC is named as it was typed, not in capitals.</summary>
+    [Fact]
+    public void A_procedure_called_without_EXEC_is_named_as_it_was_typed()
+    {
+        Assert.Equal("Line 1: EXEC akml_uitest_member_proc needs the \"Run procedures\" permission. Nothing in the script was run.",
+            Assert.Single(Check(_analyst, "akml_uitest_member_proc;")!).Text);
+        Assert.StartsWith("Line 1: EXEC dbo.[Month End] needs the ", Assert.Single(Check(_analyst, "dbo . [Month End] @year = 2026;")!).Text);
+        // The name says what needs administration; it is not repeated behind it.
+        Assert.StartsWith("Line 1: EXEC sp_AddRoleMember needs the ", Assert.Single(Check(_analyst, "sp_AddRoleMember 'db_owner', 'ana';")!).Text);
+        Assert.StartsWith("Line 1: EXEC dbo.sp_rename needs the ", Assert.Single(Check(_analyst, "dbo.sp_rename 'a', 'b';")!).Text);
+        Assert.StartsWith("Line 1: EXEC [sp_rename] needs the ", Assert.Single(Check(_analyst, "[sp_rename] 'a', 'b';")!).Text);
+        Assert.StartsWith("Line 1: EXEC msdb.dbo.\"sp_start_job\" needs the ", Assert.Single(Check(_analyst, "msdb.dbo.\"sp_start_job\" 'x';")!).Text);
+        // With EXEC the verb does not say it, so the name stands beside it.
+        Assert.StartsWith("Line 1: EXEC (sp_rename) needs the ", Assert.Single(Check(_analyst, "EXEC dbo.sp_rename 'a', 'b';")!).Text);
+        Assert.StartsWith("Line 1: EXEC needs the ", Assert.Single(Check(_analyst, "exec dbo.usp_Report;")!).Text);
+    }
+
+    /// <summary>UI test 2026-12-29, ER-1: the text named the first permission that was missing, and once an administrator had granted it
+    /// the next run was refused for the other one.</summary>
+    [Theory]
+    [InlineData(DatabaseKind.SqlServer, "SELECT * INTO dbo.x FROM dbo.y;", "SELECT INTO", "Run data-change statements|Run schema-change statements")]
+    [InlineData(DatabaseKind.SqlServer, "INSERT dbo.T (a) EXEC dbo.usp_Report;", "INSERT", "Run data-change statements|Run procedures")]
+    [InlineData(DatabaseKind.SqlServer, "INSERT dbo.T (a) EXEC (N'SELECT 1');", "INSERT (dynamic SQL)", "Run data-change statements|Run administration statements")]
+    [InlineData(DatabaseKind.SqlServer, "SELECT * INTO dbo.x FROM OPENQUERY(srv, 'SELECT 1');", "SELECT INTO (OPENQUERY)", "Run data-change statements|Run schema-change statements|Run administration statements")]
+    [InlineData(DatabaseKind.PostgreSql, "SELECT * INTO x FROM y;", "SELECT INTO", "Run data-change statements|Run schema-change statements")]
+    [InlineData(DatabaseKind.PostgreSql, "CREATE TABLE x AS SELECT * FROM y;", "CREATE TABLE", "Run data-change statements|Run schema-change statements")]
+    [InlineData(DatabaseKind.PostgreSql, "WITH d AS (DELETE FROM y RETURNING *) SELECT dblink('a', 'b') FROM d;", "SELECT", "Run data-change statements|Run administration statements")]
+    public void A_statement_that_needs_several_permissions_names_every_missing_one(DatabaseKind kind, string sql, string verb, string labels)
+    {
+        var names = labels.Split('|').Select(l => $"\"{l}\"").ToArray();
+        var refused = Assert.Single(Check(_analyst, sql, kind)!);
+
+        Assert.Equal($"Line 1: {verb} needs the {string.Join(", ", names[..^1])} and {names[^1]} permissions. Nothing in the script was run.", refused.Text);
+        Assert.Equal(StatementClasses.Data, refused.MissingClass);   // the audit's class stays the first one
+        Assert.True(StatementRefusalTexts.IsRefusalText(refused.Text));
+    }
+
+    [Fact]
+    public void A_permission_the_role_has_is_not_named_and_select_into_keeps_its_name()
+    {
+        var writer = _kit.AddUser("wri", _kit.AddRole("Writers", TeamPermissions.RunRead, TeamPermissions.RunData));
+        var maker = _kit.AddUser("mak", _kit.AddRole("Makers", TeamPermissions.RunRead, TeamPermissions.RunSchema));
+
+        Assert.Equal("Line 1: SELECT INTO needs the \"Run schema-change statements\" permission. Nothing in the script was run.",
+            Assert.Single(Check(writer, "SELECT * INTO dbo.x FROM dbo.y;")!).Text);
+        Assert.Equal("Line 1: SELECT INTO needs the \"Run data-change statements\" permission. Nothing in the script was run.",
+            Assert.Single(Check(maker, "SELECT * INTO dbo.x FROM dbo.y;")!).Text);
+        Assert.StartsWith("Line 1: A SELECT that writes data needs the ",
+            Assert.Single(Check(maker, "WITH d AS (DELETE FROM y RETURNING *) SELECT * FROM d;", DatabaseKind.PostgreSql)!).Text);
+    }
+
+    /// <summary>What the role lacks and what the shared connection does not allow are two things to change: both are said.</summary>
+    [Fact]
+    public void A_missing_permission_beside_a_level_that_is_too_low_names_both()
+    {
+        var writer = _kit.AddUser("wri", _kit.AddRole("Writers", TeamPermissions.RunRead, TeamPermissions.RunData));
+        _sessions["s1"].SharedConnectionId = "c1";
+        _sessions["s1"].GrantLevel = GrantLevels.Read;
+
+        Assert.Equal("Line 1: SELECT INTO needs the \"Run schema-change statements\" permission. It is also not allowed on Sales (prod), which is shared with you as read only. Nothing in the script was run.",
+            Assert.Single(Check(writer, "SELECT * INTO dbo.x FROM dbo.y;")!).Text);
+        // All of it is the role's to give, or all of it the connection's: one sentence, as before.
+        Assert.Equal("Line 1: SELECT INTO is not allowed on Sales (prod), which is shared with you as read only. Nothing in the script was run.",
+            Assert.Single(Check(_developer, "SELECT * INTO dbo.x FROM dbo.y;")!).Text);
+        // The role lacks it and the level does not allow it: with the permission alone the next run would be refused for the level.
+        Assert.Equal("Line 1: UPDATE needs the \"Run data-change statements\" permission. It is also not allowed on Sales (prod), which is shared with you as read only. Nothing in the script was run.",
+            Assert.Single(Check(_analyst, "UPDATE dbo.T SET a = 1;")!).Text);
+        _sessions["s1"].GrantLevel = GrantLevels.ReadWrite;
+        Assert.Equal("Line 1: SELECT INTO needs the \"Run data-change statements\" and \"Run schema-change statements\" permissions. It is also not allowed on Sales (prod), which is shared with you as read and change data. Nothing in the script was run.",
+            Assert.Single(Check(_analyst, "SELECT * INTO dbo.x FROM dbo.y;")!).Text);
+        Assert.Equal("Line 1: UPDATE needs the \"Run data-change statements\" permission. Nothing in the script was run.",
+            Assert.Single(Check(_analyst, "UPDATE dbo.T SET a = 1;")!).Text);
+        // A connection of one's own has no level.
+        (_sessions["s1"].SharedConnectionId, _sessions["s1"].GrantLevel) = (null, null);
+        Assert.Equal("Line 1: SELECT INTO needs the \"Run data-change statements\" and \"Run schema-change statements\" permissions. Nothing in the script was run.",
+            Assert.Single(Check(_analyst, "SELECT * INTO dbo.x FROM dbo.y;")!).Text);
+    }
+
+    [Fact]
+    public void A_write_outside_the_database_list_names_the_permission_and_the_database()
+    {
+        _sessions["s1"].SharedConnectionId = "c1";
+        _sessions["s1"].GrantLevel = GrantLevels.ReadWrite;
+        _guard.AllowedDatabases = _ => new[] { "Sales", "Reports" };
+
+        Assert.Equal("Line 1: UPDATE needs the \"Run data-change statements\" permission. It also reaches the database Archive — Sales (prod) is limited to Sales, Reports. Nothing in the script was run.",
+            Assert.Single(Check(_analyst, "UPDATE Archive.dbo.T SET a = 1;")!).Text);
+        Assert.Equal("Line 1: UPDATE reaches the database Archive — Sales (prod) is limited to Sales, Reports. Nothing in the script was run.",
+            Assert.Single(Check(_developer, "UPDATE Archive.dbo.T SET a = 1;")!).Text);
+        // Only the database is in the way: the statement still has its own name.
+        _sessions["s1"].GrantLevel = GrantLevels.Full;
+        var writer = _kit.AddUser("wri", _kit.AddRole("Writers", TeamPermissions.RunRead, TeamPermissions.RunData, TeamPermissions.RunSchema));
+        Assert.Equal("Line 1: SELECT INTO reaches the database Archive — Sales (prod) is limited to Sales, Reports. Nothing in the script was run.",
+            Assert.Single(Check(writer, "SELECT * INTO Archive.dbo.x FROM dbo.y;")!).Text);
+        Assert.Equal("Line 1: SELECT reaches the database Archive — Sales (prod) is limited to Sales, Reports. Nothing in the script was run.",
+            Assert.Single(Check(writer, "SELECT * FROM Archive.dbo.y;")!).Text);
+    }
+
     [Fact]
     public void Nothing_is_checked_without_a_signed_in_user_or_with_team_mode_off()
     {

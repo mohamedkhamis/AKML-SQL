@@ -11,7 +11,7 @@
 
 <SettingRow Id="schema-cache-databases" Kind="block">
     <div class="akml-btn-group">
-        <button type="button" class="akml-btn" @onclick="RefreshAsync">Refresh</button>
+        <button type="button" class="akml-btn" @onclick="RefreshAsync"><Icon Name="refresh-cw" /><span>Refresh</span></button>
         @if (_snapshots is { Count: > 0 })
         {
             <button type="button" class="akml-btn akml-btn--danger" data-testid="schema-cache-clear-all" @onclick="ClearAllAsync">Clear all…</button>
@@ -41,7 +41,7 @@
                         <td data-testid="schema-cache-kind">@KindOf(entry.ServerCanonicalIdentity)</td>
                         <td>@entry.ServerCanonicalIdentity</td>
                         <td>@entry.DatabaseName</td>
-                        <td>@entry.LastUsedAt.ToString("yyyy-MM-dd HH:mm")</td>
+                        <td>@LocalTime.Stamp(entry.LastUsedAt)</td>
                         <td>@FormatBytes(_sizes.GetValueOrDefault(entry.CompositeKey))</td>
                         <td>
                             <button type="button" class="akml-btn" aria-label="@($"Clear {entry.ServerCanonicalIdentity} / {entry.DatabaseName}")"

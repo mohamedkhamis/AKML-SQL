@@ -16,6 +16,9 @@ Implementation builds the prompt from the existing `AkmlSql.AI` `IndexAnalysisPr
 
 `AiPanel.razor` gains a fifth button (`Index Analysis`) beside Explain / Fix / Optimize / NL→SQL, rendering the returned `CREATE INDEX` statements (+ rationale) in the result pane with Accept (insert/copy) / Discard, consistent with the other actions.
 
+**As built after the UI test of 2026-12-29 (AI-9).** Accept is Copy and Insert at caret on each SQL block of the answer, see
+`specs/046-ai-chat-copilot-ux/contracts/chat-rendering.md` Part 3.
+
 ## Privacy (FR-021)
 
 `schemaText` comes from `IAiSchemaContextProvider.GetSchemaTextAsync("indexanalysis", ct)`, so Index Analysis honours its resolved privacy mode (e.g. `NoSchema` ⇒ only the selected query is sent).

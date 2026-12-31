@@ -11,6 +11,13 @@ public interface IAuditLog
     /// <summary>Records an event and returns its id (0 when nothing is recorded).</summary>
     long Write(AuditEvent auditEvent);
 
+    /// <summary>Records what one action did to many, such as the sessions it ended. <c>AuditLog</c> writes them in one commit: all, or none
+    /// and an exception.</summary>
+    void WriteAll(IReadOnlyCollection<AuditEvent> auditEvents)
+    {
+        foreach (var auditEvent in auditEvents) Write(auditEvent);
+    }
+
     /// <summary>Completes a <c>statement.run</c> or <c>grid.applied</c> entry written as <c>started</c>. Applies once; later calls are ignored.</summary>
     void Complete(long id, string outcome, long? rowsAffected, long? durationMs, string? details);
 }
@@ -97,6 +104,8 @@ public static class AuditEvents
     public const string BackupFailed = "backup.failed";
     public const string BackupRestored = "backup.restored";
     public const string BackupDownloaded = "backup.downloaded";
+    public const string BackupPassphraseChanged = "backup.passphrase_changed";
+    public const string BackupFolderChanged = "backup.folder_changed";
     public const string ReviewHistory = "review.history";
     public const string ReviewLibrary = "review.library";
     public const string ReviewQuery = "review.query";

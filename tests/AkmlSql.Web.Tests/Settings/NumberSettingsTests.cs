@@ -56,15 +56,34 @@ public sealed class NumberSettingsTests : IDisposable
     }
 
     [Fact]
-    public async Task A_row_limit_over_the_maximum_snaps_to_it_and_the_box_shows_what_was_saved()
+    public async Task A_row_limit_over_the_maximum_is_refused_and_the_box_shows_what_is_saved()
     {
         var cut = _host.Open("settings/queries");
 
         cut.Find("#setting-queries-max-rows-control").Change("100001");
 
+        Assert.Equal(1000, (await SavedQueriesAsync()).MaxRows);
+        cut.WaitForAssertion(() => Assert.Equal("1000", cut.Find("#setting-queries-max-rows-control").GetAttribute("value")));
+        Assert.Equal("Default row limit needs a whole number from 1 to 100,000. It stays 1,000 rows.", cut.Find("#setting-queries-max-rows-control-error").TextContent);
+        Assert.Empty(_host.Notifications.Sent);
+
+        cut.Find("#setting-queries-max-rows-control").Change("100000");
         Assert.Equal(100_000, (await SavedQueriesAsync()).MaxRows);
-        cut.WaitForAssertion(() => Assert.Equal("100000", cut.Find("#setting-queries-max-rows-control").GetAttribute("value")));
-        Assert.Contains(_host.Notifications.Sent, n => n.Text == "Default row limit: 100,000 rows.");
+    }
+
+    /// <summary>UI test 2026-12-29 (CB-4): one is not a plural.</summary>
+    [Fact]
+    public void One_row_and_one_second_are_counted_as_one()
+    {
+        var cut = _host.Open("settings/queries");
+
+        cut.Find("#setting-queries-max-rows-control").Change("1");
+        cut.Find("#setting-queries-timeout-control").Change("1");
+        cut.Find("#setting-queries-max-rows-control").Change("0");
+
+        Assert.Contains(_host.Notifications.Sent, n => n.Text == "Default row limit: 1 row.");
+        Assert.Contains(_host.Notifications.Sent, n => n.Text == "Command timeout: 1 second.");
+        cut.WaitForAssertion(() => Assert.EndsWith(" It stays 1 row.", cut.Find("#setting-queries-max-rows-control-error").TextContent));
     }
 
     [Fact]
@@ -109,11 +128,14 @@ public sealed class NumberSettingsTests : IDisposable
     {
         var cut = _host.Open("settings/ai-assistance");
 
+        var before = (await _host.Stores.Features.GetAsync()).GhostTextDelayMs;
+
         cut.WaitForElement("[data-testid=ai-ghost-delay]").Change("999999");
 
-        Assert.Equal(5000, (await _host.Stores.Features.GetAsync()).GhostTextDelayMs);
+        Assert.Equal(before, (await _host.Stores.Features.GetAsync()).GhostTextDelayMs);
         Assert.Equal("5000", cut.Find("[data-testid=ai-ghost-delay]").GetAttribute("max"));
-        cut.WaitForAssertion(() => Assert.Equal("5000", cut.Find("[data-testid=ai-ghost-delay]").GetAttribute("value")));
+        cut.WaitForAssertion(() => Assert.Equal(before.ToString(), cut.Find("[data-testid=ai-ghost-delay]").GetAttribute("value")));
+        Assert.StartsWith("Wait after typing needs a whole number from 100 to 5,000.", cut.Find("[data-testid=ai-ghost-delay-error]").TextContent);
     }
 
     [Fact]

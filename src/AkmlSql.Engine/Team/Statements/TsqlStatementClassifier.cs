@@ -86,9 +86,17 @@ public sealed class TsqlStatementClassifier
     private static ClassifiedStatement Make(TSqlStatement statement, AkmlSql.Engine.Parser.SqlBatchSpan batch, Found found)
     {
         var batchLine = Math.Max(1, statement.StartLine);
-        return new ClassifiedStatement(batch.Index, batch.StartLine + batchLine - 1, batchLine, VerbOf(statement),
-            StatementClassification.Order(found.Classes), found.Databases.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), found.Reason);
+        var verb = VerbOf(statement);
+        // A call without EXEC is named by its verb already ("EXEC dbo.sp_rename", not "EXEC dbo.sp_rename (sp_rename)").
+        var called = verb == "EXEC" ? null : CalledProcedure(statement)?.ProcedureReference?.Name?.BaseIdentifier?.Value;
+        var reason = string.Equals(called, found.Reason, StringComparison.OrdinalIgnoreCase) ? null : found.Reason;
+        return new ClassifiedStatement(batch.Index, batch.StartLine + batchLine - 1, batchLine, verb,
+            StatementClassification.Order(found.Classes), found.Databases.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), reason, found.Hint);
     }
+
+    /// <summary>The procedure an EXEC, or a call without EXEC, names; null for anything else.</summary>
+    private static ProcedureReferenceName? CalledProcedure(TSqlStatement statement) =>
+        statement is ExecuteStatement { ExecuteSpecification.ExecutableEntity: ExecutableProcedureReference procedure } ? procedure.ProcedureReference : null;
 
     private sealed class Found
     {
@@ -97,6 +105,9 @@ public sealed class TsqlStatementClassifier
 
         /// <summary>What needs administration or a schema change when the verb doesn't say so (live QA cycle 2, M3).</summary>
         public string? Reason { get; set; }
+
+        /// <summary>How to write a data change that may be meant for scratch space (UI test 2026-12-29, GR-8).</summary>
+        public string? Hint { get; set; }
 
         public void Because(string @class, string reason)
         {
@@ -112,7 +123,8 @@ public sealed class TsqlStatementClassifier
         var found = new Found();
         var c = found.Classes;
         var scan = true;
-        var writesPermanent = Writes.ReachPermanent(statement);
+        var writesPermanent = Writes.ReachPermanent(statement, out var hint);
+        found.Hint = hint;
         switch (statement)
         {
             case SelectStatement select:
@@ -257,44 +269,153 @@ public sealed class TsqlStatementClassifier
     /// scratch space. A <c>#temp</c> name is scratch space only when no CTE and no alias of the statement carries that name:
     /// SQL Server resolves a target to those first, so <c>UPDATE [#a] … FROM dbo.T AS [#a]</c> and
     /// <c>WITH [#c] AS (SELECT … FROM dbo.T) DELETE FROM [#c]</c> change dbo.T. A doubt is a data change.
+    /// <para>UI test 2026-12-29, GR-8: the target of an UPDATE or DELETE that names an alias of its own FROM clause is judged by
+    /// the table that alias names, so <c>UPDATE w … FROM #work AS w JOIN …</c> is scratch space; one that names a CTE is judged by
+    /// the tables the CTE reads (<c>WITH r AS (SELECT …, ROW_NUMBER() … FROM #work) DELETE FROM r</c>). Only there: the target of
+    /// <c>OUTPUT … INTO</c> is never an alias or a CTE, and that of an INSERT or a MERGE is not looked up.</para>
     /// </summary>
     private sealed class Writes : TSqlFragmentVisitor
     {
-        private readonly HashSet<string> _taken = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference?> _targets = new();
+        private readonly List<CommonTableExpression> _ctes = new();   // as WITH lists them: a CTE sees the ones before it
+        private readonly List<string> _aliases = new();
+        private readonly List<(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? Table, UpdateDeleteSpecificationBase? Write)> _targets = new();
 
         /// <summary>True when the statement writes anything other than scratch space.</summary>
-        public static bool ReachPermanent(TSqlFragment statement)
+        /// <param name="hint">The one permanent target may be a scratch table named in another letter case: how to write it.</param>
+        public static bool ReachPermanent(TSqlFragment statement, out string? hint)
         {
             var writes = new Writes();
             statement.Accept(writes);
-            return writes._targets.Exists(t => !writes.IsScratch(t));
+            var permanent = writes._targets.Where(t => !writes.IsScratch(t.Table, t.Write)).ToList();
+            hint = permanent.Count == 1 ? writes.HintFor(permanent[0].Table, permanent[0].Write) : null;
+            return permanent.Count > 0;
         }
 
         public override void Visit(TSqlFragment fragment)
         {
             switch (fragment)
             {
-                case CommonTableExpression { ExpressionName.Value: { } cte }:
-                    _taken.Add(cte);
+                case CommonTableExpression { ExpressionName.Value: not null } cte:
+                    _ctes.Add(cte);
                     break;
                 case TableReferenceWithAlias { Alias.Value: { } alias }:
-                    _taken.Add(alias);
+                    _aliases.Add(alias);
                     break;
                 case DataModificationSpecification write:
-                    _targets.Add(write.Target);
-                    if (write.OutputIntoClause != null) _targets.Add(write.OutputIntoClause.IntoTable);
+                    _targets.Add((write.Target, write as UpdateDeleteSpecificationBase));
+                    if (write.OutputIntoClause != null) _targets.Add((write.OutputIntoClause.IntoTable, null));
                     break;
             }
             base.Visit(fragment);
         }
 
-        private bool IsScratch(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? target) => target switch
+        private bool IsScratch(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? target, UpdateDeleteSpecificationBase? write)
         {
-            VariableTableReference => true,
-            NamedTableReference named => IsTemp(named.SchemaObject) && !_taken.Contains(named.SchemaObject.BaseIdentifier.Value),
-            _ => false,
-        };
+            if (write != null && OnePartName(target) is { } name)
+            {
+                // The exact spelling only: in a case-sensitive database another spelling is the name of a table.
+                var from = Tables(write.FromClause?.TableReferences).ToList();
+                var named = from.Where(t => t is TableReferenceWithAlias { Alias.Value: { } alias } && string.Equals(alias, name, StringComparison.Ordinal)).ToList();
+                if (named.Count > 0) return named.TrueForAll(t => IsScratchTable(t, _ctes.Count));
+                if (CteNamed(name, _ctes.Count) is var cte && cte >= 0 && IsNoOtherTable(name, from)) return IsScratchCte(cte);
+            }
+            return IsScratchTable(target, 0) && !_aliases.Exists(a => MayBeTheTempName(a, TempName(target)));
+        }
+
+        /// <summary>Whether a CTE's name can mean only the CTE. SQL Server takes a table of FROM with that name first, whatever its
+        /// schema and also behind an alias: <c>WITH r AS (… #t) UPDATE r … FROM dbo.r AS x</c> writes dbo.r.</summary>
+        private static bool IsNoOtherTable(string cte, List<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference> from) =>
+            from.TrueForAll(t => string.Equals(OnePartName(t), cte, StringComparison.Ordinal) || !MayBeCalled(t, cte));
+
+        /// <summary>A table variable, a <c>#temp</c> table no CTE may stand for, or one of the first <paramref name="ctes"/> CTEs
+        /// when that reads only such tables.</summary>
+        private bool IsScratchTable(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? table, int ctes)
+        {
+            if (table is VariableTableReference) return true;
+            if (OnePartName(table) is { } name && CteNamed(name, ctes) is var cte && cte >= 0) return IsScratchCte(cte);
+            return TempName(table) is { Length: > 0 } temp && !_ctes.Exists(c => MayBeTheTempName(c.ExpressionName.Value, temp));
+        }
+
+        /// <summary>A write through a CTE changes a table of its FROM clause: scratch space when every one of them is. A UNION, a
+        /// derived table or a function in it is a doubt.</summary>
+        private bool IsScratchCte(int cte)
+        {
+            var tables = Tables((_ctes[cte].QueryExpression as QuerySpecification)?.FromClause?.TableReferences).ToList();
+            return tables.Count > 0 && tables.TrueForAll(t => IsScratchTable(t, cte));
+        }
+
+        private int CteNamed(string name, int count) =>
+            _ctes.FindIndex(0, count, c => string.Equals(c.ExpressionName.Value, name, StringComparison.Ordinal));
+
+        /// <summary>The name of a table written without a schema; null for anything else.</summary>
+        private static string? OnePartName(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? table) =>
+            table is NamedTableReference { SchemaObject: { SchemaIdentifier: null, DatabaseIdentifier: null, ServerIdentifier: null } name }
+                ? name.BaseIdentifier?.Value : null;
+
+        private static string TempName(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? table) =>
+            table is NamedTableReference { SchemaObject: { } name } && IsTemp(name) ? name.BaseIdentifier.Value : string.Empty;
+
+        /// <summary>Whether SQL Server may know a table of FROM by this name: its alias or its own name. Doubtful when it has neither,
+        /// or when a name is not plain ASCII (an accent or a width that the collation ignores).</summary>
+        private static bool MayBeCalled(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference table, string name)
+        {
+            var alias = (table as TableReferenceWithAlias)?.Alias?.Value;
+            var own = table switch
+            {
+                NamedTableReference named => named.SchemaObject?.BaseIdentifier?.Value,
+                SchemaObjectFunctionTableReference function => function.SchemaObject?.BaseIdentifier?.Value,
+                VariableTableReference { Variable.Name: { } variable } => variable,
+                _ => null,
+            };
+            return (alias == null && own == null) || MayBeThisName(alias) || MayBeThisName(own);
+
+            bool MayBeThisName(string? called) => called != null && (!IsPlain(called) || !IsPlain(name) || SamePlainName(called, name));
+        }
+
+        /// <summary>UI test 2026-12-29, GR-8: the target is an alias or a CTE of scratch space in another letter case. AKML does not
+        /// know the database's collation, so it stays a table; the refusal says what to write.</summary>
+        private string? HintFor(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? target, UpdateDeleteSpecificationBase? write)
+        {
+            if (write == null || OnePartName(target) is not { } name) return null;
+            var from = Tables(write.FromClause?.TableReferences).ToList();
+            var alias = from.Find(t =>
+                t is TableReferenceWithAlias { Alias.Value: { } a } && Misspelt(a) && IsScratchTable(t, _ctes.Count)) as TableReferenceWithAlias;
+            if (alias != null) return AkmlSql.Core.Team.StatementRefusalTexts.ReadAsATable(name, alias.Alias.Value);
+            var cte = _ctes.FindIndex(c => Misspelt(c.ExpressionName.Value));
+            return cte >= 0 && IsScratchCte(cte) && IsNoOtherTable(_ctes[cte].ExpressionName.Value, from)
+                ? AkmlSql.Core.Team.StatementRefusalTexts.ReadAsATable(name, _ctes[cte].ExpressionName.Value) : null;
+
+            bool Misspelt(string other) => IsPlain(other) && IsPlain(name) && SamePlainName(other, name) && !string.Equals(other, name, StringComparison.Ordinal);
+        }
+
+        /// <summary>The tables a FROM clause joins, not those inside its subqueries.</summary>
+        private static IEnumerable<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference> Tables(
+            IEnumerable<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference>? references) => references == null
+            ? Enumerable.Empty<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference>() : references.SelectMany(r => r switch
+        {
+            JoinTableReference join => Tables(new[] { join.FirstTableReference, join.SecondTableReference }),
+            JoinParenthesisTableReference parenthesis => Tables(new[] { parenthesis.Join }),
+            OdbcQualifiedJoinTableReference odbc => Tables(new[] { odbc.TableReference }),
+            _ => new[] { r },
+        });
+
+        /// <summary>
+        /// Whether SQL Server may take a CTE or an alias for the <c>#temp</c> name. It compares names with the database's
+        /// collation, where <c>[＃w]</c> (full width), <c>[#ẃ]</c>, <c>[#w ]</c> and a name with a character without a weight can
+        /// all equal <c>#w</c>, and then writes the table behind it. Names in plain ASCII are compared; any other name is a doubt
+        /// when it holds a character that some collation takes for the number sign (checked against all of them).
+        /// </summary>
+        private static bool MayBeTheTempName(string name, string temp) =>
+            IsPlain(name) && IsPlain(temp)
+                ? SamePlainName(name, temp)
+                : name.IndexOfAny(NumberSigns) >= 0;
+
+        private static bool SamePlainName(string one, string other) =>
+            string.Equals(one.TrimEnd(' '), other.TrimEnd(' '), StringComparison.OrdinalIgnoreCase);
+
+        private static readonly char[] NumberSigns = { '#', '\uFF03', '\u061E', '\u2057' };
+
+        private static bool IsPlain(string name) => name.All(c => c is >= ' ' and <= '~');
     }
 
     private static readonly HashSet<Type> ReadStatements = new()
@@ -384,7 +505,9 @@ public sealed class TsqlStatementClassifier
         "CREATE", "ALTER", "DROP", "BULK", "ENABLE", "DISABLE", "BACKUP", "RESTORE", "TRUNCATE",
     };
 
-    /// <summary>The statement's first one or two keywords, in capitals: <c>UPDATE</c>, <c>CREATE TABLE</c>, <c>EXEC</c>.</summary>
+    /// <summary>The statement's first one or two keywords, in capitals: <c>UPDATE</c>, <c>CREATE TABLE</c>, <c>EXEC</c>. A procedure
+    /// called without EXEC has none: <c>EXEC</c> and its name as typed (UI test 2026-12-29, GR-16), so a mistyped keyword, which
+    /// SQL Server reads as such a call, is named as well.</summary>
     internal static string VerbOf(TSqlStatement statement)
     {
         var words = new List<string>();
@@ -416,10 +539,17 @@ public sealed class TsqlStatementClassifier
         // Live QA cycle 2 (M3): EXECUTE AS changes who the session is; it is not a procedure call.
         if (statement is ExecuteAsStatement) return "EXECUTE AS";
         if (first is "EXEC" or "EXECUTE") return "EXEC";
+        if (CalledProcedure(statement) is { } called) return "EXEC " + TextOf(called);
         if (first == "UPDATE" && words.Count > 1 && words[1] == "STATISTICS") return "UPDATE STATISTICS";
         if (!TwoWordVerbs.Contains(first) || words.Count < 2) return first;
         // CREATE OR ALTER PROCEDURE reads as CREATE PROCEDURE.
         if (first == "CREATE" && words[1] == "OR" && words.Count > 3) return "CREATE " + words[3];
         return first + " " + words[1];
     }
+
+    /// <summary>A fragment as it was typed, without spaces between its parts and without comments.</summary>
+    private static string TextOf(TSqlFragment fragment) => string.Concat(fragment.ScriptTokenStream
+        .Skip(fragment.FirstTokenIndex).Take(fragment.LastTokenIndex - fragment.FirstTokenIndex + 1)
+        .Where(t => t.TokenType is not (TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment))
+        .Select(t => t.Text));
 }

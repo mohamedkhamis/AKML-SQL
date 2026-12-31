@@ -66,6 +66,16 @@ Never-activated and named-pipe content routing stays classic.
 publishing invalidates the cache so the next request sees shared changes. Account deletion removes that user's
 private content directory and preferences. Shared files are owned by the team and survive deletion of the publisher.
 
+### As built after the UI test of 2026-12-29: snippet files (SN-1, SN-3)
+
+A snippet is identified by the id in its file, not by the file name. A new snippet is written to
+`{shortcode}.akmlsnippet`, or to `{shortcode}.{id}.akmlsnippet` when another snippet has that file; a changed shortcode
+writes the new file and then deletes the old one. Existing file names stay valid, and there is no migration. When several
+files hold one id (earlier versions left the old file behind), the last one modified keeps it and the others are listed as
+snippets of their own, so nothing is hidden or deleted; the user removes what is not wanted. The classic and the desktop
+folder follow the same rules. An import reads the folder once, however many snippets the file has. Of two snippets for one kind of
+server that share a shortcode, the one typed in the editor is the snippet whose file is named after the shortcode alone.
+
 **Uninstall** keeps the Team store, as it keeps all machine data. The uninstall summary names the folder.
 
 ## 2. Secrets
@@ -186,7 +196,8 @@ AkmlSql.Engine.exe team <verb> [--config "<path to config.json>"]
 4. Stop the service.
 5. Rename the current `team\` to `team.before-restore-{yyyyMMdd-HHmmss}`.
 6. Extract the backup, protect the master key with this machine's DPAPI, and end every session row
-   (`restored`).
+   (`restored`). The restore's time goes into `metadata` (`restored_utc`), so sessions that began after the backup get
+   the same reason (UI test 2026-12-29, AD-22).
 7. Insert `backup.restored` into `audit.db`.
 8. Move the previous folder's `backups\` (the default backup folder, §3) into the restored `team\`.
 9. Start the service.
@@ -262,3 +273,51 @@ backups: the archives of the default folder are in the restored store's `team\ba
 
   The verb reads only. On an activated store it writes its usual `support.status` audit entry (§4), under the
   account that ran setup; on a never-activated store it writes nothing.
+
+### As built after the UI test of 2026-12-29 (backups and the support tool)
+
+- **Network folders (AD-24).** The folder rule judges the normalised path (`Path.GetFullPath`, text only), before any
+  file-system call. Every mix of slashes (`/\host\share`, `\/host/share`) and the device forms (`\\?\UNC\`, `\\.\UNC\`)
+  is refused like `\\host\share`. Junctions are looked for from the drive downwards, so nothing below one is opened.
+  A share that an earlier version stored makes backups fail with "The backup folder is on another computer." and the rule.
+- **Why a folder is refused (ER-6).** Every refusal names its one reason (`BackupFolderException`, checked in this order): a path in
+  quotes, as "Copy as path" in Windows gives it (the quotes are not taken off for the administrator); not a full path; a network
+  folder; the `\\?\` forms and names ending with a dot or a space (Windows itself drops one dot before a backslash);
+  characters Windows does not allow; too long; a file in the path; a link; no such drive; the Team folder; the web files; then, from making and writing to the folder, no access for the server's Windows account, a full or a write-protected
+  disk. The rules are the ones above; nothing is accepted that was refused before. No Windows error text and no path but the
+  typed one is shown. A backup that fails for one of them stores "The backup folder cannot be used." and the reason in
+  `last_error`; a full disk says where a backup needs space.
+- **Settings in the audit log (AD-18).** A passphrase that was set and a folder that was changed are recorded:
+  `backup.passphrase_changed` and `backup.folder_changed` (ipc-team.md §6). The passphrase itself never is. Saving
+  the folder that is already stored records nothing.
+- **A wrong command (AD-47)** prints what is wrong and the usage line of that verb, and ends with exit code 1 before
+  anything is opened: an unknown option, a word that is no option, a missing or repeated value, no `--user` or `--file`.
+  An explicit `--config` file that does not exist is refused too, except by `restore`, which may fill an empty server.
+- **A browser that switches before the poll (LE-7).** Turning Team mode on or off in a browser first applies what the tool
+  changed since the last poll, with everything the poll does for it, and answers from the new state ("Team mode is already on.").
+  A caller whose session the tool has just ended is refused.
+- **Prompts.** `on` prints "Owner password (standard input):" and "Backup passphrase (standard input):" the first time,
+  as `restore` does, and later "Owner password for X (standard input):" alone. They go to standard output; the input
+  protocol is unchanged.
+- **`on` with an owner.** Once there is an owner, `--owner` and `--display` may only repeat what is stored, so the command of
+  the first time still works. Anything else is refused with exit code 1 and "The owner is X. …", before the password.
+- **`unlock`** says what it found: "X is unlocked.", "X was not locked.", or "X was not locked. The count of failed
+  sign-ins was cleared."; a disabled account gets a second line, because it still cannot sign in. **`status`** writes the
+  last backup as "2026-12-29 18:28 UTC".
+- **`restore` (AD-23).** `--file` may be relative to the current folder. The file is looked at before the passphrase is
+  asked for, and after the ACL:
+
+  | Case | Exit code |
+  | --- | --- |
+  | The file does not exist, or is a folder | 1 |
+  | The command was started inside the Team store (its default `backups` folder is): that folder is replaced, and the console holds it | 1 |
+  | The answer is not `RESTORE` ("Nothing was changed.") | 1 |
+  | The file is no backup, or is cut off (the chunk lengths do not lead to its end): said before the passphrase is asked for | 6 |
+  | The first chunk opened and something after it did not (a chunk, a hash, a database): "The passphrase is correct, but the backup file is damaged …" (CC-3) | 6 |
+  | The first chunk did not open: "The passphrase is not correct or the backup file is damaged.", because nothing shows which. A small store is one chunk | 6 |
+  | The Team store is in use: the text names a running engine or an open window as the likely cause | 6 |
+
+  Before `RESTORE` is asked for, the tool names the Team store it will replace or create, and says when the config file does
+  not exist. A restore that is not confirmed also removes the folders it made to unpack the backup.
+  Other failures give their reason. After a restore the tool names the folder backups now go to, because a custom
+  folder is not carried over (AD-45).

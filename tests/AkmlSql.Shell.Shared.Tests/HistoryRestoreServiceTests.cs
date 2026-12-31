@@ -76,6 +76,30 @@ namespace AkmlSql.Shell.Shared.Tests
             Assert.Equal(HistoryActions.GetEntries, request.Action);
         }
 
+        /// <summary>UI test 2026-12-29, HS-2: a PostgreSQL server's name would be taken for a SQL Server.</summary>
+        [Fact]
+        public async Task A_postgresql_query_reopens_without_a_connection()
+        {
+            var run = Build(s =>
+            {
+                s.Tabs.RestoreOnStartup = "always";
+                s.History.ReconnectRestoredQueries = true;
+            });
+            run.Fake.Respond<HistoryActionRequest>(MessageTypes.HistoryAction, _ => new HistoryActionResponse
+            {
+                Success = true,
+                Entries = new[]
+                {
+                    new HistoryEntryDto { Id = 2, SqlText = "select 2", Server = "db.example", Database = "sales", Kind = 1 },
+                    new HistoryEntryDto { Id = 1, SqlText = "SELECT 1", Server = "(local)", Database = "Northwind" },
+                },
+            });
+
+            Assert.Equal(2, await run.Service.RestoreAsync(new long[] { 2, 1 }));
+
+            Assert.Equal(new[] { (2L, false), (1L, true) }, run.Opened.Select(o => (o.Entry.Id, o.Reconnect)).ToArray());
+        }
+
         [Fact]
         public async Task Prompt_asks_and_reopens_only_the_chosen_queries()
         {

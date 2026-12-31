@@ -298,6 +298,40 @@ public sealed class ResultsGridTests
         Assert.Null(await header.GetAttributeAsync("aria-sort"));
     }
 
+    /// <summary>UI test 2026-12-29 (GR-2, GR-13): editing a value of two lines removed its line break; a key cell refused without a word.</summary>
+    [SkippableFact]
+    public async Task A_value_of_several_lines_keeps_its_line_breaks_and_a_key_cell_says_why_it_cannot_be_edited()
+    {
+        await using var s = await WebAppFixture.WithSqlOrSkipAsync(_output);
+        var table = "akml_e2e_lines_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        await s.ExecuteAsync($"CREATE TABLE dbo.{table} (id int IDENTITY PRIMARY KEY, note nvarchar(100) NULL); " +
+                             $"INSERT dbo.{table} (note) VALUES (N'one' + CHAR(13) + CHAR(10) + N'two');");
+        try
+        {
+            await s.ExecuteAsync($"SELECT id, note FROM dbo.{table};");
+            await Assertions.Expect(Cell(s.Page, 0, 0)).ToHaveAttributeAsync("aria-readonly", "true");
+            await Cell(s.Page, 0, 0).DblClickAsync();
+            await Assertions.Expect(s.Page.Locator(".akml-toast").First).ToContainTextAsync("The server numbers id itself");
+
+            await Cell(s.Page, 0, 1).DblClickAsync();
+            var input = s.Page.Locator("[data-testid='results-cell-input']");
+            await Assertions.Expect(input).ToHaveValueAsync("one\ntwo");
+            await input.PressAsync("Control+End");
+            await input.PressAsync("Shift+Enter");
+            await s.Page.Keyboard.TypeAsync("three");
+            await input.PressAsync("Enter");
+            await s.Page.ClickAsync("[data-testid='results-apply']");
+            await Assertions.Expect(s.Page.Locator("[data-testid='results-applybar']")).ToHaveCountAsync(0, new() { Timeout = 30_000 });
+
+            await s.ExecuteAsync($"SELECT CONVERT(varchar(60), CONVERT(varbinary(60), CONVERT(varchar(60), note)), 2) AS b FROM dbo.{table};");
+            await Assertions.Expect(Cell(s.Page, 0, 0)).ToHaveTextAsync("6F6E650D0A74776F0D0A7468726565");
+        }
+        finally
+        {
+            await s.ExecuteAsync($"DROP TABLE IF EXISTS dbo.{table};");
+        }
+    }
+
     [SkippableFact]
     public async Task Editing_selects_first_marks_invalid_cells_and_Apply_persists_date_and_money()
     {
@@ -399,6 +433,32 @@ public sealed class ResultsGridTests
             await s.Page.ClickAsync("[data-testid='dialog-confirm']");
             await Assertions.Expect(s.Page.Locator("[data-testid='results-applybar']")).ToHaveCountAsync(0, new() { Timeout = 30_000 });
             await Assertions.Expect(Cell(s.Page, 0, 1)).ToHaveTextAsync("alpha");
+        }
+        finally
+        {
+            await CleanUpAsync(s, $"DROP TABLE IF EXISTS dbo.{table};");
+        }
+    }
+
+    /// <summary>UI test 2026-12-29, RT-9: F5 typed in a cell that is still open ran the query, and the value was gone without a question.</summary>
+    [SkippableFact]
+    public async Task Running_a_query_from_a_cell_that_is_still_open_asks_first()
+    {
+        await using var s = await WebAppFixture.WithSqlOrSkipAsync(_output);
+        var table = "akml_e2e_open_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        await s.ExecuteAsync($"CREATE TABLE dbo.{table} (id int IDENTITY PRIMARY KEY, name nvarchar(50) NULL); INSERT dbo.{table} (name) VALUES (N'alpha');");
+        try
+        {
+            await s.ExecuteAsync($"SELECT id, name FROM dbo.{table};");
+            await Cell(s.Page, 0, 1).ClickAsync();
+            await s.Page.Keyboard.TypeAsync("changed");
+
+            await s.Page.Keyboard.PressAsync("F5");
+
+            await Assertions.Expect(s.Page.Locator("[data-testid='dialog-title']")).ToContainTextAsync("Discard 1 pending edit");
+            await s.Page.ClickAsync("[data-testid='dialog-cancel']");
+            await Assertions.Expect(Cell(s.Page, 0, 1)).ToHaveTextAsync("changed");
+            await Assertions.Expect(s.Page.Locator("[data-testid='results-applybar']")).ToBeVisibleAsync();
         }
         finally
         {

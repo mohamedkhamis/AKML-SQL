@@ -11,6 +11,9 @@
 //   * Capture phase (addEventListener(..., true)) means we see the event before CodeMirror's
 //     own keymap can swallow or act on it.
 
+import { focusAwaitedTitle, suppressEnterDefault } from './akml-ui.js';
+export { contrastThemeOn } from './akml-theme.js';
+
 let _dotNetRef = null;
 let _listener = null;
 // Captured synchronously at keydown time (focus is still wherever the user was — CodeMirror,
@@ -36,6 +39,11 @@ export function init(dotNetRef) {
         // SYNCHRONOUS — must run before the await below to beat the native Print dialog.
         e.preventDefault();
         e.stopPropagation();
+        // The change-password page covers everything, the palette too, which would take the keyboard unseen (UI test 2026-12-29, AD-2).
+        if (document.querySelector('.akml-password-due')) return;
+
+        // Team mode: the page is covered while the server is out of reach (TeamGate); nothing in it opens.
+        if (document.querySelector?.('.akml-team-workspace[inert]')) return;
 
         const commandMode = e.shiftKey;            // Shift = Actions-first command mode
         // Stash focus ONLY when it's outside the palette. Re-pressing Ctrl/Cmd+P while the palette
@@ -57,7 +65,8 @@ export function init(dotNetRef) {
 
 /**
  * Restore focus to whatever held it when the palette opened (typically the CodeMirror editor).
- * Called by CommandPalette.razor on close. Safe no-op if the element is gone.
+ * Called by CommandPalette.razor on close. When the element is gone with its page or section, the title may be waiting for the
+ * focus (UI test 2026-12-29, PO-4).
  */
 export function restoreFocus() {
     const el = _focusBeforeOpen;
@@ -67,6 +76,7 @@ export function restoreFocus() {
             el.focus();
         }
     } catch { /* element detached — nothing to restore */ }
+    focusAwaitedTitle(document.querySelector('.akml-cmd-panel'));
 }
 
 /** Trap the palette's non-printable navigation keys ON THE SEARCH INPUT so the browser's own
@@ -77,10 +87,13 @@ export function restoreFocus() {
  *  unconditional @onkeydown:preventDefault would also suppress keydown→beforeinput and break
  *  typing, which is why this is a targeted native listener, not a Blazor directive.)
  *  Attached to the specific input element passed in; when the palette closes the element leaves
- *  the DOM and the listener is GC'd with it — no leak, no manual removal. Idempotent per element. */
+ *  the DOM and the listener is GC'd with it — no leak, no manual removal. Idempotent per element.
+ *  Enter runs the command on the key-down and the palette closes, so its default goes too: the same press typed a blank line
+ *  into the editor, which has the focus by then (UI test 2026-12-29, LQ-4). */
 export function trapKeys(inputEl) {
     if (!inputEl || inputEl.dataset.akmlTrapped === '1') return;
     inputEl.dataset.akmlTrapped = '1';
+    suppressEnterDefault(inputEl);
     inputEl.addEventListener('keydown', (e) => {
         if (e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault();   // Blazor's @onkeydown handler still runs and owns the behaviour

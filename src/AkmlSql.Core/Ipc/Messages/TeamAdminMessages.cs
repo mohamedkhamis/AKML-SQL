@@ -45,6 +45,12 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>The backup passphrase (FR-006b). Never stored; only the key derived from it is.</summary>
         [Key(3)] public string? BackupPassphrase { get; set; }
+
+        /// <summary>
+        /// The browser that turns Team mode on, for its session in the owner's list (UI test 2026-12-29, SI-6). Null from an
+        /// older page: the session is then called "Turned Team mode on".
+        /// </summary>
+        [Key(4)] public string? BrowserLabel { get; set; }
     }
 
     /// <summary>Engine → Web (246).</summary>
@@ -61,6 +67,19 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(3)] public AccountDto? Account { get; set; }
 
         [Key(4)] public string? Message { get; set; }
+
+        /// <summary>UI test 2026-12-29, SI-9: beside each of <see cref="Problems"/>, the <see cref="TeamEnableFields"/> it is about.
+        /// Null from an older engine.</summary>
+        [Key(5)] public string[]? ProblemFields { get; set; }
+    }
+
+    /// <summary>What a problem of <see cref="TeamEnableResponse"/> is about; empty for none of them.</summary>
+    public static class TeamEnableFields
+    {
+        public const string Username = "username";
+        public const string DisplayName = "display_name";
+        public const string Password = "password";
+        public const string Passphrase = "passphrase";
     }
 
     /// <summary>Web → Engine (247).</summary>
@@ -262,6 +281,12 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(3)] public string? NewPassword { get; set; }
 
         [Key(4)] public ConnectionGrantDto[] Grants { get; set; } = Array.Empty<ConnectionGrantDto>();
+
+        /// <summary>
+        /// <c>setGrants</c>: the <see cref="SharedConnectionAdminResponse.GrantsVersion"/> the change was made from; the list is
+        /// kept as it is when it changed since. Null, as a page from before this key sends: no check.
+        /// </summary>
+        [Key(5)] public string? GrantsVersion { get; set; }
     }
 
     public static class SharedConnectionAdminActions
@@ -307,6 +332,12 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(10)] public string? Options { get; set; }
 
         [Key(11)] public int RowVersion { get; set; }
+
+        /// <summary>
+        /// Response only, SQL Server: the server is the AKML server's own computer (by its machine name too, which a browser cannot
+        /// know). The engine never validates the certificate of such a server, whatever <see cref="Options"/> say.
+        /// </summary>
+        [Key(12)] public bool OnEngineComputer { get; set; }
     }
 
     public static class ConnectionKinds
@@ -384,6 +415,9 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(5)] public bool Conflict { get; set; }
 
         [Key(6)] public string? Message { get; set; }
+
+        /// <summary>Which list <see cref="Grants"/> is (<c>get</c>, <c>getGrants</c>, <c>setGrants</c>), to send back with a change of it. Null from engines before this key.</summary>
+        [Key(7)] public string? GrantsVersion { get; set; }
     }
 
     // ---------------------------------------------------------------- Policy (255/256)
@@ -540,6 +574,12 @@ namespace AkmlSql.Core.Ipc.Messages
 
         /// <summary>Snapshot returned by the first page; new writes are excluded from later pages.</summary>
         [Key(9)] public long? SnapshotId { get; set; }
+
+        /// <summary>
+        /// UI test 2026-12-29, AD-21: only entries that failed or were refused. False, as a page from before this key sends: every
+        /// outcome. An engine from before it answers every outcome too, and without <see cref="AuditSearchResponse.FailedOnly"/>.
+        /// </summary>
+        [Key(10)] public bool FailedOnly { get; set; }
     }
 
     /// <summary>Engine → Web (260).</summary>
@@ -553,6 +593,9 @@ namespace AkmlSql.Core.Ipc.Messages
         [Key(2)] public long SnapshotId { get; set; }
 
         [Key(3)] public string? Message { get; set; }
+
+        /// <summary><see cref="AuditSearchRequest.FailedOnly"/> was asked and applied.</summary>
+        [Key(4)] public bool FailedOnly { get; set; }
     }
 
     [MessagePackObject]

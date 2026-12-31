@@ -14,6 +14,16 @@ internal sealed class ExecutionAudit(TeamServices team)
     {
         if (!team.WebMode || !team.Mode.IsActivated || TeamPrincipal.Current is not { } principal) return null;
         var session = team.Context?.Sessions.GetSession(sessionId);
+        (var connection, var server, database) = PlaceOf(team, session, connectionString, database);
+        return new() { Event = name, Outcome = outcome, UserId = principal.UserId, ConnectionName = connection,
+            Server = server, Database = database, StatementText = sql, StatementKind = session?.Kind };
+    }
+
+    /// <summary>Where a statement ran or was refused, as the log names it: the shared connection's name (the server of a personal
+    /// connection), the server and the database.</summary>
+    internal static (string? Connection, string? Server, string? Database) PlaceOf(
+        TeamServices team, AkmlSql.Engine.Server.SessionState? session, string? connectionString, string? database)
+    {
         string? server = null;
         try
         {
@@ -30,8 +40,7 @@ internal sealed class ExecutionAudit(TeamServices team)
         }
         catch (ArgumentException) { /* Invalid connection syntax is reported by the execution handler. */ }
         var connection = session?.SharedConnectionId is { } id ? team.Connections.Shared.Get(id)?.Name ?? session.SharedConnectionName : server;
-        return new() { Event = name, Outcome = outcome, UserId = principal.UserId, ConnectionName = connection,
-            Server = server, Database = database, StatementText = sql, StatementKind = session?.Kind };
+        return (connection, server, database);
     }
     internal long Begin(ExecuteQueryRequest request, string connection, string? database) =>
         Event(request.SessionId, connection, database, AuditEvents.StatementRun, AuditOutcomes.Started, request.Sql) is { } entry ? team.Audit.Write(entry) : 0;
@@ -52,8 +61,10 @@ internal sealed class ExecutionAudit(TeamServices team)
             })
             : 0;
 
+    /// <summary>UI test 2026-12-29, GR-6: edits whose connection dropped during the commit (<c>Disconnected</c>) may have been saved,
+    /// so their entry does not say that they failed.</summary>
     internal void CompleteApply(long id, ApplyChangesResult result, long duration) =>
-        team.Audit.Complete(id, Outcome(result.Status), result.Results.Sum(r => (long)r.RowsAffected), duration, null);
+        team.Audit.Complete(id, result.Status == ExecuteStatus.Disconnected ? AuditOutcomes.Unknown : Outcome(result.Status), result.Results.Sum(r => (long)r.RowsAffected), duration, null);
 
     /// <summary>
     /// Review of PR #262 (R33): completing an entry after the run. The statements have run and the reply is built; an audit

@@ -1,18 +1,34 @@
 // Spec 021 (web edition) -- M2 task T034. Theme bootstrap. Owns:
 //   1. OS preference detection via prefers-color-scheme (FR-005).
 //   2. The <link rel="stylesheet"> swap that loads the right theme CSS.
-//   3. The matchMedia listener that re-applies when the user changes their OS theme.
+//   3. The matchMedia listeners that re-apply when the user changes their OS theme or turns a contrast theme on or off.
 //
 // The Blazor ThemeService.cs calls into this module on startup with the user override
 // (null = follow system). The shim then applies the right CSS file and listens for OS
-// changes to keep the page in sync when the override is "System".
+// changes to keep the page in sync.
 
 const THEME_LINK_ID = 'akml-theme-css';
 // Exported for the parity test: akml-theme-boot.js (a classic script) carries the same map.
 export const THEMES = { light: 'css/themes/light.css', dark: 'css/themes/dark.css', 'high-contrast': 'css/themes/high-contrast.css' };
 
-let _osListener = null;
+const OS_QUERIES = ['(prefers-color-scheme: dark)', '(prefers-contrast: more)', '(forced-colors: active)'];
+let _listening = false;
 let _currentMode = 'system';
+
+/**
+ * The theme to show for a mode. While a Windows contrast theme is on (forced colours) it is the high-contrast one, whatever the
+ * user chose: the browser replaces the colours of Light and Dark anyway and removes the fill that marks a selected row, cell
+ * or tab, while the high-contrast theme follows the palette the user picked in Windows (UI test 2026-12-29, VA-1).
+ */
+function resolve(mode) {
+    if (contrastThemeOn()) return 'high-contrast';
+    return mode === 'system' ? detectOsTheme() : mode;
+}
+
+/** Whether a Windows contrast theme is on, so a chosen theme is kept but not shown. */
+export function contrastThemeOn() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(forced-colors: active)').matches;
+}
 
 function detectOsTheme() {
     if (typeof window.matchMedia !== 'function') return 'light';
@@ -30,7 +46,7 @@ function applyTheme(theme) {
         link.rel = 'stylesheet';
         document.head.appendChild(link);
     }
-    link.href = href;
+    if (link.getAttribute('href') !== href) link.href = href;
     document.documentElement.dataset.akmlTheme = theme;
 }
 
@@ -45,6 +61,11 @@ function remember(mode) {
     try { window.localStorage.setItem(MIRROR_KEY, mode); } catch { /* storage unavailable */ }
 }
 
+/** The mirrored mode, or null: the sign-in page keeps the theme of the person who signed out (UI test 2026-12-29, SI-15). */
+export function remembered() {
+    try { return window.localStorage.getItem(MIRROR_KEY); } catch { return null; /* storage unavailable */ }
+}
+
 /** Forget the mirror (Restore defaults): the next first paint follows the system. */
 export function forget() {
     try { window.localStorage.removeItem(MIRROR_KEY); } catch { /* storage unavailable */ }
@@ -52,32 +73,20 @@ export function forget() {
 
 /**
  * Apply a theme mode. Modes: "system" | "light" | "dark" | "high-contrast".
- * When "system" is selected, the page follows prefers-color-scheme and reacts to OS
- * changes until a different mode is chosen. With `rememberMode` the mode is mirrored for the next first paint.
+ * The page reacts to OS changes while it is open: "system" follows prefers-color-scheme and prefers-contrast,
+ * and every mode follows a Windows contrast theme. With `rememberMode` the mode is mirrored for the next first paint.
  */
 export function apply(mode, rememberMode = false) {
     _currentMode = mode ?? 'system';
     if (rememberMode) remember(_currentMode);
 
-    // Drop any existing OS listener.
-    if (_osListener) {
-        window.matchMedia('(prefers-color-scheme: dark)').removeEventListener('change', _osListener);
-        window.matchMedia('(prefers-contrast: more)').removeEventListener('change', _osListener);
-        _osListener = null;
-    }
-
-    if (_currentMode === 'system') {
-        const reapply = () => applyTheme(detectOsTheme());
-        reapply();
-        _osListener = reapply;
-        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', _osListener);
-        window.matchMedia('(prefers-contrast: more)').addEventListener('change', _osListener);
-    } else {
-        applyTheme(_currentMode);
-    }
+    applyTheme(effective());
+    if (_listening || typeof window.matchMedia !== 'function') return;
+    _listening = true;
+    for (const query of OS_QUERIES) window.matchMedia(query).addEventListener('change', () => applyTheme(effective()));
 }
 
 /** Read the effective theme (resolved to a concrete file, not "system"). */
 export function effective() {
-    return _currentMode === 'system' ? detectOsTheme() : _currentMode;
+    return resolve(_currentMode);
 }

@@ -3,43 +3,53 @@
     Smart Rename collects OriginalIdentifier + NewName; Extract Procedure collects a unit
     name; Parameterize Values needs no extra input. The parent wires the collected values
     into a RefactorPreviewRequest and runs the bridge preview/apply.
+    UI test 2026-12-29, CX-2: the first box has the keyboard, Tab stays inside, Enter in a box is Preview, Escape closes, and the
+    focus goes back; before, it stayed in the editor and what was typed went into the SQL behind the dialog.
 *@
+@using AkmlSql.Web.Shared.Library
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
 
-<div class="akml-scrim" @onclick="OnCancel" data-testid="refactor-input">
-    <div class="akml-dialog akml-rid" role="dialog" aria-modal="true" aria-labelledby="akml-rid-title" @onclick:stopPropagation="true">
+<div class="akml-scrim" @onclick="CancelAsync" data-testid="refactor-input">
+    <div @ref="_panel" class="akml-dialog akml-rid" role="dialog" aria-modal="true" aria-labelledby="akml-rid-title" tabindex="-1"
+         @onclick:stopPropagation="true" @onkeydown="OnKeyDownAsync">
         <div class="akml-dialog-header"><h2 class="akml-dialog-title" id="akml-rid-title">@Title</h2></div>
         <div class="akml-dialog-body">
             @if (NeedsOriginalIdentifier)
             {
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-rid-original">Identifier to rename</label>
-                    <input id="akml-rid-original" class="akml-input" data-testid="rid-original" value="@_original"
-                           @oninput="@(e => _original = e.Value?.ToString() ?? "")" />
+                    <input id="akml-rid-original" class="akml-input" data-testid="rid-original" value="@_original" dir="auto" spellcheck="false"
+                           aria-invalid="@(_wrong == "original" ? "true" : null)" aria-describedby="@(_wrong == "original" ? "akml-rid-error" : null)"
+                           @onkeydown="OnFieldKeyDownAsync" @oninput="@(e => _original = e.Value?.ToString() ?? "")" />
                 </div>
             }
             @if (NeedsNewName)
             {
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-rid-newname">New name</label>
-                    <input id="akml-rid-newname" class="akml-input" data-testid="rid-newname" value="@_newName"
-                           @oninput="@(e => _newName = e.Value?.ToString() ?? "")" />
+                    <input id="akml-rid-newname" class="akml-input" data-testid="rid-newname" value="@_newName" dir="auto" spellcheck="false"
+                           aria-invalid="@(_wrong == "newname" ? "true" : null)" aria-describedby="@(_wrong == "newname" ? "akml-rid-error" : null)"
+                           @onkeydown="OnFieldKeyDownAsync" @oninput="@(e => _newName = e.Value?.ToString() ?? "")" />
                 </div>
             }
             @if (NeedsUnitName)
             {
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-rid-unitname">Procedure name</label>
-                    <input id="akml-rid-unitname" class="akml-input" data-testid="rid-unitname" value="@_unitName"
-                           @oninput="@(e => _unitName = e.Value?.ToString() ?? "")" />
+                    <input id="akml-rid-unitname" class="akml-input" data-testid="rid-unitname" value="@_unitName" dir="auto" spellcheck="false"
+                           aria-invalid="@(_wrong == "unitname" ? "true" : null)" aria-describedby="@(_wrong == "unitname" ? "akml-rid-error" : null)"
+                           @onkeydown="OnFieldKeyDownAsync" @oninput="@(e => _unitName = e.Value?.ToString() ?? "")" />
                 </div>
             }
             @if (!string.IsNullOrEmpty(_error))
             {
-                <p class="akml-field-error" role="alert">@_error</p>
+                <p class="akml-field-error" id="akml-rid-error" role="alert">@_error</p>
             }
         </div>
         <div class="akml-dialog-footer">
-            <button type="button" class="akml-btn" @onclick="OnCancel">Cancel</button>
+            <button type="button" class="akml-btn" @onclick="CancelAsync">Cancel</button>
             <button type="button" class="akml-btn akml-btn--primary" data-testid="rid-preview" @onclick="SubmitAsync">Preview</button>
         </div>
     </div>
@@ -69,25 +79,78 @@
     private string _newName = string.Empty;
     private string _unitName = string.Empty;
     private string? _error;
+    private string? _wrong;   // the box the error is about
+    private ElementReference _panel;
+    private DialogFocus? _focus;
+    private bool _closed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        _focus = new DialogFocus(JS);
+        await _focus.OpenAsync(null, _panel, _panel);
+        await UiAsync("focusFirst", "input");
+    }
+
+    private async Task UiAsync(string function, params object[] args)
+    {
+        if (_focus?.Ui is not { } ui) return;
+        try { await ui.InvokeVoidAsync(function, args.Prepend(_panel).ToArray()); }
+        catch (JSDisconnectedException) { /* tab closing */ }
+        catch (JSException) { /* element gone */ }
+    }
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
+
+    private Task OnFieldKeyDownAsync(KeyboardEventArgs e) =>
+        e.Key == "Enter" && !e.Repeat && !e.IsComposing ? SubmitAsync() : Task.CompletedTask;
+
+    private async Task CancelAsync()
+    {
+        if (await CloseAsync()) await OnCancel.InvokeAsync();
+    }
+
+    /// <summary>The focus goes back first, so the preview that follows finds it where it belongs. False when it was closed already.</summary>
+    private async Task<bool> CloseAsync()
+    {
+        if (_closed) return false;
+        _closed = true;
+        if (_focus != null) await _focus.CloseAsync();
+        return true;
+    }
+
+    private async Task RefuseAsync(string field, string error)
+    {
+        (_wrong, _error) = (field, error);
+        StateHasChanged();
+        await UiAsync("focusFirstInvalid");
+    }
 
     private async Task SubmitAsync()
     {
+        if (_closed) return;
         if (NeedsOriginalIdentifier && string.IsNullOrWhiteSpace(_original))
         {
-            _error = "Enter the identifier to rename.";
+            await RefuseAsync("original", "Enter the identifier to rename.");
             return;
         }
         if (NeedsNewName && string.IsNullOrWhiteSpace(_newName))
         {
-            _error = "Enter the new name.";
+            await RefuseAsync("newname", "Enter the new name.");
             return;
         }
         if (NeedsUnitName && string.IsNullOrWhiteSpace(_unitName))
         {
-            _error = "Enter the procedure name.";
+            await RefuseAsync("unitname", "Enter the procedure name.");
             return;
         }
+        await CloseAsync();
         await OnSubmit.InvokeAsync(new RefactorInputs(_original.Trim(), _newName.Trim(), _unitName.Trim()));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_focus != null) await _focus.DisposeAsync();
     }
 
     /// <summary>The values a heavyweight refactoring dialog collects.</summary>

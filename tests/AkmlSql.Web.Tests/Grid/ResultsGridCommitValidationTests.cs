@@ -312,7 +312,7 @@ public sealed class ResultsGridCommitValidationTests : IDisposable
         Edit(cut, 0, 4, "");
 
         Assert.Contains("2 cells need a valid value", cut.Find("[data-testid=results-apply-blocked]").TextContent);
-        Assert.Equal("Enter a value or set NULL", cut.Find("[data-testid=results-cell-invalid-0-4]").GetAttribute("title"));
+        Assert.Equal("Enter a value", cut.Find("[data-testid=results-cell-invalid-0-4]").GetAttribute("title"));   // qty is NOT NULL
     }
 
     [Fact]

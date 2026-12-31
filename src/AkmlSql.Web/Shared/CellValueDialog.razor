@@ -99,7 +99,10 @@
         get
         {
             var col = "[" + ColumnName.Replace("]", "]]") + "]";
-            return IsBinary ? $"SUBSTRING({col}, 1, 8000)" : $"LEFT({col}, 8000)";
+            if (!IsBinary) return $"LEFT({col}, 8000)";
+            // UI test 2026-12-29, PO-1: a geography or another CLR type has no SUBSTRING of its own.
+            var bytes = AkmlSql.Core.Text.SqlTypeName.Parse(DeclaredType) is { BaseName.Length: > 0, IsBinary: false };
+            return $"SUBSTRING({(bytes ? $"CONVERT(varbinary(max), {col})" : col)}, 1, 8000)";
         }
     }
 

@@ -1997,7 +1997,7 @@ namespace AkmlSql.Shell.Shared.Formatting
                 SnapsToDevicePixels = true,
             };
             frame.SetResourceReference(Border.BackgroundProperty, ThemeTokens.SurfaceInput);
-            frame.SetResourceReference(Border.BorderBrushProperty, ThemeTokens.BorderDefault);
+            frame.SetResourceReference(Border.BorderBrushProperty, ThemeTokens.BorderControl);
 
             var host = new Grid();
             host.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -2028,7 +2028,7 @@ namespace AkmlSql.Shell.Shared.Formatting
             _searchBox.SetResourceReference(Control.ForegroundProperty, ThemeTokens.TextPrimary);
             _searchBox.SetResourceReference(TextBoxBase.CaretBrushProperty, ThemeTokens.TextPrimary);
             _searchBox.GotKeyboardFocus += (_, _) => frame.SetResourceReference(Border.BorderBrushProperty, ThemeTokens.BorderFocus);
-            _searchBox.LostKeyboardFocus += (_, _) => frame.SetResourceReference(Border.BorderBrushProperty, ThemeTokens.BorderDefault);
+            _searchBox.LostKeyboardFocus += (_, _) => frame.SetResourceReference(Border.BorderBrushProperty, ThemeTokens.BorderControl);
             Grid.SetColumn(_searchBox, 1);
 
             _searchPlaceholder = new TextBlock
@@ -3572,7 +3572,7 @@ namespace AkmlSql.Shell.Shared.Formatting
                     };
                     textBox.SetResourceReference(Control.BackgroundProperty, ThemeTokens.SurfaceInput);
                     textBox.SetResourceReference(Control.ForegroundProperty, ThemeTokens.TextPrimary);
-                    textBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderDefault);
+                    textBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderControl);
                     row.Children.Add(textBox);
                     row.Children.Add(BuildStepper(setting, textBox, isDisabled));
 
@@ -3600,7 +3600,7 @@ namespace AkmlSql.Shell.Shared.Formatting
                                         && (setting.Max == null || n <= setting.Max);
                             if (valid)
                             {
-                                textBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderDefault);
+                                textBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderControl);
                                 textBox.ToolTip = null;
                                 _viewModel.SetWorkingValue(setting.Id, int.Parse(textBox.Text));
                             }
@@ -3667,7 +3667,7 @@ namespace AkmlSql.Shell.Shared.Formatting
                     };
                     textBox.SetResourceReference(Control.BackgroundProperty, ThemeTokens.SurfaceInput);
                     textBox.SetResourceReference(Control.ForegroundProperty, ThemeTokens.TextPrimary);
-                    textBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderDefault);
+                    textBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderControl);
                     if (!isDisabled)
                     {
                         textBox.TextChanged += (_, _) =>

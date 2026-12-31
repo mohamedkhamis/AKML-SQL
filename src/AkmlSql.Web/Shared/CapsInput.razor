@@ -1,0 +1,19 @@
+@*
+    A number box of the editor toolbar (rows, timeout). The page takes or refuses what was typed (OnTyped), and the box then shows the
+    value in effect. It is bound, not drawn anew (UI test 2026-12-29, ER-7): the box that was drawn anew took the focus with it, also
+    from its neighbour, to which Tab had just gone.
+*@
+<input type="number" class="akml-caps-input" data-testid="@TestId" min="1" max="@Max" @bind:get="Shown" @bind:set="OnTyped.InvokeAsync" />
+
+@code {
+    [Parameter, EditorRequired] public string TestId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public int Max { get; set; }
+
+    /// <summary>The value in effect.</summary>
+    [Parameter, EditorRequired] public int Value { get; set; }
+
+    /// <summary>What was typed, as typed; empty for what is no number.</summary>
+    [Parameter] public EventCallback<string?> OnTyped { get; set; }
+
+    private string? Shown => Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+}

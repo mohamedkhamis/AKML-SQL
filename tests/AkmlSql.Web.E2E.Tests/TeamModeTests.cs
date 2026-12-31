@@ -63,18 +63,12 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         await using var enabler = await BrowserSession.OpenAsync(engine, "/settings/team");
 
         var page = enabler.Page;
-        await Assertions.Expect(page.GetByTestId("team-enable-form")).ToBeVisibleAsync(Slow);
-        await page.GetByTestId("team-owner-username").FillAsync(Owner);
-        await page.GetByTestId("team-owner-display").FillAsync("Mohamed Khamis");
-        await page.GetByTestId("team-owner-password").FillAsync(OwnerPassword);
-        await page.GetByTestId("team-owner-password-confirm").FillAsync(OwnerPassword);
-        await page.GetByTestId("team-passphrase").FillAsync(Passphrase);
-        await page.GetByTestId("team-passphrase-confirm").FillAsync(Passphrase);
         var clock = Stopwatch.StartNew();
-        await page.GetByTestId("team-enable").ClickAsync();
+        await TurnOnAsync(page);
 
         await Assertions.Expect(page.GetByTestId("status-account")).ToContainTextAsync("Mohamed Khamis", new() { Timeout = 60_000 });
         await Assertions.Expect(other.Page.GetByTestId("signin-page")).ToBeVisibleAsync(Slow);
+        await Assertions.Expect(other.Page.GetByTestId("signin-reason")).ToContainTextAsync("Team mode was turned on");
         output.WriteLine($"SC-001: turned on and signed in as the owner in {clock.Elapsed.TotalSeconds:0.0} s.");
         await using var admin = await TeamTestClient.SignInAsync(engine.Port, Owner, OwnerPassword);
         await admin.CreateUserAsync("ana", Temporary, BuiltInRoles.Analyst);
@@ -82,6 +76,61 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         await Assertions.Expect(other.Page.GetByTestId("password-change-page")).ToBeVisibleAsync(Slow);
         output.WriteLine($"SC-001: enable click, account creation and the other browser's first sign-in in {clock.Elapsed.TotalSeconds:0.0} s (two local contexts; physical LAN check is V24).");
         Assert.True(clock.Elapsed < TimeSpan.FromMinutes(5));
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, SI-2: the queries that were open when Team mode is turned on are offered with their text. After Import
+    /// the query is open in the owner's own tabs, also after a reload, and the question does not come back.
+    /// </summary>
+    [Fact]
+    public async Task V2_a_query_typed_before_team_mode_is_offered_and_open_after_the_import()
+    {
+        const string typed = "SELECT 'typed before Team mode' AS Kept;";
+        using var bundle = new EngineServedBundle();
+        await using var engine = await SandboxEngine.StartAsync(webRoot: bundle.Root);
+        await using var session = await BrowserSession.OpenAsync(engine);
+        var page = session.Page;
+        await session.TypeInEditorAsync(typed);
+        await session.WaitForSavedTabAsync("typed before Team mode");
+
+        await page.GotoAsync(session.Origin + "/settings/team");
+        await TurnOnAsync(page);
+        await Assertions.Expect(page.GetByTestId("status-account")).ToContainTextAsync("Mohamed Khamis", new() { Timeout = 60_000 });
+        await session.DismissFirstSignInNoticeAsync();
+
+        var question = page.GetByTestId("legacy-import-dialog");
+        await Assertions.Expect(question).ToBeVisibleAsync(Slow);
+        await Assertions.Expect(question).ToContainTextAsync("1 open query tab with its text: SQLQuery1");
+        await page.GetByTestId("legacy-import-accept").ClickAsync();
+        await Assertions.Expect(question).ToHaveCountAsync(0, new() { Timeout = 60_000 });
+
+        var editor = page.Locator("[data-testid='sql-editor'] .cm-content");
+        for (var visit = 0; visit < 2; visit++)   // the second visit is a reload: the tab was saved in the owner's own records
+        {
+            await page.GotoAsync(session.Origin + "/");
+            var tab = page.GetByTestId("doc-tab").Filter(new() { HasText = "SQLQuery" });
+            await Assertions.Expect(tab.First).ToBeVisibleAsync(Slow);
+            for (var i = 0; i < await tab.CountAsync() && !(await editor.InnerTextAsync()).Contains(typed, StringComparison.Ordinal); i++)
+            {
+                await tab.Nth(i).ClickAsync();
+                await Task.Delay(300);
+            }
+            await Assertions.Expect(editor).ToContainTextAsync(typed);
+            await session.WaitForSavedTabAsync("typed before Team mode");
+        }
+        await Assertions.Expect(question).ToHaveCountAsync(0);
+    }
+
+    private static async Task TurnOnAsync(IPage page)
+    {
+        await Assertions.Expect(page.GetByTestId("team-enable-form")).ToBeVisibleAsync(Slow);
+        await page.GetByTestId("team-owner-username").FillAsync(Owner);
+        await page.GetByTestId("team-owner-display").FillAsync("Mohamed Khamis");
+        await page.GetByTestId("team-owner-password").FillAsync(OwnerPassword);
+        await page.GetByTestId("team-owner-password-confirm").FillAsync(OwnerPassword);
+        await page.GetByTestId("team-passphrase").FillAsync(Passphrase);
+        await page.GetByTestId("team-passphrase-confirm").FillAsync(Passphrase);
+        await page.GetByTestId("team-enable").ClickAsync();
     }
 
     // --- V3: signed out --------------------------------------------------------------------------------
@@ -100,7 +149,7 @@ public sealed class TeamModeTests(ITestOutputHelper output)
             Assert.Equal(0, await session.Page.Locator("nav.akml-nav").CountAsync());
             Assert.Equal(0, await session.Page.GetByTestId("sql-editor").CountAsync());
             Assert.Equal(0, await session.Page.GetByTestId("status-pill").CountAsync());
-            Assert.Equal("AKML SQL — Sign in", await session.Page.TitleAsync());
+            Assert.Equal("Sign in — AKML SQL", await session.Page.TitleAsync());
         }
     }
 
@@ -290,10 +339,12 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         Assert.Single(writes, won => won);
 
         var accountTimeout = new LocatorAssertionsToHaveAttributeOptions { Timeout = 60_000 };
-        await ana.SignInAsync("ana", AnaPassword);
-        await Assertions.Expect(ana.Page.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as ana", accountTimeout);
+        // Typed first: a tab with an empty password follows the sign-in of the other one (UI test 2026-12-29, CD-2).
         await second.GetByTestId("signin-username").FillAsync(secondUser);
         await second.GetByTestId("signin-password").FillAsync(AnaPassword);
+        await ana.SignInAsync("ana", AnaPassword);
+        await Assertions.Expect(ana.Page.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as ana", accountTimeout);
+        await Assertions.Expect(second.GetByTestId("signin-elsewhere")).ToHaveTextAsync("Another tab of this browser is signed in as ana.", new() { Timeout = 15_000 });
         await second.GetByTestId("signin-submit").ClickAsync();
         await Assertions.Expect(second.GetByTestId("status-account")).ToHaveAttributeAsync("title", "Signed in as " + secondUser, accountTimeout);
         await ana.SignOutAsync();
@@ -329,11 +380,24 @@ public sealed class TeamModeTests(ITestOutputHelper output)
 
         await session.Page.GetByTestId("nav-admin").ClickAsync();
         await Assertions.Expect(session.Page.GetByTestId("admin-users")).ToBeVisibleAsync(Slow);
-        await session.Page.GetByTestId("admin-user-disable-owner").ClickAsync();
-        await session.Page.GetByTestId("admin-user-disable-confirm").ClickAsync();
 
-        await Assertions.Expect(session.Page.GetByTestId("admin-users-message"))
-            .ToContainTextAsync("This is the last active administrator.", new() { Timeout = 30_000 });
+        // The only administrator is the person at the page. Their own row offers neither, and their roles are kept, with the reason.
+        await Assertions.Expect(session.Page.GetByTestId("admin-user-self-owner")).ToHaveTextAsync("This is your account.");
+        await Assertions.Expect(session.Page.GetByTestId("admin-user-disable-owner")).ToHaveCountAsync(0);
+        await Assertions.Expect(session.Page.GetByTestId("admin-user-delete-owner")).ToHaveCountAsync(0);
+        await session.Page.GetByTestId("admin-user-edit-owner").ClickAsync();
+        await Assertions.Expect(session.Page.GetByTestId("admin-user-role-administrator")).ToBeDisabledAsync();
+        await Assertions.Expect(session.Page.GetByTestId("admin-user-roles-note")).ToHaveTextAsync("You can't change your own roles. Ask another administrator.");
+
+        // The engine refuses it whatever the page offers.
+        await using var admin = await TeamTestClient.SignInAsync(engine.Port, Owner, OwnerPassword);
+        foreach (var action in new[] { UserAdminActions.Disable, UserAdminActions.Delete })
+        {
+            var reply = await admin.UsersAsync(new UserAdminRequest { Action = action, UserId = "owner" });
+            Assert.False(reply.Ok);
+            Assert.Contains($"You can't {action} your own account.", string.Join(" ", reply.Problems.Append(reply.Message)));
+        }
+        Assert.Equal(UserStatuses.Active, (await admin.UsersAsync(new UserAdminRequest { Action = UserAdminActions.Get, UserId = "owner" })).Users.Single().Status);
     }
 
     // --- V10: the support tool -------------------------------------------------------------------------------
@@ -375,6 +439,7 @@ public sealed class TeamModeTests(ITestOutputHelper output)
         Assert.Equal(24, original.Length);
         await page.GetByTestId("admin-user-temp-done").ClickAsync();
         await page.GetByRole(AriaRole.Row).Filter(new() { HasTextString = "erin" }).GetByRole(AriaRole.Button, new() { Name = "Reset password" }).ClickAsync();
+        await page.GetByTestId("admin-user-reset-confirm").ClickAsync();
         await Assertions.Expect(password).ToBeVisibleAsync();
         var reset = await password.InnerTextAsync();
         Assert.True(reset.Length == 24 && reset != original);

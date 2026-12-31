@@ -26,7 +26,7 @@ namespace AkmlSql.Core.Tests.Ipc
                 typeof(SignInRequest), typeof(SignInResponse), typeof(SignOutRequest), typeof(SignOutResponse),
                 typeof(AccountGetRequest), typeof(AccountGetResponse), typeof(PasswordChangeRequest), typeof(PasswordChangeResponse),
                 typeof(SessionListRequest), typeof(SessionListResponse), typeof(SessionEndRequest), typeof(SessionEndResponse),
-                typeof(AccountDto), typeof(SessionDto), typeof(AccountNoticeMessage),
+                typeof(AccountDto), typeof(SessionDto), typeof(AccountNoticeMessage), typeof(AnswerComingMessage),
                 // TeamAdminMessages.cs
                 typeof(TeamStatusRequest), typeof(TeamStatusResponse), typeof(TeamEnableRequest), typeof(TeamEnableResponse),
                 typeof(TeamDisableRequest), typeof(TeamDisableResponse), typeof(UserAdminRequest), typeof(UserEditDto),
@@ -73,6 +73,7 @@ namespace AkmlSql.Core.Tests.Ipc
             Assert.Equal(275, MessageTypes.DirectoryRequest);
             Assert.Equal(276, MessageTypes.DirectoryResponse);
             Assert.Equal(277, MessageTypes.AccountNotice);
+            Assert.Equal(278, MessageTypes.AnswerComing);
 
             // Every request is odd and its response the next number, from 231 to 276.
             var codes = typeof(MessageTypes).GetFields(BindingFlags.Public | BindingFlags.Static)
@@ -89,6 +90,45 @@ namespace AkmlSql.Core.Tests.Ipc
         }
 
         // ------------------------------------------------------------- appended keys on existing DTOs
+
+        // UI test 2026-12-29, AD-21: a page or an engine from before the "failed only" keys.
+        [Fact]
+        public void Old_audit_search_messages_read_as_every_outcome()
+        {
+            var request = MessagePackSerializer.Deserialize<AuditSearchRequest>(MessagePackSerializer.Serialize(
+                new object?[] { "u1", new[] { "sign_in" }, null, null, null, null, 100, 50, false, 7L }));
+            Assert.Equal((100, 7L), (request.Offset, request.SnapshotId!.Value));
+            Assert.False(request.FailedOnly);
+            Assert.False(MessagePackSerializer.Deserialize<AuditSearchResponse>(MessagePackSerializer.Serialize(
+                new object?[] { Array.Empty<object>(), 3, 7L, null })).FailedOnly);
+        }
+
+        // UI test 2026-12-29, ST-1: a page from before the patch key saves its whole document.
+        [Fact]
+        public void Old_preferences_request_reads_with_no_patch()
+        {
+            var legacy = MessagePackSerializer.Serialize(new object?[] { "set", "settings", "{}", null });
+            var back = MessagePackSerializer.Deserialize<PreferencesRequest>(legacy);
+            Assert.Equal("{}", back.Json);
+            Assert.Null(back.Patch);
+        }
+
+        // UI test 2026-12-29, LQ-14 and LQ-20: an engine from before does not count and names no time.
+        [Fact]
+        public void Old_library_rows_read_with_no_counts_and_no_deletion_time()
+        {
+            var folder = MessagePackSerializer.Deserialize<FolderDto>(
+                MessagePackSerializer.Serialize(new object?[] { "f1", null, "Bin", "private", "owner", "owner", null }));
+            Assert.Equal("Bin", folder.Name);
+            Assert.Null(folder.QueryCount);
+            Assert.Null(folder.SubfolderCount);
+            Assert.Null(folder.DeletedEarlierCount);
+
+            var header = MessagePackSerializer.Deserialize<QueryHeaderDto>(MessagePackSerializer.Serialize(
+                new object?[] { "q1", "f1", "Orders", null, null, null, "sqlserver", DateTimeOffset.UnixEpoch, "Ana", 3, null, true }));
+            Assert.Equal(3, header.Version);
+            Assert.Null(header.DeletedUtc);
+        }
 
         [Fact]
         public void Old_handshake_request_reads_with_no_session_token()

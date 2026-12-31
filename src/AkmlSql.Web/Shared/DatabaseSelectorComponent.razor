@@ -11,10 +11,11 @@
 @inject ISqlConnectionService Sql
 @inject INotificationService Notifications
 @inject IServiceProvider Services
+@inject Microsoft.JSInterop.IJSRuntime JS
 
 <span class="akml-db-selector">
-    <button type="button" class="akml-btn" data-testid="db-selector" disabled="@Disabled" title="@Title"
-            aria-busy="@(_busy ? "true" : null)" aria-haspopup="menu" aria-label="@($"Database: {Current}")" @onclick="OpenAsync">
+    <button type="button" class="akml-btn" data-testid="db-selector" disabled="@Disabled" title="@Title" @ref="_button"
+            aria-disabled="@(!Disabled && Busy ? "true" : null)" aria-busy="@(_busy ? "true" : null)" aria-haspopup="menu" aria-label="@($"Database: {Current}")" @onclick="OpenAsync" @onkeydown="OnKeyDownAsync">
         <Icon Name="database" Size="14" />
         <span class="akml-db-selector-name">@Current</span>
         <Icon Name="chevron-down" Size="12" />
@@ -51,26 +52,40 @@
     private IReadOnlyList<MenuItem>? _menu;
     private SqlSessionState? _menuSession;   // the query tab whose databases the open menu lists
     private double _x, _y;
+    private ElementReference _button;
 
-    private string Current => string.IsNullOrEmpty(Sql.Database) ? "No database" : Sql.Database!;
+    // UI test 2026-12-29, CN-5: a tab whose connection is gone is in no database, whatever it was in last.
+    private string Current => !Sql.IsConnected || string.IsNullOrEmpty(Sql.Database) ? "No database" : Sql.Database!;
 
     // Spec 043 (T055): the active tab's run, wherever it was started from (the page passes IsRunning; the tab's session knows too).
     private bool Busy => IsRunning || Sql.ActiveSession?.IsBusy == true;
 
     // UI review 2026-12-03, EG14: not disabled while the list loads or a switch runs (_busy): a disabled button drops focus to
     // the page body, and the menu's Escape then handed focus back to the body. A press meanwhile does nothing (OpenAsync).
-    private bool Disabled => !Sql.IsConnected || !Sql.CanChangeDatabase || Busy;
+    // Nor while a query runs (UI test 2026-12-29, ER-3): it is aria-disabled then. F5 with the focus on the box, or in its menu,
+    // left the keyboard on the page body.
+    private bool Disabled => !Sql.IsConnected || !Sql.CanChangeDatabase;
 
     private bool IsPostgres => Sql.Kind == DatabaseKind.PostgreSql;
 
     private string Title =>
         !Sql.IsConnected ? "Connect to a database server to choose a database"
+        : _bridge is { State: not BridgeState.Open } ? (_bridge.TeamMode == AkmlSql.Core.Ipc.Messages.TeamStates.On ? "Can't reach the AKML server" : "Can't reach the engine")
         : !Sql.CanChangeDatabase ? "Switching database needs a newer engine"
         : Busy ? "Wait for the current run to finish"
         : IsPostgres ? "Change the database (PostgreSQL reconnects: temporary tables and session settings are lost)"
         : "Change the database (the connection, its #temp tables and SET options are kept)";
 
-    protected override void OnInitialized() => Sql.StateChanged += OnStateChanged;
+    // UI test 2026-12-29, CB-1: when only the link went and came back the SQL connection says nothing, and the box stayed disabled.
+    private IEngineBridge? _bridge;
+    private void OnBridgeStateChanged(BridgeState state) => _ = InvokeAsync(StateHasChanged);
+
+    protected override void OnInitialized()
+    {
+        Sql.StateChanged += OnStateChanged;
+        _bridge = Services.GetService<IEngineBridge>();
+        if (_bridge != null) _bridge.StateChanged += OnBridgeStateChanged;
+    }
 
     // Review of US1 (finding 35): the menu lists one tab's databases, so another tab shown closes it.
     private void OnStateChanged() => _ = InvokeAsync(() =>
@@ -79,13 +94,15 @@
         StateHasChanged();
     });
 
-    private async Task OpenAsync(Microsoft.AspNetCore.Components.Web.MouseEventArgs e)
+    // Down opens the list too, as in a list box (ER-3). Not again for the repeats of a held key.
+    private Task OnKeyDownAsync(KeyboardEventArgs e) =>
+        e.Key == "ArrowDown" && !e.Repeat && !e.CtrlKey && !e.ShiftKey && !e.MetaKey ? OpenAsync() : Task.CompletedTask;
+
+    private async Task OpenAsync()
     {
-        if (Disabled || _busy) return;
+        if (Disabled || Busy || _busy || _menu != null) return;
         _error = null;
         _busy = true;
-        _x = e.ClientX;
-        _y = e.ClientY + 12;
         _menuSession = Sql.ActiveSession;
         StateHasChanged();
         var (ok, databases, error) = await Sql.ListDatabasesForSessionAsync(CancellationToken.None);
@@ -101,6 +118,8 @@
             StateHasChanged();
             return;
         }
+        (_x, _y) = await MenuAnchor.UnderAsync(JS, _button);
+        if (!ReferenceEquals(Sql.ActiveSession, _menuSession)) return;
         var current = Sql.Database;
         var names = new List<string>();
         if (!string.IsNullOrEmpty(current) && !databases.Contains(current, StringComparer.OrdinalIgnoreCase)) names.Add(current!);
@@ -168,5 +187,9 @@
         return await dialogs.ConfirmAsync(request);
     }
 
-    public void Dispose() => Sql.StateChanged -= OnStateChanged;
+    public void Dispose()
+    {
+        Sql.StateChanged -= OnStateChanged;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeStateChanged;
+    }
 }

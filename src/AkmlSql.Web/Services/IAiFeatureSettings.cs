@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace AkmlSql.Web.Services;
@@ -29,7 +30,7 @@ public enum AiPrivacyMode
     /// <summary>No schema at all; only the user's SQL / prompt leaves the browser.</summary>
     NoSchema = 2,
 
-    /// <summary>Full schema, but the provider is forced to a local one (Ollama / LM Studio).</summary>
+    /// <summary>Full schema, but only an agent on this computer is used (<see cref="AiProviders.RunsLocally"/>).</summary>
     FullyLocal = 3,
 }
 
@@ -77,6 +78,18 @@ public interface IAiFeatureSettings
     /// <summary>Convenience: resolve the effective disclosure mode for a feature id.</summary>
     Task<AiPrivacyMode> ResolveModeAsync(string featureId);
 
+    /// <summary>
+    /// UI test 2026-12-29, CA-2: changes one setting in what is stored now. The windows of a browser share the record: saving the copy
+    /// this window read earlier would take back what another one changed since.
+    /// </summary>
+    async Task UpdateAsync(Action<AiFeatureSettings> change)
+    {
+        await ReloadAsync().ConfigureAwait(false);
+        var settings = await GetAsync().ConfigureAwait(false);
+        change(settings);
+        await SetAsync(settings).ConfigureAwait(false);
+    }
+
     /// <summary>Spec 041 (R47): Restore defaults — delete the record.</summary>
     Task ResetAsync();
 
@@ -95,31 +108,51 @@ internal sealed class AiFeatureSettingsStore : IAiFeatureSettings
 
     private readonly IIndexedDbAdapter _store;
     private AiFeatureSettings? _cached;
+    private readonly SemaphoreSlim _updating = new(1, 1);   // two quick changes in this window: the second one reads what the first stored
 
     public AiFeatureSettingsStore(IIndexedDbAdapter store)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        Settings.SettingsStorage.SetDefaults(store, StoreNames.AiFeatureSettings, Key, JsonSerializer.Serialize(new AiFeatureSettings(), JsonOptions));
     }
 
     public async Task<AiFeatureSettings> GetAsync()
     {
         if (_cached != null) return _cached;
+        var read = await ReadAsync().ConfigureAwait(false);
+        return _cached ??= read;   // saved while the record was read: that one is newer
+    }
 
+    private async Task<AiFeatureSettings> ReadAsync()
+    {
         var raw = await _store.GetAsync(StoreNames.AiFeatureSettings, Key).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(raw))
         {
             try
             {
-                _cached = JsonSerializer.Deserialize<AiFeatureSettings>(raw, JsonOptions) ?? new AiFeatureSettings();
-                return _cached;
+                return JsonSerializer.Deserialize<AiFeatureSettings>(raw, JsonOptions) ?? new AiFeatureSettings();
             }
             catch (JsonException)
             {
                 // fall through to defaults.
             }
         }
-        _cached = new AiFeatureSettings();
-        return _cached;
+        return new AiFeatureSettings();
+    }
+
+    public async Task UpdateAsync(Action<AiFeatureSettings> change)
+    {
+        await _updating.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var before = _cached;
+            var stored = await ReadAsync().ConfigureAwait(false);
+            if (ReferenceEquals(_cached, before)) _cached = stored;   // else saved while the record was read: that one is newer
+            var settings = await GetAsync().ConfigureAwait(false);
+            change(settings);
+            await SetAsync(settings).ConfigureAwait(false);
+        }
+        finally { _updating.Release(); }
     }
 
     public async Task SetAsync(AiFeatureSettings settings)

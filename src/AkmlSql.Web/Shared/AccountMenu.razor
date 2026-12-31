@@ -6,15 +6,17 @@
     UI review 2026-12-03 (TM3, TV11, R49, R19): the menu behaves as the shared ContextMenu does and uses its classes
     (.akml-menu, .akml-menu-item, .akml-menu-scrim in shell.css, which carry the high-contrast item colours): it opens with
     focus on its first item, Up/Down/Home/End move, Escape (on the button or in the menu) closes it and hands focus back to
-    the button, and a click elsewhere or another page closes it. It stays anchored above the button (ContextMenu places a
+    the button, and a click elsewhere or another page closes it. UI test 2026-12-29, SI-17: Tab closes it too, and Enter and
+    Space act on the key-down (trapMenuKeys), so an Enter that is held does not run the first item. It stays anchored above the button (ContextMenu places a
     menu at a pointer position, which a keyboard-opened button does not have).
 *@
 @using AkmlSql.Web.Services
 @using Microsoft.AspNetCore.Components.Routing
 @using Microsoft.JSInterop
-@implements IDisposable
+@implements IAsyncDisposable
 @inject IServiceProvider Services
 @inject NavigationManager Nav
+@inject IJSRuntime JS
 
 @if (Team?.IsTeamOn == true && Team.Account is { } account)
 {
@@ -22,12 +24,14 @@
         <button type="button" class="akml-status-account-button" data-testid="status-account"
                 aria-haspopup="menu" aria-expanded="@(_open ? "true" : "false")" title="@($"Signed in as {account.Username}")"
                 @ref="_button" @onclick="ToggleAsync">
-            <span class="akml-status-account-name">@account.DisplayName</span>
+            <span class="akml-status-account-name" dir="auto">@account.DisplayName</span>
         </button>
         @if (_open)
         {
-            <span class="akml-menu-scrim" @onclick="CloseAsync"></span>
-            <ul class="akml-menu akml-account-menu" role="menu" aria-label="Account" data-testid="account-menu">
+            @* UI test 2026-12-29, CD-3: a press on the menu's edge, or one that starts beside the menu and ends elsewhere, took the
+               focus from the items, and with it Escape and the arrow keys. *@
+            <span class="akml-menu-scrim" @onclick="CloseAsync" @onmousedown:preventDefault="true"></span>
+            <ul @ref="_menu" class="akml-menu akml-account-menu" role="menu" aria-label="Account" data-testid="account-menu" @onmousedown:preventDefault="true">
                 @for (var i = 0; i < Items.Length; i++)
                 {
                     var index = i;
@@ -76,7 +80,9 @@
     private bool _open;
     private int _focused;
     private bool _focusPending;
-    private ElementReference _button;
+    private bool _signingOut;
+    private ElementReference _button, _menu;
+    private IJSObjectReference? _ui;
     private readonly ElementReference[] _itemRefs = new ElementReference[3];
     private AccountItem[] Items = Array.Empty<AccountItem>();
 
@@ -125,7 +131,11 @@
         }
         switch (e.Key)
         {
-            case "Escape": await CloseAsync(); return;
+            case "Escape":
+            case "Tab": await CloseAsync(); return;
+            // Not the repeats of the key that opened the menu, still held down.
+            case "Enter" when !e.Repeat:
+            case " " when !e.Repeat: await RunAsync(Items[_focused].Run); return;
             case "ArrowDown": Move((_focused + 1) % Items.Length); break;
             case "ArrowUp": Move((_focused - 1 + Items.Length) % Items.Length); break;
             case "Home": Move(0); break;
@@ -143,13 +153,24 @@
     {
         if (!_open || !_focusPending) return;
         _focusPending = false;
-        try { await _itemRefs[_focused].FocusAsync(); }
+        try
+        {
+            _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (!_open) return;
+            if (_ui != null)
+            {
+                await _ui.InvokeVoidAsync("trapMenuKeys", _menu);
+                await _ui.InvokeVoidAsync("keepInWindow", _menu);
+            }
+            if (_open) await _itemRefs[_focused].FocusAsync();
+        }
         catch (JSException) { /* the page is going away */ }
         catch (JSDisconnectedException) { }
     }
 
     private async Task RunAsync(Func<Task> run)
     {
+        if (!_open) return;
         // Focus goes back to the button BEFORE the command runs, so a dialog it opens returns focus there too.
         await CloseAsync();
         await run();
@@ -168,30 +189,43 @@
         return Task.CompletedTask;
     }
 
-    private async Task SignOutAsync()
+    // UI test 2026-12-29, SI-1: asked before anything is sent; the sign-out itself cannot be taken back.
+    private Task SignOutAsync() => SignOutAsync(removeData: false, LeaveQuestion.BeforeSignOut(Services));
+
+    private async Task SignOutAsync(bool removeData, DialogRequest? question)
     {
-        if (Team != null) await Team.SignOutAsync();
+        if (Team is not { } team || _signingOut) return;
+        _signingOut = true;
+        try
+        {
+            var user = team.Account?.UserId;
+            if (question != null && _dialogs != null && !await _dialogs.ConfirmAsync(question)) return;
+            // The session can end while the question is open.
+            if (team.Account?.UserId == user) await team.SignOutAsync(removeData: removeData);
+        }
+        finally { _signingOut = false; }
     }
 
-    private async Task SignOutAndRemoveAsync()
+    private Task SignOutAndRemoveAsync() => SignOutAsync(removeData: true, new DialogRequest
     {
-        if (Team == null) return;
-        var confirmed = _dialogs == null || await _dialogs.ConfirmAsync(new DialogRequest
-        {
-            Title = "Remove this browser's data",
-            Message = "Sign out and remove your tabs, layout, settings and cached schema from this browser? Your saved queries and history stay on the AKML server.",
-            ConfirmLabel = "Sign out and remove",
-            Destructive = true,
-            ConfirmTestId = "account-remove-confirm",
-        });
-        if (confirmed) await Team.SignOutAsync(removeData: true);
-    }
+        Title = "Remove this browser's data",
+        // UI test 2026-12-29, SI-8: first what no server has a copy of. All of it goes with the person's browser database.
+        Message = "Sign out and delete your data from this browser? Your query tabs, with any SQL you have not saved, your AI agents with their API keys, " +
+                  "your AI settings, such as privacy, your AI chats and your layout are deleted for good. Your saved queries, history, snippets, styles and saved connections stay on the AKML server.",
+        ConfirmLabel = "Sign out and remove",
+        Destructive = true,
+        ConfirmTestId = "account-remove-confirm",
+        Details = LeaveQuestion.Discarded(Services),
+    });
 
     private void OnChanged() => _ = InvokeAsync(StateHasChanged);
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
         if (Team != null) Team.Changed -= OnChanged;
         Nav.LocationChanged -= OnLocationChanged;
+        if (_ui == null) return;
+        try { await _ui.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
     }
 }

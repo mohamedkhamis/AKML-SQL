@@ -1,0 +1,211 @@
+@*
+    Spec 027 T012 (US1) — "Surround selection with…" (Ctrl+K, Ctrl+S): the surround-capable snippets, one of which is put around
+    the selection. UI test 2026-12-29, CX-2: it is used like "Open saved query…" (LibraryOpenPicker). The keyboard is in the
+    search box as soon as it opens, before the snippets are read: until then what is typed goes into the selected SQL behind it.
+    Up and Down move the mark, Enter takes the marked snippet, Escape closes; the editor has the keyboard and its selection then.
+*@
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Library
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="akml-scrim" @onclick="CancelAsync">
+    <div @ref="_panel" class="akml-dialog akml-picker akml-surround" role="dialog" aria-modal="true" aria-labelledby="surround-title" tabindex="-1" data-testid="surround-picker"
+         @onclick:stopPropagation="true" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header"><h2 class="akml-dialog-title" id="surround-title">Surround selection with…</h2></div>
+        <div class="akml-dialog-body">
+            <input @ref="_input" type="search" class="akml-input" placeholder="Search snippets…" spellcheck="false" dir="auto"
+                   role="combobox" aria-expanded="@(_items.Count > 0 ? "true" : "false")" aria-controls="surround-list" aria-autocomplete="list"
+                   aria-activedescendant="@(_items.Count > 0 ? ItemId(_active) : null)" aria-label="Search snippets"
+                   data-testid="surround-search" value="@_text" @oninput="OnInput" @onkeydown="OnSearchKeyDownAsync" />
+            <p class="akml-hint akml-surround-message" role="status" data-testid="surround-message">@Message</p>
+            @* tabindex -1: a list that scrolls is a tab stop of its own in Chromium, between the box and Cancel. *@
+            <ul @ref="_list" class="akml-picker-list" id="surround-list" tabindex="-1" role="listbox" aria-label="Snippets" hidden="@(_items.Count == 0)">
+                @for (var i = 0; i < _items.Count; i++)
+                {
+                    var index = i;
+                    var item = _items[index];
+                    <li @key="item" id="@ItemId(index)" class="akml-picker-item @(index == _active ? "is-active" : null)" role="option"
+                        aria-selected="@(index == _active ? "true" : "false")" data-testid="surround-item" title="@item.Metadata.Description"
+                        @onclick="() => PickAsync(item)" @onmousedown:preventDefault="true">
+                        <span class="akml-picker-code">@item.Metadata.Shortcode</span>
+                        <span class="akml-picker-title" dir="auto">@item.Metadata.Title</span>
+                    </li>
+                }
+            </ul>
+        </div>
+        <div class="akml-dialog-footer">
+            <button type="button" class="akml-btn" data-testid="surround-cancel" @onclick="CancelAsync">Cancel</button>
+        </div>
+    </div>
+</div>
+
+<style>
+    .akml-surround { width: 480px; }
+    .akml-surround > .akml-dialog-body { display: flex; flex-direction: column; gap: var(--akml-scalar-spacing-s); overflow: hidden; }
+    .akml-surround .akml-input { flex: 0 0 auto; width: 100%; box-sizing: border-box; }
+    .akml-surround .akml-picker-list { flex: 1 1 auto; min-height: 0; }
+    .akml-surround-message:empty { display: none; }
+    /* The secondary text is too weak on the fill of the marked item and of the one under the mouse. inherit: in high contrast the
+       marked item has the inverse colour (library.css). */
+    .akml-surround .akml-picker-item.is-active .akml-picker-code,
+    .akml-surround .akml-picker-item:hover .akml-picker-code { color: inherit; }
+</style>
+
+@code {
+    /// <summary>Reads the snippets that can stand around a selection. It is called once, when the dialog is on screen.</summary>
+    [Parameter, EditorRequired] public Func<Task<IReadOnlyList<WebSnippet>>> Load { get; set; } = () => Task.FromResult<IReadOnlyList<WebSnippet>>(Array.Empty<WebSnippet>());
+
+    /// <summary>The words for what <see cref="Load"/> threw.</summary>
+    [Parameter] public Func<Exception, string>? Failure { get; set; }
+
+    /// <summary>A snippet was chosen; the editor has the keyboard already.</summary>
+    [Parameter] public EventCallback<WebSnippet> OnPick { get; set; }
+
+    /// <summary>The dialog closed, also after a pick (before <see cref="OnPick"/>).</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary><c>akml-ui.js</c>, when the page has it already: the box takes the keyboard without waiting for it.</summary>
+    [Parameter] public IJSObjectReference? Ui { get; set; }
+
+    private ElementReference _panel;
+    private ElementReference _input;
+    private ElementReference _list;
+    private DialogFocus? _focus;
+    private string _text = string.Empty;
+    private IReadOnlyList<WebSnippet>? _all;   // null until they are read
+    private IReadOnlyList<WebSnippet> _items = Array.Empty<WebSnippet>();
+    private string? _failed;
+    private int _active;
+    private bool _slow;
+    private bool _pickFirst;
+    private bool _reveal;
+    private bool _closed;
+
+    private static string ItemId(int index) => $"surround-item-{index}";
+
+    private string? Message =>
+        _failed != null ? "The snippets could not be read. " + _failed
+        : _all == null ? (_slow ? "Loading…" : null)
+        : _all.Count == 0 ? "No surround-with snippets available."
+        : _items.Count == 0 ? $"No snippet matches “{_text.Trim()}”."
+        : null;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _focus = new DialogFocus(JS);
+            await _focus.OpenAsync(Ui, _panel, _input);
+            await SetUpBoxAsync();
+            await ReadAsync();
+            return;
+        }
+        if (!_reveal || _items.Count == 0 || _focus?.Ui is not { } ui) return;
+        _reveal = false;
+        try { await ui.InvokeVoidAsync("revealInList", _list, ItemId(_active)); }
+        catch (JSDisconnectedException) { /* tab closing */ }
+        catch (JSException) { /* element gone */ }
+    }
+
+    private async Task SetUpBoxAsync()
+    {
+        if (_focus?.Ui is not { } ui) return;
+        try
+        {
+            await ui.InvokeVoidAsync("suppressEnterDefault", _input);
+            await ui.InvokeVoidAsync("trapUpDown", _input);
+        }
+        catch (JSDisconnectedException) { /* tab closing */ }
+        catch (JSException) { /* element gone */ }
+    }
+
+    private async Task ReadAsync()
+    {
+        try
+        {
+            var reading = Load();
+            if (await Task.WhenAny(reading, Task.Delay(300)) != reading && !_closed)
+            {
+                _slow = true;
+                StateHasChanged();
+            }
+            _all = await reading;
+        }
+        catch (Exception ex)   // refused by the engine, or the link is gone
+        {
+            _failed = Failure?.Invoke(ex) ?? ex.Message;
+        }
+        if (_closed) return;
+        Filter();
+        StateHasChanged();
+        if (_pickFirst && _items.Count > 0) await PickAsync(_items[_active]);
+    }
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        _text = e.Value?.ToString() ?? string.Empty;
+        _pickFirst = false;
+        Filter();
+    }
+
+    /// <summary>The snippets that match what the box says; one whose shortcode starts with it comes first.</summary>
+    private void Filter()
+    {
+        var words = _text.Trim();
+        _active = 0;
+        _reveal = true;
+        _items = (_all ?? Array.Empty<WebSnippet>())
+            .Where(s => Has(s.Metadata.Shortcode) || Has(s.Metadata.Title) || Has(s.Metadata.Description))
+            .OrderBy(s => words.Length == 0 || s.Metadata.Shortcode.StartsWith(words, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ToList();
+
+        bool Has(string? text) => text?.Contains(words, StringComparison.CurrentCultureIgnoreCase) == true;
+    }
+
+    private async Task OnSearchKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.IsComposing) return;
+        switch (e.Key)
+        {
+            case "ArrowDown" when _items.Count > 0:
+                _active = (_active + 1) % _items.Count;
+                _reveal = true;
+                break;
+            case "ArrowUp" when _items.Count > 0:
+                _active = (_active + _items.Count - 1) % _items.Count;
+                _reveal = true;
+                break;
+            case "Enter" when !e.Repeat:
+                if (_items.Count > 0) await PickAsync(_items[_active]);
+                else _pickFirst = _all == null && _text.Trim().Length > 0;   // still reading: the first match, when it is here
+                break;
+        }
+    }
+
+    private async Task PickAsync(WebSnippet item)
+    {
+        if (await CloseAsync(toEditor: true)) await OnPick.InvokeAsync(item);
+    }
+
+    private Task CancelAsync() => CloseAsync(toEditor: false);
+
+    /// <summary>False when it was closed already (a second click while the first one is on its way).</summary>
+    private async Task<bool> CloseAsync(bool toEditor)
+    {
+        if (_closed) return false;
+        _closed = true;
+        if (_focus != null) await _focus.CloseAsync(toEditor);
+        await OnClose.InvokeAsync();
+        return true;
+    }
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
+
+    public async ValueTask DisposeAsync()
+    {
+        _closed = true;
+        if (_focus != null) await _focus.DisposeAsync();
+    }
+}

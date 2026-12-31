@@ -207,6 +207,43 @@ public sealed class CustomProviderTests
         Assert.False(await vault.HasKeyAsync(agent.Id));
     }
 
+    // UI test 2026-12-29, AI-12: the rule was asked only when the imported agent was Custom, so a Groq key went to Google.
+    [Theory]
+    [InlineData("gemini")]
+    [InlineData("anthropic")]
+    [InlineData("openai")]
+    [InlineData("azure")]
+    public async Task An_import_that_gives_an_agent_back_to_another_provider_leaves_it_without_its_key(string provider)
+    {
+        var (vault, client, http) = Build();
+        var agent = Custom("https://api.groq.com/openai/v1");
+        await vault.SaveAgentAsync(agent, "gsk-secret");
+
+        await vault.UpsertConfigAsync(new AiProviderConfig { Id = agent.Id, ProviderId = provider, DisplayName = agent.DisplayName, Model = "m" });
+
+        var stored = (await vault.GetConfigAsync(agent.Id))!;
+        Assert.Equal(provider, stored.ProviderId);
+        Assert.False(stored.HasKey);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => vault.UnwrapForCallAsync(agent.Id));
+
+        await client.TestAsync(stored, null, CancellationToken.None);
+        Assert.DoesNotContain(http.Requests, r => r.Headers.Authorization != null || r.Headers.Contains("x-api-key"));
+    }
+
+    [Fact]
+    public async Task Recording_a_connection_test_keeps_the_key_of_every_provider()
+    {
+        var (vault, _, _) = Build();
+        await vault.SaveAgentAsync(new AiProviderConfig { Id = "a1", ProviderId = "gemini", DisplayName = "Gemini", Model = "m" }, "g-secret");
+
+        var stored = (await vault.GetConfigAsync("a1"))!;
+        stored.LastCheck = new AiAgentCheck { Status = AiAgentCheck.Ready };
+        await vault.UpsertConfigAsync(stored);
+
+        using var key = await vault.UnwrapForCallAsync("a1");
+        Assert.Equal("g-secret", key.Value);
+    }
+
     [Fact]
     public async Task Test_connection_never_sends_a_key_stored_for_another_server()
     {

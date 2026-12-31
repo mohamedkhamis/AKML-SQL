@@ -49,7 +49,7 @@ style error on a SQL Server port) is rephrased: "The server at host:port did not
 | Completion / quick info / signature help / wildcard expansion | engine, as the online path already does; offline fallbacks (`OfflineSqlScanner`, basic keywords) disabled for PostgreSQL |
 | Snippets | built-in list swapped by kind; user snippets stored with `Kind` and filtered by it (FR-066) |
 | Safety check | `SafetyCheckRequest.Kind = PostgreSql` |
-| Unsupported surfaces (FR-092) | Refactor menu entries, Find invalid objects: disabled with tooltip "Not available for PostgreSQL" (`data-testid="unavailable-postgresql"`); the palette entries carry the same note; shortcuts show the message in the status outcome segment |
+| Unsupported surfaces (FR-092) | Refactor menu entries, Find invalid objects: disabled with tooltip "Not available for PostgreSQL" (`data-testid="unavailable-postgresql"`); the palette entries show the same note under their title (UI test 2026-12-29, GR-17); shortcuts show the message in the status outcome segment |
 | Database selector | before switching on PostgreSQL: dialog "Switch to {db}?" - "PostgreSQL connects to one database at a time, so switching to {db} reconnects. Temporary tables and session settings are lost." (`data-dialog-id="db-switch-confirm"`); when `TransactionState ≠ None`: "Open transaction" / "Aborted transaction" - "... Switching to {db} reconnects and rolls it back. Nothing is committed." with a destructive "Roll back and switch" (FR-009, FR-031). The connection manager asks the same way before Connect |
 | Connection switch | same transaction guard (FR-009); editor text untouched; `setDialect` after the switch |
 
@@ -70,7 +70,7 @@ style error on a SQL Server port) is rephrased: "The server at host:port did not
 | --- | --- | --- |
 | Kind badge per entry | `history-kind` | "PostgreSQL" / "SQL Server" |
 | Kind filter control | `history-kind-filter` | All / SQL Server / PostgreSQL → `HistorySearchRequest.Kind` |
-| Search syntax | — | `kind:postgresql` / `kind:sqlserver` (and `kind:pg`, `kind:mssql` aliases) in the page's search builder |
+| Search syntax | — | `kind:postgresql` / `kind:sqlserver` (and `kind:pg`, `kind:mssql` aliases) in the page's search builder; a `kind:` without a value yet filters nothing (UI test 2026-12-29, GR-15) |
 | Restore | existing | suggests the saved connection whose kind, server and database match (FR-070) |
 
 ## AI panel

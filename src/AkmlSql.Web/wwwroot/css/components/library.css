@@ -51,6 +51,12 @@
    between the three list pages; the rest of the page keeps the same left edge as the header. */
 .akml-library-header { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-xs); }
 .akml-library > :not(.akml-library-header) { margin-left: var(--akml-scalar-spacing-m); margin-right: var(--akml-scalar-spacing-m); }
+/* UI test 2026-12-29, LQ-37: as wide as History's picker of a person, not as its longest name. */
+.akml-library-review { max-width: 16rem; text-overflow: ellipsis; }
+/* "Importing…" stands in the place of the button's words, so the buttons beside it do not move under the pointer. */
+.akml-library-import-words { display: inline-grid; }
+.akml-library-import-words > span { grid-area: 1 / 1; }
+.akml-library-import-words > .is-away { visibility: hidden; }
 .akml-library-notice { display: flex; align-items: center; gap: var(--akml-scalar-spacing-xs); }
 .akml-library-banner {
     display: flex; align-items: center; flex-wrap: wrap; gap: var(--akml-scalar-spacing-s);
@@ -60,14 +66,28 @@
     background-color: var(--akml-surface-elevated);
     color: var(--akml-text-primary);
 }
+/* The words take the rest of the line; with a long name they stood on lines of their own between the icon and the button. */
+.akml-library-banner > span { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
 .akml-library-body {
     flex: 1 1 auto; min-height: 0;
     display: grid;
     grid-template-columns: minmax(200px, 18rem) minmax(260px, 1fr) minmax(260px, 1.3fr);
     gap: var(--akml-scalar-spacing-m);
 }
+/* UI test 2026-12-29, LQ-18: the three parts, one under the other, shared the height of the window: at 200% zoom one and a half folders
+   and one query were left. Here the page scrolls: the folders have the height they need, and the queries and the text a part of
+   the window, so a long list does not push the text out of reach. The text is under the queries, which are beside the folders. */
 @media (max-width: 960px) {
-    .akml-library-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
+    .akml-library { height: auto; }
+    .akml-library-body { flex: none; grid-template-columns: minmax(180px, 14rem) minmax(0, 1fr); grid-template-rows: auto 1fr; }
+    .akml-library-side { grid-row: 1 / span 2; }
+    .akml-library-rows, .akml-library-preview { max-height: max(16rem, 60vh); }
+}
+@media (max-width: 640px) {
+    .akml-library-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+    .akml-library-side { grid-row: auto; }
+    /* The matches would stand under all the folders, out of sight; clearing the search box brings the folders back. */
+    .akml-library-body.is-searching .akml-library-tree { display: none; }
 }
 .akml-library-side, .akml-library-list, .akml-library-preview-pane {
     display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: var(--akml-scalar-spacing-s);
@@ -85,10 +105,12 @@
     background: transparent; color: var(--akml-text-primary); text-align: left; cursor: pointer;
     font-family: var(--akml-type-chrome-family); font-size: var(--akml-type-chrome-size);
 }
-.akml-library-node:hover { background-color: var(--akml-surface-hover); }
+.akml-library-node:hover { background-color: var(--akml-surface-hover); --akml-text-secondary: var(--akml-text-primary); }   /* as a hovered row in shell.css */
 .akml-library-node.is-selected { background-color: var(--akml-surface-selection); }
 .akml-library-node:focus-visible { outline: 2px solid var(--akml-border-focus); outline-offset: -2px; }
 .akml-library-node-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.akml-library-tree-note { padding: var(--akml-scalar-spacing-s); }
+.akml-library-tree-note a { text-decoration: underline; }
 .akml-library-node-count { color: var(--akml-text-secondary); font-size: 11px; }
 
 /* The list. */
@@ -116,6 +138,8 @@
     font-family: var(--akml-type-chrome-family); font-size: var(--akml-type-chrome-size);
 }
 span.akml-library-row-main { cursor: default; }
+/* UI test 2026-12-29 (LQ-20): "Deleted … from {folder path}" breaks a long folder name instead of running over the edge. */
+.akml-library-row-main .akml-hint, .akml-library-preview-header { overflow-wrap: anywhere; }
 .akml-library-row-name { font-weight: var(--akml-type-chrome-weight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .akml-library-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-xs); flex: 0 0 auto; margin-left: auto; }
 .akml-library-excerpt {
@@ -151,11 +175,48 @@ span.akml-library-row-main { cursor: default; }
 }
 
 /* ── Dialogs ─────────────────────────────────────────────────────────────────────────────────────── */
-.akml-library-form { display: grid; gap: var(--akml-scalar-spacing-s); }
+/* The one column may not grow past the dialog, or a long folder path pulls every box out of it (UI test 2026-12-29, LQ-15). */
+.akml-library-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--akml-scalar-spacing-s); overflow-wrap: anywhere; }
+.akml-library-form .akml-select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+/* A message stands under the field it speaks of, not half way to the next one. */
+.akml-library-form > .akml-field + p { margin: calc(-1 * var(--akml-scalar-spacing-m)) 0 var(--akml-scalar-spacing-s); }
 .akml-library-versions { height: 70vh; display: flex; flex-direction: column; }
 .akml-library-versions-body { flex: 1 1 auto; overflow: auto; }
-/* Open saved query…: the item Up and Down mark, which Enter opens. */
-.akml-picker-item.is-active { background-color: var(--akml-surface-selection); }
+/* A name without spaces wraps inside the dialog, and does not push Size out of sight. */
+.akml-library-versions .akml-dialog-title { min-width: 0; overflow-wrap: anywhere; }
+.akml-library-versions .akml-table td:not(.akml-library-versions-name) { white-space: nowrap; }
+.akml-library-versions .akml-library-versions-name { overflow-wrap: anywhere; min-width: 12em; }
+.akml-library-versions > .akml-field-error { flex: 0 0 auto; margin: var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-l) 0; }
+/* Saved meanwhile, with the two texts: the question keeps its height, the texts take the rest. */
+.akml-library-conflict-when { white-space: nowrap; }
+.akml-library-conflict-compare { margin-top: var(--akml-scalar-spacing-m); }
+.akml-library-conflict--comparing { height: 80vh; }
+.akml-library-conflict--comparing > .akml-dialog-body:not(.akml-text-compare) { flex: 0 0 auto; }
+/* Open saved query… (UI test 2026-12-29: LQ-38 the box fills the dialog, LQ-8 only the list scrolls, LQ-21 a row says where it is). */
+.akml-library-open { width: 560px; }
+.akml-library-open > .akml-dialog-body { display: flex; flex-direction: column; gap: var(--akml-scalar-spacing-s); overflow: hidden; }
+.akml-library-open .akml-input { flex: 0 0 auto; width: 100%; box-sizing: border-box; }
+.akml-library-open .akml-picker-list { flex: 1 1 auto; min-height: 0; }
+.akml-library-open .akml-picker-item { flex-direction: column; align-items: stretch; gap: 2px; }
+.akml-library-open-line { display: flex; align-items: baseline; justify-content: space-between; gap: var(--akml-scalar-spacing-m); min-width: 0; }
+.akml-library-open-detail { color: var(--akml-text-secondary); font-size: 12px; }
+/* A long name of a database does not push out the name of the query. */
+.akml-library-open-database { flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.akml-library-open-folder { flex: 0 1 auto; display: flex; min-width: 0; }
+.akml-library-open-saved { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.akml-library-open .akml-library-excerpt { font-size: 12px; }
+/* The secondary text is 4.0:1 on the dark hover fill. */
+.akml-library-open .akml-picker-item:not(.is-active):hover * { color: var(--akml-text-primary); }
+.akml-library-open-status, .akml-library-save-status { flex: 1 1 auto; align-self: center; min-width: 0; }
+/* The item Up and Down mark, which Enter opens; it stays marked under the mouse. */
+.akml-picker-item.is-active, .akml-picker-item.is-active:hover { background-color: var(--akml-surface-selection); }
 /* Review R20: in high contrast the selection fill is CanvasText, so the item's text takes the inverse colour with it. */
 [data-akml-theme="high-contrast"] .akml-picker-item.is-active,
-[data-akml-theme="high-contrast"] .akml-picker-item.is-active .akml-picker-code { color: var(--akml-text-onaccent); }
+[data-akml-theme="high-contrast"] .akml-picker-item.is-active * { color: var(--akml-text-onaccent); }
+/* The item under the mouse had that fill too, without the inverse text: black on black, and two items looked chosen (UI test
+   2026-12-29, LQ-17). It is outlined instead, as a row of the results grid is. */
+[data-akml-theme="high-contrast"] .akml-picker-item:not(.is-active):hover {
+    background-color: transparent;
+    outline: 1px dashed var(--akml-text-primary);
+    outline-offset: -1px;
+}

@@ -1,0 +1,43 @@
+@*
+    UI test 2026-12-29, AD-2, SI-1: a page with unsaved work asks before it is left, but not once the session is over. Signing out
+    loads the page again, and the question of the page, which nobody could see or answer by then, stopped that. Signing out asks
+    itself, before it sends anything, and names What (LeaveQuestion).
+*@
+@using AkmlSql.Web.Services
+@implements IDisposable
+@inject IServiceProvider Services
+
+@if (Edits?.IsLeaving != true)
+{
+    <NavigationLock OnBeforeInternalNavigation="OnBeforeInternalNavigation" ConfirmExternalNavigation="true" />
+}
+
+@code {
+    [Parameter] public EventCallback<LocationChangingContext> OnBeforeInternalNavigation { get; set; }
+
+    /// <summary>What is not saved, with its article ("the security policy"); null when the question knows it from elsewhere.</summary>
+    [Parameter] public string? What { get; set; }
+
+    /// <summary>In place of <see cref="What"/> for something that is gone with the page and was never there to save (CC-7).</summary>
+    [Parameter] public (string Sentence, string Entry)? Lost { get; set; }
+
+    // Optional: tests have no such service.
+    private IUnappliedEdits? Edits => Services.GetService(typeof(IUnappliedEdits)) as IUnappliedEdits;
+
+    protected override void OnInitialized()
+    {
+        if (Edits is not { } edits) return;
+        edits.Changed += OnLeaving;
+        if (What != null) edits.Hold(this, What);
+        if (Lost is { } lost) edits.Hold(this, lost.Sentence, lost.Entry);
+    }
+
+    private void OnLeaving() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        if (Edits is not { } edits) return;
+        edits.Changed -= OnLeaving;
+        edits.Release(this);
+    }
+}

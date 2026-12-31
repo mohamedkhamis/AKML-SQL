@@ -84,6 +84,9 @@ if (rec) {
 }
 ```
 
+As built after the UI test of 2026-12-29 (CA-4): a browser whose storage is full refuses the overwrite. The record
+is deleted all the same.
+
 ---
 
 ## Invariants

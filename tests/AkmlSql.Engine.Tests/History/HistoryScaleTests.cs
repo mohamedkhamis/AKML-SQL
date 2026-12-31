@@ -94,6 +94,23 @@ public sealed class HistoryScaleTests : IAsyncLifetime
         Assert.True(total > 0);
         Assert.True(ms < BudgetMs, $"free-text search took {ms} ms (budget {BudgetMs} ms)");
     }
+
+    /// <summary>UI test 2026-12-29, HS-2: SSMS waits 10 s for a removal, and the question before it 3 s for the number.</summary>
+    [Fact]
+    public async Task Older_queries_are_counted_and_removed_within_the_time_the_pages_wait()
+    {
+        const int half = Sessions / 2;
+        var anchor = await _db.CountAsync($"SELECT id FROM history WHERE session_id = {half + 1} LIMIT 1");
+        var sw = Stopwatch.StartNew();
+        Assert.Equal(half, await _db.Database.CountOlderAsync(anchor, keepFavorites: true, wholeRows: true));
+        var counted = sw.ElapsedMilliseconds;
+        sw.Restart();
+        Assert.Equal((half, Runs / 2), await _db.Database.DeleteRowsOlderThanAsync(anchor, keepFavorites: true));
+        _output.WriteLine($"older: counted in {counted} ms, {half} queries removed in {sw.ElapsedMilliseconds} ms");
+
+        Assert.True(counted < 1500, $"counting took {counted} ms");
+        Assert.True(sw.ElapsedMilliseconds < 5000, $"removing took {sw.ElapsedMilliseconds} ms");
+    }
 }
 
 /// <summary>Runs the History scale timings on their own, after every parallel test.</summary>

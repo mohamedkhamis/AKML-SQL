@@ -12,7 +12,8 @@ namespace AkmlSql.Engine.Handlers.Team;
 /// <summary>
 /// Spec 048 (T061, ipc-team.md §4.3, FR-006–FR-015): <c>UserAdmin</c> (249), <c>users.manage</c> (checked by the access guard).
 /// Disabling, deleting, resetting a password and "sign out everywhere" end the account's sessions — their browsers' connections
-/// and their running queries — within the call. A change of roles invalidates the account's permissions and tells its browsers.
+/// and their running queries — within the call. A change of roles invalidates the account's permissions and tells its browsers;
+/// a new name and a required password change tell them too.
 /// </summary>
 public sealed class UserAdminHandler(TeamServices team) : TeamHandlerBase(team), IRpcRequestHandler<UserAdminRequest, UserAdminResponse>
 {
@@ -37,8 +38,10 @@ public sealed class UserAdminHandler(TeamServices team) : TeamHandlerBase(team),
             UserAdminActions.Enable => Answer(Team.Accounts.Enable(id, me.UserId), id),
             UserAdminActions.Unlock => Answer(Team.Accounts.Unlock(id, me.UserId), id),
             UserAdminActions.ResetPassword => After(Team.Accounts.ResetPassword(id, request.TemporaryPassword ?? string.Empty, me.UserId), id,
-                () => Team.Sessions.EndAllOf(id, "password_changed")),
-            UserAdminActions.RequirePasswordChange => Answer(Team.Accounts.RequirePasswordChange(id, me.UserId), id),
+                () => Team.Sessions.EndAllOf(id, "password_reset")),
+            // The guard refuses its requests from now on, so its open pages are told and ask for the new password (UI test 2026-12-29, AD-2).
+            UserAdminActions.RequirePasswordChange => After(Team.Accounts.RequirePasswordChange(id, me.UserId), id,
+                () => Team.Notifier.PermissionsChanged(id)),
             UserAdminActions.SignOutEverywhere => SignOutEverywhere(id, me.UserId),
             UserAdminActions.Delete => Answer(TeamUserDeletion.Delete(Team, id,
                 new UserDeletionChoice(me.UserId, request.TransferQueriesToUserId, request.DeletePrivateQueries)), id),
@@ -81,7 +84,9 @@ public sealed class UserAdminHandler(TeamServices team) : TeamHandlerBase(team),
     {
         var before = Team.Accounts.Get(id);
         var result = Team.Accounts.Update(id, Edit(dto), actor);
-        if (result.Ok && before != null && !before.RoleIds.SequenceEqual(result.User!.RoleIds))
+        // A new name too: the person's open pages show it in the status bar (UI test 2026-12-29, AD-36).
+        if (result.Ok && before != null && result.User is { } after
+            && (!before.RoleIds.SequenceEqual(after.RoleIds) || before.Username != after.Username || before.DisplayName != after.DisplayName))
             Team.Notifier.PermissionsChanged(id);
         return Answer(result, id);
     }
@@ -90,6 +95,7 @@ public sealed class UserAdminHandler(TeamServices team) : TeamHandlerBase(team),
     {
         var user = Team.Accounts.Get(id);
         if (user == null) return Answer(AccountResult.NotFound(), id);
+        if (user.Status == UserStatuses.Deleted) return Answer(AccountResult.Refused(AccountTexts.Deleted), id);
         var ended = Team.Sessions.EndAllOf(id, "ended_by_admin");
         Team.Audit.Write(new AuditEvent
         {
@@ -99,7 +105,9 @@ public sealed class UserAdminHandler(TeamServices team) : TeamHandlerBase(team),
             Target = "user:" + id,
             Details = JsonSerializer.Serialize(new { everywhere = true, ended }),
         });
-        return new UserAdminResponse { Ok = true, Users = new[] { TeamDtos.User(Team, user) }, Message = $"{ended} session(s) ended." };
+        // Shown on the Users page after "Signed out ... everywhere." (UI test 2026-12-29, CC-9).
+        var message = ended switch { 0 => "No session was open.", 1 => "1 session ended.", _ => $"{ended} sessions ended." };
+        return new UserAdminResponse { Ok = true, Users = new[] { TeamDtos.User(Team, user) }, Message = message };
     }
 
     private UserAdminResponse After(AccountResult result, string id, Action then)

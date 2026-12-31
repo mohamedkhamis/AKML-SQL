@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace AkmlSql.Web.Services;
@@ -21,8 +22,11 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
 {
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, ConcurrentDictionary<string, string>>> _databases;
 
-    public InMemoryIndexedDbAdapter() => _databases = new();
-    private InMemoryIndexedDbAdapter(InMemoryIndexedDbAdapter browser) => _databases = browser._databases;
+    // UI test 2026-12-29, FS-1: what should have been removed, for every tab of this browser.
+    private readonly ConcurrentDictionary<string, string?> _unremoved;
+
+    public InMemoryIndexedDbAdapter() => (_databases, _unremoved) = (new(), new());
+    private InMemoryIndexedDbAdapter(InMemoryIndexedDbAdapter browser) => (_databases, _unremoved) = (browser._databases, browser._unremoved);
     public InMemoryIndexedDbAdapter OpenTab() => new(this);
 
     private ConcurrentDictionary<string, ConcurrentDictionary<string, string>> Database(string name) =>
@@ -51,6 +55,27 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
         return Task.CompletedTask;
     }
 
+    /// <summary>How often this tab told the others that the remembered sign-in is another one (UI test 2026-12-29, CD-2).</summary>
+    public int SignInAnnouncements { get; private set; }
+    public Task AnnounceSignInAsync()
+    {
+        SignInAnnouncements++;
+        return Task.CompletedTask;
+    }
+
+    private TeamModeEnd _teamModeEnded;
+    public Task MarkTeamModeEndedAsync(TeamModeEnd end)
+    {
+        _teamModeEnded = end;
+        return Task.CompletedTask;
+    }
+    public Task<TeamModeEnd> TakeTeamModeEndedAsync()
+    {
+        var ended = _teamModeEnded;
+        _teamModeEnded = TeamModeEnd.None;
+        return Task.FromResult(ended);
+    }
+
     public Task SelectUserDatabaseAsync(string? name)
     {
         if (!string.IsNullOrEmpty(name) && !StoreNames.IsUserDatabaseName(name))
@@ -60,7 +85,10 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
         return Task.CompletedTask;
     }
 
-    public Task DeleteUserDatabaseAsync(string name)
+    /// <summary>Test helper: another window keeps every user database open, so that none can be deleted (FS-1).</summary>
+    public bool DeletesAreHeldUp { get; set; }
+
+    public Task<bool> DeleteUserDatabaseAsync(string name, string? username = null)
     {
         if (!StoreNames.IsUserDatabaseName(name)) throw new ArgumentException("Not a user database name.", nameof(name));
         if (SelectedUserDatabase == name)
@@ -68,7 +96,24 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
             SelectedUserDatabase = null;
             _userStoresShut = true;
         }
+        _unremoved[name] = username;
+        if (DeletesAreHeldUp) return Task.FromResult(false);
         _databases.TryRemove(name, out _);
+        _unremoved.TryRemove(name, out _);
+        return Task.FromResult(true);
+    }
+
+    public Task<IReadOnlyList<UnremovedData>> UnremovedDataAsync() => Task.FromResult<IReadOnlyList<UnremovedData>>(
+        _unremoved.Where(u => HasDatabase(u.Key)).Select(u => new UnremovedData(u.Key, u.Value)).ToArray());
+
+    public Task<bool> RemoveUnremovedAsync(string name) =>
+        _unremoved.TryGetValue(name, out var username) ? DeleteUserDatabaseAsync(name, username) : Task.FromResult(!HasDatabase(name));
+
+    public async Task<bool> FinishRemovalAsync(string name) => !_unremoved.ContainsKey(name) || await RemoveUnremovedAsync(name);
+
+    public Task KeepUserDatabaseAsync(string name)
+    {
+        _unremoved.TryRemove(name, out _);
         return Task.CompletedTask;
     }
 
@@ -91,12 +136,40 @@ public sealed class InMemoryIndexedDbAdapter : IIndexedDbAdapter
         return Task.CompletedTask;
     }
 
-    public Task<bool> CompareExchangeAsync(string store, string key, string? expected, string replacement)
+    public Task<bool> CompareExchangeAsync(string store, string key, string? expected, string? replacement)
     {
         var bucket = Bucket(store);
-        return Task.FromResult(!IsShut(store) && (expected == null
-            ? bucket.TryAdd(key, replacement) : bucket.TryUpdate(key, replacement, expected)));
+        return Task.FromResult(!IsShut(store) && (replacement == null
+            ? expected == null || bucket.TryRemove(new KeyValuePair<string, string>(key, expected))
+            : expected == null ? bucket.TryAdd(key, replacement) : bucket.TryUpdate(key, replacement, expected)));
     }
+
+    public Task<GuardedWrite> SetUnlessChangedAsync(string store, string key, string valueJson, string? baseJson, IReadOnlyList<string> fields)
+    {
+        if (IsShut(store)) return Task.FromResult(GuardedWrite.Written);
+        var bucket = Bucket(store);
+        while (true)
+        {
+            var stored = bucket.GetValueOrDefault(key);
+            var answer = StoredRecord.Look(stored, valueJson, baseJson, fields);
+            if (answer != GuardedWrite.Written || (stored == null ? bucket.TryAdd(key, valueJson) : bucket.TryUpdate(key, valueJson, stored)))
+                return Task.FromResult(answer);
+        }
+    }
+
+    public Task<bool> DeleteUnlessChangedAsync(string store, string key, string? baseJson, IReadOnlyList<string> fields)
+    {
+        var bucket = Bucket(store);
+        while (bucket.TryGetValue(key, out var stored))
+        {
+            if (!StoredRecord.IsAsKnown(stored, baseJson, fields)) return Task.FromResult(false);
+            if (bucket.TryRemove(KeyValuePair.Create(key, stored))) break;
+        }
+        return Task.FromResult(true);
+    }
+
+    public Task<bool> SetIfSameAsync(string store, string key, string? expected, string valueJson) =>
+        IsShut(store) ? Task.FromResult(true) : CompareExchangeAsync(store, key, expected, valueJson);
 
     public Task DeleteAsync(string store, string key)
     {

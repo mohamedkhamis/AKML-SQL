@@ -27,6 +27,24 @@ public sealed class AuditLogTests : IDisposable
         Log.Write(new() { Event = name, Outcome = outcome, UserId = user, StatementText = sql, ConnectionName = "Reporting",
             Server = "sql01", Database = "Sales", Details = "{\"reason\":\"test\"}" });
 
+    /// <summary>UI test 2026-12-29, LE-1: entries of one action are written in one commit, each as if written alone, or not at all.</summary>
+    [Fact]
+    public void Entries_written_together_are_all_there_or_none()
+    {
+        AuditEvent Ended(string target, string outcome = AuditOutcomes.Succeeded) => new()
+        {
+            Event = AuditEvents.SessionEnded, Outcome = outcome, Username = "ana", Target = target, Details = "{\"reason\":\"team_off\",\"password\":\"secret-7\"}",
+        };
+        Log.WriteAll(Array.Empty<AuditEvent>());
+        Log.WriteAll(new[] { Ended("session:1"), Ended("session:2") });
+
+        Assert.ThrowsAny<Exception>(() => Log.WriteAll(new[] { Ended("session:3"), Ended("session:4", outcome: null!) }));
+
+        var entries = Search(new() { Events = new[] { AuditEvents.SessionEnded } }).Entries;
+        Assert.Equal(new[] { "session:2", "session:1" }, entries.Select(e => e.Target));
+        Assert.All(entries, e => { Assert.Equal("ana", e.Username); Assert.Contains("team_off", e.Details); Assert.DoesNotContain("secret-7", e.Details); });
+    }
+
     /// <summary>
     /// R29: a text search (no index serves it) or an export page reads the whole log. Every statement writes its
     /// <c>statement.run</c> entry before it runs, so that write must not wait for the reader.
@@ -187,6 +205,55 @@ public sealed class AuditLogTests : IDisposable
         Assert.Empty(Search(filter).Entries);
     }
 
+    // UI test 2026-12-29, AD-20: "No matching audit entries" for part of a name read as "nobody used this connection".
+    [Theory]
+    [InlineData("Northwind", 1)]
+    [InlineData("northwind REPORTS", 1)]
+    [InlineData("übersicht", 1)]
+    [InlineData("تقارير", 1)]
+    [InlineData("100%", 0)]
+    [InlineData("_", 0)]
+    public void The_connection_filter_finds_part_of_a_name_in_any_case(string typed, int expected)
+    {
+        foreach (var name in new[] { "Northwind reports", "ÜBERSICHT", "تقارير المبيعات", null })
+            Log.Write(new() { Event = AuditEvents.StatementRun, Outcome = AuditOutcomes.Succeeded, ConnectionName = name, StatementText = name });
+
+        Assert.Equal(expected, Search(new() { ConnectionName = typed }).Total);
+        Assert.Equal(expected, Search(new() { Text = typed }).Total);
+    }
+
+    // UI test 2026-12-29, AD-21: failed sign-ins were found only by reading every "Signed in" row.
+    [Fact]
+    public void Failed_only_finds_what_failed_or_was_refused_and_the_answer_says_it_was_applied()
+    {
+        foreach (var outcome in new[] { AuditOutcomes.Succeeded, AuditOutcomes.Failed, AuditOutcomes.Refused, AuditOutcomes.Cancelled })
+            Write(AuditEvents.SignIn, outcome);
+        Write(AuditEvents.StatementRun, AuditOutcomes.Failed);
+
+        var signIns = Search(new() { FailedOnly = true, Events = new[] { AuditEvents.SignIn }, Limit = 1 });
+        Assert.True(signIns.FailedOnly);
+        Assert.Equal(2, signIns.Total);
+        Assert.Equal(AuditOutcomes.Failed, Assert.Single(Search(new() { FailedOnly = true, Events = new[] { AuditEvents.SignIn }, Limit = 1, Offset = 1, SnapshotId = signIns.SnapshotId }).Entries).Outcome);
+        Assert.Equal(3, Search(new() { FailedOnly = true }).Total);
+        Assert.False(Search().FailedOnly);
+        Assert.Equal(5, Search().Total);
+    }
+
+    // UI test 2026-12-29, AD-44: the page sends the last moment of the minute that To names.
+    [Fact]
+    public void To_takes_in_the_last_moment_of_its_minute_and_nothing_of_the_next()
+    {
+        var minute = new DateTimeOffset(_kit.Now.Year, _kit.Now.Month, _kit.Now.Day, _kit.Now.Hour, _kit.Now.Minute, 0, TimeSpan.Zero).AddMinutes(1);
+        _kit.Advance(minute.AddTicks(TimeSpan.TicksPerMinute - 1) - _kit.Now);
+        var last = Write();
+        _kit.Advance(TimeSpan.FromTicks(1));
+        Write();
+
+        var sent = MessagePack.MessagePackSerializer.Deserialize<AuditSearchRequest>(MessagePack.MessagePackSerializer.Serialize(
+            new AuditSearchRequest { FromUtc = minute, ToUtc = minute.AddTicks(TimeSpan.TicksPerMinute - 1) }));
+        Assert.Equal(last, Assert.Single(Search(sent).Entries).Id);
+    }
+
     [Fact]
     public void Review_browsing_is_deduplicated_per_reviewer_event_and_target_for_ten_minutes()
     {
@@ -218,6 +285,6 @@ public sealed class AuditLogTests : IDisposable
     {
         Assert.NotEqual(nameof(NullAuditLog), Log.GetType().Name);
         var methods = Log.GetType().GetMethods().Where(m => m.DeclaringType == Log.GetType() && !m.IsSpecialName).Select(m => m.Name).Distinct();
-        Assert.All(methods, name => Assert.Contains(name, new[] { "Write", "Complete", "Search", "PurgeExpired", "Dispose" }));
+        Assert.All(methods, name => Assert.Contains(name, new[] { "Write", "WriteAll", "Complete", "Search", "PurgeExpired", "Dispose" }));
     }
 }

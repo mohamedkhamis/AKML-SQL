@@ -88,8 +88,8 @@ public sealed class UnauthorizedOriginException : Exception
     public string AttemptedOrigin { get; }
 
     public UnauthorizedOriginException(string providerId, string attemptedOrigin)
-        : base($"AI provider '{providerId}' is not allowed to fetch '{attemptedOrigin}'. " +
-               "The browser refuses the request before it hits the network.")
+        : base($"{AiAgentState.Service(providerId, null)} can't be asked at {attemptedOrigin} from the browser, so nothing was sent. " +
+               "Check the endpoint in Settings › AI assistance.")
     {
         ProviderId = providerId;
         AttemptedOrigin = attemptedOrigin;
@@ -106,13 +106,26 @@ public sealed class ProviderNotBrowserDirectException : Exception
     public string ProviderId { get; }
 
     public ProviderNotBrowserDirectException(string providerId)
-        : base($"'{providerId}' can't be used directly from the browser — its API doesn't permit " +
+        : base($"{AiAgentState.Service(providerId, null)} can't be used directly from the browser — its API doesn't permit " +
                "cross-origin browser calls (CORS). Use the desktop edition, or point it at an " +
                "OpenAI-compatible endpoint (e.g. a local proxy).")
     {
         ProviderId = providerId;
     }
 }
+
+/// <summary>
+/// UI test 2026-12-29 (AI-14): the agent's service needs an API key and this browser has none (an imported settings file never holds
+/// keys). Nothing is sent: the service would only answer that the key is wrong.
+/// </summary>
+public sealed class AiAgentNeedsKeyException(string agentName)
+    : Exception($"{agentName} has no API key in this browser. Enter the key in Settings › AI assistance, or choose another agent.");
+
+/// <summary>
+/// No agent is active any more, or the active one was deleted or turned off, in another tab of this browser. Nothing is sent, and asking again
+/// changes nothing (UI test 2026-12-29, AI-8).
+/// </summary>
+public sealed class AiAgentGoneException(string message) : InvalidOperationException(message);
 
 internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
 {
@@ -191,16 +204,35 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
         var provider = config.ProviderId;
         using var req = await BuildRequestAsync(config, endpointUrl, request, stream: false, apiKeyPlain: null).ConfigureAwait(false);
 
-        var response = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        using var response = await FetchAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
         var respBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            throw ProviderFailure(provider, config.Endpoint, response, respBody);
+            throw ProviderFailure(provider, config.Endpoint, req, response, respBody);
         }
 
-        return IsAnthropic(provider) ? AnthropicWire.ExtractText(respBody) : OpenAiWire.ExtractText(respBody);
+        return (await ReadAnswerAsync(provider, respBody, ct).ConfigureAwait(false)).Text;
     }
+
+    /// <summary>
+    /// The answer in a whole reply. A server that always streams sends events here too, as it does in Chat, where they are read (UI test
+    /// 2026-12-29, AI-5).
+    /// </summary>
+    /// <exception cref="AiStreamException">The body is an error, is no answer, or broke off.</exception>
+    private static async Task<AiAnswer> ReadAnswerAsync(string provider, string body, CancellationToken ct)
+    {
+        var anthropic = IsAnthropic(provider);
+        if (!AiErrorText.IsEventLine(body.TrimStart())) return anthropic ? AnthropicWire.ReadAnswer(body) : OpenAiWire.ReadAnswer(body);
+
+        using var reader = new System.IO.StreamReader(new System.IO.MemoryStream(Encoding.UTF8.GetBytes(body)));
+        var text = new StringBuilder();
+        await foreach (var token in (anthropic ? AnthropicWire.ParseSse(reader, ct) : OpenAiWire.ParseSse(reader, ct)).ConfigureAwait(false)) text.Append(token);
+        return new AiAnswer(text.ToString(), CutShort: CutShortEvent.IsMatch(body));
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex CutShortEvent =
+        new("\"(?:finish_reason\"\\s*:\\s*\"length|stop_reason\"\\s*:\\s*\"max_tokens)\"", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     public async IAsyncEnumerable<string> StreamAsync(
         string providerId, AiChatRequest request, [EnumeratorCancellation] CancellationToken ct)
@@ -214,14 +246,12 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
         // ResponseHeadersRead is load-bearing: it lets SendAsync return before the body
         // completes so we can read the stream incrementally. On net10 browser response
         // streaming is on by default (no SetBrowserResponseStreamingEnabled call needed).
-        using var response = await _http
-            .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct)
-            .ConfigureAwait(false);
+        using var response = await FetchAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
             var errBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            throw ProviderFailure(provider, config.Endpoint, response, errBody);
+            throw ProviderFailure(provider, config.Endpoint, req, response, errBody);
         }
 
         using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -231,9 +261,29 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
             ? AnthropicWire.ParseSse(reader, ct)
             : OpenAiWire.ParseSse(reader, ct);
 
+        var hasText = false;
         await foreach (var token in tokens.ConfigureAwait(false))
         {
+            hasText |= !string.IsNullOrWhiteSpace(token);
             yield return token;
+        }
+        // UI test 2026-12-29 (AI-6): a finished answer with nothing in it looked as if nothing had been sent.
+        if (!hasText) throw new AiStreamException(AiStreamFailure.Empty);
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29 (AI-6): HttpClient reports its own time limit as a cancellation, which every caller reads as "the user
+    /// stopped it". Only a cancelled <paramref name="ct"/> is that; the limit is a failure to tell the user about.
+    /// </summary>
+    private async Task<HttpResponseMessage> FetchAsync(HttpRequestMessage req, HttpCompletionOption completion, CancellationToken ct)
+    {
+        try
+        {
+            return await _http.SendAsync(req, completion, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new AiStreamException(AiStreamFailure.TimedOut, waited: _http.Timeout);
         }
     }
 
@@ -243,11 +293,12 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     /// the chat and persisted with the diagnostics).
     /// </summary>
     /// <param name="endpoint">The agent's endpoint: a custom one of a known service names that service ("Groq rejected the API key").</param>
-    private HttpRequestException ProviderFailure(string providerId, string? endpoint, HttpResponseMessage response, string? body)
+    private HttpRequestException ProviderFailure(string providerId, string? endpoint, HttpRequestMessage request, HttpResponseMessage response, string? body)
     {
         var code = AiErrorText.ExtractCode(body);
         var service = AkmlSql.Core.Config.AiProviderTemplates.Label(providerId, endpoint, AkmlSql.Core.Config.AiProviderIds.DisplayName(providerId));
-        var message = AiErrorText.ForStatus(providerId, response.StatusCode, code, service);
+        var keySent = request.Headers.Authorization != null || request.Headers.Contains("x-api-key");
+        var message = AiErrorText.ForStatus(providerId, response.StatusCode, code, service, keySent);
         _diagnostics.Log(DiagnosticLevel.Warn, "ai", message);
         return new HttpRequestException(message, inner: null, statusCode: response.StatusCode);
     }
@@ -260,6 +311,7 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     private async Task<(AiProviderConfig Config, string EndpointUrl)> GateAsync(string agentId)
     {
         AiPermission.Demand(_team);
+        if (string.IsNullOrEmpty(agentId)) throw new AiAgentGoneException("No AI agent is active. Choose one in Settings › AI assistance.");
         var config = await _vault.GetConfigAsync(agentId).ConfigureAwait(false);
         var providerId = config?.ProviderId ?? agentId;
         if (!IsBrowserDirectCapable(providerId))
@@ -270,7 +322,17 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
         }
 
         if (config == null)
-            throw new InvalidOperationException($"No AI agent stored as '{agentId}'.");
+            throw new AiAgentGoneException("The active AI agent is no longer in this browser. Choose another one in Settings › AI assistance.");
+
+        // UI test 2026-12-29, CA-1: turned off in another window of the browser. Test connection does not come through here.
+        if (!config.Enabled)
+            throw new AiAgentGoneException($"{AiAgentState.Name(config)} is turned off. Turn it on in Settings › AI assistance, or choose another agent.");
+
+        if (AiAgentState.NeedsKey(config))
+        {
+            _diagnostics.Log(DiagnosticLevel.Warn, "ai", $"Refused AI call: the '{providerId}' agent has no API key in this browser.");
+            throw new AiAgentNeedsKeyException(AiAgentState.Name(config));
+        }
 
         return (config, GateEndpoint(config));
     }
@@ -368,11 +430,29 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
             var body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
             sw.Stop();
             if (!response.IsSuccessStatusCode)
-                return new AiConnectionTestResult(false, ProviderFailure(providerId, config.Endpoint, response, body).Message, 0);
+                return new AiConnectionTestResult(false, ProviderFailure(providerId, config.Endpoint, req, response, body).Message, 0);
+
+            // UI test 2026-12-29 (AI-5): any page answers 200, so the reply is read the way a real call reads it.
+            var answer = await ReadAnswerAsync(providerId, body, timeout.Token).ConfigureAwait(false);
+            // The few tokens asked for may all go into a model's reasoning: no text then says nothing about the service.
+            if (string.IsNullOrWhiteSpace(answer.Text) && !answer.CutShort) throw new AiStreamException(AiStreamFailure.Empty);
 
             var latency = (int)Math.Max(1, sw.ElapsedMilliseconds);
             return new AiConnectionTestResult(true,
                 $"Connected — {config.Model.Trim()} answered in {latency.ToString(System.Globalization.CultureInfo.InvariantCulture)} ms.", latency);
+        }
+        catch (AiStreamException ex)
+        {
+            var where = ExtractOrigin(endpointUrl!);
+            _diagnostics.Log(DiagnosticLevel.Warn, "ai", $"Test connection to '{providerId}' got no AI answer from {where}: {ex.Failure} {ex.Code}");
+            return new AiConnectionTestResult(false, ex.Failure switch
+            {
+                AiStreamFailure.Empty => $"{where} sent an empty answer. Try again, or check the model.",
+                AiStreamFailure.ProviderError => $"{where} answered with an error{(ex.Code != null ? $" ({ex.Code})" : string.Empty)}. Check the endpoint and the model.",
+                AiStreamFailure.Truncated or AiStreamFailure.Malformed => $"{where} started an answer that broke off. Try again, or check the service.",
+                _ => $"{where} replied, but not with an AI answer. Check the endpoint"
+                     + (providerId == AiProviders.Custom ? ": it is the service's OpenAI-compatible base URL, which often ends in /v1." : "."),
+            }, 0);
         }
         catch (ProviderNotBrowserDirectException ex) { return new AiConnectionTestResult(false, ex.Message, 0); }
         catch (UnauthorizedOriginException)
@@ -413,6 +493,54 @@ internal sealed class AiClientFactory : IAiClientFactory, IAiConnectionTester
     }
 }
 
+/// <summary>A buffered reply, read in the provider's own shape.</summary>
+/// <param name="Text">The answer; empty when it has none.</param>
+/// <param name="CutShort">The token limit ended the answer, so a missing text does not mean the model had nothing to say.</param>
+internal readonly record struct AiAnswer(string Text, bool CutShort)
+{
+    /// <summary>
+    /// UI test 2026-12-29 (AI-5): what is not an answer is refused. The body used to be returned as the text, so a proxy's login
+    /// page passed the connection test and could reach the editor as a suggestion. The body is never quoted (review WEB-21).
+    /// </summary>
+    /// <param name="shape">Reads the provider's reply object; null when it is something else.</param>
+    /// <exception cref="AiStreamException">The body is an error, or not an answer.</exception>
+    public static AiAnswer Read(string body, Func<JsonElement, AiAnswer?> shape)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
+                    throw new AiStreamException(AiStreamFailure.ProviderError, AiErrorText.ExtractCode(body));
+                if (shape(root) is { } answer) return answer;
+            }
+        }
+        catch (JsonException) { }
+        throw new AiStreamException(AiStreamFailure.NotAnAnswer);
+    }
+
+    /// <summary>A content value: plain text, or a list of parts whose text parts are joined.</summary>
+    public static string TextOf(JsonElement content)
+    {
+        if (content.ValueKind == JsonValueKind.String) return content.GetString()!;
+        if (content.ValueKind != JsonValueKind.Array) return string.Empty;
+        var sb = new StringBuilder();
+        foreach (var part in content.EnumerateArray())
+        {
+            if (IsText(part, "type", "text") && part.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
+                sb.Append(text.GetString());
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>True when <paramref name="element"/> is an object whose <paramref name="name"/> is the string <paramref name="value"/>.</summary>
+    public static bool IsText(JsonElement element, string name, string value) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var v)
+        && v.ValueKind == JsonValueKind.String && v.ValueEquals(value);
+}
+
 /// <summary>OpenAI-compatible wire (OpenAI / Azure / Gemini / Ollama / LM Studio / custom endpoints).</summary>
 internal static class OpenAiWire
 {
@@ -447,37 +575,39 @@ internal static class OpenAiWire
         }
     }
 
-    public static string ExtractText(string responseBody)
+    public static string ExtractText(string responseBody) => ReadAnswer(responseBody).Text;
+
+    /// <summary>Reads <c>{ choices: [{ message: { content: "..." }, finish_reason }] }</c>.</summary>
+    /// <exception cref="AiStreamException">The body is an error, or not a chat completion.</exception>
+    public static AiAnswer ReadAnswer(string responseBody) => AiAnswer.Read(responseBody, root =>
     {
-        // { choices: [{ message: { content: "..." } }] }
-        try
-        {
-            using var doc = JsonDocument.Parse(responseBody);
-            return doc.RootElement
-                .GetProperty("choices")[0]
-                .GetProperty("message")
-                .GetProperty("content")
-                .GetString() ?? string.Empty;
-        }
-        catch (Exception)
-        {
-            return responseBody;
-        }
-    }
+        if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+            return null;
+        var choice = choices[0];
+        var cutShort = AiAnswer.IsText(choice, "finish_reason", "length");
+        if (choice.ValueKind != JsonValueKind.Object || !choice.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object)
+            return cutShort ? new AiAnswer(string.Empty, true) : null;   // some services leave an empty message out
+        return new AiAnswer(message.TryGetProperty("content", out var content) ? AiAnswer.TextOf(content) : string.Empty, cutShort);
+    });
 
     /// <summary>
     /// Parse OpenAI SSE: <c>data: {json}</c> lines, <c>delta.content</c> tokens, <c>data: [DONE]</c>. Review WEB-18: the answer
     /// is complete only when the provider says so — <c>[DONE]</c>, or a choice with a <c>finish_reason</c> — so an error event,
     /// a chunk that is not JSON, or a connection that ends first raises <see cref="AiStreamException"/> instead of passing
-    /// for a finished answer. The text already yielded stays with the caller.
+    /// for a finished answer. The text already yielded stays with the caller. A server that knows no streaming sends the whole answer
+    /// as one JSON object instead: that is an answer too, as Test connection says (UI test 2026-12-29, AI-5).
     /// </summary>
     public static async IAsyncEnumerable<string> ParseSse(
         System.IO.StreamReader reader, [EnumeratorCancellation] CancellationToken ct)
     {
         string? line;
         var finished = false;
+        var sawEvent = false;
+        var whole = new StringBuilder();
         while ((line = await reader.ReadLineAsync(ct).ConfigureAwait(false)) != null)
         {
+            sawEvent |= AiErrorText.IsEventLine(line);
+            if (!sawEvent && whole.Length < MaxWholeReply) whole.Append(line).Append('\n');
             if (line.Length == 0 || !line.StartsWith("data:", StringComparison.Ordinal)) continue;
             var data = line.Substring(5).Trim();
             if (data.Length == 0) continue;   // a keep-alive
@@ -490,15 +620,16 @@ internal static class OpenAiWire
             {
                 using var doc = JsonDocument.Parse(data);
                 var root = doc.RootElement;
-                if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out _))
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                if (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
                 {
                     isError = true;
                     errorCode = AiErrorText.ExtractCode(data);
                 }
-                else if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
+                else if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array
+                         && choices.GetArrayLength() > 0 && choices[0] is { ValueKind: JsonValueKind.Object } choice)
                 {
-                    var choice = choices[0];
-                    if (choice.TryGetProperty("delta", out var delta)
+                    if (choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object
                         && delta.TryGetProperty("content", out var content)
                         && content.ValueKind == JsonValueKind.String)
                     {
@@ -516,7 +647,18 @@ internal static class OpenAiWire
             if (isError) throw new AiStreamException(AiStreamFailure.ProviderError, errorCode);
             if (!string.IsNullOrEmpty(token)) yield return token!;
         }
-        if (!finished) throw new AiStreamException(AiStreamFailure.Truncated);
+        if (finished) yield break;
+        if (sawEvent) throw new AiStreamException(AiStreamFailure.Truncated);
+        yield return WholeAnswer(whole.ToString());
+    }
+
+    /// <summary>The longest reply without events that is kept to look for an answer in it.</summary>
+    private const int MaxWholeReply = 2_000_000;
+
+    private static string WholeAnswer(string body)
+    {
+        try { return ReadAnswer(body).Text; }
+        catch (AiStreamException) { throw new AiStreamException(AiStreamFailure.NotAnAnswer); }
     }
 }
 
@@ -551,29 +693,14 @@ internal static class AnthropicWire
         req.Headers.TryAddWithoutValidation("anthropic-dangerous-direct-browser-access", "true");
     }
 
-    public static string ExtractText(string responseBody)
-    {
-        // { content: [ { type: "text", text: "..." }, ... ] }
-        try
-        {
-            using var doc = JsonDocument.Parse(responseBody);
-            if (doc.RootElement.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
-            {
-                var sb = new StringBuilder();
-                foreach (var block in content.EnumerateArray())
-                {
-                    if (block.TryGetProperty("type", out var t) && t.GetString() == "text"
-                        && block.TryGetProperty("text", out var txt))
-                    {
-                        sb.Append(txt.GetString());
-                    }
-                }
-                return sb.ToString();
-            }
-        }
-        catch (Exception) { }
-        return responseBody;
-    }
+    public static string ExtractText(string responseBody) => ReadAnswer(responseBody).Text;
+
+    /// <summary>Reads <c>{ content: [ { type: "text", text: "..." }, ... ], stop_reason }</c>.</summary>
+    /// <exception cref="AiStreamException">The body is an error, or not a message.</exception>
+    public static AiAnswer ReadAnswer(string responseBody) => AiAnswer.Read(responseBody, root =>
+        root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array
+            ? new AiAnswer(AiAnswer.TextOf(content), AiAnswer.IsText(root, "stop_reason", "max_tokens"))
+            : null);
 
     /// <summary>
     /// Parse Anthropic SSE: <c>content_block_delta</c>/<c>text_delta</c> tokens; stop on <c>message_stop</c>. Review WEB-18: an
@@ -584,8 +711,10 @@ internal static class AnthropicWire
         System.IO.StreamReader reader, [EnumeratorCancellation] CancellationToken ct)
     {
         string? line;
+        var sawEvent = false;
         while ((line = await reader.ReadLineAsync(ct).ConfigureAwait(false)) != null)
         {
+            sawEvent |= AiErrorText.IsEventLine(line);
             if (!line.StartsWith("data:", StringComparison.Ordinal)) continue; // ignore the "event:" lines
             var data = line.Substring(5).Trim();
             if (data.Length == 0) continue;
@@ -622,6 +751,6 @@ internal static class AnthropicWire
             if (stop) yield break;
             if (!string.IsNullOrEmpty(token)) yield return token!;
         }
-        throw new AiStreamException(AiStreamFailure.Truncated);
+        throw new AiStreamException(sawEvent ? AiStreamFailure.Truncated : AiStreamFailure.NotAnAnswer);
     }
 }

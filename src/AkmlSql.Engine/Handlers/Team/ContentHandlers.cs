@@ -12,7 +12,7 @@ public sealed class PreferencesHandler(TeamServices team) : TeamHandlerBase(team
     public int ResponseMessageType => MessageTypes.PreferencesResponse;
     public Task<PreferencesResponse> HandleAsync(PreferencesRequest request, RpcContext context, CancellationToken ct) =>
         Task.FromResult(SignedIn is not { } me ? new() { Ok = false } : request.Action switch {
-            "get" => Team.Preferences.Get(me.UserId, request.Key), "set" => Team.Preferences.Set(me.UserId, request.Key, request.Json), _ => new() { Ok = false } });
+            "get" => Team.Preferences.Get(me.UserId, request.Key), "set" => Team.Preferences.Set(me.UserId, request.Key, request.Json, request.Patch), _ => new() { Ok = false } });
 }
 /// <summary>Spec 048 (US8): <c>TeamContent</c> (273) — the team's styles and snippets, for a signed-in user (publishing: <c>team.publish</c>).</summary>
 public sealed class TeamContentHandler(TeamServices team) : TeamHandlerBase(team), IRpcRequestHandler<TeamContentRequest,TeamContentResponse>

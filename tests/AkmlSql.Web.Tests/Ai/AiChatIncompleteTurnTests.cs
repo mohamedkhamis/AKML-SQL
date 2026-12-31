@@ -50,11 +50,12 @@ public sealed class AiChatIncompleteTurnTests
         return (context, client, history);
     }
 
-    private static void Send(IRenderedComponent<AiChatPanel> panel, string text)
+    // Found and used on the renderer's own thread: a render of the answer before may still be on its way.
+    private static void Send(IRenderedComponent<AiChatPanel> panel, string text) => panel.InvokeAsync(() =>
     {
         panel.Find("textarea").Input(text);
         panel.Find(".akml-chat-send").Click();
-    }
+    });
 
     [Fact]
     public void Partial_AI_answer_must_stay_marked_incomplete_after_reopening()

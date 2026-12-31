@@ -56,7 +56,8 @@ public sealed class TsqlStatementClassCorpusTests
                      "008-openrowset", "009-security", "010-server-admin", "011-use", "012-three-part-names", "013-nested-blocks",
                      "014-keywords-in-strings-and-comments", "015-unparseable", "016-insert-exec", "017-create-procedure-body",
                      "018-go-batches", "019-temp-named-aliases", "020-output-into-and-nested-dml", "021-output-into",
-                     "022-system-procedures",
+                     "022-system-procedures", "023-aliases-of-temp-tables", "024-names-that-equal-a-temp-name",
+                     "025-ctes-over-temp-tables",
                  })
             Assert.Contains(name, names);
     }

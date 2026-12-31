@@ -86,6 +86,90 @@ public sealed class TeamSessionsTests : IDisposable
         Assert.Equal("idle", check.EndReason);
     }
 
+    // UI test 2026-12-29, SI-21: the page's own schema check kept a session alive for five minutes more.
+    [Fact]
+    public void What_the_page_asks_by_itself_is_no_activity()
+    {
+        var sessions = NewSessions();
+        var (id, _) = sessions.Create(_alice, null, null);
+
+        _kit.Advance(TimeSpan.FromMinutes(100));
+        Assert.True(sessions.Check(id, _alice, isActivity: false).IsValid);
+        _kit.Advance(TimeSpan.FromMinutes(21));
+
+        var check = sessions.Check(id, _alice, isActivity: false);
+        Assert.False(check.IsValid);
+        Assert.Equal("idle", check.EndReason);
+    }
+
+    // SI-21: a page that connects again after a link drop has lost the warning, and it is no activity.
+    [Fact]
+    public void A_page_that_connects_again_keeps_the_idle_time_and_is_warned_again()
+    {
+        var sessions = NewSessions();
+        var page = Guid.NewGuid().ToString("N");
+        var (id, token) = sessions.Create(_alice, null, null);
+        sessions.RememberPage(id, page);
+        _kit.Advance(TimeSpan.FromSeconds(119 * 60 + 5));
+        sessions.Sweep();
+
+        Assert.NotNull(sessions.Validate(token, page, out var reconnected));
+        Assert.True(reconnected);
+        sessions.Sweep();
+        Assert.Equal(new[] { AkmlSql.Core.Ipc.Messages.AccountNoticeKinds.IdleWarning, AkmlSql.Core.Ipc.Messages.AccountNoticeKinds.IdleWarning },
+            _env.Notices.Select(n => n.Kind));
+
+        _kit.Advance(TimeSpan.FromMinutes(1));
+        Assert.Null(sessions.Validate(token, page, out _));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("too short")]
+    public void A_page_without_a_usable_id_counts_each_time_as_before(string? page)
+    {
+        var sessions = NewSessions();
+        var (id, token) = sessions.Create(_alice, null, null);
+        for (var i = 0; i < 2; i++)
+        {
+            _kit.Advance(TimeSpan.FromMinutes(5));
+            sessions.Validate(token, page, out var reconnected);
+            Assert.False(reconnected);
+            Assert.Equal(_kit.Now, sessions.Get(id)!.LastActivityUtc);
+        }
+    }
+
+    // SI-21: a minute before the end the browsers of that session are told, once; not while a query runs.
+    [Fact]
+    public void A_session_about_to_go_idle_is_warned_once_and_again_after_new_activity()
+    {
+        var sessions = NewSessions();
+        var (id, _) = sessions.Create(_alice, null, null);
+        var (busy, _) = sessions.Create(_bob, null, null);
+        _env.EngineSessions["tab-1"] = busy;
+        _env.Running.Add("tab-1");
+
+        _kit.Advance(TimeSpan.FromSeconds(118 * 60 + 50));
+        sessions.Sweep();
+        Assert.Empty(_env.Notices);
+
+        _kit.Advance(TimeSpan.FromSeconds(15));
+        sessions.Sweep();
+        sessions.Sweep();
+        Assert.Equal(new[] { (id, AkmlSql.Core.Ipc.Messages.AccountNoticeKinds.IdleWarning) }, _env.Notices);
+
+        // Somebody is there after all: every window of the session is told that the warning is over.
+        Assert.True(sessions.Check(id, _alice).IsValid);
+        Assert.Equal((id, AkmlSql.Core.Ipc.Messages.AccountNoticeKinds.IdleCleared), _env.Notices[^1]);
+        sessions.Check(id, _alice);
+        Assert.Equal(2, _env.Notices.Count);
+
+        _kit.Advance(TimeSpan.FromSeconds(119 * 60 + 5));
+        sessions.Sweep();
+        Assert.Equal(new[] { AkmlSql.Core.Ipc.Messages.AccountNoticeKinds.IdleWarning, AkmlSql.Core.Ipc.Messages.AccountNoticeKinds.IdleCleared,
+            AkmlSql.Core.Ipc.Messages.AccountNoticeKinds.IdleWarning }, _env.Notices.Where(n => n.Session == id).Select(n => n.Kind));
+    }
+
     [Fact]
     public void The_maximum_age_ends_a_session_however_active()
     {
@@ -261,6 +345,21 @@ public sealed class TeamSessionsTests : IDisposable
         Assert.Equal("10.0.0.2", list[0].SourceAddress);
     }
 
+    // UI test 2026-12-29, SI-6: the label is the browser's own word, and it is shown in the lists of sessions.
+    [Theory]
+    [InlineData("Edge on Windows", "Edge on Windows")]
+    [InlineData("Edge\r\non \u202eWindows\u0007 ", "Edgeon Windows")]
+    [InlineData(null, null)]
+    public void A_browser_label_is_kept_as_one_plain_line(string? sent, string? kept)
+    {
+        var sessions = NewSessions();
+        sessions.Create(_alice, null, sent);
+        sessions.Create(_bob, null, new string('x', 300));
+
+        Assert.Equal(kept, Assert.Single(sessions.ListOf(_alice)).BrowserLabel);
+        Assert.Equal(100, Assert.Single(sessions.ListOf(_bob)).BrowserLabel!.Length);
+    }
+
     [Fact]
     public void A_reload_picks_up_sessions_the_support_tool_ended()
     {
@@ -360,6 +459,9 @@ public sealed class TeamSessionsTests : IDisposable
         public Dictionary<string, string> EngineSessions { get; } = new();   // engine session -> sign-in session
         public HashSet<string> Running { get; } = new();
         public string? LastReason { get; private set; }
+        public List<(string Session, string Kind)> Notices { get; } = new();
+
+        public void Notify(string signInSessionId, string kind, string? text) => Notices.Add((signInSessionId, kind));
 
         public int CloseBridgeConnections(IReadOnlyCollection<string> signInSessionIds, string reason)
         {

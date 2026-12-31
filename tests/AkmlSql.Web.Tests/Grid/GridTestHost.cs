@@ -16,6 +16,9 @@ internal sealed class RecordingQueryExecution : IQueryExecutionService
 
     public ApplyChangesResult ApplyReply { get; set; } = new() { Status = ExecuteStatus.Ok };
 
+    /// <summary>Answers for the first Applies; <see cref="ApplyReply"/> once they are used up.</summary>
+    public Queue<ApplyChangesResult> FirstReplies { get; } = new();
+
     public Task<ExecuteQueryResult> ExecuteAsync(string sql, int maxRows, int timeoutSeconds, string queryId, CancellationToken ct)
         => Task.FromResult(new ExecuteQueryResult { QueryId = queryId, Status = ExecuteStatus.Ok });
 
@@ -28,7 +31,7 @@ internal sealed class RecordingQueryExecution : IQueryExecutionService
     {
         Applied.Add(request);
         if (ApplyGate != null) await ApplyGate.Task;
-        return ApplyReply;
+        return FirstReplies.TryDequeue(out var first) ? first : ApplyReply;
     }
 
     /// <summary>Spec 043: the tab sessions Apply was sent through (the session overload only).</summary>

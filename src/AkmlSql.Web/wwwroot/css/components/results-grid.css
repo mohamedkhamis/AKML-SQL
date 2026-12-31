@@ -88,6 +88,7 @@
     user-select: none;        /* a drag selects cells, not text */
 }
 .akml-results-row:hover { background-color: var(--akml-surface-hover); }
+.akml-results-row:not(.akml-results-headerrow):hover { --akml-text-secondary: var(--akml-text-primary); }   /* NULL, as a hovered row in shell.css (UI test 2026-12-29, WD-3) */
 .akml-results-headerrow {
     position: sticky;
     top: 0;
@@ -226,6 +227,27 @@
 .akml-cell-editable:hover { outline: 1px solid var(--akml-border-control); outline-offset: -1px; }
 
 .akml-cell-editing { padding: 0 1px; }
+/* UI test 2026-12-29, GR-2: a text cell is edited in a text area. One line looks like the input; with more it lies over the page, so
+   the row keeps its height (the virtualised body counts on it) and a grid of a few rows does not cut it off. placeEditor in
+   akml-results-grid.js puts it at its cell; above the splitters (4), below menus and dialogs. */
+.akml-cell-editor--lines {
+    position: fixed;
+    z-index: 10;
+    width: 400px;
+    display: flex;
+    flex-direction: column;
+    background-color: var(--akml-surface-panel);
+    border: 1px solid var(--akml-border-strong);
+    border-radius: var(--akml-scalar-radius-xs);
+}
+.akml-cell-input-hint {
+    padding: 1px 4px;
+    white-space: normal;
+    font-family: var(--akml-type-chrome-family);
+    font-size: var(--akml-type-chrome-size);
+    color: var(--akml-text-secondary);
+    pointer-events: none;
+}
 .akml-cell-input {
     user-select: text;
     width: 100%;
@@ -238,6 +260,15 @@
     border-radius: var(--akml-scalar-radius-xs);
     padding: 0 2px;
 }
+textarea.akml-cell-input {
+    display: block;
+    margin: 0;
+    resize: none;
+    line-height: 1.35;
+    white-space: pre;
+    overflow: hidden;
+}
+.akml-cell-editor--lines textarea.akml-cell-input { overflow: auto; }
 
 /* The delete / restore button overlays the glyph corner of the row number and shows on hover (pointer
    users only — it is out of the tab order; the keyboard uses Delete on the row number, or the menu). */
@@ -367,7 +398,10 @@
 /* ── Results pane (ResultsPaneComponent, spec 041 R34) ─────────────────────── */
 .akml-results-pane > .akml-tabs { flex: 0 0 auto; }
 .akml-results-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.akml-results-stale { opacity: 0.55; }
+/* While a query runs, the rows of the last run are quieter (UI test 2026-12-29, VA-7). The secondary text colour instead of an
+   opacity: that took the text under 4.5:1, and the note, the apply bar and the Problems of the current text with it. */
+.akml-results-stale .akml-results-grid { color: var(--akml-text-secondary); }
+.akml-results-stale .akml-results-row:hover { color: var(--akml-text-primary); }
 .akml-results-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .akml-results-panel[hidden] { display: none; }
 .akml-results-emptystate {
@@ -426,4 +460,18 @@
 [data-akml-theme="high-contrast"] .akml-cell-selected *,
 [data-akml-theme="high-contrast"] .akml-results-jump-btn:hover {
     color: var(--akml-text-onaccent);
+}
+/* UI test 2026-12-29 (VA-6): the delete mark kept its light button in a selected row header (white on almost white), and under the
+   pointer it was black on black. Its button covers the row's glyph, so it stays filled: with the row header's colour, and with
+   the other one under the pointer. */
+[data-akml-theme="high-contrast"] .akml-rowmarker-btn:hover,
+[data-akml-theme="high-contrast"] .akml-cell-selected .akml-rowmarker-btn,
+[data-akml-theme="high-contrast"] .akml-cell-selected .akml-rowmarker-btn * {
+    color: var(--akml-text-onaccent);
+    background-color: var(--akml-surface-selectionstrong);
+}
+[data-akml-theme="high-contrast"] .akml-cell-selected .akml-rowmarker-btn:hover,
+[data-akml-theme="high-contrast"] .akml-cell-selected .akml-rowmarker-btn:hover * {
+    color: var(--akml-text-primary);
+    background-color: var(--akml-surface-canvas);
 }

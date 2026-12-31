@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AkmlSql.Core.Text;
 
 namespace AkmlSql.Web.Services;
 
@@ -41,11 +42,36 @@ public interface IEditorSessionStore
     /// <summary>One tab's record: its save still in its debounce, else the stored one, else null.</summary>
     Task<EditorSessionRecord?> RestoreTabAsync(string tabId) => RestoreAsync();
 
-    /// <summary>A closed tab: its pending save is dropped and its record deleted.</summary>
+    /// <summary>UI test 2026-12-29, CX-3: read a tab to show it in this window. A later save of it is compared with what was read
+    /// here: only then is another window's change told from this one's.</summary>
+    Task<EditorSessionRecord?> OpenTabAsync(string tabId) => RestoreTabAsync(tabId);
+
+    /// <summary>CX-3: this window's text of a tab does not go into that tab's record: another window changed the record (false) or
+    /// closed the tab (true) since this window last read or wrote it, under the name given last (null: none). Told for a text, name or
+    /// modified state of this window only.</summary>
+    Func<string, bool, string?, Task>? TabTaken { get => null; set { } }
+
+    /// <summary>CX-3: this window saves the tab under another id from now on; the record stays, for the window that has it.</summary>
+    void LeaveTab(string tabId) { }
+
+    /// <summary>A tab record that is not needed any more, whoever wrote it: its pending save is dropped and it is deleted.</summary>
     Task DeleteTabAsync(string tabId) => Task.CompletedTask;
+
+    /// <summary>CX-3: a tab closed in this window, as <see cref="DeleteTabAsync"/>; false when the record stays, because another window
+    /// changed its text, name or modified state since this one last read or wrote it.</summary>
+    async Task<bool> CloseTabAsync(string tabId)
+    {
+        await DeleteTabAsync(tabId).ConfigureAwait(false);
+        return true;
+    }
 
     /// <summary>Write the tab set at once (create, close, reorder, activate).</summary>
     Task SaveSetAsync(EditorTabSetRecord set) => Task.CompletedTask;
+
+    /// <summary>CX-3: write what <paramref name="change"/> makes of the stored tab set (null: there is none). It is asked again when
+    /// another window wrote the set meanwhile, so that neither window's tabs nor the numbers it gave out are lost.</summary>
+    async Task UpdateSetAsync(Func<EditorTabSetRecord?, EditorTabSetRecord> change) =>
+        await SaveSetAsync(change(await RestoreSetAsync().ConfigureAwait(false))).ConfigureAwait(false);
 
     /// <summary>The tab set, or null before the first load after the upgrade (the migration then makes it).</summary>
     Task<EditorTabSetRecord?> RestoreSetAsync() => Task.FromResult<EditorTabSetRecord?>(null);
@@ -65,7 +91,16 @@ public interface IEditorSessionStore
     /// <summary>The old single-document record as stored, whatever the set says (null when there is none). A window of an
     /// older build may still write it after the move to tabs; the next load brings it back as a tab and deletes it.</summary>
     Task<EditorSessionRecord?> RestoreLegacyAsync() => Task.FromResult<EditorSessionRecord?>(null);
+
+    /// <summary>UI test 2026-12-29, CN-11: whether the last write failed, so that what is typed now is gone after a reload. The store
+    /// keeps what it could not write and tries again with the next write.</summary>
+    EditorStoreFailure Failure => EditorStoreFailure.None;
+
+    event Action? FailureChanged { add { } remove { } }
 }
+
+/// <summary>CN-11: why the browser does not keep the query tabs.</summary>
+public enum EditorStoreFailure { None, StorageFull, Other }
 
 /// <summary>Editor session per data-model.md E6.</summary>
 public sealed class EditorSessionRecord
@@ -168,6 +203,23 @@ internal sealed class EditorSessionStore : IEditorSessionStore, IDisposable
     private readonly HashSet<string> _deletedTabKeys = new();
     private int _tabsGeneration;
 
+    // CN-11: what the browser refused to store, the newest state of each record. It is read as if it were stored and written again
+    // after the next write that works; nothing the user typed is given up on.
+    private readonly Dictionary<(string Store, string Key), (EditorSessionRecord Record, int Generation)> _unsaved = new();
+    private EditorTabSetRecord? _unsavedSet;
+    private bool _retrying;
+
+    // CX-3: what this window last read or wrote of each tab it shows, and one tab write at a time, so that it is the last one.
+    private readonly Dictionary<string, EditorSessionRecord> _known = new();
+    private readonly SemaphoreSlim _writing = new(1, 1);
+    private static readonly string[] Shared = { nameof(EditorSessionRecord.DocumentText), nameof(EditorSessionRecord.DocumentName), nameof(EditorSessionRecord.IsModified) };
+
+    public Func<string, bool, string?, Task>? TabTaken { get; set; }
+
+    public EditorStoreFailure Failure { get; private set; }
+
+    public event Action? FailureChanged;
+
     public EditorSessionStore(IIndexedDbAdapter store)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -195,6 +247,7 @@ internal sealed class EditorSessionStore : IEditorSessionStore, IDisposable
             }
             cts = new CancellationTokenSource();
             _pending[(store, key)] = (record, cts);
+            _unsaved.Remove((store, key));   // this one is newer
         }
         ScheduleDebouncedWrite(store, key, cts);
         return Task.CompletedTask;
@@ -222,35 +275,169 @@ internal sealed class EditorSessionStore : IEditorSessionStore, IDisposable
                 _pending.Remove((store, key));
             }
 
-            try
-            {
-                await WriteAsync(store, key, snapshot, generation).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Best-effort -- session restore is a convenience, not a correctness gate.
-            }
+            await TryWriteAsync(store, key, snapshot, generation).ConfigureAwait(false);
         }, ct);
+    }
+
+    private async Task TryWriteAsync(string store, string key, EditorSessionRecord record, int generation)
+    {
+        try
+        {
+            await WriteAsync(store, key, record, generation).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            lock (_gate)
+            {
+                if (!_pending.ContainsKey((store, key)) && generation == _tabsGeneration && !_deletedTabKeys.Contains(key))
+                    _unsaved[(store, key)] = (record, generation);
+            }
+            SetFailure(FailureOf(ex));
+            return;
+        }
+        await RetryAsync().ConfigureAwait(false);
+    }
+
+    // A write worked: the ones that did not are tried again, the set first (a tab that is not in it writes nothing).
+    private async Task RetryAsync()
+    {
+        lock (_gate)
+        {
+            if (Failure == EditorStoreFailure.None || _retrying) return;
+            _retrying = true;
+        }
+        try
+        {
+            while (true)
+            {
+                EditorTabSetRecord? set;
+                ((string Store, string Key) At, (EditorSessionRecord Record, int Generation) Value)? next = null;
+                lock (_gate)
+                {
+                    set = _unsavedSet;
+                    if (set == null && _unsaved.Count > 0) next = _unsaved.Select(p => (p.Key, p.Value)).First();
+                }
+                if (set != null)
+                {
+                    await PutSetAsync(stored => Merged(set, stored)).ConfigureAwait(false);
+                    lock (_gate) { if (ReferenceEquals(_unsavedSet, set)) _unsavedSet = null; }
+                }
+                else if (next is { } n)
+                {
+                    await WriteAsync(n.At.Store, n.At.Key, n.Value.Record, n.Value.Generation).ConfigureAwait(false);
+                    lock (_gate) { if (_unsaved.TryGetValue(n.At, out var now) && ReferenceEquals(now.Record, n.Value.Record)) _unsaved.Remove(n.At); }
+                }
+                else break;
+            }
+            SetFailure(EditorStoreFailure.None);
+        }
+        catch (Exception ex) { SetFailure(FailureOf(ex)); }
+        finally { lock (_gate) _retrying = false; }
+    }
+
+    // Another window may have added tabs to the stored set meanwhile: they stay in it.
+    private EditorTabSetRecord Merged(EditorTabSetRecord set, EditorTabSetRecord? stored)
+    {
+        lock (_gate)
+        {
+            return new EditorTabSetRecord
+            {
+                Order = set.Order.Concat((stored?.Order ?? new()).Where(id => !set.Order.Contains(id) && !_deletedTabKeys.Contains(TabKey(id)))).ToList(),
+                ActiveId = set.ActiveId,
+                NextDefaultNumber = Math.Max(set.NextDefaultNumber, stored?.NextDefaultNumber ?? 1),
+                Version = set.Version,
+            };
+        }
+    }
+
+    internal static EditorStoreFailure FailureOf(Exception ex) =>
+        ex.Message.Contains("quota", StringComparison.OrdinalIgnoreCase) ? EditorStoreFailure.StorageFull : EditorStoreFailure.Other;
+
+    private void SetFailure(EditorStoreFailure failure)
+    {
+        if (Failure == failure) return;
+        Failure = failure;
+        FailureChanged?.Invoke();
     }
 
     private async Task WriteAsync(string store, string key, EditorSessionRecord record, int generation)
     {
-        // Spec 043 (G9): a tab closed meanwhile (here, or in another window of the app) is not written back.
         if (store == StoreNames.EditorTabs && record.TabId is { } tabId)
         {
-            var set = await RestoreSetAsync().ConfigureAwait(false);
-            if (set != null && !set.Order.Contains(tabId)) return;
+            await WriteTabAsync(tabId, key, record, generation).ConfigureAwait(false);
+            return;
         }
         record.SavedAt = DateTimeOffset.UtcNow;
-        var json = JsonSerializer.Serialize(record);
-        Task write;
+        await _store.SetAsync(store, key, JsonSerializer.Serialize(record)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// CX-3: two windows show the same tabs. What another one wrote into the record, or its close of the tab, stands; a text of this
+    /// window that would replace it is handed to <see cref="TabTaken"/>. Nothing is said when only the caret or the connection is new.
+    /// </summary>
+    private async Task WriteTabAsync(string tabId, string key, EditorSessionRecord record, int generation)
+    {
+        GuardedWrite answer;
+        string? knownName;
+        await _writing.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            // Spec 043 (G9): a tab closed meanwhile (here, or in another window of the app) is not written back.
+            var set = await RestoreSetAsync().ConfigureAwait(false);
+            bool closed = set != null && !set.Order.Contains(tabId);
+            record.SavedAt = DateTimeOffset.UtcNow;
+            var json = JsonSerializer.Serialize(record);
+            EditorSessionRecord? known;
+            Task<GuardedWrite> write;
+            lock (_gate)
+            {
+                // Checked right before the write: the tab may have been deleted, or every tab cleared, while the set was read.
+                if (Dropped()) return;
+                known = _known.GetValueOrDefault(key);
+                write = closed ? Task.FromResult(GuardedWrite.Gone)
+                    : _store.SetUnlessChangedAsync(StoreNames.EditorTabs, key, json, known == null ? null : SharedJson(known), Shared);
+            }
+            answer = await write.ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (Dropped()) return;
+                if (answer == GuardedWrite.Written) { _known[key] = record; return; }
+                if (known != null && known.IsModified == record.IsModified && known.DocumentName == record.DocumentName
+                    && SavedQueryText.SameText(known.DocumentText, record.DocumentText)) return;
+                if (answer == GuardedWrite.Gone) _known.Remove(key);
+                knownName = known?.DocumentName;
+            }
+        }
+        finally { _writing.Release(); }
+        if (TabTaken is { } taken) await taken(tabId, answer == GuardedWrite.Gone, knownName).ConfigureAwait(false);
+
+        bool Dropped() => generation != _tabsGeneration || _deletedTabKeys.Contains(key);
+    }
+
+    private static string SharedJson(EditorSessionRecord r) => JsonSerializer.Serialize(new { r.DocumentText, r.DocumentName, r.IsModified });
+
+    public async Task<EditorSessionRecord?> OpenTabAsync(string tabId)
+    {
+        var record = await RestoreTabAsync(tabId).ConfigureAwait(false);
+        // A save still waiting is this window's own; what is known of the record stays.
+        var at = (StoreNames.EditorTabs, TabKey(tabId));
         lock (_gate)
         {
-            // Checked again right before the write: the tab may have been deleted, or every tab cleared, while the set was read.
-            if (store == StoreNames.EditorTabs && (generation != _tabsGeneration || _deletedTabKeys.Contains(key))) return;
-            write = _store.SetAsync(store, key, json);
+            if (record != null && !_pending.ContainsKey(at) && !_unsaved.ContainsKey(at)) _known[TabKey(tabId)] = Copy(record);
         }
-        await write.ConfigureAwait(false);
+        return record;
+    }
+
+    public void LeaveTab(string tabId)
+    {
+        lock (_gate) Forget(TabKey(tabId));
+    }
+
+    private void Forget(string key)
+    {
+        if (_pending.Remove((StoreNames.EditorTabs, key), out var entry)) entry.Cts.Cancel();
+        _unsaved.Remove((StoreNames.EditorTabs, key));
+        _known.Remove(key);
     }
 
     public async Task FlushAsync()
@@ -266,7 +453,7 @@ internal sealed class EditorSessionStore : IEditorSessionStore, IDisposable
         }
         foreach (var (at, record) in snapshot)
         {
-            await WriteAsync(at.Store, at.Key, record, generation).ConfigureAwait(false);
+            await TryWriteAsync(at.Store, at.Key, record, generation).ConfigureAwait(false);
         }
     }
 
@@ -294,6 +481,7 @@ internal sealed class EditorSessionStore : IEditorSessionStore, IDisposable
         lock (_gate)
         {
             if (_pending.TryGetValue((store, key), out var entry)) return Copy(entry.Record);
+            if (_unsaved.TryGetValue((store, key), out var unsaved)) return Copy(unsaved.Record);
         }
         var raw = await _store.GetAsync(store, key).ConfigureAwait(false);
         if (string.IsNullOrEmpty(raw)) return null;
@@ -320,6 +508,9 @@ internal sealed class EditorSessionStore : IEditorSessionStore, IDisposable
         DisconnectedByUser = r.DisconnectedByUser,
         ImportedFromKey = r.ImportedFromKey,
         ImportedTextHash = r.ImportedTextHash,
+        LibraryQueryId = r.LibraryQueryId,
+        LibraryVersion = r.LibraryVersion,
+        LibraryFolderId = r.LibraryFolderId,
     };
 
     public async Task DeleteTabAsync(string tabId)
@@ -327,27 +518,125 @@ internal sealed class EditorSessionStore : IEditorSessionStore, IDisposable
         if (string.IsNullOrEmpty(tabId)) return;
         lock (_gate)
         {
-            if (_pending.Remove((StoreNames.EditorTabs, TabKey(tabId)), out var entry)) entry.Cts.Cancel();
+            Forget(TabKey(tabId));
             _deletedTabKeys.Add(TabKey(tabId));
         }
         await _store.DeleteAsync(StoreNames.EditorTabs, TabKey(tabId)).ConfigureAwait(false);
+        await RetryAsync().ConfigureAwait(false);   // that made room
     }
 
-    public Task SaveSetAsync(EditorTabSetRecord set)
+    public async Task<bool> CloseTabAsync(string tabId)
+    {
+        if (string.IsNullOrEmpty(tabId)) return true;
+        var key = TabKey(tabId);
+        lock (_gate)
+        {
+            if (_pending.Remove((StoreNames.EditorTabs, key), out var entry)) entry.Cts.Cancel();
+            _unsaved.Remove((StoreNames.EditorTabs, key));
+        }
+        bool deleted;
+        // A save of this window that is on its way is no change of another one: it ends first, and is then what this window knows.
+        await _writing.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            string? known;
+            lock (_gate) known = _known.TryGetValue(key, out var record) ? SharedJson(record) : null;
+            deleted = await _store.DeleteUnlessChangedAsync(StoreNames.EditorTabs, key, known, Shared).ConfigureAwait(false);
+            lock (_gate)
+            {
+                Forget(key);
+                if (deleted) _deletedTabKeys.Add(key);
+            }
+        }
+        finally { _writing.Release(); }
+        if (deleted) await RetryAsync().ConfigureAwait(false);   // that made room
+        return deleted;
+    }
+
+    public async Task SaveSetAsync(EditorTabSetRecord set)
     {
         if (set == null) throw new ArgumentNullException(nameof(set));
-        return _store.SetAsync(StoreNames.EditorTabs, SetKey, JsonSerializer.Serialize(set));
+        bool behind;
+        lock (_gate) behind = _unsavedSet != null;
+        try
+        {
+            if (behind) await PutSetAsync(stored => Merged(set, stored)).ConfigureAwait(false);
+            else await WriteSetAsync(set).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            lock (_gate) _unsavedSet = set;
+            SetFailure(FailureOf(ex));
+            return;
+        }
+        lock (_gate) _unsavedSet = null;
+        await RetryAsync().ConfigureAwait(false);
     }
 
-    public Task<bool> CreateSetAsync(EditorTabSetRecord set)
+    public async Task UpdateSetAsync(Func<EditorTabSetRecord?, EditorTabSetRecord> change)
+    {
+        if (change == null) throw new ArgumentNullException(nameof(change));
+        EditorTabSetRecord? unsaved, made = null;
+        lock (_gate) unsaved = _unsavedSet;
+        try
+        {
+            await PutSetAsync(stored => made = change(unsaved == null ? stored : Merged(unsaved, stored))).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (made != null || unsaved != null)   // a set that cannot be read is the caller's, as before
+        {
+            made ??= change(unsaved);
+            lock (_gate) _unsavedSet = made;
+            SetFailure(FailureOf(ex));
+            return;
+        }
+        lock (_gate) _unsavedSet = null;
+        await RetryAsync().ConfigureAwait(false);
+    }
+
+    // Read, change, write; from the start again when another window wrote it in between. That window got on, so this ends; the
+    // count is for a browser that never gives back what it was given.
+    private async Task PutSetAsync(Func<EditorTabSetRecord?, EditorTabSetRecord> change)
+    {
+        for (int attempt = 0; attempt < 50; attempt++)
+        {
+            var raw = await _store.GetAsync(StoreNames.EditorTabs, SetKey).ConfigureAwait(false);
+            var set = change(SetOf(raw));
+            if (await _store.SetIfSameAsync(StoreNames.EditorTabs, SetKey, raw, JsonSerializer.Serialize(set)).ConfigureAwait(false)) return;
+        }
+        await WriteSetAsync(change(await ReadSetAsync().ConfigureAwait(false))).ConfigureAwait(false);
+    }
+
+    private Task WriteSetAsync(EditorTabSetRecord set) => _store.SetAsync(StoreNames.EditorTabs, SetKey, JsonSerializer.Serialize(set));
+
+    public async Task<bool> CreateSetAsync(EditorTabSetRecord set)
     {
         if (set == null) throw new ArgumentNullException(nameof(set));
-        return _store.AddAsync(StoreNames.EditorTabs, SetKey, JsonSerializer.Serialize(set));
+        try
+        {
+            return await _store.AddAsync(StoreNames.EditorTabs, SetKey, JsonSerializer.Serialize(set)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            lock (_gate) _unsavedSet = set;
+            SetFailure(FailureOf(ex));
+            return true;   // this window's tabs, for as long as it is open
+        }
     }
 
-    public async Task<EditorTabSetRecord?> RestoreSetAsync()
+    public Task<EditorTabSetRecord?> RestoreSetAsync()
     {
-        var raw = await _store.GetAsync(StoreNames.EditorTabs, SetKey).ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_unsavedSet is { } set)
+                return Task.FromResult<EditorTabSetRecord?>(new() { Order = set.Order.ToList(), ActiveId = set.ActiveId, NextDefaultNumber = set.NextDefaultNumber, Version = set.Version });
+        }
+        return ReadSetAsync();
+    }
+
+    private async Task<EditorTabSetRecord?> ReadSetAsync() => SetOf(await _store.GetAsync(StoreNames.EditorTabs, SetKey).ConfigureAwait(false));
+
+    private static EditorTabSetRecord? SetOf(string? raw)
+    {
         if (string.IsNullOrEmpty(raw)) return null;
         try { return JsonSerializer.Deserialize<EditorTabSetRecord>(raw); }
         catch (JsonException) { return null; }
@@ -368,10 +657,14 @@ internal sealed class EditorSessionStore : IEditorSessionStore, IDisposable
         {
             foreach (var p in _pending.Values) p.Cts.Cancel();
             _pending.Clear();
+            _unsaved.Clear();
+            _known.Clear();
+            _unsavedSet = null;
             _tabsGeneration++;   // a tab save already past its debounce writes nothing now
         }
         await _store.ClearAsync(StoreNames.EditorTabs).ConfigureAwait(false);
         await _store.DeleteAsync(StoreNames.EditorSession, Key).ConfigureAwait(false);
+        SetFailure(EditorStoreFailure.None);
     }
 
     public void Dispose()

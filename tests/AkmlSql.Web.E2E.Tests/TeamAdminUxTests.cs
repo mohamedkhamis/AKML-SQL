@@ -69,7 +69,7 @@ public sealed class TeamAdminUxTests(ITestOutputHelper output)
 
             // Pointer and keyboard both reach a row action of a narrow card.
             await OpenAdminAsync(session, "users");
-            var edit = page.Locator("[data-testid='admin-users'] tr").Filter(new() { HasText = "dana.longusername.example" }).GetByRole(AriaRole.Button, new() { Name = "Edit…" });
+            var edit = page.Locator("[data-testid='admin-users'] tr").Filter(new() { HasText = "dana.longusername.example" }).GetByRole(AriaRole.Button, new() { Name = "Edit " });   // "Edit {person}"
             await edit.ClickAsync(new() { Trial = true });
             await edit.FocusAsync();
             await Assertions.Expect(edit).ToBeFocusedAsync();
@@ -239,6 +239,8 @@ public sealed class TeamAdminUxTests(ITestOutputHelper output)
         var panel = page.GetByTestId(dialog);
         await Assertions.Expect(panel).ToBeVisibleAsync(Slow);
         await Assertions.Expect(start ?? first).ToBeFocusedAsync();
+        await Assertions.Expect(first).ToBeEnabledAsync();   // a grants dialog reads its list first (UI test 2026-12-29, AD-6)
+        await Assertions.Expect(last).ToBeEnabledAsync();
         await AssertNoAxeViolationsAsync(page, $"{dialog} open at {page.ViewportSize?.Width}px");
         if (start != null) await first.FocusAsync();
         await page.Keyboard.PressAsync("Shift+Tab");

@@ -1,0 +1,22 @@
+@*
+    UI test 2026-12-29, CA-6: rendered in a form of the Settings page while it holds text that is not saved. The section (and its row)
+    then stays while the settings are searched.
+*@
+@using AkmlSql.Web.Services.Settings
+@implements IDisposable
+
+@code {
+    [Parameter, EditorRequired] public string Section { get; set; } = string.Empty;
+
+    /// <summary>The <c>SettingRow</c> the form is in, if any.</summary>
+    [Parameter] public string? Row { get; set; }
+
+    /// <summary>What the form is for, with its article ("the AI agent").</summary>
+    [Parameter, EditorRequired] public string What { get; set; } = string.Empty;
+
+    [CascadingParameter] public SettingsHolds? Holds { get; set; }
+
+    protected override void OnInitialized() => Holds?.Hold(this, Section, Row, What);
+
+    public void Dispose() => Holds?.Release(this);
+}

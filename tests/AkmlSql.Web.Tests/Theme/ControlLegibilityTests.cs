@@ -13,9 +13,9 @@ namespace AkmlSql.Web.Tests.Theme;
 /// </summary>
 public sealed class ControlLegibilityTests
 {
-    private static string Web => Path.Combine(IconSpriteCoverageTests.RepoRoot(), "src", "AkmlSql.Web");
+    internal static string Web => Path.Combine(IconSpriteCoverageTests.RepoRoot(), "src", "AkmlSql.Web");
 
-    private static Dictionary<string, string> Tokens(string theme)
+    internal static Dictionary<string, string> Tokens(string theme)
     {
         var css = File.ReadAllText(Path.Combine(Web, "wwwroot", "css", "themes", theme + ".css"));
         return Regex.Matches(css, @"(--akml-[a-z0-9-]+)\s*:\s*([^;]+);").ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value.Trim());
@@ -27,7 +27,7 @@ public sealed class ControlLegibilityTests
     /// <summary>The declarations of every rule of the shell stylesheet that names <paramref name="selector"/>, in order.</summary>
     private static List<string> Rules(string selector) =>
         Regex.Matches(ShellCss(), @"([^{}]+)\{([^{}]*)\}")
-            .Where(rule => rule.Groups[1].Value.Split(',').Any(s => Regex.Replace(s.Trim(), @"\s+", " ") == selector))
+            .Where(rule => Regex.Split(rule.Groups[1].Value, @",(?![^()]*\))").Any(s => Regex.Replace(s.Trim(), @"\s+", " ") == selector))
             .Select(rule => rule.Groups[2].Value)
             .ToList();
 
@@ -155,14 +155,45 @@ public sealed class ControlLegibilityTests
             Assert.Equal("var(--akml-text-primary)", Declared($@"[data-akml-theme=""high-contrast""] {row} {field}", "color"));
     }
 
-    [Fact]
-    public void A_button_marked_busy_with_aria_disabled_looks_and_acts_disabled()
+    [Theory]
+    [InlineData(".akml-btn")]
+    [InlineData(".akml-tool-button")]
+    public void A_busy_button_looks_disabled_and_keeps_the_press(string button)
     {
-        // A busy Save keeps focus by using aria-disabled instead of disabled; it must still read as disabled and take no click.
-        const string busy = @".akml-btn[aria-disabled=""true""]";
+        // A busy Save keeps focus by using aria-disabled instead of disabled; it must still read as disabled. It takes the press:
+        // the second click of a double click must not reach what is behind it (UI test 2026-12-29, WD-1).
+        var busy = button + @"[aria-disabled=""true""]";
 
-        Assert.Equal(Declared(".akml-btn:disabled", "opacity"), Declared(busy, "opacity"));
-        Assert.Equal("none", Declared(busy, "pointer-events"));
+        Assert.NotNull(Declared(busy, "opacity"));
+        Assert.Equal(Declared(button + ":disabled", "opacity"), Declared(busy, "opacity"));
+        Assert.Equal(Declared(button + ":disabled", "cursor"), Declared(busy, "cursor"));
+        Assert.Null(Declared(busy, "pointer-events"));
+    }
+
+    /// <summary>WD-1: ten pages had each their own answer to what a busy button does under the pointer, and a new page none.</summary>
+    [Fact]
+    public void Busy_buttons_have_one_rule()
+    {
+        var own = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(Web, "*.*", SearchOption.AllDirectories)
+                     .Where(f => (f.EndsWith(".css", StringComparison.Ordinal) || f.EndsWith(".razor", StringComparison.Ordinal))
+                         && !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar)
+                         && !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)))
+        {
+            var text = File.ReadAllText(file);
+            var css = file.EndsWith(".css", StringComparison.Ordinal) ? text : string.Concat(Regex.Matches(text, @"<style>(.*?)</style>", RegexOptions.Singleline).Select(m => m.Groups[1].Value));
+            foreach (Match rule in Regex.Matches(Regex.Replace(css, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline), @"([^{}]+)\{([^{}]*)\}"))
+            {
+                var selector = Regex.Replace(rule.Groups[1].Value.Trim(), @"\s+", " ");
+                if (!Regex.IsMatch(selector, @"\.akml-(btn|tool-button)(?![\w-]*group)")) continue;
+                var shared = Path.GetFileName(file) == "shell.css";
+                if (rule.Groups[2].Value.Contains("pointer-events", StringComparison.Ordinal)
+                    || !shared && Regex.IsMatch(selector, @"\.akml-(btn|tool-button)[\w-]*\[aria-disabled")
+                    || shared && Regex.IsMatch(selector, @"\.akml-(btn|tool-button)[\w-]*:(hover|active):not\(:disabled\)"))
+                    own.Add($"{Path.GetFileName(file)}: {selector}");
+            }
+        }
+        Assert.Empty(own);
     }
 
     [Fact]
@@ -202,6 +233,126 @@ public sealed class ControlLegibilityTests
         Assert.Contains("var(--akml-border-control)", rule);
     }
 
+    // ── UI test 2026-12-29 ───────────────────────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(".akml-table tbody tr:hover")]
+    [InlineData(@".akml-table tbody tr[aria-selected=""true""]")]
+    [InlineData(".akml-list-row:hover")]
+    public void In_high_contrast_the_buttons_of_a_highlighted_row_keep_an_edge(string row)
+    {
+        // VA-5: the row and its buttons are filled with CanvasText, and so was the buttons' border: six loose words.
+        var button = $@"[data-akml-theme=""high-contrast""] {row} .akml-btn";
+
+        Assert.Equal("var(--akml-surface-hover)", Declared(button, "background-color"));
+        Assert.Equal("var(--akml-text-onaccent)", Declared(button, "border-color"));
+        // The one under the pointer is the other way round, so it can be told from its neighbours; not one that is busy (WD-1).
+        const string Hover = @":hover:not(:disabled, [aria-disabled=""true""])";
+        Assert.Equal("var(--akml-surface-panel)", Declared(button + Hover, "background-color"));
+        Assert.Equal("var(--akml-text-primary)", Declared(button + Hover, "color"));
+        Assert.Equal("var(--akml-text-primary)", Declared(button + Hover + " *", "color"));
+    }
+
+    [Fact]
+    public void In_high_contrast_the_buttons_of_the_selected_saved_query_keep_an_edge()
+    {
+        // VA-5, the same fault: the button under the pointer was black on the black row.
+        const string button = @"[data-akml-theme=""high-contrast""] .akml-library-row.is-selected .akml-btn";
+
+        Assert.Equal("var(--akml-text-onaccent)", Declared(button, "border-color"));
+        Assert.Equal("var(--akml-text-onaccent)", Declared(button, "outline-color"));
+    }
+
+    [Theory]
+    [InlineData("light", "a.akml-btn:hover", "--akml-surface-hover")]
+    [InlineData("dark", "a.akml-btn:hover", "--akml-surface-hover")]
+    [InlineData("light", "a.akml-btn--primary:hover", "--akml-accent-primarypressed")]
+    [InlineData("dark", "a.akml-btn--primary:hover", "--akml-accent-primarypressed")]
+    public void A_link_that_looks_like_a_button_keeps_its_label_under_the_pointer(string theme, string selector, string fill)
+    {
+        // AD-53: the page's a:hover turned the label blue on the blue button (light 1.3:1) and underlined it.
+        var colour = Declared(selector, "color");
+        Assert.True(colour != null, $"{selector} sets no colour, so the link colour of a:hover applies");
+        Assert.Equal("none", Declared("a.akml-btn:hover", "text-decoration"));
+
+        var tokens = Tokens(theme);
+        var label = tokens[Regex.Match(colour!, @"var\(\s*(--akml-[a-z0-9-]+)\s*\)").Groups[1].Value];
+        var ratio = Contrast(label, tokens[fill]);
+        Assert.True(ratio >= 4.5, $"{theme}: {selector} label {label} on {tokens[fill]} = {ratio:F2}:1");
+    }
+
+    [Fact]
+    public void A_row_with_a_checkbox_is_a_target_of_at_least_24_px()
+    {
+        // AD-57 (WCAG 2.5.8): the rows of permissions, roles and events were 19 px high, 21 px apart.
+        Assert.Equal("24px", Declared(".akml-field-inline", "min-height"));
+    }
+
+    [Fact]
+    public void A_table_header_sticks_to_the_edge_of_what_scrolls_and_not_below_its_padding()
+    {
+        // AD-40: a sticky header stops at the padding of the box that scrolls, so the rows showed in the strip above it. Each
+        // of those boxes states its padding for the header; this keeps the two values the same.
+        Assert.Equal("calc(-1 * var(--akml-scroll-inset, 0px))", Declared(".akml-table th", "top"));
+
+        var layout = File.ReadAllText(Path.Combine(Web, "Shared", "MainLayout.razor"));
+        string Padding(string selector) => Regex.Match(layout, Regex.Escape(selector) + @"\s*\{[^{}]*?padding\s*:\s*([^;]+);").Groups[1].Value;
+        Assert.Equal(Padding(".akml-main"), Declared(".akml-main", "--akml-scroll-inset"));
+        Assert.Equal("0", Padding(".akml-main--workspace"));
+        Assert.Equal("0px", Declared(".akml-main--workspace", "--akml-scroll-inset"));
+        Assert.Equal(Declared(".akml-dialog-body", "padding"), Declared(".akml-dialog-body", "--akml-scroll-inset"));
+    }
+
+    [Theory]
+    [InlineData(":is(.akml-hist-kind, .akml-hist-star.on)", "color: inherit; border-color: currentColor;")]
+    [InlineData(".akml-hist-dot.is-open", "background-color: currentColor;")]
+    [InlineData(".akml-hist-dot.is-closed", "box-shadow: inset 0 0 0 1px currentColor;")]
+    public void The_marks_of_the_chosen_history_row_have_the_colour_of_the_row(string mark, string expected)
+    {
+        // HS-4: the star was 1.45:1 on the blue of the chosen row, the dot 1.57:1, "PostgreSQL" 3.45:1. The page's own rules for them come
+        // after the shared rule of a chosen row (.akml-list-row.is-selected *), so they need one that is stronger.
+        var text = File.ReadAllText(Path.Combine(Web, "Pages", "History.razor"));
+        var rule = Regex.Match(text, Regex.Escape(".akml-hist-row.is-selected " + mark) + @"\s*\{([^{}]*)\}").Groups[1].Value;
+
+        Assert.Equal(expected, rule.Trim());
+    }
+
+    [Fact]
+    public void The_history_search_box_and_the_AI_templates_have_a_control_edge()
+    {
+        // VA-8: 1.28:1 in the dark theme, beside lists at 3.43:1.
+        static string Rule(string selector, params string[] path)
+        {
+            var text = File.ReadAllText(Path.Combine(new[] { Web }.Concat(path).ToArray()));
+            return Regex.Match(text, Regex.Escape(selector) + @"\s*\{([^{}]*)\}").Groups[1].Value;
+        }
+
+        Assert.Contains("var(--akml-border-control)", Rule(".akml-hist-search", "Pages", "History.razor"));
+        Assert.Contains("var(--akml-border-control)", Rule(".akml-agents__template", "wwwroot", "css", "components", "settings.css"));
+    }
+
+    [Theory]
+    [InlineData(".cm-content ::selection", "--akml-editor-selection", "Highlight", "HighlightText")]
+    [InlineData(".cm-editor .cm-searchMatch", "--akml-editor-searchmatch", "Mark", "MarkText")]
+    [InlineData(".cm-editor .cm-searchMatch *", "--akml-editor-searchmatch", "Mark", "MarkText")]
+    public void In_high_contrast_selected_and_found_SQL_has_the_text_colour_that_belongs_to_its_fill(string selector, string token, string fill, string text)
+    {
+        // VA-1: the page's own text colour on Highlight was 1.4:1 with a Windows contrast theme, on Mark 1.07:1 (dark palette).
+        Assert.Equal(fill, Tokens("high-contrast")[token]);
+        var css = Regex.Replace(File.ReadAllText(Path.Combine(Web, "Shared", "EditorComponent.razor")), @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
+        var full = $@"[data-akml-theme=""high-contrast""] .akml-editor {selector}";
+        var rule = Regex.Matches(css, @"([^{}]+)\{([^{}]*)\}").LastOrDefault(m => m.Groups[1].Value.Split(',').Any(s => s.Trim() == full));
+        Assert.True(rule != null, $"no rule for {full}");
+        Assert.Matches($@"(?:^|;|\s)color:\s*{text};", rule!.Groups[2].Value);
+    }
+
+    [Fact]
+    public void The_theme_setting_says_that_a_Windows_contrast_theme_comes_first()
+    {
+        // VA-1: with a contrast theme on, choosing Light or Dark changed nothing on the page and nothing said why.
+        Assert.Contains("While a Windows contrast theme is on, high contrast is shown", AkmlSql.Web.Services.Settings.SettingsCatalog.Find("theme")!.Help);
+    }
+
     [Fact]
     public void In_high_contrast_a_string_and_a_number_do_not_look_like_a_comment()
     {
@@ -212,14 +363,14 @@ public sealed class ControlLegibilityTests
     }
 
     /// <summary><paramref name="top"/> drawn at <paramref name="opacity"/> over <paramref name="under"/>.</summary>
-    private static string Mix(string top, string under, double opacity)
+    internal static string Mix(string top, string under, double opacity)
     {
         int Channel(int i) => (int)Math.Round(
             Convert.ToInt32(top.Substring(1 + 2 * i, 2), 16) * opacity + Convert.ToInt32(under.Substring(1 + 2 * i, 2), 16) * (1 - opacity));
         return $"#{Channel(0):X2}{Channel(1):X2}{Channel(2):X2}";
     }
 
-    private static double Contrast(string a, string b)
+    internal static double Contrast(string a, string b)
     {
         double la = Luminance(a), lb = Luminance(b);
         return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);

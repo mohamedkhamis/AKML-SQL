@@ -20,11 +20,11 @@ public sealed record RoleResult(bool Ok, IReadOnlyList<string> Problems, bool Co
 /// <summary>Spec 048 (US4): the words role changes are refused with.</summary>
 public static class RoleTexts
 {
-    public const string NameRule = "A role name has 1 to 64 characters.";
-    public const string NameTaken = "A role with this name already exists.";
+    public const string NameRule = RoleNameTexts.Rule;
+    public const string NameTaken = RoleNameTexts.Taken;
     public const string BuiltIn = "Built-in roles can't be changed or deleted. Copy one to make a custom role.";
-    public const string NotFound = "The role was not found.";
-    public const string Conflict = "Someone else changed this role. Reload it and try again.";
+    public const string NotFound = "This role no longer exists: it was deleted meanwhile.";
+    public const string Conflict = "Someone else changed this role. Close this and open it again to see the change.";
 
     public static string UnknownPermission(string id) => $"Unknown permission: {id}.";
 
@@ -168,9 +168,18 @@ public sealed class RoleStore
     private string UniqueCopyName(string name)
     {
         var taken = List().Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var candidate = $"Copy of {name}";
-        for (var n = 2; taken.Contains(candidate); n++) candidate = $"Copy of {name} ({n})";
-        return candidate.Length <= MaxNameLength ? candidate : candidate[..MaxNameLength];
+        var candidate = Fitting($"Copy of {name}", string.Empty);
+        for (var n = 2; taken.Contains(candidate); n++) candidate = Fitting($"Copy of {name}", $" ({n})");
+        return candidate;
+    }
+
+    /// <summary>A long name is shortened before its number: cut off with it, the second copy had the name of the first and was refused.</summary>
+    private static string Fitting(string name, string number)
+    {
+        var room = MaxNameLength - number.Length;
+        if (name.Length <= room) return name + number;
+        if (char.IsHighSurrogate(name[room - 1])) room--;
+        return name[..room].TrimEnd() + number;
     }
 
     public IReadOnlyList<RoleRecord> List()

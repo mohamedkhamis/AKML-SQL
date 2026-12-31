@@ -65,8 +65,11 @@ internal sealed class PairingTokenVault : IPairingTokenVault
             Aad = Convert.ToBase64String(wrapped.Aad),
             TtlExpiresAt = ttlExpiresAt,
         };
-        await _store.SetAsync(StoreNames.PairingTokens, connectionId, JsonSerializer.Serialize(record))
-            .ConfigureAwait(false);
+        try { await _store.SetAsync(StoreNames.PairingTokens, connectionId, JsonSerializer.Serialize(record)).ConfigureAwait(false); }
+        catch (Microsoft.JSInterop.JSException ex)   // UI test 2026-12-29, CA-4: in words, not the browser's own
+        {
+            throw new InvalidOperationException(Settings.SettingsStorage.NotStoredText("the pairing with this engine", ex), ex);
+        }
         return connectionId;
     }
 

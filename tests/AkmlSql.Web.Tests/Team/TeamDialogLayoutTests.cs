@@ -105,36 +105,38 @@ public sealed class TeamDialogLayoutTests : AdminPageTestBase
     [Fact]
     public void The_role_editors_problems_are_a_list_inside_an_alert()
     {
-        Admin.RoleAnswer = _ => new RoleAdminResponse { Ok = false, Problems = new[] { "A role name has 1 to 64 characters.", "That name is taken." } };
+        Admin.RoleAnswer = _ => new RoleAdminResponse { Ok = false, Problems = new[] { "Unknown permission: x.", "Unknown permission: y." } };
         var cut = Ctx.Render<RoleEditor>();
+        cut.Find("[data-testid=admin-role-name]").Input("Reporting");
 
         cut.Find("form").Submit();
 
-        AssertProblemList(cut.WaitForElement("[data-testid=admin-role-problems]"), "A role name has 1 to 64 characters.", "That name is taken.");
+        AssertProblemList(cut.WaitForElement("[data-testid=admin-role-problems]"), "Unknown permission: x.", "Unknown permission: y.");
     }
 
     [Fact]
     public void The_connection_editors_problems_are_a_list_inside_an_alert()
     {
-        var cut = Ctx.Render<ConnectionEditor>();
-        cut.Find("[data-testid=admin-connection-port]").Input("seventy");
+        // What belongs to a field stands by it (UI test 2026-12-29, AD-55); the list holds the rest.
+        _admin.ConnectionAnswer = _ => new SharedConnectionAdminResponse { Ok = false, Problems = new[] { "Invalid PostgreSQL connection options." } };
+        var cut = Ctx.Render<ConnectionEditor>(p => p.Add(x => x.Connection, Sales));
 
         cut.Find("form").Submit();
 
-        AssertProblemList(cut.WaitForElement("[data-testid=admin-connection-problems]"), "The port is a number from 1 to 65535.");
+        AssertProblemList(cut.WaitForElement("[data-testid=admin-connection-problems]"), "Invalid PostgreSQL connection options.");
     }
 
     [Fact]
     public void The_user_editors_problems_are_a_list_inside_an_alert()
     {
-        Admin.UserAnswer = _ => new UserAdminResponse { Ok = false, Problems = new[] { "That username is taken." } };
+        Admin.UserAnswer = _ => new UserAdminResponse { Ok = false, Problems = new[] { "One of the roles does not exist." } };
         var cut = Ctx.Render<UserEditorDialog>(p => p.Add(x => x.Roles, Admin.Roles));
         cut.Find("[data-testid=admin-user-username]").Input("dana");
         cut.Find("[data-testid=admin-user-role-developer]").Change(true);
 
         cut.Find("form").Submit();
 
-        AssertProblemList(cut.WaitForElement("[data-testid=admin-user-problems]"), "That username is taken.");
+        AssertProblemList(cut.WaitForElement("[data-testid=admin-user-problems]"), "One of the roles does not exist.");
     }
 
     [Fact]

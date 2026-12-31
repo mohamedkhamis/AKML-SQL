@@ -72,7 +72,7 @@ public sealed class CommandAction
     public Func<bool>? IsChecked { get; init; }
 
     /// <summary>Spec 042 (FR-092) - optional "why is this command off right now" ("Not available for PostgreSQL"). The palette shows
-    /// it as the row's tooltip while the command is unavailable. Null = no reason to give.</summary>
+    /// it under the title while the command is unavailable. Null = no reason to give.</summary>
     public Func<string?>? DisabledReason { get; init; }
 
     /// <summary><see cref="DisabledReason"/> evaluated safely: null when unset, when the command is available, or when it throws.</summary>

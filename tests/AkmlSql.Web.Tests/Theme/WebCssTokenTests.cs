@@ -97,6 +97,14 @@ public sealed class WebCssTokenTests
             + "\n\nCurrent inventory (only lower the allow-list, never raise it):\n" + string.Join("\n", inventory));
     }
 
+    /// <summary>PR #262: in high contrast the match fill is CanvasText, so the searched word was black on black in History.</summary>
+    [Fact]
+    public void A_match_in_the_history_preview_is_readable_in_high_contrast()
+    {
+        var page = File.ReadAllText(Path.Combine(WebRoot, "Pages", "History.razor"));
+        Assert.Contains("[data-akml-theme=\"high-contrast\"] .akml-hist-preview .hit { color: var(--akml-text-onaccent); }", page);
+    }
+
     [Fact]
     public void Every_akml_variable_used_is_defined()
     {

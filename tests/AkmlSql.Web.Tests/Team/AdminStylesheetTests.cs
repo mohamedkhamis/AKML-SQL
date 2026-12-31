@@ -42,4 +42,13 @@ public sealed class AdminStylesheetTests
 
         Assert.Empty(used.Where(c => !defined.Contains(c)));
     }
+
+    // UI test 2026-12-29, AD-37: an e-mail address is one word, so a column that may not break it pushes the row's buttons out.
+    [Theory]
+    [InlineData("akml-admin-username")]
+    [InlineData("akml-admin-person")]
+    public void A_long_name_breaks_rather_than_widen_the_users_table(string column) =>
+        Assert.Matches($@"\.{column}\s*{{[^}}]*overflow-wrap:\s*anywhere", AdminCss);
+
+    private static string AdminCss => File.ReadAllText(Path.Combine(WebRoot, "wwwroot", "css", "components", "admin.css"));
 }

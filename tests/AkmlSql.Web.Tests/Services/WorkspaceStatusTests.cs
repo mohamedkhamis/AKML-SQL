@@ -6,8 +6,7 @@ namespace AkmlSql.Web.Tests.Services;
 
 /// <summary>
 /// Spec 041 (T026, research R41, X8) — the one place the editor page reports what is happening: the
-/// execution phase and its outcome, rows and time, the caret, and the document's name and modified
-/// state. The results pane's running indicator and the status bar both read it.
+/// execution phase and its outcome, rows and time, the caret, and the last action's message. The results pane's running indicator and the status bar both read it.
 /// </summary>
 public sealed class WorkspaceStatusTests
 {
@@ -36,7 +35,7 @@ public sealed class WorkspaceStatusTests
     }
 
     [Fact]
-    public void Begin_enters_running_with_the_start_time()
+    public void A_run_that_starts_enters_running_with_the_start_time()
     {
         _status.Begin();
 
@@ -107,15 +106,12 @@ public sealed class WorkspaceStatusTests
     }
 
     [Fact]
-    public void Fail_records_a_message_without_a_result()
+    public void The_time_stands_still_when_the_run_has_ended()
     {
         _status.Begin();
-        _now = _now.AddMilliseconds(500);
-        _status.Fail("The engine connection dropped; the statement may still have run.");
+        _status.Complete(new ExecuteQueryResult { Status = ExecuteStatus.Error, ErrorMessage = "x", ElapsedMs = 500 });
 
-        Assert.Equal(ExecutionPhase.Failed, _status.Phase);
-        Assert.Equal("The engine connection dropped; the statement may still have run.", _status.ErrorMessage);
-        Assert.Equal(500, _status.ElapsedMs);   // frozen at the moment it failed
+        Assert.Equal(500, _status.ElapsedMs);
         _now = _now.AddSeconds(5);
         Assert.Equal(500, _status.ElapsedMs);
     }
@@ -124,7 +120,7 @@ public sealed class WorkspaceStatusTests
     public void A_new_run_clears_the_previous_outcome()
     {
         _status.Begin();
-        _status.Fail("boom");
+        _status.Complete(new ExecuteQueryResult { Status = ExecuteStatus.Error, ErrorMessage = "boom" });
         _status.Begin();
 
         Assert.Equal(ExecutionPhase.Running, _status.Phase);
@@ -141,32 +137,6 @@ public sealed class WorkspaceStatusTests
 
         _status.SetCaret(1, 12);    // unchanged: no re-render
         Assert.Equal(1, _changes);
-    }
-
-    [Fact]
-    public void SetDocument_updates_the_name_and_modified_state()
-    {
-        _status.SetDocument("orders-audit", modified: true);
-
-        Assert.Equal("orders-audit", _status.DocumentName);
-        Assert.True(_status.IsModified);
-        Assert.Equal(1, _changes);
-
-        _status.SetDocument("orders-audit", modified: true);
-        Assert.Equal(1, _changes);
-    }
-
-    [Fact]
-    public void The_last_result_is_kept_for_the_next_visit_to_the_editor()
-    {
-        Assert.Null(_status.LastResult);
-        var result = new ExecuteQueryResult { Status = ExecuteStatus.Ok, ResultSets = new[] { Set(2) } };
-
-        _status.KeepResult(new WorkspaceResult(result, ConnectionGeneration: 3, StartLine: 4, StartColumn: 1, Sql: "SELECT 1"));
-
-        Assert.Same(result, _status.LastResult!.Result);
-        Assert.Equal(3, _status.LastResult.ConnectionGeneration);
-        Assert.Equal("SELECT 1", _status.LastResult.Sql);
     }
 
     [Fact]
@@ -191,19 +161,8 @@ public sealed class WorkspaceStatusTests
 
     // ── the last editor action's message (UX pass 2026-11-23) ───────────────────────────────────────────────────────────────
 
-    [Fact]
-    public void Begin_replaces_the_last_message()
-    {
-        _status.SetNotice("Formatted.");
-
-        _status.Begin();
-
-        Assert.Null(_status.Notice);
-        Assert.Null(_status.NoticeAt);
-    }
-
-    // Installed run on 1.26.1123.1213: every query tab's run starts through Show(RunSnapshot.Running(..)) (Editor.BeginRun), not
-    // Begin(), so "Already formatted: nothing to change." stayed beside the new run's outcome for its whole 12 s.
+    // Installed run on 1.26.1123.1213: every query tab's run starts through Show(RunSnapshot.Running(..)) (Editor.BeginRun),
+    // which did not clear the message, so "Already formatted: nothing to change." stayed beside the new run's outcome for its whole 12 s.
     [Fact]
     public void A_tab_run_that_starts_after_the_last_message_replaces_it()
     {
@@ -240,6 +199,18 @@ public sealed class WorkspaceStatusTests
         Assert.Equal("Formatted.", _status.Notice);
     }
 
+    // UI test 2026-12-29, AD-17: and one the engine stopped was not cancelled by the user.
+    [Fact]
+    public void A_run_the_engine_stopped_does_not_say_the_user_cancelled_it()
+    {
+        const string why = "Your access to Sales (prod) was removed.";
+        _status.Begin();
+
+        _status.Complete(new ExecuteQueryResult { Status = ExecuteStatus.Cancelled, StoppedReason = why, ErrorMessage = why });
+
+        Assert.Equal((ExecutionPhase.Cancelled, "Query was stopped.", why), (_status.Phase, _status.Outcome, _status.ErrorMessage));
+    }
+
     // UI scan 2026-11-03 (W2): a run the user cancelled is not "completed with errors" — the status bar says what SSMS says.
     [Fact]
     public void A_cancelled_run_says_it_was_cancelled_by_the_user()
@@ -254,7 +225,7 @@ public sealed class WorkspaceStatusTests
         Assert.Null(_status.ErrorMessage);   // the engine's reply to a cancel carries no error
 
         // A query tab keeps the run and shows it again on activation (spec 043): the cancel survives the round trip.
-        var kept = _status.Snapshot();
+        var kept = RunSnapshot.Of(new ExecuteQueryResult { Status = ExecuteStatus.Cancelled, ElapsedMs = 2_040 }, _now);
         _status.Begin();
         _status.Show(kept);
         Assert.Equal("Query was cancelled by user.", _status.Outcome);

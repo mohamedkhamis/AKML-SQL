@@ -148,6 +148,25 @@ public sealed class AccountHandlersTests : IDisposable
         Assert.Equal(principal.SessionId, _h.Team.Sessions.Validate(reply.SessionToken)!.SessionId);
     }
 
+    // UI test 2026-12-29, SI-6: the owner's list called this session "Turned Team mode on"; a page from before still gets that.
+    [Theory]
+    [InlineData("Edge on Windows", "Edge on Windows")]
+    [InlineData(null, "Turned Team mode on")]
+    public void Turning_team_mode_on_names_the_browser_of_the_owners_session(string? sent, string kept)
+    {
+        using var classic = new TeamEngineHarness(on: false);
+
+        var reply = classic.Send<TeamEnableRequest, TeamEnableResponse>(null, MessageTypes.TeamEnableRequest, new TeamEnableRequest
+        {
+            OwnerUsername = "khamis", OwnerDisplayName = "Owner", OwnerPassword = "violet river lantern", BackupPassphrase = "backup passphrase long",
+            BrowserLabel = sent,
+        });
+
+        Assert.True(reply!.Ok, string.Join(" ", reply.Problems));
+        Assert.Equal(kept, Assert.Single(classic.Team.Sessions.ListOf(AkmlSql.Engine.Team.TeamStore.OwnerUserId)).BrowserLabel);
+        classic.Team.Mode.LastClearing.GetAwaiter().GetResult();
+    }
+
     [Fact]
     public void A_failed_sign_in_binds_nothing()
     {
@@ -217,6 +236,34 @@ public sealed class AccountHandlersTests : IDisposable
 
         Assert.False(reply!.Ok);
         Assert.Contains(PasswordPolicy.TooShortText(12), reply.Problems);
+        Assert.False(reply.CurrentPasswordRefused);
+    }
+
+    // UI test 2026-12-29, SI-5: the page puts the focus in the box the refusal is about, so the reply says which one it is.
+    [Fact]
+    public void A_refused_current_password_is_told_apart_from_a_refused_new_one()
+    {
+        var (userId, me, _) = _h.SignedInUser("freya", BuiltInRoles.Developer);
+        PasswordChangeResponse Change(string current) => _h.Send<PasswordChangeRequest, PasswordChangeResponse>(me, MessageTypes.PasswordChangeRequest,
+            new PasswordChangeRequest { CurrentPassword = current, NewPassword = "a brand new long phrase" })!;
+
+        // More than the throttle's ten failures: an empty box counts for neither the account nor the address.
+        for (var i = 0; i < 12; i++)
+        {
+            var missing = Change(string.Empty);
+            Assert.Equal(AccountTexts.CurrentPasswordMissing, missing.Message);
+            Assert.True(missing.CurrentPasswordRefused);
+        }
+
+        var wrong = Change("not it");
+        Assert.Equal(new[] { AccountTexts.CurrentPasswordWrong }, wrong.Problems);
+        Assert.True(wrong.CurrentPasswordRefused);
+
+        for (var i = 0; i < 4; i++) Change("not it either");
+        Assert.NotNull(_h.Team.Accounts.Get(userId)!.LockedUntilUtc);
+        var locked = Change(TeamEngineHarness.UserPassword);
+        Assert.Equal(AccountTexts.TooManyWrongPasswords, locked.Message);
+        Assert.True(locked.CurrentPasswordRefused);
     }
 
     /// <summary>
@@ -238,6 +285,7 @@ public sealed class AccountHandlersTests : IDisposable
 
         Assert.False(reply!.Ok);
         Assert.Equal(SignInService.ThrottledText, reply.Message);
+        Assert.True(reply.CurrentPasswordRefused);
         Assert.Equal(hash, _h.Team.Accounts.Get(victimId)!.PasswordHash);
     }
 
@@ -345,7 +393,8 @@ public sealed class AccountHandlersTests : IDisposable
 
     [Theory]
     [InlineData(null, "Sign in to continue.")]
-    [InlineData("not-a-token", "Your session has ended because you signed out. Sign in again.")]
+    // UI test 2026-12-29, AD-22: nobody signed out; the engine does not know why it does not know the token.
+    [InlineData("not-a-token", "Your session has ended. Sign in again.")]
     public void With_team_mode_on_no_valid_token_is_sign_in_required_and_binds_nothing(string? token, string text)
     {
         var (reply, bound, authenticated) = _h.SendAndInspect<HandshakeRequest, HandshakeResponse>(null, MessageTypes.HandshakeRequest,

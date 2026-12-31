@@ -28,7 +28,7 @@ public static class TeamConnectionStrings
             Encrypt = options.Encrypt ? SqlConnectionEncryptOption.Mandatory : SqlConnectionEncryptOption.Optional,
             // As every web connection (spec 043, FR-026): a server on the engine's own computer is never validated.
             TrustServerCertificate = options.TrustServerCertificate
-                || Pairing.BridgeSqlTargetGuard.IsLocalHost(Pairing.BridgeSqlTargetGuard.ParseDataSource(server).Host),
+                || OnEngineComputer(server),
             ApplicationName = engineAccount ? EngineAccountConnections.ApplicationName : SqlServerApplicationName,
             ConnectTimeout = 15,
         };
@@ -47,6 +47,10 @@ public static class TeamConnectionStrings
             ?? throw new ArgumentException("An engine-account string needs the shared connection it is for.", nameof(engineAccountOwner)));
     }
 
+    /// <summary>The SQL Server is on the engine's own computer: by a local alias, a loopback address or the machine's name.</summary>
+    internal static bool OnEngineComputer(string server) =>
+        Pairing.BridgeSqlTargetGuard.IsLocalHost(Pairing.BridgeSqlTargetGuard.ParseDataSource(server).Host);
+
     public static string PostgreSql(string server, int? port, string database, string? login, string? password, ConnectionOptions options)
     {
         var builder = new NpgsqlConnectionStringBuilder
@@ -62,7 +66,7 @@ public static class TeamConnectionStrings
         if (!string.IsNullOrWhiteSpace(options.RootCertificatePath))
         {
             if (!AkmlSql.Engine.PostgreSql.PgTargetGuard.IsLocalCanonicalPath(options.RootCertificatePath))
-                throw new ArgumentException(AkmlSql.Engine.PostgreSql.PgTargetGuard.CertificatePathRefused);
+                throw new ArgumentException(AkmlSql.Engine.PostgreSql.PgTargetGuard.TeamCertificatePathRefused);
             builder.RootCertificate = options.RootCertificatePath;
         }
         return builder.ConnectionString;

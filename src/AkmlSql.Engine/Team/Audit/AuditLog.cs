@@ -49,8 +49,13 @@ public sealed class AuditLog : IAuditLog, IDisposable
         catch { _lifetime.Dispose(); throw; }
     }
 
+    /// <summary>How often the log was opened to write or read; for the tests.</summary>
+    internal int Opens => Volatile.Read(ref _opens);
+    private int _opens;
+
     private SqliteConnection Open()
     {
+        Interlocked.Increment(ref _opens);
         var connection = new SqliteConnection(_connectionString);
         connection.Open();
         using var cmd = connection.CreateCommand();
@@ -72,39 +77,62 @@ public sealed class AuditLog : IAuditLog, IDisposable
     public long Write(AuditEvent auditEvent)
     {
         ArgumentNullException.ThrowIfNull(auditEvent);
+        var details = AuditNameSnapshot.Details(auditEvent, _store);
         lock (_sync)
         {
             using var connection = Open();
-            var now = _store.Now();
-            var userId = Safe(auditEvent.UserId);
-            var target = Safe(auditEvent.Target);
-            if (auditEvent.Event is AuditEvents.ReviewHistory or AuditEvents.ReviewLibrary)
-            {
-                using var check = connection.CreateCommand();
-                check.CommandText = "SELECT 1 FROM audit_events WHERE event=$event AND user_id IS $user AND target IS $target AND at_utc>$since LIMIT 1";
-                check.Parameters.AddWithValue("$event", auditEvent.Event);
-                check.Parameters.AddWithValue("$user", (object?)userId ?? DBNull.Value);
-                check.Parameters.AddWithValue("$target", (object?)target ?? DBNull.Value);
-                check.Parameters.AddWithValue("$since", TeamStore.Iso(now - TimeSpan.FromMinutes(10)));
-                if (check.ExecuteScalar() != null) return 0;
-            }
-            var sql = AuditSanitizer.Limit(AuditSanitizer.Statement(auditEvent.StatementText, auditEvent.StatementKind == AkmlSql.Core.DatabaseKind.PostgreSql), 65_536, out var shortened);
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO audit_events(at_utc,event,user_id,username,source_address,outcome,target,details,connection_name,server,database_name,statement_text,shortened,rows_affected,duration_ms)
-                VALUES($at,$event,$user,$name,$source,$outcome,$target,$details,$connection,$server,$database,$sql,$short,$rows,$duration);
-                SELECT last_insert_rowid();
-                """;
-            Add(cmd, "$at", TeamStore.Iso(now)); Add(cmd, "$event", Safe(auditEvent.Event)); Add(cmd, "$user", userId);
-            Add(cmd, "$name", Safe(auditEvent.Username ?? Username(userId))); Add(cmd, "$source", Safe(auditEvent.SourceAddress ?? BridgeSourceIp.Current?.ToString()));
-            Add(cmd, "$outcome", Safe(auditEvent.Outcome)); Add(cmd, "$target", target); Add(cmd, "$details", AuditSanitizer.Details(auditEvent.Details));
-            Add(cmd, "$connection", Safe(auditEvent.ConnectionName)); Add(cmd, "$server", Safe(auditEvent.Server)); Add(cmd, "$database", Safe(auditEvent.Database));
-            Add(cmd, "$sql", sql); Add(cmd, "$short", shortened ? 1 : 0); Add(cmd, "$rows", auditEvent.RowsAffected); Add(cmd, "$duration", auditEvent.DurationMs);
-            var id = (long)cmd.ExecuteScalar()!;
-            // A statement run and a grid Apply are written before they run and completed once (review of PR #262, GA1).
-            if (auditEvent.Outcome == AuditOutcomes.Started && auditEvent.Event is AuditEvents.StatementRun or AuditEvents.GridApplied) _running.Add(id);
-            return id;
+            return Insert(connection, null, auditEvent, details);
         }
+    }
+
+    /// <summary>One commit for all of them: ending the sessions of 500 people took one each (UI test 2026-12-29, LE-1).</summary>
+    public void WriteAll(IReadOnlyCollection<AuditEvent> auditEvents)
+    {
+        ArgumentNullException.ThrowIfNull(auditEvents);
+        if (auditEvents.Count == 0) return;
+        var entries = auditEvents.Select(e => (Event: e, Details: AuditNameSnapshot.Details(e, _store))).ToList();
+        lock (_sync)
+        {
+            using var connection = Open();
+            using var tx = connection.BeginTransaction();
+            foreach (var entry in entries) Insert(connection, tx, entry.Event, entry.Details);
+            tx.Commit();
+        }
+    }
+
+    private long Insert(SqliteConnection connection, SqliteTransaction? tx, AuditEvent auditEvent, string? details)
+    {
+        var now = _store.Now();
+        var userId = Safe(auditEvent.UserId);
+        var target = Safe(auditEvent.Target);
+        if (auditEvent.Event is AuditEvents.ReviewHistory or AuditEvents.ReviewLibrary)
+        {
+            using var check = connection.CreateCommand();
+            check.Transaction = tx;
+            check.CommandText = "SELECT 1 FROM audit_events WHERE event=$event AND user_id IS $user AND target IS $target AND at_utc>$since LIMIT 1";
+            check.Parameters.AddWithValue("$event", auditEvent.Event);
+            check.Parameters.AddWithValue("$user", (object?)userId ?? DBNull.Value);
+            check.Parameters.AddWithValue("$target", (object?)target ?? DBNull.Value);
+            check.Parameters.AddWithValue("$since", TeamStore.Iso(now - TimeSpan.FromMinutes(10)));
+            if (check.ExecuteScalar() != null) return 0;
+        }
+        var sql = AuditSanitizer.Limit(AuditSanitizer.Statement(auditEvent.StatementText, auditEvent.StatementKind == AkmlSql.Core.DatabaseKind.PostgreSql), 65_536, out var shortened);
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO audit_events(at_utc,event,user_id,username,source_address,outcome,target,details,connection_name,server,database_name,statement_text,shortened,rows_affected,duration_ms)
+            VALUES($at,$event,$user,$name,$source,$outcome,$target,$details,$connection,$server,$database,$sql,$short,$rows,$duration);
+            SELECT last_insert_rowid();
+            """;
+        Add(cmd, "$at", TeamStore.Iso(now)); Add(cmd, "$event", Safe(auditEvent.Event)); Add(cmd, "$user", userId);
+        Add(cmd, "$name", Safe(auditEvent.Username ?? Username(userId))); Add(cmd, "$source", Safe(auditEvent.SourceAddress ?? BridgeSourceIp.Current?.ToString()));
+        Add(cmd, "$outcome", Safe(auditEvent.Outcome)); Add(cmd, "$target", target); Add(cmd, "$details", details);
+        Add(cmd, "$connection", Safe(auditEvent.ConnectionName)); Add(cmd, "$server", Safe(auditEvent.Server)); Add(cmd, "$database", Safe(auditEvent.Database));
+        Add(cmd, "$sql", sql); Add(cmd, "$short", shortened ? 1 : 0); Add(cmd, "$rows", auditEvent.RowsAffected); Add(cmd, "$duration", auditEvent.DurationMs);
+        var id = (long)cmd.ExecuteScalar()!;
+        // A statement run and a grid Apply are written before they run and completed once (review of PR #262, GA1).
+        if (auditEvent.Outcome == AuditOutcomes.Started && auditEvent.Event is AuditEvents.StatementRun or AuditEvents.GridApplied) _running.Add(id);
+        return id;
     }
 
     public void Complete(long id, string outcome, long? rowsAffected, long? durationMs, string? details)
@@ -145,11 +173,16 @@ public sealed class AuditLog : IAuditLog, IDisposable
         var snapshot = request.SnapshotId.HasValue ? Math.Clamp(request.SnapshotId.Value, 0, max) : max;
         var where = new StringBuilder("id<=$snapshot"); Add(cmd, "$snapshot", snapshot);
         void Filter(string clause, string key, object? value) { if (value == null) return; where.Append(" AND " + clause); Add(cmd, key, value); }
+        // Part of a text, in any case. SQLite's lower() knows only A to Z; what it does not know is compared by .NET, row by row.
+        void Contains(string column, string key, string? value) => Filter(value == null || System.Text.Ascii.IsValid(value)
+            ? $"instr(lower(COALESCE({column},'')),lower({key}))>0" : $"akml_contains({column},{key})", key, value);
+        connection.CreateFunction("akml_contains", (string? text, string part) => text != null && text.Contains(part, StringComparison.OrdinalIgnoreCase), isDeterministic: true);
         Filter("user_id=$user", "$user", request.UserId);
-        Filter("connection_name=$connection", "$connection", request.ConnectionName);
+        Contains("connection_name", "$connection", request.ConnectionName);   // UI test 2026-12-29, AD-20
         Filter("at_utc>=$from", "$from", request.FromUtc.HasValue ? TeamStore.Iso(request.FromUtc.Value) : null);
         Filter("at_utc<=$to", "$to", request.ToUtc.HasValue ? TeamStore.Iso(request.ToUtc.Value) : null);
-        Filter("instr(lower(COALESCE(statement_text,'')),lower($text))>0", "$text", request.Text);
+        Contains("statement_text", "$text", request.Text);
+        if (request.FailedOnly) where.Append(" AND outcome IN ('failed','refused')");
         if (request.Events is { Length: > 0 })
         {
             var events = request.Events.Take(100).ToArray();
@@ -172,7 +205,7 @@ public sealed class AuditLog : IAuditLog, IDisposable
                 entries.Add(entry); bytes += size;
             }
         tx.Commit();
-        return new() { Entries = entries.ToArray(), Total = total, SnapshotId = snapshot };
+        return new() { Entries = entries.ToArray(), Total = total, SnapshotId = snapshot, FailedOnly = request.FailedOnly };
     }
 
     public void PurgeExpired()

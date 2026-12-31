@@ -47,6 +47,7 @@ public sealed class LibraryHandlersTests : IDisposable
         Assert.Single(Read(ana, new LibraryRequest { Action = LibraryReadActions.Search, Text = "orders" }).Queries);
         Assert.True(Write(ana, new LibraryActionRequest { Action = LibraryActions.Delete, QueryId = saved.Id }).Ok);
         Assert.Single(Read(ana, new LibraryRequest { Action = LibraryReadActions.Deleted }).Queries);
+        Assert.Equal("SELECT 2;", Read(ana, new LibraryRequest { Action = LibraryReadActions.GetDeleted, QueryId = saved.Id }).Query!.SqlText);
     }
 
     [Fact]

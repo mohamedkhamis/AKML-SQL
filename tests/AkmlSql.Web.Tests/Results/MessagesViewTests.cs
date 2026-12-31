@@ -1,4 +1,5 @@
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
 using AkmlSql.Core.Text;
 using AkmlSql.Web.Shared;
 using Bunit;
@@ -50,6 +51,32 @@ public sealed class MessagesViewTests : IDisposable
         Assert.Equal("printed", cut.Find("[data-testid=messages-line-1]").TextContent.Trim());
         Assert.Equal("Msg 208, Level 16, State 1, Line 2\nInvalid object name 'nope'.", cut.Find("[data-testid=messages-line-2]").TextContent.Trim());
         Assert.NotNull(cut.Find("[data-testid=messages-list]"));
+    }
+
+    /// <summary>UI test 2026-12-29, GR-16: 30 refused statements said "Nothing in the script was run." 30 times and never whom to
+    /// ask. Each line names its statement and jumps to it; the first line says the rest once, where a long list cannot hide it.</summary>
+    [Fact]
+    public void Refused_statements_are_listed_under_one_line_that_says_nothing_was_run()
+    {
+        var texts = Enumerable.Range(1, 30).Select(line => StatementRefusalTexts.MissingPermission(line, "INSERT", StatementClasses.Data)).ToArray();
+        var result = new ExecuteQueryResult
+        {
+            Status = ExecuteStatus.Error,
+            ErrorMessage = texts[0],
+            MessageDetails = texts.Select((t, i) => new ExecuteMessageDto { Kind = ExecuteMessageKind.Error, Text = t, Line = i + 1 }).ToArray(),
+        };
+        int? line = null;
+
+        var cut = Render(result, navigate: l => line = l);
+
+        Assert.Equal("Line 30: INSERT needs the \"Run data-change statements\" permission.", cut.Find("button[data-testid=messages-error-29]").TextContent.Trim());
+        var summary = cut.Find("[data-testid=messages-refusal-summary]");
+        Assert.Equal("Nothing in the script was run. An administrator can change your access.", summary.TextContent.Trim());
+        Assert.DoesNotContain("akml-messages-line--error", summary.ClassName);
+        Assert.Equal("messages-refusal-summary", cut.Find("[data-testid=messages-list]").FirstElementChild!.GetAttribute("data-testid"));
+        Assert.Empty(cut.FindAll("[data-testid=messages-line-30]"));
+        cut.Find("[data-testid=messages-error-29]").Click();
+        Assert.Equal(30, line);
     }
 
     [Fact]
@@ -161,6 +188,19 @@ public sealed class MessagesViewTests : IDisposable
         Assert.Equal(new[] { "Query was cancelled by user." }, Lines(cut));
         Assert.Empty(cut.FindAll("[data-testid^='messages-error-']"));   // not an error of the script
         Assert.NotNull(cut.Find("[data-testid=messages-completion]"));
+    }
+
+    // UI test 2026-12-29, AD-17: a run the engine stopped was not cancelled by the user.
+    [Fact]
+    public void A_run_the_engine_stopped_says_why_instead()
+    {
+        const string why = "An administrator changed Sales (prod). Connect again to use it.";
+        var stopped = new ExecuteQueryResult { Status = ExecuteStatus.Cancelled, StoppedReason = why, ErrorMessage = why };
+
+        var cut = Render(stopped);
+
+        Assert.Equal(new[] { "The query was stopped. " + why }, Lines(cut));
+        Assert.Single(cut.FindAll("[data-testid^='messages-error-']"));   // it did not finish, and not by the user's choice
     }
 
     [Fact]

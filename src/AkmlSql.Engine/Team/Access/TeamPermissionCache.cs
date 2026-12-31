@@ -1,4 +1,5 @@
 using AkmlSql.Core.Team;
+using Microsoft.Data.Sqlite;
 
 namespace AkmlSql.Engine.Team.Access;
 
@@ -28,6 +29,15 @@ public sealed class TeamPermissionCache : ITeamPermissionSource
 
     public UserAccess? Get(string userId) => string.IsNullOrEmpty(userId) ? null : _users.GetOrLoad(userId, Load);
 
+    /// <summary>Reads what is not kept yet for these users in one opening of the store, so that asking for each costs none
+    /// (UI test 2026-12-29, LE-1: a changed role is asked about for everyone who holds it).</summary>
+    public void Preload(IEnumerable<string> userIds)
+    {
+        using var conn = _store.OpenIfExists();
+        if (conn == null) return;
+        foreach (var userId in userIds.Where(id => !string.IsNullOrEmpty(id))) _users.GetOrLoad(userId, id => Load(conn, id));
+    }
+
     /// <summary>Test seam: runs between a load's generation check and its add (the window of the code review finding).</summary>
     internal Action<string>? BeforeAddForTests
     {
@@ -42,8 +52,11 @@ public sealed class TeamPermissionCache : ITeamPermissionSource
     private UserAccess? Load(string userId)
     {
         using var conn = _store.OpenIfExists();
-        if (conn == null) return null;
+        return conn == null ? null : Load(conn, userId);
+    }
 
+    private static UserAccess? Load(SqliteConnection conn, string userId)
+    {
         bool mustChange;
         using (var cmd = conn.CreateCommand())
         {

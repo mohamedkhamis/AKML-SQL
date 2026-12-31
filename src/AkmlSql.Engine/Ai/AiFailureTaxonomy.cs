@@ -1,5 +1,6 @@
 using System.ClientModel;
 using System.Net.Http;
+using System.Text.Json;
 using AkmlSql.Core.Config;
 using AkmlSql.Engine.Ai.Providers;
 using GeminiApiException = Mscc.GenerativeAI.Types.GeminiApiException;
@@ -28,12 +29,26 @@ internal static class AiFailureTaxonomy
     /// Maps a provider failure to one actionable message. <paramref name="failureNoun"/> is the
     /// sentence subject for the two generic rows ("The provider test" on the test path, "The AI
     /// request" on the live path); the specific rows read the same on both.
+    /// <paramref name="serviceName"/> is what the message calls the service. Without one the provider id
+    /// is quoted, except "custom", which tells nobody anything: the service or the server is named
+    /// from the endpoint (UI test 2026-12-29, SS-8).
     /// </summary>
     internal static string Map(Exception ex, string provider, string model,
-        string? endpoint, int timeoutSeconds, string failureNoun)
+        string? endpoint, int timeoutSeconds, string failureNoun, string? serviceName = null)
     {
-        var providerName = string.IsNullOrWhiteSpace(provider) ? "the configured provider" : $"'{provider}'";
+        var providerName = NameOf(provider, endpoint, serviceName, out var named);
         var status = TryGetHttpStatus(ex);
+
+        // UI test 2026-12-29: any page answers 200, and the client then fails on reading it as an answer.
+        // The words of the web edition's Test connection.
+        if (status == null && IsNotAnAnswer(ex))
+        {
+            var where = EndpointForMessage(provider, endpoint);
+            return $"{providerName} replied, but not with an AI answer. " + (where == null
+                ? "Try again later, or check the model."
+                : $"Check the endpoint ('{where}')" + (AiProviderIds.Normalize(provider) == AiProviderIds.Custom
+                    ? ": it is the service's OpenAI-compatible base URL, which often ends in /v1." : "."));
+        }
 
         // Factory-side validation (missing key/model, family mismatch, unknown provider) already
         // says the right thing — keep it verbatim.
@@ -70,7 +85,8 @@ internal static class AiFailureTaxonomy
 
         if (status != null && Array.IndexOf(UnavailableStatuses, status.Value) >= 0)
         {
-            var subject = string.IsNullOrWhiteSpace(provider) ? "The AI provider" : $"The AI provider '{provider}'";
+            var subject = named ? providerName
+                : string.IsNullOrWhiteSpace(provider) ? "The AI provider" : $"The AI provider '{provider}'";
             return $"{subject} is temporarily unavailable or overloaded (HTTP {status}). " +
                    "Retry in a few minutes, or choose a different model in Options → AI Assistance.";
         }
@@ -100,6 +116,17 @@ internal static class AiFailureTaxonomy
 
         return $"{failureNoun} failed with an unexpected error ({ex.GetType().Name}). " +
                "Full detail is in the log — AKML SQL → Help → View Logs.";
+    }
+
+    /// <summary>What a message calls the service; <paramref name="named"/> is false when it is only the provider id.</summary>
+    private static string NameOf(string provider, string? endpoint, string? serviceName, out bool named)
+    {
+        if (string.IsNullOrWhiteSpace(serviceName) && AiProviderIds.Normalize(provider) == AiProviderIds.Custom
+            && !string.IsNullOrWhiteSpace(endpoint))
+            serviceName = AiProviderTemplates.ServiceName(provider, endpoint);
+        named = !string.IsNullOrWhiteSpace(serviceName);
+        return named ? serviceName!.Trim()
+            : string.IsNullOrWhiteSpace(provider) ? "the configured provider" : $"'{provider}'";
     }
 
     /// <summary>The endpoint to name in messages: the attempt's, else the provider's default.</summary>
@@ -180,6 +207,25 @@ internal static class AiFailureTaxonomy
         }
         return false;
     }
+
+    /// <summary>
+    /// The reply was no JSON, JSON of another shape (System.Text.Json says so with several exception types), or an
+    /// answer without a choice, which the OpenAI client indexes all the same.
+    /// </summary>
+    private static bool IsNotAnAnswer(Exception ex)
+    {
+        for (Exception? cur = ex; cur != null; cur = cur.InnerException)
+        {
+            if (cur is JsonException or ArgumentOutOfRangeException { ParamName: "index" }
+                || cur.Source?.StartsWith("System.Text.Json", StringComparison.Ordinal) == true)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>What an answer without any text says; the provider test counted it as a success (UI test 2026-12-29).</summary>
+    internal static string EmptyAnswer(string provider, string? endpoint, string? serviceName = null) =>
+        $"{NameOf(provider, endpoint, serviceName, out _)} sent an empty answer. Try again, or check the model.";
 
     /// <summary>Anthropic.SDK's RateLimitsExceeded carries no status — the type name is the signal.</summary>
     private static bool IsRateLimitType(Exception ex)

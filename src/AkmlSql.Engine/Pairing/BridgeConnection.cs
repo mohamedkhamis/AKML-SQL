@@ -175,16 +175,25 @@ namespace AkmlSql.Engine.Pairing
         /// Spec 048 (T025): sends <paramref name="message"/> to every open connection that acts for <paramref name="userId"/>
         /// and returns how many were sent to. A notifier that fails is logged and still counted.
         /// </summary>
-        public static int NotifyUser(string userId, RpcMessage message)
+        public static int NotifyUser(string userId, RpcMessage message) =>
+            string.IsNullOrEmpty(userId) ? 0 : NotifyWhere(p => string.Equals(p.UserId, userId, StringComparison.Ordinal), message, readsFollow: true);
+
+        /// <summary>The same for the connections of one sign-in session, the windows of one browser (UI test 2026-12-29, SI-21). These
+        /// messages are about the idle time; a page reads nothing after them.</summary>
+        public static int NotifySignInSession(string signInSessionId, RpcMessage message) =>
+            string.IsNullOrEmpty(signInSessionId) ? 0 : NotifyWhere(p => string.Equals(p.SessionId, signInSessionId, StringComparison.Ordinal), message, readsFollow: false);
+
+        private static int NotifyWhere(Func<TeamPrincipal, bool> match, RpcMessage message, bool readsFollow)
         {
-            if (string.IsNullOrEmpty(userId) || message == null) return 0;
+            if (message == null) return 0;
             var sent = 0;
             foreach (var holder in Live.Keys)
             {
-                if (!string.Equals(holder.Principal?.UserId, userId, StringComparison.Ordinal)) continue;
+                if (holder.Principal is not { } principal || !match(principal)) continue;
                 var notify = holder.Notify;
                 if (notify == null) continue;
                 sent++;
+                if (readsFollow) holder.NotifiedAt = Environment.TickCount64;   // before it is sent: the page answers at once
                 try
                 {
                     notify(message).ContinueWith(t => Log.Warning(t.Exception, "BridgeConnection: a notification could not be sent"),
@@ -240,6 +249,49 @@ namespace AkmlSql.Engine.Pairing
         {
             if (Ambient.Value is { } holder && IsValidId(clientInstanceId))
                 holder.Adopt(clientInstanceId!);
+        }
+
+        /// <summary>
+        /// UI test 2026-12-29, SI-21: the page id a handshake sent that must be followed by a sign-in. It is not the
+        /// connection's origin (<see cref="Adopt"/>); the sign-in only tells its session which page it came from.
+        /// </summary>
+        public static string? SignInPage => Ambient.Value?.SignInPage;
+
+        public static void SetSignInPage(string? clientInstanceId)
+        {
+            if (Ambient.Value is { } holder && IsValidId(clientInstanceId)) holder.SignInPage = clientInstanceId;
+        }
+
+        /// <summary>SI-21: how long after a page connected again by itself, or was told of a change (CD-4), its requests are still the
+        /// reads that this caused.</summary>
+        internal static readonly TimeSpan ReconnectReads = TimeSpan.FromSeconds(15);
+
+        /// <summary>
+        /// SI-21: a page that was already there connected again a moment ago and reads its state anew, which nobody asked it to.
+        /// False outside the bridge.
+        /// </summary>
+        public static bool IsReconnecting => IsRecent(Ambient.Value?.ReconnectedAt);
+
+        /// <summary>
+        /// UI test 2026-12-29, CD-4: an administrator changed something of this user a moment ago and the page was told
+        /// (<see cref="NotifyUser"/>). What each open page reads anew then is the page's own affair, so it is told by the moment and
+        /// not by a list of requests. False outside the bridge.
+        /// </summary>
+        public static bool IsReadingAfterNotice => IsRecent(Ambient.Value?.NotifiedAt);
+
+        private static bool IsRecent(long? at) =>
+            at is { } then && then != 0 && Environment.TickCount64 - then < (long)ReconnectReads.TotalMilliseconds;
+
+        /// <param name="ago">For tests: the reconnect was this long ago.</param>
+        public static void SetReconnected(TimeSpan ago = default)
+        {
+            if (Ambient.Value is { } holder) holder.ReconnectedAt = Environment.TickCount64 - (long)ago.TotalMilliseconds;
+        }
+
+        /// <summary>For tests: the last notice was this long ago.</summary>
+        internal static void SetNotified(TimeSpan ago)
+        {
+            if (Ambient.Value is { } holder) holder.NotifiedAt = Environment.TickCount64 - (long)ago.TotalMilliseconds;
         }
 
         internal static bool IsValidId(string? id)
@@ -302,6 +354,31 @@ namespace AkmlSql.Engine.Pairing
             {
                 get => Volatile.Read(ref _onServer) != 0;
                 set => Volatile.Write(ref _onServer, value ? 1 : 0);
+            }
+
+            private string? _signInPage;
+            private long _reconnectedAt;
+
+            public string? SignInPage
+            {
+                get => Volatile.Read(ref _signInPage);
+                set => Volatile.Write(ref _signInPage, value);
+            }
+
+            /// <summary><see cref="Environment.TickCount64"/> at the reconnect, 0 for a connection that is none.</summary>
+            public long ReconnectedAt
+            {
+                get => Interlocked.Read(ref _reconnectedAt);
+                set => Interlocked.Exchange(ref _reconnectedAt, value);
+            }
+
+            private long _notifiedAt;
+
+            /// <summary><see cref="Environment.TickCount64"/> when this user's pages were last told of a change, 0 for never.</summary>
+            public long NotifiedAt
+            {
+                get => Interlocked.Read(ref _notifiedAt);
+                set => Interlocked.Exchange(ref _notifiedAt, value);
             }
 
             private int _engineUser;

@@ -101,6 +101,7 @@ This closure adds **two new IndexedDB store names** (`aiFeatureSettings`, `chatH
 - `IsLocal(providerId)` ⇔ `providerId ∈ { "ollama", "lmstudio" }`.
 - `BrowserDirectCapable(providerId)` ⇔ `providerId ∈ { "anthropic", "gemini", "ollama", "lmstudio" }`. `openai`/`azure` ⇒ **not** capable.
 - Active mode `FullyLocal` ⇒ only `IsLocal` providers selectable; a cloud provider is blocked with a `CapabilityNotice`-style explanation (FR-004).
+- **As built after the UI test of 2026-12-29 (AI-8)**: `FullyLocal` tests the agent, not the provider id. `AiProviders.RunsLocally(providerId, endpoint)` ⇔ `IsLocal(providerId)`, or `custom` with an endpoint on a loopback host. Settings, the prompt service, ghost text and the settings import use it (`IAiPreference.IsLocalAsync`). The same rule decides whether a PostgreSQL script goes out with its values (spec 042, FR-081).
 - Selecting `openai`/`azure` ⇒ show the not-available-browser-direct notice (FR-013/US3 scenario 5); never attempt a call that would CORS-fail; never relay.
 
 ---
@@ -148,6 +149,8 @@ This closure adds **two new IndexedDB store names** (`aiFeatureSettings`, `chatH
 **Shape**:
 
 - `ChatConversation { Id, Title, CreatedAt, UpdatedAt, Turns: List<ChatTurn> }`
+- `ChatConversation.Draft` (string, optional; UI test 2026-12-29, AI-7): the question that had no answer when the user left Chat. Goes back to
+  the box, is never sent as history and never exported. Additive: no new IndexedDB version, and a record without it reads as before.
 - `ChatTurn { Role ("user"|"assistant"), Content, ProviderId, Timestamp }` — `ProviderId` records which provider produced the turn (FR-033).
 
 **Validation rules**:

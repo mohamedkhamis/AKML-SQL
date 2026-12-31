@@ -14,6 +14,8 @@
 *@
 @using AkmlSql.Core.Config
 @using AkmlSql.Web.Services
+@using AkmlSql.Web.Services.Settings
+@inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject IAiKeyVault Vault
 @inject IAiPreference Preference
@@ -47,7 +49,7 @@ else
             <div class="akml-agents" data-testid="ai-agents">
                 <section class="akml-agents__master" aria-label="AI agents">
                     <div class="akml-agents__toolbar">
-                        <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-add"
+                        <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-add" @ref="_addButton"
                                 disabled="@(_configs.Count >= MaxAgents || _mode == EditMode.Edit)" title="@(_configs.Count >= MaxAgents ? $"The list holds the maximum of {MaxAgents} agents" : "Add an AI agent")"
                                 @onclick="StartAdd">+ Add agent</button>
                         <span class="akml-agents__count" data-testid="ai-agent-count">@_configs.Count of @MaxAgents</span>
@@ -63,12 +65,12 @@ else
                             {
                                 var agent = c;
                                 var selected = agent.Id == _selectedId;
-                                <li>
-                                    <button type="button" class="@($"akml-agents__item{(agent.Enabled ? "" : " is-off")}")"
+                                <li @key="agent.Id">
+                                    <button type="button" @ref="_items[agent.Id]" class="@($"akml-agents__item{(agent.Enabled ? "" : " is-off")}")"
                                             aria-current="@(selected ? "true" : null)" data-testid="@($"ai-agent-item-{agent.Id}")"
-                                            @onclick="@(() => Select(agent.Id))" @ondblclick="@(() => StartEdit(agent.Id))"
+                                            @onclick="@(() => SelectFromListAsync(agent.Id))" @ondblclick="@(() => EditFromListAsync(agent.Id))"
                                             @onkeydown="@(e => OnItemKeyDownAsync(e, agent.Id))">
-                                        <span class="akml-agents__name">@agent.DisplayName</span>
+                                        <span class="akml-agents__name" dir="auto">@agent.DisplayName</span>
                                         <span class="akml-agents__meta">@AgentLabel(agent) · <span class="akml-mono">@agent.Model</span></span>
                                         <span class="akml-agents__pills">
                                             @if (agent.Id == _activeId)
@@ -107,7 +109,7 @@ else
         {
             @if (_aiSettings.GlobalDefaultMode == AiPrivacyMode.FullyLocal)
             {
-                <p class="akml-hint">Fully local is on — only Ollama or LM Studio can be the active provider.</p>
+                <p class="akml-hint">Fully local is on: only an agent that runs on this computer can be active (Ollama, LM Studio or another local server).</p>
             }
             <label class="akml-field">Global default
                 <select class="akml-select" @onchange="OnGlobalModeChanged">
@@ -166,6 +168,8 @@ else
     /// <summary>The most agents one browser keeps (the desktop edition's limit).</summary>
     internal const int MaxAgents = 20;
 
+    private const int MaxNameLength = 40;
+
     private IReadOnlyList<AiProviderConfig>? _configs;
     private string _activeId = string.Empty;
     private string _selectedId = string.Empty;
@@ -173,13 +177,15 @@ else
     private enum EditMode { None, Add, Edit }
     private EditMode _mode = EditMode.None;
     private AgentForm _form = new();
-    private List<string> _errors = new();
 
     // Test connection: the tester is optional (a host without it shows no Test button).
     private IAiConnectionTester? _tester;
-    private bool _testing;
-    private AiConnectionTestResult? _detailTest;   // the selected agent's, in the details view
-    private AiConnectionTestResult? _formTest;     // the values in the form
+    // UI test 2026-12-29 (AI-3, AI-4, AI-23): a test takes up to 30 s, and the page stays usable. Each agent has its own running
+    // test and the form has one; saving other values, deleting the agent or changing the form drops the test they overtake.
+    private readonly Dictionary<string, CancellationTokenSource> _agentTests = new();
+    private CancellationTokenSource? _formTestRun;
+    private (string AgentId, AiConnectionTestResult Result)? _detailTest;   // the selected agent's, in the details view
+    private AiConnectionTestResult? _formTest;                              // of exactly the values in the form
 
     private static readonly (string Id, string Label)[] ProviderLabels =
     {
@@ -204,6 +210,13 @@ else
 
     private static string AgentLabel(AiProviderConfig c) => ServiceLabel(c.ProviderId, c.Endpoint);
 
+    /// <summary>Whose key it is: the service, or the server of a custom endpoint that is no service known here.</summary>
+    private static string KeyOwner(string providerId, string? endpoint)
+    {
+        var service = ServiceLabel(providerId, endpoint);
+        return providerId == AiProviders.Custom && service == ProviderLabel(providerId) ? AiProviderTemplates.HostOf(endpoint) ?? service : service;
+    }
+
     /// <summary>The details view's Provider line: a known service on a custom endpoint says both.</summary>
     private static string ProviderDetail(AiProviderConfig c)
     {
@@ -212,10 +225,9 @@ else
         return service == ProviderLabel(c.ProviderId) ? service : $"{service} (OpenAI-compatible endpoint)";
     }
 
-    /// <summary>Ollama, LM Studio, or a custom endpoint on this computer.</summary>
-    private static bool RunsLocally(string providerId, string? endpoint) =>
-        AiProviders.IsLocal(providerId)
-        || (providerId == AiProviders.Custom && AiProviderTemplates.IsLoopbackHost(AiProviderTemplates.HostOf(endpoint)));
+    /// <summary>Under Fully local only an agent on this computer can be active (spec 028 T012).</summary>
+    private bool RefusedByFullyLocal(AiProviderConfig c) =>
+        _aiSettings?.GlobalDefaultMode == AiPrivacyMode.FullyLocal && !AiProviders.RunsLocally(c.ProviderId, c.Endpoint);
 
     private static string ModelPlaceholder(string id) => id switch
     {
@@ -271,12 +283,52 @@ else
 
     private bool AiAllowed => AiPermission.Allows(_team);
 
-    private void OnTeamChanged() => _ = InvokeAsync(StateHasChanged);
+    /// <summary>The section was on screen and the permission is gone (UI test 2026-12-29, PO-4): the page looks after the focus.</summary>
+    [Parameter] public EventCallback OnTakenAway { get; set; }
+
+    private bool _shown;
+
+    private void OnTeamChanged() => _ = InvokeAsync(async () =>
+    {
+        var takenAway = _shown && !AiAllowed;
+        _shown = AiAllowed;
+        if (AiAllowed) await LoadAsync();
+        else { HideKeys(); CloseQuestion(); }
+        StateHasChanged();
+        if (takenAway) await OnTakenAway.InvokeAsync();
+    });
+
+    private DialogRequest? _question;
+
+    /// <summary>Asks a question of this section. No when AI is taken away meanwhile: the question goes with what it is about.</summary>
+    private async Task<bool> AskAsync(DialogRequest question)
+    {
+        _question = question;
+        try { return await Dialogs.ConfirmAsync(question) && AiAllowed; }
+        finally { if (ReferenceEquals(_question, question)) _question = null; }
+    }
+
+    private void CloseQuestion()
+    {
+        if (_question != null && Dialogs.Current is { } open && ReferenceEquals(open.Confirm, _question)) Dialogs.Complete(open, null);
+    }
+
+    /// <summary>No key is on screen when the section comes back after the permission was away.</summary>
+    private void HideKeys()
+    {
+        HideShownKey();
+        _keyVisible = false;
+        if (_revealedKey != null && _form.ApiKey == _revealedKey) _form.ApiKey = string.Empty;
+        _revealedKey = null;
+    }
 
     public void Dispose()
     {
         if (_team != null) _team.Changed -= OnTeamChanged;
-        _shownKey = null;
+        // A section opened again could not stop these when its agent is edited, so they end here.
+        foreach (var agentId in _agentTests.Keys.ToList()) DropAgentTest(agentId);
+        DropFormTest();
+        HideShownKey();
         _revealedKey = null;
     }
 
@@ -284,45 +336,117 @@ else
     {
         _team = ServiceProvider.GetService(typeof(ITeamAccount)) as ITeamAccount;
         if (_team != null) _team.Changed += OnTeamChanged;
-        if (!AiAllowed) return;   // nothing is read or tested for a role without AI
-        _tester = ServiceProvider.GetService(typeof(IAiConnectionTester)) as IAiConnectionTester;
-        try { _secureStorage = ServiceProvider.GetService(typeof(IWebCryptoWrapper)) is not IWebCryptoWrapper crypto || await crypto.IsSecureStorageAvailableAsync(); }
-        catch (JSException) { _secureStorage = false; }
-        catch (JSDisconnectedException) { }
-        await FeatureSettings.ReloadAsync();
-        await ReloadAsync();
-        // No agent yet: the form is the way in.
-        if (_configs is { Count: 0 }) StartAdd();
+        _shown = AiAllowed;
+        if (AiAllowed) await LoadAsync();   // nothing is read or tested for a role without AI
     }
 
-    private async Task ReloadAsync()
+    private bool _loading;
+
+    /// <summary>Reads the agents and settings once: when the section opens, or when AI is allowed while it is open (UI test 2026-12-29, AI-22).</summary>
+    private async Task LoadAsync()
+    {
+        if (_loading || _configs != null) return;
+        _loading = true;
+        try
+        {
+            _tester = ServiceProvider.GetService(typeof(IAiConnectionTester)) as IAiConnectionTester;
+            try { _secureStorage = ServiceProvider.GetService(typeof(IWebCryptoWrapper)) is not IWebCryptoWrapper crypto || await crypto.IsSecureStorageAvailableAsync(); }
+            catch (JSException) { _secureStorage = false; }
+            catch (JSDisconnectedException) { }
+            await ReloadAsync();
+        }
+        finally { _loading = false; }
+        // No agent yet: the form is the way in. It opened by itself, so it takes no focus.
+        if (_configs is { Count: 0 }) OpenAddForm();
+    }
+
+    /// <param name="draw">False in a change of several steps: the page shows its end, not an agent that is about to become active as one that is not (RT-32).</param>
+    private async Task ReloadAsync(bool draw = true)
     {
         _configs = await Vault.ListAsync();
         _activeId = await Preference.GetActiveAsync();
+        await FeatureSettings.ReloadAsync();   // another window may have chosen another mode (CA-2)
         _aiSettings = await FeatureSettings.GetAsync();
         if (_configs.All(c => c.Id != _selectedId))
             _selectedId = _configs.FirstOrDefault(c => c.Id == _activeId)?.Id ?? _configs.FirstOrDefault()?.Id ?? string.Empty;
-        StateHasChanged();
+        if (draw) StateHasChanged();
     }
 
     // ── The list ───────────────────────────────────────────────────────────────────
 
+    private async Task SelectFromListAsync(string id)
+    {
+        if (_mode == EditMode.Edit && id == _selectedId) return;   // its form is open
+        if (await LeaveFormAsync()) Select(id);
+    }
+
+    private async Task EditFromListAsync(string id)
+    {
+        if (_mode == EditMode.Edit && id == _selectedId) return;
+        if (await LeaveFormAsync()) await StartEditAsync(id);
+    }
+
+    private bool _askingToLeave;
+
+    // A box hands its text over when it is left: Alt+Left leaves the page while the keyboard is still in it.
+    private bool _typing;
+
+    /// <summary>UI test 2026-12-29: the settings menu and the top menu dropped what was typed without a word. A save that runs finishes anyway.</summary>
+    private async Task OnBeforeInternalNavigationAsync(LocationChangingContext context)
+    {
+        // UI test 2026-12-29, CA-6: a form that a search opened under another section stays when its own section is chosen.
+        if (Nav.ToAbsoluteUri(context.TargetLocation).AbsolutePath == Nav.ToAbsoluteUri($"settings/{SettingsCatalog.AiAssistance}").AbsolutePath) return;
+        if (!_saving && !await LeaveFormAsync()) context.PreventNavigation();
+    }
+
+    /// <summary>
+    /// Closes the form for another agent in the list, or another page; true when nothing was typed or the user chose to discard it. Before the UI
+    /// test of 2026-12-29 (AI-18) a click did nothing, without a word, and a double-click threw the typed values away.
+    /// </summary>
+    private async Task<bool> LeaveFormAsync()
+    {
+        if (_mode == EditMode.None) return true;
+        if (_askingToLeave || _saving) return false;
+        if (_typing || FormValues != _formStart)
+        {
+            _askingToLeave = true;
+            try
+            {
+                var discard = await AskAsync(new DialogRequest
+                {
+                    Title = "Unsaved changes",
+                    Message = _mode == EditMode.Edit ? $"Discard the unsaved changes to {Selected?.DisplayName}?" : "Discard the new agent? It is not saved yet.",
+                    ConfirmLabel = "Discard",
+                    CancelLabel = "Keep editing",
+                    Destructive = true,
+                });
+                if (!discard) return false;
+            }
+            finally { _askingToLeave = false; }
+        }
+        CancelForm();
+        return true;
+    }
+
     private void Select(string id)
     {
-        if (_mode != EditMode.None) return;   // the form keeps the panel until Save or Cancel
+        _opening = null;
         if (_selectedId != id)
         {
             _detailTest = null;
-            _shownKey = null;   // a shown key belongs to the agent it was shown for
+            HideShownKey();   // a shown key belongs to the agent it was shown for
         }
         _selectedId = id;
     }
 
     private async Task OnItemKeyDownAsync(KeyboardEventArgs e, string id)
     {
-        if (_mode != EditMode.None) return;
-        if (e.Key == "Delete") { _selectedId = id; await DeleteAsync(); }
-        else if (e.Key == "F2") StartEdit(id);
+        if (e.Key == "F2") await EditFromListAsync(id);
+        else if (e.Key == "Delete" && await LeaveFormAsync())
+        {
+            Select(id);
+            await OnceAsync(DeleteAsync);
+        }
     }
 
     /// <param name="inList">The list's pill carries the test id; the details repeat it without one.</param>
@@ -371,18 +495,18 @@ else
         var isActive = a.Id == _activeId;
         <div class="akml-agents__head">
             <div>
-                <h4 class="akml-agents__title" data-testid="ai-agent-title">@a.DisplayName</h4>
-                <p class="akml-agents__subtitle">@AgentLabel(a) · @(RunsLocally(a.ProviderId, a.Endpoint) ? "runs on your machine" : "cloud provider")@(isActive ? " · the active agent" : string.Empty)</p>
+                <h4 class="akml-agents__title" dir="auto" data-testid="ai-agent-title">@a.DisplayName</h4>
+                <p class="akml-agents__subtitle">@AgentLabel(a) · @(AiProviders.RunsLocally(a.ProviderId, a.Endpoint) ? "runs on your machine" : "cloud provider")@(isActive ? " · the active agent" : string.Empty)</p>
             </div>
             <div class="akml-btn-group">
-                <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-edit" @onclick="@(() => StartEdit(a.Id))">Edit</button>
-                <button type="button" class="akml-btn" data-testid="ai-agent-duplicate" disabled="@(_configs!.Count >= MaxAgents)" @onclick="DuplicateAsync">Duplicate</button>
+                <button type="button" class="akml-btn akml-btn--primary" data-testid="ai-agent-edit" @onclick="@(() => StartEditAsync(a.Id))">Edit</button>
+                <button type="button" class="akml-btn" data-testid="ai-agent-duplicate" aria-disabled="@Off(_configs!.Count >= MaxAgents)" @onclick="DuplicateSelectedAsync" @onkeydown="NoteHeldEnter">Duplicate</button>
                 @if (_tester != null)
                 {
-                    <button type="button" class="akml-btn" data-testid="ai-agent-test" disabled="@_testing" @onclick="TestSelectedAsync">@(_testing ? "Testing…" : "Test connection")</button>
+                    <button type="button" class="akml-btn" data-testid="ai-agent-test" aria-disabled="@Off(IsTesting(a.Id))" @onclick="TestSelectedAsync">@(IsTesting(a.Id) ? "Testing…" : "Test connection")</button>
                 }
-                <button type="button" class="akml-btn" data-testid="ai-agent-set-active" disabled="@isActive" @onclick="@(() => SetActiveAsync(a.Id))">Set as active</button>
-                <button type="button" class="akml-btn akml-btn--danger" data-testid="ai-agent-delete" @onclick="DeleteAsync">Delete</button>
+                <button type="button" class="akml-btn" data-testid="ai-agent-set-active" aria-disabled="@Off(isActive)" @onclick="@(() => isActive ? Task.CompletedTask : OnceAsync(() => SetActiveAsync(a.Id)))">Set as active</button>
+                <button type="button" class="akml-btn akml-btn--danger" data-testid="ai-agent-delete" @onclick="@(() => OnceAsync(DeleteAsync))">Delete…</button>
             </div>
         </div>
         <dl class="akml-agents__fields">
@@ -394,19 +518,24 @@ else
                 @if (AiProviders.IsLocal(a.ProviderId)) { <span>Not needed</span> }
                 else if (a.HasKey)
                 {
-                    @* 2026-12 (owner request): Show puts the stored key on screen until Hide or another agent is selected. *@
+                    @* 2026-12 (owner request): Show puts the stored key on screen until Hide or another agent is selected.
+                       One button for both, so the press that shows or hides the key keeps the focus (UI test 2026-12-29, AI-10). *@
+                    var shown = _shownKey is { } k && k.AgentId == a.Id ? k.Key : null;
                     <span class="akml-agents__key">
-                        @if (_shownKey != null)
+                        @if (shown != null)
                         {
-                            <code class="akml-mono akml-agents__key-value" data-testid="ai-agent-key-value">@_shownKey</code>
-                            <button type="button" class="akml-btn akml-btn--compact" data-testid="ai-agent-key-copy" @onclick="CopyShownKeyAsync">Copy</button>
-                            <button type="button" class="akml-btn akml-btn--compact" data-testid="ai-agent-key-hide" @onclick="HideShownKey">Hide</button>
+                            <code class="akml-mono akml-agents__key-value" data-testid="ai-agent-key-value">@shown</code>
                         }
                         else
                         {
                             <span>Stored, encrypted in this browser</span>
-                            <button type="button" class="akml-btn akml-btn--compact" data-testid="ai-agent-key-show" aria-label="Show the stored key"
-                                    disabled="@_revealing" @onclick="@(() => ShowStoredKeyAsync(a.Id))">Show</button>
+                        }
+                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@(shown != null ? "ai-agent-key-hide" : "ai-agent-key-show")"
+                                aria-label="@(shown != null ? "Hide the stored key" : "Show the stored key")" aria-disabled="@Off(_revealing)"
+                                @onclick="@(() => ToggleStoredKeyAsync(a.Id))">@(shown != null ? "Hide" : "Show")</button>
+                        @if (shown != null)
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="ai-agent-key-copy" @onclick="CopyShownKeyAsync">Copy</button>
                         }
                     </span>
                 }
@@ -433,10 +562,10 @@ else
                 only in the desktop edition or through an OpenAI-compatible endpoint (the Custom provider).
             </p>
         }
-        @if (_detailTest != null)
+        @if (_detailTest is { } test && test.AgentId == a.Id)
         {
-            <p class="@(_detailTest.Success ? "akml-agents__result akml-agents__result--ok" : "akml-agents__result akml-agents__result--fail")"
-               role="status" data-testid="ai-agent-test-result">@_detailTest.Message</p>
+            <p class="@(test.Result.Success ? "akml-agents__result akml-agents__result--ok" : "akml-agents__result akml-agents__result--fail")"
+               role="status" data-testid="ai-agent-test-result">@test.Result.Message</p>
         }
     };
 
@@ -447,9 +576,15 @@ else
         var editing = _mode == EditMode.Edit ? Selected : null;
         var keepsKey = KeepsStoredKey(editing);
         var template = CurrentTemplate;
-        <form class="akml-ai-form" data-testid="ai-agent-form" @onsubmit="SubmitAsync" @onsubmit:preventDefault="true" @onkeydown="OnFormKeyDown">
+        @if (_typing || FormValues != _formStart)
+        {
+            <UnsavedLock OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" What="the AI agent" />
+            <KeepShown Section="@SettingsCatalog.AiAssistance" Row="ai-providers" What="the AI agent" />
+        }
+        <form class="akml-ai-form" data-testid="ai-agent-form" @onsubmit="SubmitAsync" @onsubmit:preventDefault="true" @onkeydown="OnFormKeyDown" @onkeyup="@(() => _enterHeld = false)"
+              @oninput="@(() => _typing = true)" @onfocusout="@(() => _typing = false)">
             <h4 class="akml-agents__title">@(_mode == EditMode.Add ? (_configs!.Count == 0 ? "Add your first AI agent" : "New agent") : $"Edit agent: {editing?.DisplayName}")</h4>
-            @if (_mode == EditMode.Add)
+            @if (HasTemplates)
             {
                 @* 2026-12: one click fills the provider, endpoint and model; the boxes below stay editable. *@
                 <fieldset class="akml-agents__templates" data-testid="ai-agent-templates">
@@ -463,8 +598,8 @@ else
                                 {
                                     var chip = t;
                                     var pressed = template?.Id == chip.Id;
-                                    <button type="button" class="@($"akml-agents__template{(pressed ? " is-on" : string.Empty)}")" aria-pressed="@(pressed ? "true" : "false")"
-                                            data-testid="@($"ai-template-{chip.Id}")" title="@chip.Description" @onclick="@(() => ApplyTemplate(chip))">@chip.Name</button>
+                                    <button type="button" @ref="_chips[chip.Id]" class="@($"akml-agents__template{(pressed ? " is-on" : string.Empty)}")" aria-pressed="@(pressed ? "true" : "false")"
+                                            data-testid="@($"ai-template-{chip.Id}")" title="@chip.Description" @onclick="@(() => ApplyTemplate(chip))">@chip.Name@if (DesktopOnly(chip.Resolve(AiProviders.IsSupported).ProviderId)) {<span class="akml-agents__template-note"> (desktop only)</span>}</button>
                                 }
                             </div>
                         </div>
@@ -473,30 +608,41 @@ else
             }
             <div class="akml-agents__row">
                 <label class="akml-field">Name
-                    <input class="akml-input" @bind="_form.Name" maxlength="40" placeholder="@SuggestName(ServiceLabel(_form.ProviderId, _form.Endpoint), editing?.Id)" />
+                    <input class="akml-input" dir="auto" @ref="_nameBox" @bind="_form.Name" @oninput="@(() => ClearErrors(Field.Name))" maxlength="@MaxNameLength" placeholder="@SuggestName(ServiceLabel(_form.ProviderId, _form.Endpoint), editing?.Id)"
+                           aria-invalid="@Invalid(Field.Name)" aria-describedby="@ErrorIds(Field.Name)" />
                 </label>
                 <label class="akml-field">Provider
-                    <select class="akml-select" @bind="_form.ProviderId" @bind:after="OnProviderChanged">
+                    <select class="akml-select" @ref="_providerBox" @bind:get="_form.ProviderId" @bind:set="ChangeProvider" aria-invalid="@Invalid(Field.Provider)" aria-describedby="@ErrorIds(Field.Provider)">
+                        @if (_form.ProviderId.Length == 0)
+                        {
+                            <option value="">Choose a provider…</option>
+                        }
                         @foreach (var (id, label) in ProviderLabels)
                         {
-                            <option value="@id">@label</option>
+                            <option value="@id">@label@(DesktopOnly(id) ? " (desktop only)" : null)</option>
                         }
                     </select>
                 </label>
             </div>
             <div class="akml-agents__row">
-                <label class="akml-field">Model <input class="akml-input" @bind="_form.Model" placeholder="@ModelHint(_form.ProviderId)" /></label>
+                @* oninput: a line that goes when the box is left moves the buttons away from under the press on Save, and that click is lost. *@
+                <label class="akml-field">Model
+                    <input class="akml-input" @ref="_modelBox" @bind="_form.Model" @bind:after="@(() => OnTestedValueTyped(Field.Model))" @oninput="@(() => OnTestedValueTyped(Field.Model))"
+                           placeholder="@ModelHint(_form.ProviderId)" aria-invalid="@Invalid(Field.Model)" aria-describedby="@ErrorIds(Field.Model)" />
+                </label>
                 @if (RequiresEndpoint(_form.ProviderId))
                 {
                     <label class="akml-field">Endpoint
-                        <input class="akml-input" @bind="_form.Endpoint" @bind:after="OnEndpointChanged" placeholder="@EndpointPlaceholder(_form.ProviderId)" />
+                        <input class="akml-input" @ref="_endpointBox" @bind="_form.Endpoint" @bind:after="OnEndpointChanged" @oninput="OnEndpointTyped" placeholder="@EndpointPlaceholder(_form.ProviderId)"
+                               aria-invalid="@Invalid(Field.Endpoint)" aria-describedby="@ErrorIds(Field.Endpoint)" />
                     </label>
                 }
                 else
                 {
                     @* Only the providers that need one take an endpoint (FR-056: the hints match what the form allows). *@
                     <label class="akml-field">Endpoint
-                        <input class="akml-input" @bind="_form.Endpoint" disabled title="This provider uses its standard endpoint" placeholder="Not used by this provider" />
+                        <input class="akml-input" @bind="_form.Endpoint" disabled title="@(_form.ProviderId.Length == 0 ? null : "This provider uses its standard endpoint")"
+                               placeholder="@(_form.ProviderId.Length == 0 ? "Choose a provider first" : "Not used by this provider")" />
                     </label>
                 }
             </div>
@@ -504,7 +650,7 @@ else
             {
                 <p class="akml-hint" data-testid="ai-agent-custom-hint">
                     Enter the service's OpenAI-compatible base URL (it usually ends in /v1); requests go to its /chat/completions.
-                    They go straight from this browser, so the server must allow calls from this page (CORS) — every template above does.
+                    They go straight from this browser, so the server must allow calls from this page (CORS).@(HasTemplates ? " The OpenAI-compatible services above do." : null)
                 </p>
             }
             @if (ShowsApiKey(_form.ProviderId) && !_secureStorage)
@@ -515,12 +661,13 @@ else
             {
                 <div class="akml-agents__key-field">
                     <label class="akml-field">API key
-                        <input class="akml-input" type="@(_keyVisible ? "text" : "password")" @bind="_form.ApiKey" @bind:after="OnApiKeyChanged" autocomplete="new-password"
-                               spellcheck="false" placeholder="@KeyPlaceholder(keepsKey)" />
+                        <input class="akml-input" type="@(_keyVisible ? "text" : "password")" @ref="_keyBox" @bind="_form.ApiKey" @bind:after="@(() => OnTestedValueTyped(Field.Key))"
+                               @oninput="@(() => OnTestedValueTyped(Field.Key))" autocomplete="new-password" spellcheck="false" placeholder="@KeyPlaceholder(keepsKey)"
+                               aria-invalid="@Invalid(Field.Key)" aria-describedby="@ErrorIds(Field.Key)" />
                     </label>
                     @* The toggle's name must not contain "API key": the E2E suites find the box with GetByLabel("API key"). *@
                     <button type="button" class="akml-btn" data-testid="ai-agent-key-toggle" aria-pressed="@(_keyVisible ? "true" : "false")"
-                            aria-label="@(_keyVisible ? "Hide the key" : "Show the key")" disabled="@_revealing" @onclick="@(() => ToggleKeyAsync(editing, keepsKey))">@(_keyVisible ? "Hide" : "Show")</button>
+                            aria-label="@(_keyVisible ? "Hide the key" : "Show the key")" aria-disabled="@Off(_revealing)" @onclick="@(() => ToggleKeyAsync(editing, keepsKey))">@(_keyVisible ? "Hide" : "Show")</button>
                 </div>
                 @if (template is { KeyUrl.Length: > 0 })
                 {
@@ -531,7 +678,7 @@ else
                 }
                 @if (editing != null && editing.HasKey && !keepsKey)
                 {
-                    <p class="akml-hint">The stored key belongs to @AgentLabel(editing) and is removed. Enter a key for @ServiceLabel(_form.ProviderId, _form.Endpoint).</p>
+                    <p class="akml-hint">The stored key belongs to @KeyOwner(editing.ProviderId, editing.Endpoint) and is removed. Enter a key for @KeyOwner(_form.ProviderId, _form.Endpoint).</p>
                 }
             }
             else
@@ -543,20 +690,20 @@ else
                 Enabled
             </label>
 
-            @if (!Client.IsBrowserDirectCapable(_form.ProviderId))
+            @if (DesktopOnly(_form.ProviderId))
             {
                 <p class="akml-hint">
                     @ProviderLabel(_form.ProviderId) can't be used directly from the browser — its API doesn't send
                     CORS headers. You can configure it here, but it runs only in the desktop edition or via an
-                    OpenAI-compatible endpoint. Claude, Gemini, Ollama, LM Studio and the OpenAI-compatible templates
-                    (Groq, OpenRouter…) work browser-direct.
+                    OpenAI-compatible endpoint. Claude, Gemini, Ollama, LM Studio and OpenAI-compatible services
+                    (Groq, OpenRouter…) work from the browser.
                 </p>
             }
 
             @if (_tester != null)
             {
                 <div class="akml-agents__test">
-                    <button type="button" class="akml-btn" data-testid="ai-agent-form-test" disabled="@_testing" @onclick="TestFormAsync">@(_testing ? "Testing…" : "Test connection")</button>
+                    <button type="button" class="akml-btn" data-testid="ai-agent-form-test" aria-disabled="@Off(_formTestRun != null)" @onclick="TestFormAsync">@(_formTestRun != null ? "Testing…" : "Test connection")</button>
                     @if (_formTest != null)
                     {
                         <span class="@(_formTest.Success ? "akml-agents__result--ok" : "akml-agents__result--fail")" role="status" data-testid="ai-agent-form-test-result">@_formTest.Message</span>
@@ -568,43 +715,77 @@ else
                 </div>
             }
 
-            <div class="akml-btn-group">
-                <button type="submit" class="akml-btn akml-btn--primary">Save</button>
-                <button type="button" class="akml-btn" data-testid="ai-agent-cancel" @onclick="CancelForm">Cancel</button>
-            </div>
-
+            @* Above the button that was pressed: below it, the message was under the status bar at 1440 x 900. *@
             @if (_errors.Count > 0)
             {
-                <ul class="akml-field-error" role="alert">
-                    @foreach (var err in _errors)
-                    {
-                        <li>@err</li>
-                    }
-                </ul>
+                <div class="akml-field-error" role="alert">
+                    <ul class="akml-admin-problems">
+                        @for (var i = 0; i < _errors.Count; i++)
+                        {
+                            <li id="@ErrorId(i)">@_errors[i].Text</li>
+                        }
+                    </ul>
+                </div>
             }
+
+            <div class="akml-btn-group">
+                <button type="submit" class="akml-btn akml-btn--primary" aria-disabled="@Off(_saving)">Save</button>
+                <button type="button" class="akml-btn" data-testid="ai-agent-cancel" @onclick="CancelAndReturn">Cancel</button>
+            </div>
         </form>
     };
 
-    /// <summary>UI review 2026-12-03 (PS12): once a key is typed, "API key is required." no longer stands under Save.</summary>
-    private void OnApiKeyChanged()
+    // What a refused Save says, and the field each message is about. In the order of the fields: the focus goes to the first wrong one.
+    private enum Field { Name, Provider, Model, Endpoint, Key, None }
+    private readonly List<(Field Field, string Text)> _errors = new();
+
+    private static string ErrorId(int index) => $"ai-agent-error-{index}";
+
+    private string? Invalid(Field field) => _errors.Any(e => e.Field == field) ? "true" : null;
+
+    /// <summary>The ids of the messages about <paramref name="field"/>, for its aria-describedby.</summary>
+    private string? ErrorIds(Field field) =>
+        NullIfEmpty(string.Join(' ', Enumerable.Range(0, _errors.Count).Where(i => _errors[i].Field == field).Select(ErrorId)));
+
+    /// <summary>A value that is being corrected is no longer called wrong; the next Save checks it again (UI review 2026-12-03, PS12).</summary>
+    private void ClearErrors(params Field[] fields) => _errors.RemoveAll(e => fields.Contains(e.Field));
+
+    private void OnTestedValueTyped(Field field)
     {
-        if (!string.IsNullOrEmpty(_form.ApiKey)) _errors.Remove(ApiKeyRequired);
+        DropFormTest();
+        ClearErrors(field);
     }
 
-    private const string ApiKeyRequired = "API key is required.";
+    /// <summary>The provider's API takes no calls from a browser (OpenAI, Azure): the form says so before the choice is made (AI-11).</summary>
+    private bool DesktopOnly(string providerId) => providerId.Length > 0 && !Client.IsBrowserDirectCapable(providerId);
 
     private void StartAdd()
+    {
+        if (_mode != EditMode.Add) OpenAddForm();   // pressed again: what was typed stays
+        _focusNext = FocusTarget.Form;
+    }
+
+    private void OpenAddForm()
     {
         if (_configs != null && _configs.Count >= MaxAgents) return;
         _form = new AgentForm();
         ResetFormState();
         _mode = EditMode.Add;
+        _formStart = FormValues;
     }
 
-    private void StartEdit(string id)
+    /// <summary>The agent whose form opens as soon as it is read; null when something else was chosen meanwhile.</summary>
+    private object? _opening;
+
+    private async Task StartEditAsync(string id)
     {
-        var c = _configs?.FirstOrDefault(x => x.Id == id);
-        if (c == null) return;
+        var turn = _opening = new object();
+        var name = NameOf(id);
+        await ReloadAsync();   // the form shows the agent as it is stored: another window may have changed it (UI test 2026-12-29, CA-2)
+        if (!ReferenceEquals(turn, _opening) || _mode != EditMode.None) return;
+        _opening = null;
+        var c = _configs!.FirstOrDefault(x => x.Id == id);
+        if (c == null) { SayDeletedElsewhere(name); return; }
         _selectedId = id;
         _form = new AgentForm
         {
@@ -617,6 +798,92 @@ else
         };
         ResetFormState();
         _mode = EditMode.Edit;
+        _formStart = FormValues;
+        _focusNext = FocusTarget.Form;
+    }
+
+    // ── The keyboard focus ─────────────────────────────────────────────────────────
+
+    // UI test 2026-12-29 (AI-10): the pressed button leaves the page with its panel, and the focus fell to the page body. It
+    // follows the form in and returns to the agent; a button that is only busy is aria-disabled and keeps it.
+    private enum FocusTarget { None, Form, Agent, WrongField }
+    private FocusTarget _focusNext;
+    private ElementReference _addButton;
+    private ElementReference _nameBox;
+    private ElementReference _providerBox;
+    private ElementReference _modelBox;
+    private ElementReference _endpointBox;
+    private ElementReference _keyBox;
+    private readonly Dictionary<string, ElementReference> _items = new();
+    private readonly Dictionary<string, ElementReference> _chips = new();
+
+    /// <summary>The aria-disabled value of a button that keeps the focus while it does nothing.</summary>
+    private static string? Off(bool off) => off ? "true" : null;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusNext == FocusTarget.None) return;
+        var target = _focusNext switch
+        {
+            FocusTarget.Agent => Selected is { } a && _items.TryGetValue(a.Id, out var item) ? item : _addButton,
+            FocusTarget.WrongField => _errors.Select(e => e.Field).DefaultIfEmpty().Min() switch
+            {
+                Field.Provider => _providerBox,
+                Field.Model => _modelBox,
+                Field.Endpoint => _endpointBox,
+                Field.Key => _keyBox,
+                _ => _nameBox,
+            },
+            _ => HasTemplates ? _chips[AiProviderTemplates.All[0].Id] : _nameBox,
+        };
+        _focusNext = FocusTarget.None;
+        try { await target.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+        catch (JSException) { }                  // gone between the render and the call
+        catch (InvalidOperationException) { }    // no script host
+    }
+
+    // Enter still down from the press that opened the form: its repeats arrive in the Name box, or on a template, and must not act.
+    private bool _enterHeld;
+
+    private bool IsRepeatedEnter()
+    {
+        var held = _enterHeld;
+        _enterHeld = false;   // the next repeat sets it again; a key released outside the page must not block the next click
+        return held;
+    }
+
+    /// <summary>What the user can lose by leaving the form: its values now, and as it opened. A stored key put in the box by Show is no change.</summary>
+    private (string Name, string ProviderId, string Model, string Endpoint, string ApiKey, bool Enabled) FormValues =>
+        (_form.Name, _form.ProviderId, _form.Model, _form.Endpoint, _form.ApiKey == _revealedKey ? string.Empty : _form.ApiKey, _form.Enabled);
+
+    private (string Name, string ProviderId, string Model, string Endpoint, string ApiKey, bool Enabled) _formStart;
+
+    /// <summary>
+    /// UI test 2026-12-29, CA-2: what was not changed in the form follows what is stored now, so saving a new name does not turn an agent
+    /// on again that another window turned off. The provider, model, endpoint and key belong together and are taken together.
+    /// </summary>
+    private void TakeStored(AiProviderConfig stored)
+    {
+        var (now, start) = (FormValues, _formStart);
+        if (now.Name == start.Name) _form.Name = start.Name = stored.DisplayName;
+        if (now.Enabled == start.Enabled) _form.Enabled = start.Enabled = stored.Enabled;
+        var endpoint = stored.Endpoint ?? string.Empty;
+        if ((now.ProviderId, now.Model, now.Endpoint, now.ApiKey) == (start.ProviderId, start.Model, start.Endpoint, start.ApiKey)
+            && (now.ProviderId, now.Model, now.Endpoint) != (stored.ProviderId, stored.Model, endpoint))
+        {
+            (_form.ProviderId, _form.Model, _form.Endpoint) = (start.ProviderId, start.Model, start.Endpoint) = (stored.ProviderId, stored.Model, endpoint);
+            _templateId = null;
+            DropFormTest();   // it was about the values before
+        }
+        _formStart = start;
+    }
+
+    private void CancelAndReturn()
+    {
+        if (_saving) return;   // too late: what is being saved is there in a moment
+        CancelForm();
+        _focusNext = FocusTarget.Agent;
     }
 
     private void CancelForm()
@@ -630,11 +897,13 @@ else
     private void ResetFormState()
     {
         _errors.Clear();
-        _formTest = null;
+        DropFormTest();
         _keyVisible = false;
         _revealedKey = null;
         _templateId = null;
-        _shownKey = null;
+        _isDeletedElsewhere = false;
+        _typing = false;
+        HideShownKey();
     }
 
     // ── Templates (2026-12) ────────────────────────────────────────────────────────
@@ -642,19 +911,27 @@ else
     /// <summary>The template picked last, else the one the values in the form look like.</summary>
     private string? _templateId;
 
+    /// <summary>The form is filled already with an agent that another window deleted: the templates would push what it says out of sight.</summary>
+    private bool _isDeletedElsewhere;
+
+    private bool HasTemplates => _mode == EditMode.Add && !_isDeletedElsewhere;
+
     private AiProviderTemplate? CurrentTemplate =>
-        AiProviderTemplates.Find(_templateId) ?? AiProviderTemplates.Match(_form.ProviderId, _form.Endpoint);
+        AiProviderTemplates.Find(_templateId)
+        // The match goes by the server alone: Ollama with Groq's address typed in is no Groq agent (AI-13).
+        ?? (AiProviderTemplates.Match(_form.ProviderId, _form.Endpoint) is { } t && t.Resolve(AiProviders.IsSupported).ProviderId == _form.ProviderId ? t : null);
 
     /// <summary>Fills the provider, endpoint and model from <paramref name="t"/>; the name follows through its placeholder.</summary>
     private void ApplyTemplate(AiProviderTemplate t)
     {
+        if (IsRepeatedEnter()) return;
         var (provider, endpoint) = t.Resolve(AiProviders.IsSupported);
         _form.ProviderId = provider;
         _form.Endpoint = endpoint;
         _form.Model = t.Model;   // empty for a local server or Azure: the box's hint says what to enter
         _templateId = t.Id;
         DropRevealedKeyIfMoved();
-        _formTest = null;
+        DropFormTest();
         _errors.Clear();
     }
 
@@ -671,23 +948,31 @@ else
         editing != null && editing.HasKey
         && AiProviders.KeyFollows(editing.ProviderId, editing.Endpoint, _form.ProviderId, NormalizedEndpoint());
 
-    private string? NormalizedEndpoint() => RequiresEndpoint(_form.ProviderId) ? _form.Endpoint.Trim() : null;
+    /// <summary>The endpoint to save and call. An empty box of Ollama or LM Studio means the address it shows, as the Model box does.</summary>
+    private string? NormalizedEndpoint()
+    {
+        if (!RequiresEndpoint(_form.ProviderId)) return null;
+        var typed = _form.Endpoint.Trim();
+        return typed.Length == 0 && AiProviders.IsLocal(_form.ProviderId) ? EndpointPlaceholder(_form.ProviderId) : typed;
+    }
 
     private string KeyPlaceholder(bool keepsKey)
     {
         if (keepsKey) return "Stored. Leave empty to keep it.";
-        return AiProviders.KeyRequired(_form.ProviderId, NormalizedEndpoint())
+        return _form.ProviderId.Length == 0 || AiProviders.KeyRequired(_form.ProviderId, NormalizedEndpoint())
             ? "Enter or paste your key (stored wrapped)"
             : "Optional for this endpoint";
     }
 
     private async Task ToggleKeyAsync(AiProviderConfig? editing, bool keepsKey)
     {
+        if (_revealing) return;
         if (_keyVisible) { _keyVisible = false; return; }
         if (string.IsNullOrEmpty(_form.ApiKey) && keepsKey && editing != null)
         {
             var key = await ReadStoredKeyAsync(editing.Id);
-            if (key == null) return;
+            // The form may be closed, on another agent or on another server by now (UI test 2026-12-29, AI-1).
+            if (key == null || !KeepsStoredKey(editing) || !string.IsNullOrEmpty(_form.ApiKey)) return;
             _form.ApiKey = key;
             _revealedKey = key;
         }
@@ -703,35 +988,54 @@ else
         _revealedKey = null;
     }
 
+    /// <summary>While typing: what the form says about the server (its key link, the stored key) follows, so nothing moves when the box is left.</summary>
+    private void OnEndpointTyped(ChangeEventArgs e)
+    {
+        _form.Endpoint = e.Value?.ToString() ?? string.Empty;
+        OnEndpointChanged();
+    }
+
     private void OnEndpointChanged()
     {
         _templateId = null;
         DropRevealedKeyIfMoved();
-        _formTest = null;
+        DropFormTest();
+        ClearErrors(Field.Endpoint, Field.Key);   // whether a key is needed depends on the server
     }
 
     // ── The key in the details ─────────────────────────────────────────────────────
 
-    /// <summary>The selected agent's key while Show is on; cleared by Hide, another selection, the form and leaving the page.</summary>
-    private string? _shownKey;
+    /// <summary>
+    /// The selected agent's key while Show is on; cleared by Hide, another selection, the form and leaving the page. It carries
+    /// its agent, so it can never stand under another one (UI test 2026-12-29, AI-1).
+    /// </summary>
+    private (string AgentId, string Key)? _shownKey;
 
-    private async Task ShowStoredKeyAsync(string agentId)
+    private async Task ToggleStoredKeyAsync(string agentId)
     {
-        var key = await ReadStoredKeyAsync(agentId);
-        if (key != null && agentId == _selectedId) _shownKey = key;
+        if (_revealing) return;
+        if (_shownKey?.AgentId == agentId) { HideShownKey(); return; }
+        if (await ReadStoredKeyAsync(agentId) is { } key) _shownKey = (agentId, key);
     }
 
-    private void HideShownKey() => _shownKey = null;
+    /// <summary>The read whose key may still be put on screen. A read takes a moment; what hides a key also ends the wait for one.</summary>
+    private object? _keyRead;
+
+    private void HideShownKey()
+    {
+        _shownKey = null;
+        _keyRead = null;
+    }
 
     private async Task CopyShownKeyAsync()
     {
-        if (_shownKey == null) return;
+        if (_shownKey is not { } shown) return;
         var copied = false;
         try
         {
             // copyText also works on the http LAN deployment, where navigator.clipboard is absent (spec 041 R5).
             await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
-            copied = await ui.InvokeAsync<bool>("copyText", _shownKey);
+            copied = await ui.InvokeAsync<bool>("copyText", shown.Key);
         }
         catch (JSException) { copied = false; }
         catch (JSDisconnectedException) { return; }
@@ -739,18 +1043,29 @@ else
             copied ? NotificationKind.Success : NotificationKind.Warning);
     }
 
-    /// <summary>The stored key in plain text, or null (and a notification) when this browser cannot read it.</summary>
+    /// <summary>
+    /// The stored key in plain text. Null when this browser cannot read it (and a notification), or when it came too late: another
+    /// agent or a form was opened, a new key was saved or the permission went meanwhile.
+    /// </summary>
     private async Task<string?> ReadStoredKeyAsync(string agentId)
     {
+        var read = _keyRead = new object();
         _revealing = true;
         try
         {
             using var key = await Vault.UnwrapForCallAsync(agentId);
-            return key.Value;
+            return ReferenceEquals(read, _keyRead) ? key.Value : null;
         }
         catch (Exception ex) when (ex is InvalidOperationException or JSException or FormatException)
         {
-            Notifications.Notify("The stored key could not be read in this browser. Edit the agent and enter the key again.", NotificationKind.Warning);
+            if (await Vault.GetConfigAsync(agentId) == null)
+            {
+                var name = NameOf(agentId);
+                var inDetails = _mode == EditMode.None;
+                if (inDetails) await ReloadAsync();   // the form stays: Save says what happens to it
+                SayDeletedElsewhere(name, returnFocus: inDetails);
+            }
+            else Notifications.Notify("The stored key could not be read in this browser. Edit the agent and enter the key again.", NotificationKind.Warning);
             return null;
         }
         finally
@@ -759,13 +1074,18 @@ else
         }
     }
 
+    private void NoteHeldEnter(KeyboardEventArgs e) => _enterHeld = e.Key == "Enter" && e.Repeat;
+
     private void OnFormKeyDown(KeyboardEventArgs e)
     {
-        if (e.Key == "Escape" && (_configs?.Count ?? 0) > 0) CancelForm();
+        NoteHeldEnter(e);
+        if (e.Key == "Escape" && (_configs?.Count ?? 0) > 0) CancelAndReturn();
     }
 
-    private void OnProviderChanged()
+    private void ChangeProvider(string? providerId)
     {
+        var before = _form.ProviderId;
+        _form.ProviderId = providerId ?? string.Empty;
         // A model typed for another provider (or filled by a template) is not this one's: an empty box shows the default instead.
         var model = _form.Model.Trim();
         if (ProviderLabels.Any(p => ModelPlaceholder(p.Id) == model)
@@ -773,10 +1093,30 @@ else
         {
             _form.Model = string.Empty;
         }
-        if (!RequiresEndpoint(_form.ProviderId)) _form.Endpoint = string.Empty;
+        if (!RequiresEndpoint(_form.ProviderId) || IsAddressOfAnotherProvider(_form.Endpoint, _form.ProviderId)) _form.Endpoint = string.Empty;
+        else if (_form.ProviderId == AiProviders.Custom && AiProviders.IsLocal(before)) _form.Endpoint = WithApiPath(_form.Endpoint);
         _templateId = null;
         DropRevealedKeyIfMoved();
-        _formTest = null;
+        DropFormTest();
+        ClearErrors(Field.Provider, Field.Model, Field.Endpoint, Field.Key);   // they were about the provider before
+    }
+
+    /// <summary>Ollama's bare address stands for its /v1 API (<see cref="AiProviders.ChatCompletionsUrl"/>); Custom calls the address as it is written.</summary>
+    private static string WithApiPath(string endpoint) =>
+        Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri) && uri.AbsolutePath == "/" && uri.Query.Length == 0
+            ? endpoint.Trim().TrimEnd('/') + "/v1"
+            : endpoint;
+
+    /// <summary>
+    /// The endpoint is a template's server and that template is for another provider: Groq's address is no Ollama server
+    /// (UI test 2026-12-29, AI-13). An address the user typed stays, and Custom may call any of them.
+    /// </summary>
+    private static bool IsAddressOfAnotherProvider(string endpoint, string providerId)
+    {
+        if (providerId == AiProviders.Custom) return false;
+        var owners = AiProviderTemplates.All.Select(t => t.Resolve(AiProviders.IsSupported))
+            .Where(t => t.Endpoint.Length > 0 && AiProviderTemplates.SameServer(t.Endpoint, endpoint)).ToList();
+        return owners.Count > 0 && owners.All(t => t.ProviderId != providerId);
     }
 
     /// <summary>The service's name, numbered when it is taken: "OpenAI", "OpenAI 2"…</summary>
@@ -796,15 +1136,65 @@ else
     private string SuggestCopyName(string name)
     {
         var taken = new HashSet<string>((_configs ?? Array.Empty<AiProviderConfig>()).Select(c => c.DisplayName.Trim()), StringComparer.OrdinalIgnoreCase);
-        var candidate = $"{name} (copy)";
-        for (var n = 2; taken.Contains(candidate); n++) candidate = $"{name} (copy {n})";
-        return candidate.Length <= 40 ? candidate : candidate.Substring(0, 40);
+        // The name gives way, not the suffix: cut after it was added, copies of a 40-character name all had that same name.
+        for (var n = 1; ; n++)
+        {
+            var suffix = n == 1 ? " (copy)" : $" (copy {n})";
+            var candidate = Shorten(name, MaxNameLength - suffix.Length) + suffix;
+            if (!taken.Contains(candidate)) return candidate;
+        }
     }
+
+    /// <summary>At most <paramref name="max"/> characters of a name, never half an emoji or a letter without its accent.</summary>
+    private static string Shorten(string name, int max)
+    {
+        if (name.Length <= max) return name;
+        var cut = System.Globalization.StringInfo.ParseCombiningCharacters(name).Last(start => start <= max);
+        return name.Substring(0, cut).TrimEnd();
+    }
+
+    private bool _saving;
 
     private async Task SubmitAsync()
     {
-        _errors = new List<string>();
-        var editing = _mode == EditMode.Edit ? Selected : null;
+        if (IsRepeatedEnter() || _saving || _mode == EditMode.None) return;   // the second click of a double click added the agent twice
+        _errors.Clear();
+        if (_form.ProviderId.Length == 0)
+        {
+            _errors.Add((Field.Provider, "Choose a template or a provider."));   // the other values depend on it
+            _focusNext = FocusTarget.WrongField;
+            return;
+        }
+        _saving = true;
+        var added = _mode == EditMode.Add;
+        AiProviderConfig? saved;
+        try
+        {
+            await _agentWrites.WaitAsync();   // nothing is recorded between reading the agent and writing it
+            try { saved = await SaveFormAsync(); }
+            finally { _agentWrites.Release(); }
+        }
+        finally { _saving = false; }
+        if (saved != null) await ShowSavedAsync(saved, added);
+    }
+
+    /// <summary>The agent as it was saved; null when it was not, and the form says why.</summary>
+    private async Task<AiProviderConfig?> SaveFormAsync()
+    {
+        var (editedId, editedName) = _mode == EditMode.Edit ? (_selectedId, NameOf(_selectedId)) : (null, null);
+        var keptKey = KeepsStoredKey(editedId == null ? null : Selected);   // what the form said
+        await ReloadAsync();
+        var editing = editedId == null ? null : _configs!.FirstOrDefault(c => c.Id == editedId);
+        if (editing != null) TakeStored(editing);
+        else if (editedId != null)
+        {
+            // Deleted there for a reason, perhaps: it does not come back without a word. What was typed is still in the form.
+            (_mode, _isDeletedElsewhere) = (EditMode.Add, true);
+            _formStart = default;
+            _errors.Add((Field.None, $"{editedName} was deleted in another window. Save again to add it as a new agent." +
+                (keptKey && _form.ApiKey.Length == 0 ? " Its key was deleted with it: enter the key again." : string.Empty)));
+            return null;
+        }
         // The model shown in the empty box is the one used: "Model is required" under a box that reads gemini-flash-latest told
         // the user to type what the form already showed. Azure has no default (it is the user's deployment name).
         var model = string.IsNullOrWhiteSpace(_form.Model) ? DefaultModel(_form.ProviderId) : _form.Model.Trim();
@@ -815,26 +1205,34 @@ else
         var unchangedReveal = keepsKey && _revealedKey != null && _form.ApiKey == _revealedKey;
         var newKey = !string.IsNullOrEmpty(_form.ApiKey) && ShowsApiKey(_form.ProviderId) && !unchangedReveal;
 
-        if (string.IsNullOrEmpty(_form.ProviderId)) _errors.Add("Provider is required.");
-        if (string.IsNullOrEmpty(model)) _errors.Add("Model is required.");
-        if (name.Length > 40) _errors.Add("Name must be 40 characters or fewer.");
+        if (name.Length > MaxNameLength) _errors.Add((Field.Name, $"Name must be {MaxNameLength} characters or fewer."));
         if (_configs!.Any(c => c.Id != editing?.Id && string.Equals(c.DisplayName.Trim(), name, StringComparison.OrdinalIgnoreCase)))
-            _errors.Add($"Another agent is already named \"{name}\".");
-        if (AiProviders.KeyRequired(_form.ProviderId, endpoint) && !newKey && !keepsKey) _errors.Add(ApiKeyRequired);
-        if (newKey && !_secureStorage)
-            _errors.Add("This page was opened over plain HTTP from another computer, so the key cannot be stored. Open the site's HTTPS address.");
-        if (RequiresEndpoint(_form.ProviderId) && string.IsNullOrWhiteSpace(_form.Endpoint))
-            _errors.Add($"Endpoint is required for {ProviderLabel(_form.ProviderId)}.");
+            _errors.Add((Field.Name, $"Another agent is already named \"{name}\"."));
+        if (string.IsNullOrEmpty(model)) _errors.Add((Field.Model, "Model is required."));
+        if (RequiresEndpoint(_form.ProviderId) && string.IsNullOrWhiteSpace(endpoint))
+            _errors.Add((Field.Endpoint, $"Endpoint is required for {ProviderLabel(_form.ProviderId)}."));
+        else if (AiProviders.IsLocal(_form.ProviderId) && !IsOriginAllowed(_form.ProviderId, endpoint!))
+            _errors.Add((Field.Endpoint, $"{ProviderLabel(_form.ProviderId)} is called at {EndpointPlaceholder(_form.ProviderId)} from the browser. For a server at another address, choose the Custom provider."));
         else if (_form.ProviderId == AiProviders.Custom && CustomEndpointProblem(endpoint!) is { } problem)
-            _errors.Add(problem);
+            _errors.Add((Field.Endpoint, problem));
+        if (keptKey && !keepsKey && !newKey)
+            _errors.Add((Field.Key, "Another window changed this agent's server and its key. Enter the key for the server above again."));
+        else if (AiProviders.KeyRequired(_form.ProviderId, endpoint) && !newKey && !keepsKey) _errors.Add((Field.Key, "API key is required."));
+        if (newKey && !_secureStorage)
+            _errors.Add((Field.Key, "This page was opened over plain HTTP from another computer, so the key cannot be stored. Open the site's HTTPS address."));
         if (_mode == EditMode.Add && _configs!.Count >= MaxAgents)
-            _errors.Add($"The list already holds the maximum of {MaxAgents} agents. Delete an agent before adding another.");
-        if (_errors.Count > 0) return;
+            _errors.Add((Field.None, $"The list already holds the maximum of {MaxAgents} agents. Delete an agent before adding another."));
+        if (_errors.Count > 0)
+        {
+            if (_errors.Any(e => e.Field != Field.None)) _focusNext = FocusTarget.WrongField;
+            return null;
+        }
 
         // The last check still describes the agent when nothing it connects with changed — or a test of these very values ran.
         var connectionChanged = editing == null || newKey || editing.ProviderId != _form.ProviderId
                                 || editing.Model != model || (editing.Endpoint ?? string.Empty) != (endpoint ?? string.Empty);
-        var lastCheck = _formTest != null ? ToCheck(_formTest) : connectionChanged ? null : editing?.LastCheck;
+        var formCheck = _formTest != null ? ToCheck(_formTest) : null;
+        if (_formTest != null || connectionChanged) DropAgentTest(editing?.Id);
 
         var config = new AiProviderConfig
         {
@@ -845,26 +1243,42 @@ else
             Endpoint = endpoint,
             Enabled = _form.Enabled,
             CreatedUtc = editing?.CreatedUtc is { Length: > 0 } created ? created : DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
-            LastCheck = lastCheck,
         };
-        await Vault.SaveAgentAsync(config, newKey ? _form.ApiKey : null);
+        config.LastCheck = formCheck ?? (connectionChanged ? null : editing?.LastCheck);
+        try { await Vault.SaveAgentAsync(config, newKey ? _form.ApiKey : null); }
+        catch (JSException ex)   // UI test 2026-12-29, CN-11: the form stays, with what was typed
+        {
+            _errors.Add((Field.None, SettingsStorage.NotStoredText(name, ex)));
+            return null;
+        }
+        return config;
+    }
+
+    private async Task ShowSavedAsync(AiProviderConfig config, bool added)
+    {
+        HideShownKey();
         _form.ApiKey = string.Empty;   // tighten the residual exposure window
         _revealedKey = null;
         _keyVisible = false;
-        var added = _mode == EditMode.Add;
         _mode = EditMode.None;
-        _formTest = null;
+        DropFormTest();
         _detailTest = null;
         _selectedId = config.Id;
-        Notifications.Notify(added ? $"Added {name}." : $"Saved {name}.", NotificationKind.Success);
-        await ReloadAsync();
+        Notifications.Notify(added ? $"Added {config.DisplayName}." : $"Saved {config.DisplayName}.", NotificationKind.Success);
+        await ReloadAsync(draw: false);
+        _focusNext = FocusTarget.Agent;
 
         // With no usable active agent the AI panel says none is configured, even right after one was saved: the one saved
-        // becomes the active one (still refused for a cloud provider in Fully local mode). A turned-off active agent hands over.
+        // becomes the active one (still refused for a cloud provider in Fully local mode). An active agent that can no longer be it hands over.
         var active = _configs!.FirstOrDefault(c => c.Id == _activeId);
         if (config.Enabled && (active == null || !active.Enabled)) await SetActiveAsync(config.Id, quiet: active != null);
-        else if (!config.Enabled && config.Id == _activeId) await HandOverActiveAsync(config.Id);
+        else if (config.Id == _activeId && (!config.Enabled || RefusedByFullyLocal(config))) await HandOverActiveAsync(config);
+        StateHasChanged();
     }
+
+    /// <summary>The client's own gate, asked before saving: an address it refuses would fail on every call (AI-13).</summary>
+    private bool IsOriginAllowed(string providerId, string endpoint) =>
+        Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) && Client.IsOriginAllowed(providerId, uri.GetLeftPart(UriPartial.Authority));
 
     /// <summary>
     /// Why a custom endpoint cannot be used from the browser, or null: it must be an absolute http(s) URL, and https unless
@@ -879,11 +1293,28 @@ else
         return null;
     }
 
-    private async Task DuplicateAsync()
+    private async Task DuplicateSelectedAsync(MouseEventArgs e)
     {
         var source = Selected;
-        if (source == null || _configs!.Count >= MaxAgents) return;
-        _shownKey = null;
+        // Detail > 1 is the second click of a double click: by then the copy may be the selected agent, and was copied too. So was it by Enter held down.
+        if (IsRepeatedEnter() || source == null || e.Detail > 1 || _duplicating || _configs!.Count >= MaxAgents) return;
+        _duplicating = true;   // a second click before the first copy is listed would give it the same name
+        try
+        {
+            await ReloadAsync();   // the copy is one of the agent as it is stored
+            var stored = _configs!.FirstOrDefault(c => c.Id == source.Id);
+            if (stored == null) SayDeletedElsewhere(source.DisplayName);
+            else if (_configs!.Count >= MaxAgents) Notifications.Notify($"The list holds the maximum of {MaxAgents} agents.", NotificationKind.Warning);
+            else await DuplicateAsync(stored);
+        }
+        finally { _duplicating = false; }
+    }
+
+    private bool _duplicating;
+
+    private async Task DuplicateAsync(AiProviderConfig source)
+    {
+        HideShownKey();
         var copy = new AiProviderConfig
         {
             Id = Guid.NewGuid().ToString("N"),
@@ -894,20 +1325,50 @@ else
             Enabled = source.Enabled,
             CreatedUtc = DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
         };
-        await Vault.DuplicateAsync(source.Id, copy);
+        try { await Vault.DuplicateAsync(source.Id, copy); }
+        catch (JSException ex)
+        {
+            Notifications.Notify(SettingsStorage.NotStoredText(copy.DisplayName, ex), NotificationKind.Error);
+            return;
+        }
         _selectedId = copy.Id;
         _detailTest = null;
         Notifications.Notify($"Duplicated {source.DisplayName} as {copy.DisplayName}.", NotificationKind.Success);
         await ReloadAsync();
     }
 
+    private bool _acting;
+
+    /// <summary>One press of Delete or Set as active at a time: a second one while the first still reads the store asked and said it twice.</summary>
+    private async Task OnceAsync(Func<Task> action)
+    {
+        if (_acting) return;
+        _acting = true;
+        try { await action(); }
+        finally { _acting = false; }
+    }
+
+    private string NameOf(string agentId) => _configs?.FirstOrDefault(c => c.Id == agentId)?.DisplayName ?? "The agent";
+
+    /// <summary>UI test 2026-12-29, CA-2: a button of an agent that is gone did nothing, without a word.</summary>
+    /// <param name="returnFocus">The details, with the pressed button, are another agent's now. Not for what is said later: the user may be elsewhere.</param>
+    private void SayDeletedElsewhere(string name, bool returnFocus = true)
+    {
+        Notifications.Notify($"{name} was deleted in another window.", NotificationKind.Warning);
+        if (returnFocus) _focusNext = FocusTarget.Agent;
+        StateHasChanged();
+    }
+
     private async Task DeleteAsync()
     {
+        _opening = null;
         var c = Selected;
         if (c == null) return;
+        await ReloadAsync();   // which agent is active, and which can take over, may have changed in another window
+        if (Selected?.Id != c.Id) { SayDeletedElsewhere(c.DisplayName); return; }
         var isActive = _activeId == c.Id;
         var next = isActive ? NextActiveCandidate(c.Id) : null;
-        var ok = await Dialogs.ConfirmAsync(new DialogRequest
+        var ok = await AskAsync(new DialogRequest
         {
             Title = "Delete agent",
             Message = $"Delete {c.DisplayName} and its stored key?",
@@ -918,34 +1379,51 @@ else
             Destructive = true,
         });
         if (!ok) return;
-        _shownKey = null;
-        await Vault.RemoveAsync(c.Id);
-        if (isActive) await Preference.SetActiveAsync(next?.Id ?? string.Empty);
+        HideShownKey();
+        await ReloadAsync();   // the question may have been open for long
+        if (Selected?.Id != c.Id) { SayDeletedElsewhere(c.DisplayName); return; }
+        isActive = _activeId == c.Id;
+        var heir = isActive ? NextActiveCandidate(c.Id) : null;
+        DropAgentTest(c.Id);
+        var list = _configs!.ToList();
+        var at = list.FindIndex(x => x.Id == c.Id);
+        var neighbour = list.ElementAtOrDefault(at + 1) ?? list.ElementAtOrDefault(at - 1);
+        await _agentWrites.WaitAsync();
+        try { await Vault.RemoveAsync(c.Id); }
+        finally { _agentWrites.Release(); }
+        if (isActive) await Preference.SetActiveAsync(heir?.Id ?? string.Empty);
         _detailTest = null;
-        Notifications.Notify($"Deleted {c.DisplayName}.", NotificationKind.Success);
+        _selectedId = neighbour?.Id ?? string.Empty;
+        var other = heir?.Id == next?.Id || !isActive ? string.Empty   // as the question said
+            : heir != null ? $" AI features use {heir.DisplayName} now." : " No other agent can take over.";
+        Notifications.Notify($"Deleted {c.DisplayName}.{other}", NotificationKind.Success);
         await ReloadAsync();
+        _focusNext = FocusTarget.Agent;
+        StateHasChanged();
     }
 
-    /// <summary>The first other agent that can be active: on, with its key, and local when Fully local is on.</summary>
+    /// <summary>The first other agent that can answer: on, of a service this browser can call (CA-3), with its key, and local when Fully local is on.</summary>
     private AiProviderConfig? NextActiveCandidate(string exceptId) =>
-        _configs?.FirstOrDefault(x => x.Id != exceptId && x.Enabled && !NeedsKey(x)
-            && (_aiSettings?.GlobalDefaultMode != AiPrivacyMode.FullyLocal || AiProviders.IsLocal(x.ProviderId)));
+        _configs?.FirstOrDefault(x => x.Id != exceptId && x.Enabled && Client.IsBrowserDirectCapable(x.ProviderId) && !NeedsKey(x) && !RefusedByFullyLocal(x));
 
-    private async Task HandOverActiveAsync(string fromId)
+    /// <summary>The active agent was saved as one that cannot be active: off, or on another computer under Fully local.</summary>
+    private async Task HandOverActiveAsync(AiProviderConfig from)
     {
-        var next = NextActiveCandidate(fromId);
+        var next = NextActiveCandidate(from.Id);
         await Preference.SetActiveAsync(next?.Id ?? string.Empty);
         _activeId = next?.Id ?? string.Empty;
+        var why = from.Enabled ? $"Fully local is on and {from.DisplayName} does not run on this computer" : "The agent is off";
         Notifications.Notify(next != null
-            ? $"The agent is off, so {next.DisplayName} is now the active agent."
-            : "The agent is off and no other agent can take over: AI features stop until you turn one on.", NotificationKind.Info);
-        StateHasChanged();
+            ? $"{why}, so {next.DisplayName} is now the active agent."
+            : $"{why}, and no other agent can take over: AI features stop until you {(from.Enabled ? "set one that does as active" : "turn one on")}.", NotificationKind.Info);
     }
 
     private async Task SetActiveAsync(string agentId, bool quiet = false)
     {
+        var name = NameOf(agentId);
+        await ReloadAsync(draw: false);   // another window may have turned it off, deleted it or chosen Fully local since this one read it
         var c = _configs?.FirstOrDefault(x => x.Id == agentId);
-        if (c == null) return;
+        if (c == null) { SayDeletedElsewhere(name); return; }
         if (!c.Enabled)
         {
             Notifications.Notify($"{c.DisplayName} is turned off. Edit it and tick Enabled first.", NotificationKind.Warning);
@@ -956,11 +1434,10 @@ else
             Notifications.Notify($"{c.DisplayName} has no API key. Edit it and enter the key first.", NotificationKind.Warning);
             return;
         }
-        // Spec 028 T012: fully-local mode forbids a cloud provider as the active one.
-        if (_aiSettings != null && _aiSettings.GlobalDefaultMode == AiPrivacyMode.FullyLocal && !AiProviders.IsLocal(c.ProviderId))
+        if (RefusedByFullyLocal(c))
         {
-            Notifications.Notify($"Fully local is on — {c.DisplayName} uses a cloud provider and can't be active. " +
-                                 "Choose an Ollama or LM Studio agent, or change the global privacy mode.", NotificationKind.Warning);
+            Notifications.Notify($"Fully local is on, and {c.DisplayName} does not run on this computer, so it can't be active. " +
+                                 "Choose an agent that does, or change the global privacy mode.", NotificationKind.Warning);
             StateHasChanged();
             return;
         }
@@ -972,29 +1449,73 @@ else
 
     // ── Test connection ────────────────────────────────────────────────────────────
 
+    private bool IsTesting(string agentId) => _agentTests.ContainsKey(agentId);
+
+    /// <summary>The agent was deleted or no longer connects with what its running test uses: that result is not wanted any more.</summary>
+    private void DropAgentTest(string? agentId)
+    {
+        if (agentId != null && _agentTests.Remove(agentId, out var run)) run.Cancel();
+    }
+
+    /// <summary>A value the form connects with changed: a result of the values before says nothing about the ones on screen.</summary>
+    private void DropFormTest()
+    {
+        var run = _formTestRun;
+        _formTestRun = null;   // first: cancelling can end the test at once, and that end must not count any more
+        _formTest = null;
+        run?.Cancel();
+    }
+
+    // Recording a check reads the agent and writes it back; a Save or Delete between the two would be undone, so they take turns (AI-3).
+    private readonly SemaphoreSlim _agentWrites = new(1, 1);
+
     private async Task TestSelectedAsync()
     {
         var c = Selected;
-        if (c == null || _tester == null || _testing) return;
-        _testing = true;
+        if (c == null || _tester == null || IsTesting(c.Id)) return;
+        using var run = new CancellationTokenSource();
+        _agentTests[c.Id] = run;
         _detailTest = null;
         StateHasChanged();
         try
         {
-            _detailTest = await _tester.TestAsync(c, null, CancellationToken.None);
-            c.LastCheck = ToCheck(_detailTest);
-            await Vault.UpsertConfigAsync(c);   // the check is recorded; the key is untouched
+            var result = await _tester.TestAsync(c, null, run.Token);
+            await _agentWrites.WaitAsync();
+            try
+            {
+                // The agent as it is stored now, not as it was when the test began: writing that one back undid an edit made meanwhile
+                // (with its new key) and brought back a deleted agent. This page drops its test then; another window's change shows here.
+                var stored = await Vault.GetConfigAsync(c.Id);
+                if (run.IsCancellationRequested) return;
+                if (stored == null || !ConnectsAlike(stored, c))
+                {
+                    if (_mode != EditMode.None) return;
+                    await ReloadAsync();
+                    if (stored == null) SayDeletedElsewhere(c.DisplayName, returnFocus: false);
+                    else Notifications.Notify($"{c.DisplayName} was changed in another window. Test it again.", NotificationKind.Info);
+                    return;
+                }
+                stored.LastCheck = ToCheck(result);
+                try { await Vault.UpsertConfigAsync(stored); }   // the check is recorded; the key is untouched
+                catch (JSException) { }                          // storage full: the result shows all the same
+                if (_configs?.FirstOrDefault(x => x.Id == c.Id) is { } listed) listed.LastCheck = stored.LastCheck;
+            }
+            finally { _agentWrites.Release(); }
+            if (_selectedId == c.Id && !run.IsCancellationRequested) _detailTest = (c.Id, result);
         }
+        catch (OperationCanceledException) when (run.IsCancellationRequested) { }
         finally
         {
-            _testing = false;
+            if (_agentTests.TryGetValue(c.Id, out var current) && ReferenceEquals(current, run)) _agentTests.Remove(c.Id);
         }
-        await ReloadAsync();
     }
+
+    private static bool ConnectsAlike(AiProviderConfig a, AiProviderConfig b) =>
+        a.ProviderId == b.ProviderId && a.Model == b.Model && (a.Endpoint ?? string.Empty) == (b.Endpoint ?? string.Empty);
 
     private async Task TestFormAsync()
     {
-        if (_tester == null || _testing) return;
+        if (_tester == null || _formTestRun != null) return;
         var editing = _mode == EditMode.Edit ? Selected : null;
         var probe = new AiProviderConfig
         {
@@ -1003,18 +1524,20 @@ else
             Model = string.IsNullOrWhiteSpace(_form.Model) ? DefaultModel(_form.ProviderId) ?? string.Empty : _form.Model.Trim(),
             Endpoint = NormalizedEndpoint(),
         };
-        _testing = true;
+        using var run = new CancellationTokenSource();
         _formTest = null;
+        _formTestRun = run;
         StateHasChanged();
         try
         {
-            _formTest = await _tester.TestAsync(probe, ShowsApiKey(_form.ProviderId) ? _form.ApiKey : null, CancellationToken.None);
+            var result = await _tester.TestAsync(probe, ShowsApiKey(_form.ProviderId) ? _form.ApiKey : null, run.Token);
+            if (ReferenceEquals(_formTestRun, run)) _formTest = result;   // else the form moved on (DropFormTest)
         }
+        catch (OperationCanceledException) when (run.IsCancellationRequested) { }
         finally
         {
-            _testing = false;
+            if (ReferenceEquals(_formTestRun, run)) _formTestRun = null;
         }
-        StateHasChanged();
     }
 
     private static AiAgentCheck ToCheck(AiConnectionTestResult result) => new()
@@ -1051,22 +1574,32 @@ else
         _ => m.ToString(),
     };
 
+    /// <summary>Changes one value in what is stored (<see cref="IAiFeatureSettings.UpdateAsync"/>); the page shows the rest as it is stored now.</summary>
+    private async Task SaveSettingAsync(Action<AiFeatureSettings> change)
+    {
+        await FeatureSettings.UpdateAsync(change);
+        _aiSettings = await FeatureSettings.GetAsync();
+        _activeId = await Preference.GetActiveAsync();
+    }
+
     private async Task OnGlobalModeChanged(ChangeEventArgs e)
     {
         if (_aiSettings == null || !Enum.TryParse<AiPrivacyMode>(e.Value?.ToString(), out var mode)) return;
-        _aiSettings.GlobalDefaultMode = mode;
-        await FeatureSettings.SetAsync(_aiSettings);
+        await SaveSettingAsync(s => s.GlobalDefaultMode = mode);
         var message = $"Global privacy mode: {ModeLabel(mode)}.";
 
         // T012: switching to Fully local must not leave a cloud agent active.
-        var active = _configs?.FirstOrDefault(c => c.Id == _activeId);
-        if (mode == AiPrivacyMode.FullyLocal && active != null && !AiProviders.IsLocal(active.ProviderId))
+        // Read from the store: another window may have chosen it, or changed its address (CA-2).
+        var active = _activeId.Length == 0 ? null : await Vault.GetConfigAsync(_activeId);
+        var kind = NotificationKind.Success;
+        if (active != null && RefusedByFullyLocal(active))
         {
             await Preference.SetActiveAsync(string.Empty);
             _activeId = string.Empty;
-            message = "Fully local is on — the cloud agent is no longer active. Choose an Ollama or LM Studio agent.";
+            message = $"Fully local is on. {active.DisplayName} does not run on this computer, so it is no longer active: set an agent that does as active.";
+            kind = NotificationKind.Warning;
         }
-        Notifications.Notify(message, NotificationKind.Success);
+        Notifications.Notify(message, kind);
         StateHasChanged();
     }
 
@@ -1074,9 +1607,11 @@ else
     {
         if (_aiSettings == null) return;
         var raw = e.Value?.ToString();
-        if (string.IsNullOrEmpty(raw)) _aiSettings.FeatureModeOverrides.Remove(featureId);
-        else if (Enum.TryParse<AiPrivacyMode>(raw, out var mode)) _aiSettings.FeatureModeOverrides[featureId] = mode;
-        await FeatureSettings.SetAsync(_aiSettings);
+        await SaveSettingAsync(s =>
+        {
+            if (string.IsNullOrEmpty(raw)) s.FeatureModeOverrides.Remove(featureId);
+            else if (Enum.TryParse<AiPrivacyMode>(raw, out var mode)) s.FeatureModeOverrides[featureId] = mode;
+        });
         Notifications.Notify("Privacy mode saved.", NotificationKind.Success);
         StateHasChanged();
     }
@@ -1084,9 +1619,9 @@ else
     private async Task OnGhostEnabledChanged(ChangeEventArgs e)
     {
         if (_aiSettings == null) return;
-        _aiSettings.GhostTextEnabled = e.Value is bool b && b;
-        await FeatureSettings.SetAsync(_aiSettings);
-        Notifications.Notify(_aiSettings.GhostTextEnabled ? "Ghost text is on." : "Ghost text is off.", NotificationKind.Success);
+        bool on = e.Value is bool b && b;
+        await SaveSettingAsync(s => s.GhostTextEnabled = on);
+        Notifications.Notify(on ? "Ghost text is on." : "Ghost text is off.", NotificationKind.Success);
         StateHasChanged();
     }
 
@@ -1099,23 +1634,22 @@ else
     private async Task OnGhostDelayChanged(int v)
     {
         if (_aiSettings == null) return;
-        _aiSettings.GhostTextDelayMs = v;
-        await FeatureSettings.SetAsync(_aiSettings);
+        await SaveSettingAsync(s => s.GhostTextDelayMs = v);
         Notifications.Notify($"Ghost text waits {v} ms.", NotificationKind.Success);
     }
 
     private async Task OnGhostRateChanged(int v)
     {
         if (_aiSettings == null) return;
-        _aiSettings.GhostTextMaxRequestsPer3s = v;
-        await FeatureSettings.SetAsync(_aiSettings);
-        Notifications.Notify($"Ghost text: at most {v} requests per 3 seconds.", NotificationKind.Success);
+        await SaveSettingAsync(s => s.GhostTextMaxRequestsPer3s = v);
+        Notifications.Notify($"Ghost text: at most {v} {(v == 1 ? "request" : "requests")} per 3 seconds.", NotificationKind.Success);
     }
 
     private sealed class AgentForm
     {
         public string Name { get; set; } = string.Empty;
-        public string ProviderId { get; set; } = "openai";
+        /// <summary>Empty until a template or a provider is chosen: OpenAI, the default before, does not work here (UI test 2026-12-29, AI-11).</summary>
+        public string ProviderId { get; set; } = string.Empty;
         public string Model { get; set; } = string.Empty;
         public string Endpoint { get; set; } = string.Empty;
         public string ApiKey { get; set; } = string.Empty;

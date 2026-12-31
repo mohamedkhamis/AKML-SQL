@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AkmlSql.Core.Config;
 
 namespace AkmlSql.Web.Services.Settings;
 
@@ -78,9 +79,14 @@ public static class SettingsCatalog
         ["ai"] = AiAssistance,
     };
 
+    // UI test 2026-12-29, AI-21: the service names come from the templates, so a new template is found too. Above Entries, which reads it.
+    private static readonly string AgentKeywords =
+        "agent provider service template endpoint address api keys model chatgpt gpt add edit delete duplicate test connection "
+        + string.Join(" ", AiProviderTemplates.All.Select(t => $"{t.Name} {t.Id}"));
+
     public static IReadOnlyList<SettingEntry> Entries { get; } = new[]
     {
-        new SettingEntry("theme", General, "Theme", "Light, dark or high contrast; System follows Windows.", "dark light high contrast colour color appearance"),
+        new SettingEntry("theme", General, "Theme", "Light, dark or high contrast; System follows Windows. While a Windows contrast theme is on, high contrast is shown; your choice applies when it is off.", "dark light high contrast colour color appearance"),
 
         new SettingEntry("editor-font-family", Editor, "Font", "The font of the editor and of every place that shows SQL: History, Format styles, AI answers.", "typeface consolas cascadia monospace"),
         new SettingEntry("editor-font-size", Editor, "Font size", "The editor's text size, 9 to 32 pixels.", "zoom text"),
@@ -105,7 +111,7 @@ public static class SettingsCatalog
         new SettingEntry("analysis-suppressed-rules", CodeAnalysis, "Suppressed rules", "Rules turned off everywhere. Undo brings a rule back.", "disabled ignore"),
         new SettingEntry("analysis-rules", CodeAnalysis, "Rules", "Every rule, grouped by database: SQL Server and PostgreSQL. A PostgreSQL rule links to the manual page it rests on.", "catalog list severity category sql server postgres postgresql manual"),
 
-        new SettingEntry("ai-providers", AiAssistance, "AI agents", "The AI services you use — several per provider if you like — and which one is active. Keys never leave this browser.", "agent provider openai anthropic gemini ollama lm studio key model add edit delete duplicate test connection"),
+        new SettingEntry("ai-providers", AiAssistance, "AI agents", "The AI services you use — several per provider if you like — and which one is active. A key is stored only in this browser and sent only to its own service.", AgentKeywords),
         new SettingEntry("ai-privacy", AiAssistance, "Privacy", "How much of your schema is sent with an AI request.", "schema disclosure"),
         new SettingEntry("ai-ghost-text", AiAssistance, "Ghost text", "Suggest the rest of a line as you type.", "inline completion suggestion"),
 

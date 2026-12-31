@@ -10,7 +10,7 @@ namespace AkmlSql.Core.Team
     public sealed class ClassifiedStatement
     {
         public ClassifiedStatement(int batchIndex, int line, int batchLine, string verb, IReadOnlyList<string> classes,
-            IReadOnlyList<string>? databases = null, string? reason = null)
+            IReadOnlyList<string>? databases = null, string? reason = null, string? hint = null)
         {
             BatchIndex = batchIndex;
             Line = line;
@@ -19,6 +19,7 @@ namespace AkmlSql.Core.Team
             Classes = classes ?? Array.Empty<string>();
             Databases = databases ?? Array.Empty<string>();
             Reason = reason;
+            Hint = hint;
         }
 
         /// <summary>The GO batch (0-based) the statement is in; 0 for PostgreSQL.</summary>
@@ -30,7 +31,8 @@ namespace AkmlSql.Core.Team
         /// <summary>The line within its batch (1-based): what a Messages line carries for T-SQL.</summary>
         public int BatchLine { get; }
 
-        /// <summary>The first one or two keywords, in capitals (<c>UPDATE</c>, <c>CREATE TABLE</c>, <c>EXEC</c>).</summary>
+        /// <summary>The first one or two keywords, in capitals (<c>UPDATE</c>, <c>CREATE TABLE</c>, <c>EXEC</c>); <c>EXEC</c> and the
+        /// name as typed for a procedure called without EXEC.</summary>
         public string Verb { get; }
 
         /// <summary>Every class it needs, in <see cref="StatementClasses.All"/> order.</summary>
@@ -42,6 +44,10 @@ namespace AkmlSql.Core.Team
         /// <summary>Live QA cycle 2 (M3): what in the statement needs administration or a schema change when its verb alone does
         /// not say so ("dynamic SQL", "OPENROWSET", "a linked server", "sp_addrolemember"), so a refusal names it; else null.</summary>
         public string? Reason { get; }
+
+        /// <summary>UI test 2026-12-29, GR-8: a sentence for the refusal of a data change that may only be a misspelt write to scratch
+        /// space (<see cref="StatementRefusalTexts.ReadAsATable"/>); else null.</summary>
+        public string? Hint { get; }
     }
 
     /// <summary>Live QA cycle 2 (M2): where and why a script could not be read.</summary>

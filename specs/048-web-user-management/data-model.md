@@ -58,15 +58,16 @@ off ──TeamEnable (on server; owner password) / support "team on"──▶ on
 | `audit_retention_days` | 365 | 30–3650 |
 | `row_version` | — | — |
 
-A change applies to the next sign-in and the next session sweep. Shortening the timeouts can end sessions at the
-next sweep.
+A change of the length applies to new passwords, of the lockout to the next failed sign-in, of the session times to the next
+session sweep, which a save runs at once: shortening them ends the sessions already past them. A shorter retention deletes the
+older entries within a day. (UI test 2026-12-29, AD-16: the page says so.)
 
 ### 1.3 users
 
 | Field | Type | Rules |
 | --- | --- | --- |
 | `id` | text PK | `owner` for the owner; otherwise a GUID. |
-| `username` | text | 3–64 characters: letters, digits, `.`, `_`, `-`, `@`. Unique among non-deleted users, case-insensitive (`username_key` = upper-invariant). |
+| `username` | text | 3–64 characters: letters A to Z, digits 0 to 9, `.`, `_`, `-`, `@`. Unique among non-deleted users, case-insensitive (`username_key` = upper-invariant). |
 | `display_name` | text | 1–100 characters. |
 | `email` | text? | At most 254 characters; informational only. |
 | `password_hash` | text? | `pbkdf2-sha256$iter$salt$hash` (R6). Null for the owner while the state is `never`. |
@@ -150,12 +151,16 @@ assignments or grants change.
 | `created_utc`, `last_activity_utc` | activity flushed from memory every 60 s |
 | `idle_expires_utc`, `absolute_expires_utc` | computed from `policy` |
 | `source_address`, `browser_label` | for the sessions list (FR-014) |
-| `ended_utc`, `end_reason` | `signed_out` · `idle` · `max_age` · `ended_by_admin` · `password_changed` · `disabled` · `deleted` · `team_off` · `restored` |
+| `ended_utc`, `end_reason` | `signed_out` · `idle` · `max_age` · `ended_by_admin` · `password_changed` · `password_reset` · `disabled` · `deleted` · `team_off` · `restored` |
+
+Rows are never deleted. A session the store has no row for began in a store that this one replaced: its reason is
+`restored` when `metadata` has `restored_utc`, which a restore writes, and `unknown` otherwise (UI test 2026-12-29, AD-22).
 
 A session is valid when `ended_utc` is null, both expiries are in the future and the user is active. A lockout refuses
 new sign-ins only: it does not end or suspend a session already signed in, or anyone guessing a password could sign the
 real user out (the denial-of-service lever R7 rejects).
-A running statement on an engine session bound to the sign-in session counts as activity (R8).
+A running statement on an engine session bound to the sign-in session counts as activity (R8). What the page sends by itself
+does not (ipc-team.md §4.7).
 
 ### 1.6 shared_connections · connection_grants
 
@@ -241,6 +246,11 @@ Restoring a recycled shared root whose name was reused chooses a unique suffix.
   the account, fold a later root into the first (its folders and queries move over, a taken live name gets " (2)")
   and remove it (review of R37, 2026-12-03).
 
+**As built after the UI test of 2026-12-29 (LQ-14, LQ-20).** Purging a folder also removes the queries that were deleted from it
+earlier, which Recently deleted does not list while their folder is deleted; the `deleted` listing counts them for the question the
+page asks. The text of a query in Recently deleted can be read by those the list shows it to: its owner or someone with write
+access, not a viewer. No column was added.
+
 ### 1.9 queries · query_versions · queries_fts
 
 | Field | Rules |
@@ -252,8 +262,9 @@ Restoring a recycled shared root whose name was reused chooses a unique suffix.
 | `kind` | `sqlserver` · `postgresql` |
 | `connection_ref` | `shared:{id}` · `personal:{id}` · null |
 | `database_name` | |
-| `version` | int, starting at 1, incremented on every save |
-| `created_utc`, `created_by`, `modified_utc`, `modified_by` | |
+| `version` | int, starting at 1, incremented on every save that changes something |
+| `created_utc`, `created_by` | |
+| `modified_utc`, `modified_by` | when the current text was saved, and by whom; a rename or a move leaves them alone |
 | `deleted_utc` | soft delete (FR-039) |
 
 **query_versions** holds `query_id`, `version`, `name`, `sql_text`, `saved_utc` and `saved_by`. It keeps the last
@@ -263,6 +274,8 @@ Restoring a recycled shared root whose name was reused chooses a unique suffix.
 
 **The save protocol** (FR-038) carries a `base_version`:
 
+- The text and every field sent are what the query already holds → `ok` with the current version, whatever `base_version`
+  is; nothing is written (UI test of 2026-12-29, LQ-10). Line ends alone (CRLF, LF) are not a change of the text.
 - `base_version == version` → save; `version + 1`; the prior text goes into `query_versions`.
 - They differ and `force` is false → `conflict`, with the current version.
 - They differ and `force` is true → save as the newest; the intervening version stays in `query_versions`.
@@ -273,7 +286,7 @@ Restoring a recycled shared root whose name was reused chooses a unique suffix.
 | --- | --- |
 | `user_id`, `key` | `key = settings` (the settings envelope, R18) |
 | `json` | at most 1 MB |
-| `updated_utc` | last-writer-wins |
+| `updated_utc` | moves with every save; the last writer wins per setting (a save carries a patch, ST-1) |
 
 ### 1.11 published content (in folders, not tables)
 
@@ -313,7 +326,7 @@ A successful restore resets this operational row to the destination default and 
 | `source_address` | |
 | `outcome` | `succeeded` · `failed` · `refused` · `started` · `cancelled` · `timed_out` · `unknown` |
 | `target` | the user, role, connection, folder, query or backup acted on |
-| `details` | JSON: before/after values, refusal list, reason; **never** a secret (R16 sanitizer) |
+| `details` | JSON: before/after values, refusal list, reason, and the names of what the ids point at (ipc-team.md §6, AD-5); **never** a secret (R16 sanitizer) |
 | `connection_name`, `server`, `database_name` | statement events |
 | `statement_text`, `shortened` | at most 64 KB (FR-047) |
 | `rows_affected`, `duration_ms` | statement events |
@@ -330,7 +343,8 @@ web-engine starts, even with Team mode off. Unknown sign-in names are omitted by
 (the failure reason remains). Searches expose old-process `started` rows as `unknown`; completion updates only an
 existing `statement.run/started` or `grid.applied/started` once. Daily/startup retention reads the current policy and protects current in-flight
 runs. The SQL cap counts UTF-8 bytes; `shortened` is set only when statement text is truncated. The product exposes
-no arbitrary edit/delete RPC. Export snapshot boundaries use the existing integer id; no schema column was added.
+no arbitrary edit/delete RPC. Export snapshot boundaries use the existing integer id; no schema column was added. The entries of
+sessions that one action ends are written in one commit, all of them or none (UI test 2026-12-29, LE-1).
 
 ## 3. history.db (Team mode) — HistoryDatabase schema v5
 
@@ -380,9 +394,16 @@ no arbitrary edit/delete RPC. Export snapshot boundaries use the existing intege
 | `AkmlSqlWeb` (single-user) | every other store, as today | Team mode never seen on this engine |
 | `AkmlSqlWeb.u.{h}` (per Team user) | every other store: tabs, layout, settings, schema cache, AI keys, chat, snippets cache, profiles cache | R19; deleted by "remove data" |
 
+`{h}` is made of the engine record's id and the user id. **As built after the UI test of 2026-12-29 (SI-3):** removing an
+engine in Settings › Connections leaves its id behind in `connections` under `_removed:{host}:{port}` (a plain string,
+like `_active`; an older page skips it). The record made when the same address is added, paired or found by the page again
+gets that id back unless another record has it; the names of this computer (`localhost`, `127.0.0.1`, `::1`) count as one.
+So the account's database is found again. The removal clears `wrappedToken`: the next page asks for a sign-in. Adding an
+address that is listed already updates its one record.
+
 **teamAuth records**:
 
 | Key | Fields |
 | --- | --- |
-| `engine:{engineId}` | `teamMode` (bool), `wrappedToken`, `userId`, `username`, `userDb`, `lastSeenUtc` |
-| `legacyImport` | `decision` (`importing` / `imported` / `declined`), `userId`, `userDb`, `atUtc`. Before copying, a tab claims this browser-wide record atomically. Only the same account and engine workspace can resume an interrupted copy. Earlier terminal records remain valid. |
+| `engine:{engineId}` | `teamMode` (bool), `wrappedToken`, `userId`, `username`, `userDb`, `lastSeenUtc`, `firstSignInNotice`, `teamModeTurnedOn` (Team mode went on while this browser used the engine without it, and nobody signed in here since), `endedReason` (the engine's sentence about why the last session here ended; absent after a sign-out or a sign-in). A missing field reads as false or null, and an older page ignores the new ones |
+| `legacyImport` | `decision` (`importing` / `imported` / `declined`), `userId`, `userDb`, `atUtc`. Before copying, a tab claims this browser-wide record atomically. Only the same account and engine workspace can resume an interrupted copy, or end it with `declined`. Earlier terminal records remain valid. |

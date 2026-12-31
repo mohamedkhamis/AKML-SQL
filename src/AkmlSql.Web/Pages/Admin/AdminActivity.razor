@@ -4,32 +4,39 @@
 @using AkmlSql.Core.Team
 @using AkmlSql.Web.Services
 @using AkmlSql.Web.Shared.Admin
+@implements IAsyncDisposable
 @inject ITeamAdminClient Admin
 @inject IFileDownloader Downloads
-@inject IServiceProvider Services
+@inject NavigationManager Nav
+@inject IJSRuntime JS
 
-<AdminPage PageId="activity" Title="Activity">
+<AdminPage PageId="activity" Title="Activity" OnAvailable="OpenAsync">
     <TabStrip Tabs="Tabs" ActiveId="@_tab" ActiveIdChanged="SetTab" IdPrefix="activity" AriaLabel="Activity" />
-    <div class="akml-admin-stack" role="tabpanel" id="@TabStrip.PanelId("activity", _tab)" aria-labelledby="@TabStrip.TabId("activity", _tab)">
-    @if (_message != null) { <p class="akml-field-error" role="alert" data-testid="audit-message">@_message</p> }
+    <div @ref="_panel" class="akml-admin-stack akml-activity" role="tabpanel" id="@TabStrip.PanelId("activity", _tab)" aria-labelledby="@TabStrip.TabId("activity", _tab)">
     @if (_tab == "audit")
     {
         @* Review 2026-12-03 (TA6, TV5, R50): each filter is a labelled field of one grid (css/components/admin.css). Live QA
            cycle 2 (M10) and review TA7: events are chosen by name, in groups, with a box for names outside the catalogue
            (the support tool writes support.{verb} events of its own). *@
-        <form @onsubmit="FilterAsync" @onsubmit:preventDefault>
+        @* novalidate: else the browser keeps a half date to itself and answers in a bubble of its own, and only for Apply filters. *@
+        <form @onsubmit="FilterAsync" @onsubmit:preventDefault novalidate>
             <div class="akml-admin-filters">
+                @* CC-5: while the entries could not be read either, their message and its Try again speak for both. *@
+                <ListState Loaded="true" Error="@(_loaded ? UsersErrorHere : null)" OnRetry="LoadUsersAsync" TestId="audit-users">
                 <label class="akml-field"><span class="akml-field-label">User</span>
                     <select class="akml-select" data-testid="audit-user" @bind="_user"><option value="">All users</option>
-                        @foreach (var user in _users) { <option value="@user.Id">@Label(user)</option> }
+                        @* Keyed: the chosen option stays the same element when the users arrive, else the browser goes back to the first one. *@
+                        @foreach (var (id, name) in UserChoices) { <option @key="id" dir="auto" value="@id">@name</option> }
                     </select></label>
+                </ListState>
                 <div class="akml-field akml-audit-events-field">
                     <span class="akml-field-label" id="audit-events-label">Events</span>
-                    <details class="akml-audit-events" data-testid="audit-events-picker" open="@_eventsOpen">
+                    <details @ref="_picker" class="akml-audit-events" data-testid="audit-events-picker" open="@_eventsOpen" @onkeydown="OnPickerKeyAsync">
                         @* The page owns the open state (a native toggle would be undone by the next render). *@
-                        <summary class="akml-input akml-audit-events-summary" data-testid="audit-events" aria-describedby="audit-events-label"
+                        <summary @ref="_pickerBox" class="akml-input akml-audit-events-summary" data-testid="audit-events" aria-describedby="audit-events-label"
                                  @onclick="() => _eventsOpen = !_eventsOpen" @onclick:preventDefault="true"><span>@EventsSummary</span><Icon Name="chevron-down" Size="12" /></summary>
-                        <div class="akml-audit-events-panel" role="group" aria-labelledby="audit-events-label">
+                        @* It can take the focus: after a press on empty space in it, Escape must still reach the list. *@
+                        <div class="akml-audit-events-panel" role="group" aria-labelledby="audit-events-label" tabindex="-1">
                             @foreach (var group in AuditLabels.Groups)
                             {
                                 <fieldset class="akml-audit-events-group">
@@ -49,47 +56,66 @@
                                 <input class="akml-input" data-testid="audit-events-other" spellcheck="false" autocomplete="off" placeholder="support.unlock"
                                        @bind="_otherEvents" @bind:event="oninput" /></label>
                             <div class="akml-audit-events-actions">
-                                <button type="button" class="akml-btn akml-btn--compact" data-testid="audit-events-clear" disabled="@(EventList().Length == 0)" @onclick="ClearEvents">All events</button>
-                                <button type="button" class="akml-btn akml-btn--compact" data-testid="audit-events-done" @onclick="() => _eventsOpen = false">Done</button>
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="audit-events-clear" aria-disabled="@(EventList().Length == 0 ? "true" : null)" @onclick="ClearEvents">All events</button>
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="audit-events-done" @onclick="LeavePickerAsync">Done</button>
                             </div>
                         </div>
                     </details>
                 </div>
-                <label class="akml-field"><span class="akml-field-label">Connection</span>
-                    <input class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
+                <label class="akml-field"><span class="akml-field-label">Outcome</span>
+                    <select class="akml-select" data-testid="audit-outcome" @bind="_outcome"><option value="">All outcomes</option><option value="failed">Failed or refused</option></select></label>
+                <label class="akml-field"><span class="akml-field-label">Connection contains</span>
+                    <input dir="auto" class="akml-input" data-testid="audit-connection" @bind="_connection" /></label>
                 @* Review 2026-12-03 (TA1): no @bind:format. Blazor sends this input's value with seconds and reads it with its
                    own format; a format without seconds could not read it, so the field went blank and never filtered. *@
                 <label class="akml-field"><span class="akml-field-label">From (@AdminTime.Zone)</span>
-                    <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" /></label>
+                    <input type="datetime-local" class="akml-input" data-testid="audit-from" @bind="_from" @bind:after="DateChanged"
+                           aria-invalid="@(WrongDate("audit-from") ? "true" : null)" aria-describedby="@(WrongDate("audit-from") ? "audit-filter-message" : null)" /></label>
                 <label class="akml-field"><span class="akml-field-label">To (@AdminTime.Zone)</span>
-                    <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" /></label>
+                    <input type="datetime-local" class="akml-input" data-testid="audit-to" @bind="_to" @bind:after="DateChanged"
+                           aria-invalid="@(WrongDate("audit-to") ? "true" : null)" aria-describedby="@(WrongDate("audit-to") ? "audit-filter-message" : null)" /></label>
                 <label class="akml-field"><span class="akml-field-label">Statement contains</span>
                     <input class="akml-input" data-testid="audit-text" @bind="_text" /></label>
             </div>
             <div class="akml-admin-filter-actions">
-                <button type="submit" class="akml-btn akml-btn--primary" data-testid="audit-filter" disabled="@_busy">Apply filters</button>
-                <span data-testid="admin-audit-export"><button type="button" class="akml-btn" data-testid="audit-export" aria-describedby="audit-personal-data" disabled="@_busy" @onclick="ExportAsync">Export CSV</button></span>
+                <button type="submit" class="akml-btn akml-btn--primary" data-testid="audit-filter" aria-disabled="@Off()">Apply filters</button>
+                <span data-testid="admin-audit-export"><button type="button" class="akml-btn" data-testid="audit-export" aria-describedby="audit-personal-data" aria-disabled="@Off()" @onclick="ExportAsync">Export CSV</button></span>
                 <span class="akml-hint" id="audit-personal-data">Contains personal data</span>
+                <span class="akml-hint" role="status" data-testid="audit-progress">@_progress</span>
             </div>
+            @Message(Place.Filters)
         </form>
-        <AuditTable Entries="_result.Entries" Users="_users" />
-        <div class="akml-admin-pager" role="group" aria-label="Audit pages">
-            <button type="button" class="akml-btn" data-testid="audit-previous" disabled="@(_busy || _offset == 0)" @onclick="PreviousAsync">Previous</button>
-            <span role="status" data-testid="audit-range">@(_result.Total == 0 ? 0 : _offset + 1)–@(_offset + _result.Entries.Length) of @_result.Total</span>
-            <button type="button" class="akml-btn" data-testid="audit-next" disabled="@(_busy || _offset + _result.Entries.Length >= _result.Total)" @onclick="NextAsync">Next</button>
-        </div>
+        <ListState Loaded="_loaded" Error="@_loadError" OnRetry="LoadAsync" TestId="audit">
+        @if (Pages) { <div @ref="_top" class="akml-admin-pager-top">@Pager(Place.Top)</div> }
+        <AuditTable Entries="_result.Entries" Users="_users" Roles="_roles" />
+        @Pager(Place.Bottom)
+        </ListState>
     }
     else
     {
         <p class="akml-hint">Choose whose @(_tab == "history" ? "history" : "saved queries") to review. Review is read-only.</p>
-        <ul>@foreach (var user in _users) { <li><a href="@ReviewHref(user.Id)">@Label(user)</a></li> }</ul>
+        <ListState Loaded="_usersRead" Error="@_usersError" OnRetry="LoadUsersAsync" TestId="activity-users">
+            @* UI test 2026-12-29, AD-43: found by name, as on Users, instead of in one column of 300 links. *@
+            <input type="search" dir="auto" class="akml-input akml-admin-search" data-testid="activity-user-search" aria-label="Find a user"
+                   placeholder="Find a user" autocomplete="off" spellcheck="false" @bind="_find" @bind:event="oninput" @onchange="WriteAddress" />
+            @{ var found = _users.Where(u => Label(u).Contains(_find.Trim(), StringComparison.CurrentCultureIgnoreCase)).ToArray(); }
+            <ul class="akml-activity-users" data-testid="activity-user-list">@foreach (var user in found) { <li @key="user.Id"><a dir="auto" href="@ReviewHref(user.Id)">@Label(user)</a></li> }</ul>
+            <p class="akml-hint" role="status" data-testid="activity-user-nomatch">@(found.Length == 0 ? $"No user matches “{_find.Trim()}”." : null)</p>
+        </ListState>
     }
     </div>
 </AdminPage>
 
 <style>
+    .akml-activity .akml-field-error { margin-bottom: 0; }
+    .akml-admin-filter-actions + .akml-field-error { margin-top: var(--akml-scalar-spacing-s); }
+    .akml-activity .akml-admin-search { width: min(280px, 100%); }
+    .akml-activity-users { columns: 240px; column-gap: var(--akml-scalar-spacing-l); margin: 0; padding: 0; list-style: none; }
+    .akml-activity-users > li { break-inside: avoid; }
+    .akml-activity-users a { display: block; width: fit-content; max-width: 100%; padding: 4px 0; overflow-wrap: anywhere; }
     .akml-audit-events-field { min-width: 0; }
     .akml-audit-events { position: relative; }
+    .akml-audit-events-panel:focus { outline: none; }   /* only a press puts the focus here; Tab goes to its controls */
     .akml-audit-events-other { grid-column: 1 / -1; margin-bottom: 0; }
     .akml-audit-events-summary { display: flex; align-items: center; justify-content: space-between; gap: var(--akml-scalar-spacing-xs); cursor: pointer; list-style: none; }
     .akml-audit-events-summary > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -101,6 +127,13 @@
         align-items: start;   /* a short group keeps its own height (cycle 3: "Statements" spread over its neighbour's) */
         padding: var(--akml-scalar-spacing-s); background-color: var(--akml-surface-panel);
         border: 1px solid var(--akml-border-strong); border-radius: var(--akml-scalar-radius-xs);
+    }
+    /* UI test 2026-12-29, AD-25: from the box's own left edge the list ran out of a narrow window. There it ends at the right edge
+       of the filters and is never wider than they are; without a top it stays right under the box. */
+    @@media (max-width: 1100px) {
+        .akml-admin-filters { position: relative; }
+        .akml-audit-events { position: static; }
+        .akml-audit-events-panel { top: auto; left: auto; right: 0; width: min(560px, 100%); margin-top: 4px; }
     }
     .akml-audit-events-group { display: grid; align-content: start; gap: 2px; margin: 0; padding: 0 0 var(--akml-scalar-spacing-xs); border: 0; min-width: 0; }
     .akml-audit-events-group > legend { padding: 0; margin-bottom: 2px; font-weight: 600; color: var(--akml-text-secondary); }
@@ -114,10 +147,10 @@
 
 @code {
     private static readonly TabItem[] Tabs = { new("audit", "Audit log", TestId: "activity-tab-audit"), new("history", "History", TestId: "activity-tab-history"), new("saved", "Saved queries", TestId: "activity-tab-saved") };
-    private string _tab = "audit", _user = "", _connection = "", _text = "";
+    private string _tab = "audit", _user = "", _outcome = "", _connection = "", _text = "";
     private readonly HashSet<string> _events = new(StringComparer.Ordinal);
     private string _otherEvents = "";
-    private bool _eventsOpen;
+    private bool _eventsOpen, _eventsShown;
 
     private string EventsSummary
     {
@@ -134,22 +167,172 @@
         else _events.Remove(id);
     }
     private DateTime? _from, _to;
+    private enum Place { Filters, Top, Bottom }
+
     private string? _message;
+    /// <summary>Where the message stands: beside what was pressed.</summary>
+    private Place _place;
+    /// <summary>The date boxes the message is about, by their test ids.</summary>
+    private string[] _wrongDates = Array.Empty<string>();
+    private (DateTime?, DateTime?) _refusedDates;
+    private bool _focusWrongDate, _clearDates, _checking;
+    private string? _progress;
+    private bool _loaded, _usersRead;
+    private bool _opening, _focusRetry;   // another address was opened and is not read yet; it could not be read
+    private string? _loadError, _usersError;
     private int _offset;
     private readonly Stack<int> _previous = new();
     private bool _busy;
     private AuditSearchResponse _result = new();
-    private AuditSearchRequest _filter = new();
+    /// <summary>What the list on screen was asked for, and the snapshot its pages are read from.</summary>
+    private ActivityFilter _filter = new();
+    private long? _snapshot;
+    private string _find = "";
+    /// <summary>What the address says, as last written or read here.</summary>
+    private ActivityAddress _address = new(ActivityAddress.Audit, new());
+    /// <summary>Counts the addresses opened from outside (the menu, Back), so that an answer to the one before is dropped.</summary>
+    private int _visit;
+    private Timer? _slow;
+    private bool _disposed;
+    private ElementReference _panel, _picker, _pickerBox, _top;
+    private string? _guarded;
+    private string? _showFromTop;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<AdminActivity>? _self;
     private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
-    protected override async Task OnInitializedAsync()
+    private RoleDto[] _roles = Array.Empty<RoleDto>();
+
+    /// <summary>aria-disabled, not disabled: a button that is disabled while it has the focus drops it to the page (AD-26).</summary>
+    private string? Off(bool nothingToDo = false) => _busy || nothingToDo ? "true" : null;
+
+    private bool AtStart => _offset == 0;
+    private bool AtEnd => _offset + _result.Entries.Length >= _result.Total;
+    private bool Pages => !AtStart || !AtEnd;
+
+    protected override void OnInitialized()
     {
-        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "activity")) return;
-        _users = (await Admin.DirectoryAsync(includeDeleted: true)).Users;
-        await LoadAsync();
+        Nav.LocationChanged += OnLocationChanged;
+        ReadAddress();
     }
-    private static string Label(DirectoryUserDto user) => user.IsDeleted ? user.Username + " (deleted account)" : user.DisplayName + " (" + user.Username + ")";
+
+    /// <summary>The page was opened, or a permission taken meanwhile is back: the list of events does not open by itself, without what
+    /// closes it when the person goes on (UI test 2026-12-29, LE-2).</summary>
+    private Task OpenAsync()
+    {
+        _eventsOpen = false;
+        return LoadAsync();
+    }
+
+    private Task LoadAsync()
+    {
+        _place = Place.Filters;
+        return Task.WhenAll(LoadUsersAsync(), LoadPageAsync(_offset));
+    }
+
+    private async Task LoadUsersAsync()
+    {
+        var directory = await Admin.DirectoryAsync(includeDeleted: true);
+        _usersError = directory.WasRead() ? null : "The users could not be read.";
+        if (_usersError != null) return;
+        _users = directory.Users.OrderBy(u => u.IsDeleted).ThenBy(Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        _roles = directory.Roles;
+        _usersRead = true;
+        StateHasChanged();   // the names of the entries already shown
+    }
+    /// <summary>The address can name a user the list does not have (yet): a filter that is on must not read "All users".</summary>
+    private IEnumerable<(string Id, string Name)> UserChoices
+    {
+        get
+        {
+            var users = _users.Select(u => (u.Id, Label(u)));
+            return _user == "" || _users.Any(u => u.Id == _user) ? users : users.Prepend((_user, _usersRead ? "Unknown user" : _usersError != null ? "Name not available" : "Loading…"));
+        }
+    }
+    private string? UsersErrorHere => _usersError == null ? null : _usersRead
+        ? "The list of users could not be read again. The User filter may be out of date."
+        : "The list of users could not be read, so you can't choose one in the User filter.";
+    private static string Label(DirectoryUserDto user) => AuditNames.Person(user);
     private string ReviewHref(string id) => (_tab == "history" ? "history?user=" : "saved-queries?review=") + Uri.EscapeDataString(id);
-    private void SetTab(string id) => _tab = id;
+    private Task SetTab(string id)
+    {
+        _tab = id;
+        _eventsOpen = false;
+        WriteAddress();
+        // CC-1: a list that failed behind another tab was not on screen when the connection came back, so nothing read it again.
+        return id == "audit" && _loadError != null ? LoadPageAsync(_offset) : Task.CompletedTask;
+    }
+
+    // ── The address (AD-42) ─────────────────────────────────────────────────────────────────────
+
+    private void ReadAddress()
+    {
+        _address = ActivityAddress.Read(Nav.Uri);
+        (_tab, _filter, _offset, _snapshot, _find) = (_address.Tab, _address.Filter, _address.Skip, _address.UpTo, _address.Find);
+        (_user, _connection, _from, _to, _text) = (_filter.User, _filter.Connection, _filter.From, _filter.To, _filter.Text);
+        _outcome = _filter.FailedOnly ? "failed" : "";
+        _events.Clear();
+        _events.UnionWith(_filter.EventIds.Where(AuditLabels.IsKnown));
+        _otherEvents = string.Join(", ", _filter.EventIds.Where(id => !AuditLabels.IsKnown(id)));
+        _eventsOpen = false;
+        _previous.Clear();
+        DateChanged();
+    }
+
+    /// <summary>
+    /// The address follows what is on screen without a step of its own for Back. Not once the person has gone to another page:
+    /// a late answer would bring them back here.
+    /// </summary>
+    private void WriteAddress()
+    {
+        if (_disposed || !IsHere) return;
+        var path = new ActivityAddress(_tab, _filter, _offset, _snapshot, _find.Trim()).Path;
+        var address = ActivityAddress.Read(path);
+        if (address == _address) return;
+        _address = address;
+        Nav.NavigateTo(path, replace: true);
+    }
+
+    private bool IsHere => string.Equals(Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].TrimEnd('/'), ActivityAddress.Page, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Another address of this page was opened while it is on screen: its link in the menu, Back or Forward.</summary>
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        if (_disposed || !IsHere || ActivityAddress.Read(Nav.Uri) == _address) return;
+        _ = InvokeAsync(async () =>
+        {
+            _visit++;
+            _opening = true;
+            ReadAddress();
+            _clearDates = true;
+            _place = Place.Filters;
+            StateHasChanged();
+            await LoadPageAsync(_offset);   // while another read is on its way, that one goes on with this address
+            StateHasChanged();
+        });
+    }
+
+    // ── The list of events (AD-25) ──────────────────────────────────────────────────────────────
+
+    /// <summary>Called by akml-activity.js when the person goes on outside the open list; the focus stays where they went.</summary>
+    [JSInvokable]
+    public void CloseEvents()
+    {
+        if (!_eventsOpen) return;
+        _eventsOpen = false;
+        StateHasChanged();
+    }
+
+    /// <summary>Closed from inside: the control that had the focus goes with the list, so its box takes it.</summary>
+    private async Task LeavePickerAsync()
+    {
+        if (!_eventsOpen) return;
+        CloseEvents();
+        try { await _pickerBox.FocusAsync(); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    private Task OnPickerKeyAsync(KeyboardEventArgs e) => e is { Key: "Escape", IsComposing: false } ? LeavePickerAsync() : Task.CompletedTask;
+
     /// <summary>The events ticked, then the names typed for events outside the catalogue (sent as typed).</summary>
     private string[] EventList() => _events
         .Concat(_otherEvents.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -162,60 +345,263 @@
     }
     private async Task FilterAsync()
     {
-        if (_busy) return;
-        if (_from > _to) { _message = "From must be before To."; return; }
-        var filter = new AuditSearchRequest { UserId = Empty(_user), Events = EventList(),
-            ConnectionName = Empty(_connection), Text = Empty(_text), FromUtc = Utc(_from), ToUtc = Utc(_to) };
-        if (await LoadAsync(0, filter)) _previous.Clear();
+        await LeavePickerAsync();   // Enter in "Other event names"
+        if (await FilterOnScreenAsync() is { } filter) await ApplyAsync(filter);
     }
+    private async Task<bool> ApplyAsync(ActivityFilter filter)
+    {
+        _place = Place.Filters;
+        if (!await LoadPageAsync(0, filter)) return false;
+        _previous.Clear();
+        return true;
+    }
+    /// <summary>What the form says now; null when its dates cannot be used, with the message, and while something else is going on.</summary>
+    private async Task<ActivityFilter?> FilterOnScreenAsync()
+    {
+        if (_busy || _checking) return null;
+        _checking = true;
+        string[] incomplete;
+        try { incomplete = await IncompleteDatesAsync(); }
+        finally { _checking = false; }
+        if (_busy) return null;
+        if (incomplete.Length > 0)
+            return Refuse(incomplete.Length > 1 ? "From and To each need a date and a time. Fill them in, or clear the box."
+                : (incomplete[0] == "audit-from" ? "From" : "To") + " needs a date and a time. Fill in both, or clear the box.", incomplete);
+        if (_from > _to) return Refuse("From must be before To.", "audit-from", "audit-to");
+        _wrongDates = Array.Empty<string>();
+        return new ActivityFilter(_user, string.Join(",", EventList()), _outcome == "failed", _connection.Trim(), _from, _to, _text.Trim());
+    }
+    private ActivityFilter? Refuse(string message, params string[] dates)
+    {
+        (_message, _place, _wrongDates, _refusedDates, _focusWrongDate) = (message, Place.Filters, dates, (_from, _to), true);
+        return null;
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, AD-41: a date without its time stands on the screen, but the browser gives no value for it, and the
+    /// filter counted as not set: the export then held everybody's activity.
+    /// </summary>
+    private async Task<string[]> IncompleteDatesAsync()
+    {
+        try { return await (await ModuleAsync()).InvokeAsync<string[]?>("incompleteDates", _panel) ?? Array.Empty<string>(); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { return Array.Empty<string>(); }
+    }
+
+    private bool WrongDate(string box) => _message != null && _place == Place.Filters && _wrongDates.Contains(box);
+
+    /// <summary>The message was about the dates as they were. A box also reports the value it had when it loses the focus.</summary>
+    private void DateChanged()
+    {
+        if (_wrongDates.Length == 0 || _refusedDates == (_from, _to)) return;
+        _wrongDates = Array.Empty<string>();
+        _message = null;
+    }
+
     private static string? Empty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
     private static DateTimeOffset? Utc(DateTime? value) => value.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)) : null;
-    private static AuditSearchRequest Request(AuditSearchRequest filter, int offset, int limit, bool export = false, long? snapshot = null) => new() { UserId = filter.UserId, Events = filter.Events,
-        ConnectionName = filter.ConnectionName, FromUtc = filter.FromUtc, ToUtc = filter.ToUtc, Text = filter.Text, Offset = offset, Limit = limit, ForExport = export, SnapshotId = snapshot };
-    private async Task<bool> LoadAsync(int offset = 0, AuditSearchRequest? filter = null)
+    private static AuditSearchRequest Request(ActivityFilter filter, int offset, int limit, bool export = false, long? snapshot = null) => new()
+    {
+        UserId = Empty(filter.User), Events = filter.EventIds, FailedOnly = filter.FailedOnly, ConnectionName = Empty(filter.Connection), Text = Empty(filter.Text),
+        FromUtc = Utc(filter.From),
+        // UI test 2026-12-29, AD-44: To names a minute, and its events belong to it up to its last moment.
+        ToUtc = Utc(filter.To)?.AddTicks(TimeSpan.TicksPerMinute - 1),
+        Offset = offset, Limit = limit, ForExport = export, SnapshotId = snapshot,
+    };
+    private async Task<AuditSearchResponse> AskAsync(AuditSearchRequest request)
+    {
+        var page = await Admin.AuditAsync(request);
+        // UI test 2026-12-29, AD-21: an engine from before this filter sends every outcome, and these would read as failures.
+        return page.Message == null && request.FailedOnly && !page.FailedOnly
+            ? new() { Message = "This AKML server is older than this page and can't list only what failed. Choose All outcomes, or ask an administrator to update the server." }
+            : page;
+    }
+    /// <summary>Reads one page. Without a filter it is a page of the search on screen; a filter starts a new one, with a snapshot of its own.</summary>
+    private async Task<bool> LoadPageAsync(int offset, ActivityFilter? filter = null, int limit = PageSize)
     {
         if (_busy) return false;
-        filter ??= _filter;
         _busy = true;
+        StateHasChanged();   // CC-4: also when no button was pressed (Back, the menu), else a press meanwhile is lost without a word
+        var visit = _visit;
+        ShowProgressSoon("Loading…");
         try
         {
-            var page = await Admin.AuditAsync(Request(filter, offset, 100, snapshot: filter.SnapshotId));
-            _message = page.Message;
-            if (_message != null) return false;
-            filter.SnapshotId = page.SnapshotId;
-            _filter = filter;
-            _offset = offset;
-            _result = page;
-            return true;
+            var (search, snapshot) = filter == null ? (_filter, _snapshot) : (filter, null);
+            var page = await AskAsync(Request(search, offset, limit, snapshot: snapshot));
+            if (visit == _visit && page is { Message: null, Entries.Length: 0 } && offset > 0)
+            {
+                // The entries of an address are gone by now (the log keeps them for a time only): its first page.
+                (offset, snapshot) = (0, null);
+                _previous.Clear();
+                page = await AskAsync(Request(search, 0, PageSize));
+            }
+            if (visit == _visit)
+            {
+                // CC-1: the entries on screen are of the address before, which the filters no longer show.
+                if (_opening && page.Message != null) (_loaded, _focusRetry) = (false, true);
+                _opening = false;
+                // Before the first page the list itself could not be read; later the page on screen stays, and the message is beside what was pressed.
+                (_message, _loadError) = _loaded ? (page.Message, (string?)null) : (null, page.Message);
+                if (page.Message != null) return false;
+                _loaded = true;
+                (_filter, _snapshot, _offset, _result) = (search, page.SnapshotId, offset, page);
+                WriteAddress();
+                return true;
+            }
         }
-        finally { _busy = false; }
+        finally { EndWork(); }
+        await LoadPageAsync(_offset);   // another address was opened meanwhile
+        return false;
     }
-    private async Task PreviousAsync()
+
+    /// <summary>On a slow link, what the page is waiting for.</summary>
+    private void ShowProgressSoon(string text)
     {
-        if (_previous.TryPeek(out var offset) && await LoadAsync(offset)) _previous.Pop();
+        Timer? mine = null;
+        _slow = mine = new Timer(_ => InvokeAsync(() =>
+        {
+            if (_slow != mine) return;   // the answer came, and maybe other work began
+            _progress = text;
+            StateHasChanged();
+        }));
+        mine.Change(400, Timeout.Infinite);
     }
-    private async Task NextAsync()
+
+    private void EndWork()
+    {
+        _busy = false;
+        _progress = null;
+        _slow?.Dispose();
+        _slow = null;
+        StateHasChanged();   // CC-4: the entries do not wait for the names, which are read beside them
+    }
+
+    // ── The pages (AD-39) ───────────────────────────────────────────────────────────────────────
+
+    /// <summary>Asked for at a time. The engine ends a page earlier when its statements are long.</summary>
+    private const int PageSize = 100;
+
+    private async Task FirstAsync(Place place)
+    {
+        if (AtStart || !await TurnAsync(place, "first", 0)) return;
+        _previous.Clear();
+    }
+    private async Task PreviousAsync(Place place)
+    {
+        if (AtStart) return;
+        // The page this one was reached from, else (after Last, or from an address) the entries right before it and none of its own.
+        var known = _previous.TryPeek(out var offset);
+        if (!known) offset = Math.Max(0, _offset - PageSize);
+        if (await TurnAsync(place, "previous", offset, known ? PageSize : _offset - offset)) _previous.TryPop(out _);
+    }
+    private async Task NextAsync(Place place)
     {
         var previous = _offset;
-        if (await LoadAsync(previous + _result.Entries.Length)) _previous.Push(previous);
+        if (!AtEnd && await TurnAsync(place, "next", previous + _result.Entries.Length) && _offset > previous) _previous.Push(previous);
     }
-    private async Task ExportAsync()
+    private async Task LastAsync(Place place)
     {
-        _busy = true; _message = null;
+        if (AtEnd || !await TurnAsync(place, "last", Math.Max((_result.Total - 1) / PageSize * PageSize, _offset + _result.Entries.Length))) return;
+        _previous.Clear();
+    }
+    private async Task<bool> TurnAsync(Place place, string button, int offset, int limit = PageSize)
+    {
+        if (_busy) return false;
+        (_message, _place) = (null, place);
+        if (!await LoadPageAsync(offset, limit: limit)) return false;
+        if (place == Place.Bottom) _showFromTop = button;
+        return true;
+    }
+
+    private Task TurnToAsync(Place place, string to) => to switch
+    {
+        AdminPager.First => FirstAsync(place),
+        AdminPager.Previous => PreviousAsync(place),
+        AdminPager.Next => NextAsync(place),
+        _ => LastAsync(place),
+    };
+
+    private RenderFragment Pager(Place place) => @<AdminPager TestId="@(place == Place.Top ? "audit-top-" : "audit-")" Label="@(place == Place.Top || !Pages ? "Audit pages" : "Audit pages, below the table")"
+            Offset="_offset" Count="_result.Entries.Length" Total="_result.Total" Busy="_busy" Announced="place == Place.Bottom" OnTurn="to => TurnToAsync(place, to)">
+        @if (_progress != null) { <span class="akml-hint" aria-hidden="true">@_progress</span> }
+        @Message(place)
+    </AdminPager>;
+
+    private RenderFragment Message(Place place) => @<text>@if (_message != null && _place == place) { <p class="akml-field-error" role="alert" id="@(place == Place.Filters ? "audit-filter-message" : null)" data-testid="audit-message">@_message</p> }</text>;
+
+    private async Task ExportAsync(MouseEventArgs e)
+    {
+        // The second click of a double click comes when a short export is done already: it saved the file again.
+        if (e.Detail > 1 || await FilterOnScreenAsync() is not { } filter) return;
+        // UI test 2026-12-29, AD-41: the file holds what the filters on screen say, so filters not applied yet are applied first.
+        if (!filter.Asks(_filter) && !await ApplyAsync(filter)) return;
+        _busy = true; _message = null; _place = Place.Filters;
+        var visit = _visit;
+        ShowProgressSoon("Exporting…");
         try
         {
             var entries = new List<AuditEntryDto>(); long? snapshot = null; int total;
             do
             {
-                var page = await Admin.AuditAsync(Request(_filter, entries.Count, 1000, entries.Count == 0, snapshot));
+                var page = await AskAsync(Request(filter, entries.Count, 1000, entries.Count == 0, snapshot));
                 if (page.Message != null) { _message = page.Message; return; }
                 total = page.Total; snapshot = page.SnapshotId;
                 if (page.Entries.Length == 0 && entries.Count < total) { _message = "The audit export could not finish. Try again."; return; }
                 entries.AddRange(page.Entries);
             } while (entries.Count < total);
-            await Downloads.DownloadTextAsync("akml-audit-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".csv", "text/csv", AuditCsv.Build(entries, _users), true);
+            await Downloads.DownloadTextAsync("akml-audit-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".csv", "text/csv", AuditCsv.Build(entries, _users, _roles), true);
         }
         catch (Exception) { _message = "The audit export could not be downloaded. Try again."; }
-        finally { _busy = false; }
+        finally { EndWork(); }
+        if (visit != _visit) await LoadPageAsync(_offset);   // another address was opened meanwhile
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var showFromTop = _showFromTop;
+        _showFromTop = null;
+        var (focusWrongDate, clearDates) = (_focusWrongDate, _clearDates && _panel.Id != null);
+        _focusWrongDate = false;
+        var focusRetry = _focusRetry;
+        _focusRetry = false;
+        if (clearDates) _clearDates = false;
+        var opened = _eventsOpen && !_eventsShown;
+        _eventsShown = _eventsOpen;
+        try
+        {
+            if (_panel.Id != null && _panel.Id != _guarded)
+            {
+                _guarded = _panel.Id;
+                await (await ModuleAsync()).InvokeVoidAsync("ignoreHeldEnter", _panel);
+            }
+            if (clearDates) await (await ModuleAsync()).InvokeVoidAsync("clearIncompleteDates", _panel);
+            if (focusWrongDate)
+            {
+                await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                await ui.InvokeAsync<bool>("focusFirstInvalid", _panel);
+            }
+            if (focusRetry)
+            {
+                // Back was pressed with the focus on a pager, which went with the entries.
+                await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                await ui.InvokeVoidAsync("focusIfLost", _panel, "[data-testid=audit-retry]");
+            }
+            if (opened) await (await ModuleAsync()).InvokeVoidAsync("closeWhenLeft", _picker, _self ??= DotNetObjectReference.Create(this));
+            if (showFromTop != null && Pages) await (await ModuleAsync()).InvokeVoidAsync("showFromTop", _top, $"[data-testid=audit-top-{showFromTop}]");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }   // the page works without it
+    }
+
+    private async ValueTask<IJSObjectReference> ModuleAsync() => _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-activity.js");
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        _slow?.Dispose();
+        _slow = null;
+        Nav.LocationChanged -= OnLocationChanged;
+        _self?.Dispose();
+        if (_module == null) return;
+        try { await _module.DisposeAsync(); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
     }
 }

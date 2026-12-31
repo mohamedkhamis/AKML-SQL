@@ -34,35 +34,40 @@
                 <option value="0">SQL Server</option>
                 <option value="1">PostgreSQL</option>
             </select>
-            <button type="button" class="akml-btn" @onclick="NewSnippetAsync" data-testid="snippet-new">New</button>
+            <button type="button" class="akml-btn" @onclick="NewSnippetAsync" data-testid="snippet-new"><Icon Name="plus" /><span>New</span></button>
             <label class="akml-btn" data-testid="snippet-import-label">
-                Import
+                <Icon Name="upload" /><span>Import</span>
                 <InputFile OnChange="OnImportAsync" accept=".akmlsnippet" class="akml-visually-hidden" data-testid="snippet-import" />
             </label>
-            <button type="button" class="akml-btn" @onclick="RefreshClickedAsync" data-testid="snippet-refresh">Refresh</button>
+            <button type="button" class="akml-btn" @onclick="RefreshClickedAsync" data-testid="snippet-refresh"><Icon Name="refresh-cw" /><span>Refresh</span></button>
         </div>
     </div>
 
     @* Spec 047 (UX-002): always in the page, so a screen reader announces the first message too; empty, it takes no room. *@
     <p class="akml-snippets-status" role="status" aria-live="polite" data-testid="snippet-status">@_status</p>
 
+    @if (_loadError != null)
+    {
+        <div class="akml-list-error akml-snippets-error">
+            <p class="akml-field-error" role="alert" data-testid="snippets-error">@_loadError</p>
+            <button type="button" class="akml-btn akml-btn--compact" data-testid="snippets-retry" aria-disabled="@(_retrying ? "true" : null)"
+                    @onclick="RetryAsync">@(_retrying ? "Trying again…" : "Try again")</button>
+        </div>
+    }
+
     <div class="akml-snippets-body">
         @* Review WEB-13: one tab stop; Arrow keys, Home and End move the active option, Enter or Space selects it (asking
            first when the open draft has unsaved changes, WEB-11). *@
-        <ul class="akml-snippets-list" data-testid="snippet-list" role="listbox" aria-label="Snippets" aria-busy="@(_loaded ? "false" : "true")"
+        <ul class="akml-snippets-list" data-testid="snippet-list" role="listbox" aria-label="Snippets" aria-busy="@(Loading ? "true" : "false")"
             tabindex="0" aria-activedescendant="@ActiveOptionId" @ref="_listRef" @onkeydown="OnListKeyDownAsync">
-            @if (!_loaded)
-            {
-                <li class="akml-empty" data-testid="snippet-loading" role="status"><Icon Name="loader-circle" Class="akml-spin" /><span>Loading snippets…</span></li>
-            }
             @{ var visible = Visible.ToList(); var active = ActiveIndex(visible); }
-            @foreach (var group in SnippetGroups(visible))
+            @foreach (var group in SnippetGroups(visible).Where(g => g.Items.Any()))
             {
                 if (Team?.IsTeamOn == true)
                 {
                     <li role="presentation">
                         <div role="group" aria-label="@group.Title" data-testid="@("snippets-group-" + group.Id)">
-                            <span class="akml-hint" aria-hidden="true">@group.Title</span>
+                            <div class="akml-list-group" aria-hidden="true">@group.Title</div>
                             <ul role="presentation" style="list-style:none;padding:0;margin:0">
                                 @foreach (var s in group.Items) { @SnippetRow(s, visible.IndexOf(s), active) }
                             </ul>
@@ -72,13 +77,18 @@
                 else { @foreach (var s in group.Items) { @SnippetRow(s, visible.IndexOf(s), active) } }
             }
         </ul>
+        @if (Loading)
+        {
+            @* UI test 2026-12-29, RT-4: over the empty list, not in it: a listbox holds options only. *@
+            <div class="akml-empty akml-snippets-loading" data-testid="snippet-loading" role="status"><Icon Name="loader-circle" Class="akml-spin" /><span>Loading snippets…</span></div>
+        }
 
         <div class="akml-snippets-editor">
             @if (_selected == null)
             {
                 <div class="akml-empty" data-testid="snippet-editor-empty">
                     <p class="akml-empty-title">No snippet selected</p>
-                    <p>Select a snippet on the left, or click <strong>New</strong> to write one.</p>
+                    <p>Select a snippet in the list, or click <strong>New</strong> to write one.</p>
                 </div>
             }
             else
@@ -100,12 +110,12 @@
                 </div>
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-snippet-title">Title</label>
-                    <input id="akml-snippet-title" class="akml-input" value="@_editTitle" @oninput="@(e => _editTitle = e.Value?.ToString() ?? "")"
+                    <input id="akml-snippet-title" class="akml-input" dir="auto" value="@_editTitle" @oninput="@(e => _editTitle = e.Value?.ToString() ?? "")"
                            disabled="@_selected.IsReadOnly" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
                 </div>
                 <div class="akml-field">
                     <label class="akml-field-label" for="akml-snippet-description">Description</label>
-                    <input id="akml-snippet-description" class="akml-input" value="@_editDescription" @oninput="@(e => _editDescription = e.Value?.ToString() ?? "")"
+                    <input id="akml-snippet-description" class="akml-input" dir="auto" value="@_editDescription" @oninput="@(e => _editDescription = e.Value?.ToString() ?? "")"
                            disabled="@_selected.IsReadOnly" title="@(_selected.IsBuiltIn ? "Built-in snippets are read-only; duplicate this snippet to edit it" : null)" />
                 </div>
                 <div class="akml-field akml-field-grow">
@@ -125,8 +135,8 @@
                     @if (!_selected.IsReadOnly)
                     {
                         @* UI review 2026-12-03, PS14: Save is the editor's primary action. *@
-                        <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" disabled="@_saving" title="@(_saving ? "Saving…" : null)" data-testid="snippet-save">Save</button>
-                        <button class="akml-btn" @onclick="DeleteAsync" data-testid="snippet-delete">Delete</button>
+                        <button class="akml-btn akml-btn--primary" @onclick="SaveAsync" aria-disabled="@(Busy ? "true" : null)" title="@(_saving ? "Saving…" : null)" data-testid="snippet-save">Save</button>
+                        <button class="akml-btn" @onclick="DeleteAsync" aria-disabled="@(Busy ? "true" : null)" data-testid="snippet-delete">Delete…</button>
                     }
                     else
                     {
@@ -137,9 +147,9 @@
                     @if (CanPublish && !_selected.IsBuiltIn)
                     {
                         if (_selected.Source == 2)
-                        { <button type="button" class="akml-btn" data-testid="snippet-unpublish" @onclick="() => PublishAsync(true)">Remove from team</button> }
+                        { <button type="button" class="akml-btn" data-testid="snippet-unpublish" aria-disabled="@(_publishing ? "true" : null)" @onclick="() => PublishAsync(true)">Remove from team…</button> }
                         else
-                        { <button type="button" class="akml-btn" data-testid="snippet-publish" @onclick="() => PublishAsync(false)">Publish to team</button> }
+                        { <button type="button" class="akml-btn" data-testid="snippet-publish" aria-disabled="@(_publishing ? "true" : null)" @onclick="() => PublishAsync(false)">Publish to team</button> }
                     }
                     <button class="akml-btn" @onclick="ExportAsync">Export</button>
                 </div>
@@ -159,9 +169,12 @@
     .akml-snippets-header { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) var(--akml-scalar-spacing-xs); }
     .akml-snippets-status { padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m); color: var(--akml-status-info); font-style: italic; margin: 0; }
     .akml-snippets-status:empty { padding: 0; }
+    .akml-snippets-error { padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m); }
     /* UI scan 2026-11-03 (W10): the list takes a share of the page instead of a fixed 280px, so titles such as
        "Common Table Expression" are read in full on a desktop window; the editor keeps the rest. */
     .akml-snippets-body { flex: 1 1 auto; display: grid; grid-template-columns: minmax(280px, 32%) 1fr; min-height: 0; }
+    .akml-snippets-list, .akml-snippets-loading { grid-area: 1 / 1; }
+    .akml-snippets-loading { align-self: start; }
     .akml-snippets-list {
         margin: 0; padding: 0; list-style: none; overflow: auto;
         border-right: 1px solid var(--akml-border-default);
@@ -172,7 +185,8 @@
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m);
         cursor: pointer; border-bottom: 1px solid var(--akml-border-subtle);
     }
-    .akml-snippets-code { font-family: var(--akml-type-editor-family); color: var(--akml-text-secondary); min-width: 64px; }
+    /* UI test 2026-12-29 (SN-7): a long shortcode is cut, it used to be drawn over the title. */
+    .akml-snippets-code { font-family: var(--akml-type-editor-family); color: var(--akml-text-secondary); flex: 0 0 auto; min-width: 64px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .akml-snippets-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     /* Spec 043 (US4, FR-032, FR-033): the neutral badge tokens (4.5:1 in every theme; white on the secondary text colour
        read 2.6:1 in dark), kept on one line beside a truncated title instead of wrapping to "built-/in". */
@@ -182,7 +196,7 @@
         padding: 0 var(--akml-scalar-spacing-xs);
         white-space: nowrap; flex: 0 0 auto;
     }
-    .akml-snippets-row.is-selected .akml-snippets-badge { color: var(--akml-badge-neutraltext); }
+    .akml-snippets-row:is(.is-selected, :hover) .akml-snippets-badge { color: var(--akml-badge-neutraltext); }
     .akml-snippets-editor { display: flex; flex-direction: column; padding: var(--akml-scalar-spacing-m); gap: var(--akml-scalar-spacing-s); overflow: auto; }
     .akml-field-grow { flex: 1 1 auto; min-height: 0; }
     .akml-snippets-bodyedit { flex: 1 1 auto; min-height: 160px; resize: vertical; font-family: var(--akml-editor-font-family, var(--akml-type-editor-family)); font-size: var(--akml-editor-font-size, var(--akml-type-editor-size)); line-height: var(--akml-type-editor-line-height); white-space: pre; }
@@ -190,6 +204,13 @@
     .akml-snippets-hint code { font-family: var(--akml-type-editor-family); color: var(--akml-text-primary); }
     .akml-snippets-actions { display: flex; gap: var(--akml-scalar-spacing-s); align-items: center; }
     .akml-snippets-readonly { color: var(--akml-text-secondary); font-style: italic; }
+    /* UI test 2026-12-29 (SN-7): on a phone the list goes above the form, and the page scrolls as one. */
+    @@media (max-width: 720px) {
+        .akml-snippets-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: max-content max-content; overflow: auto; }
+        .akml-snippets-list { max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--akml-border-default); }
+        .akml-snippets-editor { overflow: visible; }
+        .akml-snippets-actions { flex-wrap: wrap; }
+    }
     .akml-snippets-list:focus-visible { outline: none; }
     .akml-snippets-list:focus-visible .akml-snippets-row.is-active { outline: 2px solid var(--akml-border-focus); outline-offset: -2px; }
 </style>
@@ -198,18 +219,59 @@
 @* Only while there is something to lose: a clean page navigates at once, with no round trip through the lock. *@
 @if (IsDirty)
 {
-    <NavigationLock OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" ConfirmExternalNavigation="true" />
+    <UnsavedLock OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" What="the snippet" />
 }
 
 @code {
     private ITeamAccount? Team => Services.GetService<ITeamAccount>();
     private bool CanPublish => Team is { IsTeamOn: true } && Team.HasPermission(TeamPermissions.TeamPublish);
+    private bool _publishing;
+
+    /// <summary>
+    /// UI test 2026-12-29, SN-4 and SN-6: the team gets what is on the screen, so unsaved changes are saved first (after
+    /// asking); taking a snippet away from everyone asks too.
+    /// </summary>
     private async Task PublishAsync(bool remove)
     {
-        if (!CanPublish || _selected == null || Services.GetService<ITeamAdminClient>() is not { } admin) return;
-        var reply = await admin.ContentAsync(new() { Action = remove ? TeamContentActions.UnpublishSnippet : TeamContentActions.PublishSnippet, Name = _selected.Metadata.Id });
-        _status = reply.Ok ? remove ? "Removed from team." : "Published to team." : reply.Message ?? "The snippet could not be published.";
-        await RefreshAsync();
+        if (!CanPublish || _publishing || Busy || _selected is not { } item || Services.GetService<ITeamAdminClient>() is not { } admin) return;
+        _publishing = true;
+        try
+        {
+            var saveFirst = !remove && (IsDirty || string.IsNullOrEmpty(item.Metadata.Id));
+            if (saveFirst && (_shortcodeError = ShortcodeProblem(_editShortcode)) != null) return;
+            var code = _editShortcode.Trim();
+            if (remove && !await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Remove from team",
+                Message = $"Remove the snippet “{code}” from the team? It disappears for everyone. This cannot be undone; whoever published it can publish their own copy again.",
+                ConfirmLabel = "Remove",
+                Destructive = true,
+            })) return;
+            if (saveFirst && (!await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Publish to team",
+                Message = $"“{code}” has unsaved changes. Save them and publish this version to the team?",
+                ConfirmLabel = "Save and publish",
+            }) || !await SaveAsync())) return;
+
+            var reply = await admin.ContentAsync(new() { Action = remove ? TeamContentActions.UnpublishSnippet : TeamContentActions.PublishSnippet, Name = item.Metadata.Id });
+            _status = reply.Ok ? remove ? $"Removed '{code}' from the team." : $"Published '{code}' to the team."
+                : (!saveFirst ? "" : LostAnswer.Is(reply.Message) ? $"Saved '{code}'. " : $"Saved '{code}', but it was not published: ") + (reply.Message ?? (remove ? "The snippet could not be removed." : "The snippet could not be published."));
+            if (!reply.Ok) return;
+            SnippetStore.NotifyChanged();   // the editor offers the team's snippets too (SN-6)
+            await RefreshAsync();
+            if (remove) await FocusListAsync();
+        }
+        finally { _publishing = false; }
+    }
+
+    /// <summary>The button that was pressed has gone with its snippet: the list takes the keyboard.</summary>
+    private async Task FocusListAsync()
+    {
+        try { await _listRef.FocusAsync(); }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
     }
     private IEnumerable<(string Id, string Title, IEnumerable<WebSnippet> Items)> SnippetGroups(List<WebSnippet> visible)
     {
@@ -223,9 +285,9 @@
         <li class="akml-list-row akml-snippets-row @(IsSelected(s) ? "is-selected" : null) @(i == active ? "is-active" : null)"
             role="option" aria-selected="@(IsSelected(s) ? "true" : "false")" id="@OptionId(i)" data-testid="snippet-row" data-shortcode="@s.Metadata.Shortcode"
             @onclick="() => SelectSnippetAsync(s)">
-            <span class="akml-snippets-code">@s.Metadata.Shortcode</span><span class="akml-snippets-name">@s.Metadata.Title</span>
+            <span class="akml-snippets-code">@s.Metadata.Shortcode</span><span class="akml-snippets-name" dir="auto">@s.Metadata.Title</span>
             @if (s.Metadata.Kind == 1) { <span class="akml-snippets-badge" data-testid="snippet-kind-badge">PostgreSQL</span> }
-            @if (s.IsBuiltIn) { <span class="akml-snippets-badge">built-in</span> }
+            @if (s.IsBuiltIn) { <span class="akml-snippets-badge">Built-in</span> }
             else if (s.Source == 2) { <span class="akml-snippets-badge">Team</span> }
         </li>
     };
@@ -354,6 +416,8 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _bridge = Services.GetService<IEngineBridge>();
+        if (_bridge != null) _bridge.StateChanged += OnBridgeStateChanged;
         // the connection is optional here: with none (or in a host that has none) every snippet shows
         var connection = Services.GetService<ISqlConnectionService>();
         _kindFilter = connection is { IsConnected: true } ? (int)connection.Kind : -1;
@@ -362,14 +426,40 @@
 
     private bool _loaded;
 
+    // UI test 2026-12-29, PO-2: why the list could not be read; what was on the page stays under it.
+    private string? _loadError;
+    private bool _retrying;
+
+    private bool Loading => !_loaded && _loadError == null;
+
+    private async Task RetryAsync()
+    {
+        if (_retrying) return;
+        _retrying = true;
+        try { await RefreshAsync(); }
+        finally { _retrying = false; }
+        if (_loadError == null) await FocusListAsync();   // the button is gone
+    }
+
     private async Task RefreshAsync()
     {
-        _all = await SnippetStore.ListAsync();
+        try { _all = await SnippetStore.ListAsync(); }
+        catch (Exception ex)
+        {
+            _loadError = "The snippets could not be read. " + SnippetStore.Failure(ex);
+            Diagnostics.Log(DiagnosticLevel.Warn, "snippets", $"The list could not be read: {ex.Message}");
+            StateHasChanged();
+            return;
+        }
+        if (_disposed) return;
+        _loadError = null;
         _loaded = true;
         _active = -1;
+        Settle();
         // Keep the current selection if it still exists; else clear the editor. Review WEB-11: an unsaved draft (an import
         // refreshes the list too) keeps its buffers — only the list is new.
-        if (_selected != null && !IsDirty)
+        // UI test 2026-12-29, RT-3: a new one is in no list; its empty form closed when the list came after New.
+        if (_selected is { Metadata.Id.Length: > 0 } && !IsDirty)
         {
             _selected = _all.FirstOrDefault(s => s.Metadata.Id == _selected.Metadata.Id);
             if (_selected != null) LoadEditFields(_selected);
@@ -380,10 +470,62 @@
     /// <summary>The Refresh button reloads the open snippet too, so it asks first when that would drop a draft.</summary>
     private async Task RefreshClickedAsync()
     {
+        if (Busy) return;   // the save reads the list again by itself; what it is storing is not what is stored yet
         if (!await ConfirmLeaveDraftAsync()) return;
-        if (_selected != null) _baseline = Buffers;   // discarded: let the reload replace the buffers
-        if (_selected != null && string.IsNullOrEmpty(_selected.Metadata.Id)) _selected = null;   // a new, unsaved one goes
+        // Discarded: the stored text is back now, and not only when the list could be read. The typed text stayed on the page as if
+        // it were saved when the engine refused the list (review of PO-2).
+        if (_selected != null && (string.IsNullOrEmpty(_selected.Metadata.Id) || ReferenceEquals(_selected, _neverStored))) _selected = null;
+        else if (_selected != null) LoadEditFields(_selected);
+        _status = null;   // of an action before this one
+        _lost = null;
         await RefreshAsync();
+    }
+
+    // ── a change whose answer is late, or never comes (UI test 2026-12-29, LN-1 and LN-2) ─────────────────
+
+    private IEngineBridge? _bridge;
+    private bool _disposed;
+
+    /// <summary>What is on its way to the store: "Saving 'x'". Null when nothing is.</summary>
+    private string? _doing;
+
+    private bool Busy => _saving || _doing != null;
+
+    /// <summary>True, and said, when a change is still on its way: the second press is answered, not only ignored.</summary>
+    private bool StillBusy()
+    {
+        if (_doing != null) _status = $"Still {char.ToLowerInvariant(_doing[0])}{_doing[1..]}…";
+        return Busy;
+    }
+
+    private Task SayWhenSlowAsync(Task change) => SlowAnswer.SayAsync(change, () =>
+    {
+        if (_doing != null && _status?.StartsWith("Still ", StringComparison.Ordinal) != true) _status = _doing + "…";
+        StateHasChanged();
+    });
+
+    /// <summary>A change without an answer: what the list must show if it was made, and what is said for each case.</summary>
+    /// <param name="Made">From the list as it is now; null when it cannot be told, because the snippet was changed again.</param>
+    private sealed record LostChange(Func<IReadOnlyList<WebSnippet>, bool?> Made, Action<IReadOnlyList<WebSnippet>> Then, string Yes, string No);
+
+    private LostChange? _lost;
+
+    private string FailureText(string what, Exception ex) => ex is UnansweredException ? ex.Message : $"{what} failed: {SnippetStore.Failure(ex)}";
+
+    private void OnBridgeStateChanged(BridgeState now) => _ = InvokeAsync(async () =>
+    {
+        if (_disposed || now != BridgeState.Open || (_lost == null && _loadError == null)) return;
+        await RefreshAsync();
+    });
+
+    /// <summary>The list was read: it shows whether the change without an answer was made.</summary>
+    private void Settle()
+    {
+        if (_lost is not { } lost) return;
+        _lost = null;
+        var made = lost.Made(_all);
+        if (made == true) lost.Then(_all);
+        if (made != null) _status = made.Value ? lost.Yes : lost.No;
     }
 
     private bool IsSelected(WebSnippet s) => _selected != null && s.Metadata.Id == _selected.Metadata.Id;
@@ -406,7 +548,17 @@
         _editDescription = s.Metadata.Description ?? string.Empty;
         _editBody = string.Join("\n", s.Body);
         _baseline = Buffers;
+        _openedAs = FieldsOf(s);
+        _openings++;
     }
+
+    private int _openings;   // tells the text a save began with from the one that was opened, also of the same snippet, while it ran
+
+    // UI test 2026-12-29, CB-5: the open snippet as the store gave it, to see before a save whether another window changed it.
+    private (string, string, string, string) _openedAs;
+
+    private static (string, string, string, string) FieldsOf(WebSnippet s) =>
+        (s.Metadata.Shortcode, s.Metadata.Title, s.Metadata.Description ?? string.Empty, string.Join("\n", s.Body));
 
     private async Task NewSnippetAsync()
     {
@@ -508,64 +660,194 @@
     // Re-review REV-04: a Save is waiting for the store (IndexedDB, and the engine when one is paired).
     private bool _saving;
 
-    private async Task SaveAsync()
+    // PO-2: a new snippet whose save was refused. It has an id by then (a second try must not add a second one), but is in no list.
+    private WebSnippet? _neverStored;
+
+    // CB-5: what this page tried to save and got no good answer for; when it is what is stored, no other window wrote it.
+    private readonly HashSet<(string Id, (string, string, string, string) Fields)> _unanswered = new();
+
+    private bool _askingToDelete;   // one press, one question
+
+    /// <summary>True when the snippet was stored.</summary>
+    private async Task<bool> SaveAsync()
     {
-        if (_selected == null || _selected.IsReadOnly || _saving) return;
+        if (_selected == null || _selected.IsReadOnly || StillBusy()) return false;
         _shortcodeError = ShortcodeProblem(_editShortcode);
-        if (_shortcodeError != null) return;
+        if (_shortcodeError != null) return false;
         // Re-review REV-04: what is saved is the buffers as they are NOW. The fields stay editable while the store works,
         // so only this snapshot becomes the baseline: anything typed meanwhile stays a draft (it used to be taken for saved,
         // and the reload after the save put the stored text back over it).
         var saved = Buffers;
         var snippet = _selected;
-        snippet.Metadata.Shortcode = saved.Item1.Trim();
-        snippet.Metadata.Title = string.IsNullOrWhiteSpace(saved.Item2) ? saved.Item1.Trim() : saved.Item2.Trim();
-        snippet.Metadata.Description = saved.Item3;
-        snippet.Body = saved.Item4.Replace("\r\n", "\n").Split('\n');
+        var stored = (snippet.Metadata.Shortcode, snippet.Metadata.Title, snippet.Metadata.Description, snippet.Body);
+        var isNew = string.IsNullOrEmpty(snippet.Metadata.Id);
+        var written = (Shortcode: saved.Item1.Trim(), Title: string.IsNullOrWhiteSpace(saved.Item2) ? saved.Item1.Trim() : saved.Item2.Trim(),
+            Description: saved.Item3, Body: saved.Item4.Replace("\r\n", "\n"));
+        var opening = _openings;
         _saving = true;
+        _doing = $"Saving '{saved.Item1.Trim()}'";
         try
         {
-            await SnippetStore.SaveAsync(snippet);
+            if (!isNew && !ReferenceEquals(snippet, _neverStored) && !await MayReplaceAsync(snippet, written)) return false;
+            snippet.Metadata.Shortcode = written.Shortcode;
+            snippet.Metadata.Title = written.Title;
+            snippet.Metadata.Description = written.Description;
+            snippet.Body = written.Body.Split('\n');
+            await SayWhenSlowAsync(SnippetStore.SaveAsync(snippet));
+            _neverStored = null;
+            _unanswered.RemoveWhere(u => u.Id == snippet.Metadata.Id);
+            _lost = null;
+            if (_openings == opening && IsSelected(snippet)) _openedAs = written;
             _status = $"Saved '{snippet.Metadata.Shortcode}'.";
             Diagnostics.Log(DiagnosticLevel.Info, "snippets", _status);
-            if (ReferenceEquals(_selected, snippet)) _baseline = saved;   // another snippet opened meanwhile keeps its own baseline
+            if (_openings == opening && ReferenceEquals(_selected, snippet)) _baseline = saved;   // another snippet opened meanwhile keeps its own baseline
             await RefreshAsync();   // keeps the buffers while they still differ from what was saved
+            return true;
         }
         catch (Exception ex)
         {
-            _status = $"Save failed: {ex.Message}";   // the draft and its baseline are untouched
+            // The draft and its baseline are untouched; the list goes on showing what is stored (PO-2).
+            (snippet.Metadata.Shortcode, snippet.Metadata.Title, snippet.Metadata.Description, snippet.Body) = stored;
+            if (isNew) _neverStored = snippet;
+            if (snippet.Metadata.Id is { } tried) _unanswered.Add((tried, written));
+            _status = FailureText("Save", ex);
             Diagnostics.Log(DiagnosticLevel.Error, "snippets", _status);
+            if (ex is UnansweredException) _lost = LostSave(snippet, written, saved, opening);
+            return false;
         }
         finally
         {
             _saving = false;
+            _doing = null;
         }
+    }
+
+    private LostChange LostSave(WebSnippet snippet, (string, string, string, string) asked, (string, string, string, string) typed, int opening)
+    {
+        var id = snippet.Metadata.Id;
+        var before = ReferenceEquals(snippet, _neverStored) ? default : FieldsOf(snippet);   // put back above: as it was stored
+        WebSnippet? Now(IReadOnlyList<WebSnippet> all) => all.FirstOrDefault(s => s.Metadata.Id == id);
+        return new(
+            all => Now(all) is { } now ? FieldsOf(now) == asked ? true : FieldsOf(now) == before ? false : null : false,
+            all =>
+            {
+                if (ReferenceEquals(_neverStored, snippet)) _neverStored = null;
+                if (_selected?.Metadata.Id != id || _openings != opening) return;   // opened again since: that text is not the one that was sent
+                _selected = Now(all);
+                _openedAs = asked;
+                _baseline = typed;   // anything typed since stays a draft
+            },
+            $"Saved '{asked.Item1}'.",
+            $"'{asked.Item1}' was not saved, because the connection was lost first. Save it again.");
+    }
+
+    /// <summary>The snippet as it is stored; not known when it cannot be read, and then a save or a delete says itself what is wrong.</summary>
+    private async Task<(bool Known, WebSnippet? Now)> StoredNowAsync(string id)
+    {
+        try
+        {
+            var read = SnippetStore.GetByIdAsync(id);
+            await SayWhenSlowAsync(read);
+            return (true, await read);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log(DiagnosticLevel.Warn, "snippets", $"The stored snippet could not be read: {ex.Message}");
+            return (false, null);
+        }
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, CB-5: the last save won, and nobody learned that the other window's text was gone. The snippet is read once more
+    /// right before the save; when it is not what was opened, the person saving decides. What is stored may also be this page's own: a save
+    /// that arrived and whose answer was lost.
+    /// </summary>
+    private async Task<bool> MayReplaceAsync(WebSnippet snippet, (string, string, string, string) written)
+    {
+        var opened = _openedAs;   // before the wait: another snippet can be opened meanwhile
+        var id = snippet.Metadata.Id!;
+        var (known, now) = await StoredNowAsync(id);
+        if (!known) return true;
+        if (now != null && FieldsOf(now) is var stored && (stored == opened || stored == written || _unanswered.Contains((id, stored)))) return true;
+        var name = $"“{opened.Item1}”";
+        if (now == null)
+        {
+            return await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Deleted meanwhile",
+                Message = $"{name} was deleted in another window or browser after you opened it. Save it again?",
+                ConfirmLabel = "Save again",
+            });
+        }
+        var choice = await Dialogs.ChooseAsync(new DialogRequest
+        {
+            Title = "Changed meanwhile",
+            Message = $"{name} was changed in another window or browser after you opened it. Save yours in its place, or drop your changes and show the other version?",
+            ConfirmLabel = "Save mine",
+            AlternateLabel = "Show the other version",
+            Destructive = true,
+        });
+        if (choice == DialogChoice.Alternate)
+        {
+            if (!IsSelected(snippet) && !await ConfirmLeaveDraftAsync()) return false;   // another one was opened during the wait
+            _selected = now;
+            LoadEditFields(now);
+            _status = $"This is '{now.Metadata.Shortcode}' as it was saved in the other window.";
+            await RefreshAsync();
+        }
+        return choice == DialogChoice.Confirm;
     }
 
     private async Task DeleteAsync()
     {
-        if (_selected == null || _selected.IsBuiltIn || string.IsNullOrEmpty(_selected.Metadata.Id)) return;
-        // Spec 041 (R59, FR-086): deleting asks first, in the app.
-        if (!await Dialogs.ConfirmAsync(new DialogRequest
-        {
-            Title = "Delete snippet",
-            Message = $"Delete the snippet “{_selected.Metadata.Shortcode}”? This cannot be undone.",
-            ConfirmLabel = "Delete",
-            Destructive = true,
-        })) return;
+        // The snippet the question names is the one that goes: another one can be opened while the store works.
+        if (_askingToDelete || _selected is not { IsBuiltIn: false, Metadata: { Id: { Length: > 0 } id, Shortcode: var code } } || StillBusy()) return;
+        _askingToDelete = true;
         try
         {
-            await SnippetStore.DeleteAsync(_selected.Metadata.Id!);
-            _status = $"Deleted '{_selected.Metadata.Shortcode}'.";
+            // Spec 041 (R59, FR-086): deleting asks first, in the app.
+            if (!await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Delete snippet",
+                Message = $"Delete the snippet “{code}”? This cannot be undone.",
+                ConfirmLabel = "Delete",
+                Destructive = true,
+            }) || StillBusy()) return;
+        }
+        finally { _askingToDelete = false; }
+        _doing = $"Deleting '{code}'";
+        try
+        {
+            // CB-5: another window may have deleted it already; then only its row is left to go.
+            var (known, now) = await StoredNowAsync(id);
+            var there = !known || now != null;
+            if (there) await SayWhenSlowAsync(SnippetStore.DeleteAsync(id));
+            _status = there ? $"Deleted '{code}'." : $"'{code}' was already deleted.";
             Diagnostics.Log(DiagnosticLevel.Info, "snippets", _status);
-            _selected = null;
-            _baseline = default;
+            _all = _all.Where(s => s.Metadata.Id != id).ToArray();   // also when the list cannot be read again
+            _lost = null;
+            var open = Close(id);
             await RefreshAsync();
+            if (open && _selected == null) await FocusListAsync();   // else another snippet was opened meanwhile, and has the keyboard
         }
         catch (Exception ex)
         {
-            _status = $"Delete failed: {ex.Message}";
+            _status = FailureText("Delete", ex);
+            Diagnostics.Log(DiagnosticLevel.Error, "snippets", _status);
+            if (ex is UnansweredException)
+                _lost = new(all => all.All(s => s.Metadata.Id != id), now => { if (Close(id)) _ = FocusListAsync(); }, $"Deleted '{code}'.",
+                    $"'{code}' was not deleted, because the connection was lost first. Delete it again.");
         }
+        finally { _doing = null; }
+    }
+
+    /// <summary>The form of a deleted snippet goes. False: another one is open.</summary>
+    private bool Close(string id)
+    {
+        if (_selected?.Metadata.Id != id) return false;
+        _selected = null;
+        _baseline = default;
+        return true;
     }
 
     /// <summary>Spec 047 (UX-002): what the page says for a file with no snippet in it.</summary>
@@ -574,6 +856,8 @@
     private async Task OnImportAsync(InputFileChangeEventArgs e)
     {
         var name = e.File?.Name ?? "the file";
+        WebSnippet? imported = null;
+        if (StillBusy()) return;
         try
         {
             var file = e.File!;
@@ -597,8 +881,15 @@
             snippet.Metadata.Id = null;
             snippet.Body ??= Array.Empty<string>();
             snippet.Variables ??= Array.Empty<WebSnippetVariable>();
-            await SnippetStore.SaveAsync(snippet);
-            _status = $"Imported '{snippet.Metadata.Shortcode}'.";
+            // UI test 2026-12-29, SN-1: a second snippet of that shortcode is said, not left for the person to find.
+            var taken = _all.Any(s => !s.IsReadOnly && s.Metadata.Kind == snippet.Metadata.Kind
+                                      && string.Equals(s.Metadata.Shortcode, snippet.Metadata.Shortcode, StringComparison.OrdinalIgnoreCase));
+            imported = snippet;
+            _doing = $"Importing '{snippet.Metadata.Shortcode}'";
+            await SayWhenSlowAsync(SnippetStore.SaveAsync(snippet));
+            _lost = null;
+            _status = $"Imported '{snippet.Metadata.Shortcode}'."
+                + (taken ? " Another of your snippets uses this shortcode too, and both are kept; change one to tell them apart." : "");
             Diagnostics.Log(DiagnosticLevel.Info, "snippets", _status);
             await RefreshAsync();
         }
@@ -610,10 +901,14 @@
         }
         catch (Exception ex)
         {
-            _status = $"Import failed: {ex.Message}";
+            _status = ex is UnansweredException ? LostAnswer.OfSnippetImport : FailureText("Import", ex);
+            if (ex is UnansweredException && imported is { Metadata: { Id: { } id, Shortcode: var code } })
+                _lost = new(all => all.Any(s => s.Metadata.Id == id), _ => { }, $"Imported '{code}'.",
+                    $"'{code}' was not imported, because the connection was lost first. Import it again.");
         }
         finally
         {
+            _doing = null;
             StateHasChanged();
         }
     }
@@ -640,6 +935,8 @@
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeStateChanged;
         if (_ui != null)
         {
             try { await _ui.DisposeAsync(); }

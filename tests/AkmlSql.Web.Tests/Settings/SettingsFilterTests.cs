@@ -68,6 +68,30 @@ public sealed class SettingsFilterTests
         Assert.Contains(SettingsCatalog.Entries.Where(filter.Matches), e => e.Id == "theme");
     }
 
+    // UI test 2026-12-29, AI-21: people search for the service they use, not for the word "agent".
+    [Theory]
+    [InlineData("api key")]
+    [InlineData("API keys")]
+    [InlineData("template")]
+    [InlineData("endpoint")]
+    [InlineData("chatgpt")]
+    public void The_ai_agents_are_found_by_the_words_people_use(string text)
+    {
+        Assert.Equal(1, new SettingsFilter(text).MatchCount("ai-assistance"));
+    }
+
+    [Fact]
+    public void The_ai_agents_are_found_by_the_name_of_every_template()
+    {
+        var agents = SettingsCatalog.Find("ai-providers")!;
+
+        Assert.All(AkmlSql.Core.Config.AiProviderTemplates.All, t =>
+        {
+            Assert.True(new SettingsFilter(t.Name).Matches(agents), t.Name);
+            Assert.True(new SettingsFilter(t.Id).Matches(agents), t.Id);
+        });
+    }
+
     [Fact]
     public void An_empty_filter_is_inactive_and_matches_everything()
     {

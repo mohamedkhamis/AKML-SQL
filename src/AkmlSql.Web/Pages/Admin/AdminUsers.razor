@@ -10,8 +10,17 @@
     administrator does and is not offered on your own row (TA10).
     Live QA cycle 2 (C1-C2): an account above this administrator, or the owner's, shows a note instead of actions that would be
     refused, and the administrator's own row offers only Edit. Below 1024 px each row is a labelled card (QA-01).
+    UI test 2026-12-29: colleagues change the same accounts while the page is open. Refresh reads the list again and the box
+    finds a status (AD-15); every refusal reads it again too (AD-9); a role is never shown as its id (AD-14); a row keeps its
+    element, and the focus stays with its person or goes to the box, never to someone else's button (AD-12), which
+    names its person (AD-27). Every temporary password stays until its own Done, or until its account is deleted (AD-28); the
+    delete dialog says all that is erased and handed over (AD-13), and sets disabled recipients apart (AD-31).
+    ER-5: 500 accounts were one table of 500 rows, in name order only, drawn again for every key in the box. The list has pages of
+    50, every column sorts it, and the number of users found stands beside the box.
 *@
+@using System.Text.RegularExpressions
 @using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
 @using AkmlSql.Web.Services
 @using AkmlSql.Web.Shared.Admin
 @implements IAsyncDisposable
@@ -22,47 +31,80 @@
 @inject IEngineBridge Bridge
 @inject IJSRuntime JS
 
-<AdminPage PageId="users" Title="Users">
-    <div class="akml-page-actions">
+<AdminPage PageId="users" Title="Users" OnAvailable="LoadAsync">
+    <div class="akml-page-actions" @ref="_tools">
         <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-user-add" @onclick="() => OpenEditor(null)">
             <Icon Name="plus" /><span>Add user</span>
         </button>
         <input type="search" class="akml-input akml-admin-search" data-testid="admin-user-search" aria-label="Find a user"
-               placeholder="Find a user" autocomplete="off" spellcheck="false" @bind="_search" @bind:event="oninput" />
+               placeholder="Find a user" autocomplete="off" spellcheck="false" @bind="_search" @bind:event="oninput" @bind:after="SearchedAsync" />
+        <button type="button" class="akml-btn" data-testid="admin-users-refresh" aria-disabled="@(_refreshing ? "true" : null)" @onclick="RefreshAsync">
+            <Icon Name="refresh-cw" /><span>Refresh</span>
+        </button>
+        <label class="akml-admin-sortby">
+            <span>Sort by</span>
+            <select class="akml-select" data-testid="admin-users-sort" value="@SortValue(_sort, _descending)" @onchange="SortChosen">
+                @foreach (var (column, name, up, down) in Columns)
+                {
+                    <option @key="@SortValue(column, false)" value="@SortValue(column, false)">@name, @up</option>
+                    <option @key="@SortValue(column, true)" value="@SortValue(column, true)">@name, @down</option>
+                }
+            </select>
+        </label>
+        @if (_loaded)
+        {
+            @* What is seen follows every key; what is said waits until the typing stops. *@
+            <span class="akml-hint" aria-hidden="true" data-testid="admin-users-count">@CountText</span>
+            <span class="akml-visually-hidden" role="status" data-testid="admin-users-count-said">@_countSaid</span>
+        }
     </div>
 
     @if (_message != null)
     {
-        <p class="akml-field-error" role="alert" data-testid="admin-users-message">@_message</p>
+        @* No alert role: the same words are a notification, which is seen from every row and announced (AD-12). *@
+        <p class="akml-field-error" data-testid="admin-users-message">@_message</p>
     }
 
-    @if (_temporary is { } temp)
+    <TemporaryPasswordLock @ref="_lock" Usernames="NotCopied" />
+    @foreach (var temp in _temporaries)
     {
-        <div class="akml-admin-temporary" role="status" data-testid="admin-user-temp">
-            <p>Temporary password for <strong>@temp.Username</strong> — shown only now. They must change it when they sign in.</p>
+        var name = _users.FirstOrDefault(u => u.Id == temp.UserId)?.Username ?? temp.Username;
+        <div @key="temp" class="akml-admin-temporary" role="status" data-testid="admin-user-temp" @onkeydown="_press.Keys">
+            <p>Temporary password for <strong>@name</strong> — shown only now. They must change it when they sign in.</p>
             <code class="akml-admin-temporary-value" data-testid="admin-user-temp-password">@temp.Password</code>
-            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-user-temp-copy" @ref="_tempCopy" @onclick="CopyAsync">Copy</button>
-            <button type="button" class="akml-btn akml-btn--compact akml-btn--ghost" data-testid="admin-user-temp-done" @onclick="() => _temporary = null">Done</button>
-            @if (_copied) { <span class="akml-hint">Copied.</span> }
+            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-user-temp-copy" aria-label="@($"Copy the temporary password of {name}")" @ref="temp.CopyButton" @onclick="() => CopyAsync(temp)">Copy</button>
+            <button type="button" class="akml-btn akml-btn--compact akml-btn--ghost" data-testid="admin-user-temp-done" aria-label="@($"Done with the temporary password of {name}")" @onclick="e => CloseTemporary(temp, e)">Done</button>
+            @if (temp.Copied) { <span class="akml-hint">Copied.</span> }
         </div>
     }
 
-    <div class="akml-admin-table-wrap">
+    <ListState Loaded="_loaded" Error="@_loadError" OnRetry="LoadAsync" TestId="admin-users">
+    @if (_rows.Length > PageSize) { <div @ref="_top" class="akml-admin-pager-top">@Pager(top: true)</div> }
+    <div class="akml-admin-table-wrap" @ref="_table" @onkeydown="_press.Keys">
         <table class="akml-table akml-table--stack" data-testid="admin-users">
             <thead>
                 <tr>
-                    <th scope="col">Name</th><th scope="col">Username</th><th scope="col">Roles</th><th scope="col">Status</th>
-                    <th scope="col">Last sign-in (@AdminTime.Zone)</th><th scope="col">Sessions</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th>
+                    @foreach (var (column, name, _, _) in Columns)
+                    {
+                        <th @key="column" scope="col" aria-sort="@(_sort != column ? null : _descending ? "descending" : "ascending")">
+                            <button type="button" class="akml-sort" data-testid="@($"admin-users-sort-{column.ToString().ToLowerInvariant()}")" @onclick="e => SortBy(column, e)">
+                                <span>@name</span><Icon Name="@(_sort != column ? "arrow-up-down" : _descending ? "arrow-down" : "arrow-up")" Size="12" Class="@(_sort != column ? "akml-sort-none" : null)" />
+                            </button>
+                        </th>
+                    }
+                    <th scope="col"><span class="akml-visually-hidden">Actions</span></th>
                 </tr>
             </thead>
             <tbody>
-                @foreach (var user in Visible)
+                @foreach (var user in OnPage)
                 {
                     var id = user.Id;
-                    <tr data-testid="@($"admin-user-{id}")">
-                        <td data-label="Name">@user.DisplayName@if (user.IsOwner) {<span class="akml-hint"> (owner)</span>}</td>
-                        <td data-label="Username" class="akml-admin-break">@user.Username</td>
-                        <td data-label="Roles">@RoleNames(user)</td>
+                    var who = NameFor(user);
+                    var busy = _running.Contains(id) ? "true" : null;
+                    <tr @key="user.Id" data-testid="@($"admin-user-{id}")">
+                        <td data-label="Name" class="akml-admin-person"><span dir="auto">@Breakable(user.DisplayName)</span>@if (user.IsOwner) {<span class="akml-hint"> (owner)</span>}</td>
+                        <td data-label="Username" class="akml-admin-username">@Breakable(user.Username)</td>
+                        <td data-label="Roles"><NameList Names="RoleNames(user)" /></td>
                         <td data-label="Status" data-testid="@($"admin-user-status-{id}")">@StatusText(user)</td>
                         <td data-label="Last sign-in (@AdminTime.Zone)" class="akml-admin-nowrap">@AdminTime.Stamp(user.LastSignInUtc)</td>
                         <td data-label="Sessions">@user.ActiveSessions</td>
@@ -76,30 +118,30 @@
                                 }
                                 else
                                 {
-                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-edit-{id}")" @onclick="() => OpenEditor(user)">Edit…</button>
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-edit-{id}")" aria-label="@($"Edit {who}")" aria-disabled="@busy" @onclick="e => OpenEditor(user, e)">Edit…</button>
                                 }
                                 @* Enable and Unlock are refused on an account above this administrator too (code review of PR #262). *@
                                 @if (user.Status == UserStatuses.Disabled)
                                 {
                                     @if (note == null)
                                     {
-                                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-enable-{id}")" @onclick="() => RunAsync(UserAdminActions.Enable, user)">Enable</button>
+                                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-enable-{id}")" aria-label="@($"Enable {who}")" aria-disabled="@busy" @onclick="e => PressAsync(UserAdminActions.Enable, user, e)">Enable</button>
                                     }
                                 }
                                 else if (note == null && !self)
                                 {
-                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-disable-{id}")" @onclick="() => DisableAsync(user)">Disable</button>
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-disable-{id}")" aria-label="@($"Disable {who}")" aria-disabled="@busy" @onclick="e => DisableAsync(user, e)">Disable…</button>
                                 }
                                 @if (user.LockedUntilUtc != null && note == null)
                                 {
-                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-unlock-{id}")" @onclick="() => RunAsync(UserAdminActions.Unlock, user)">Unlock</button>
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-unlock-{id}")" aria-label="@($"Unlock {who}")" aria-disabled="@busy" @onclick="e => PressAsync(UserAdminActions.Unlock, user, e)">Unlock</button>
                                 }
                                 @if (note == null && !self)
                                 {
-                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-reset-{id}")" disabled="@_resetting" @onclick="() => ResetAsync(user)">Reset password…</button>
-                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-require-{id}")" @onclick="() => RunAsync(UserAdminActions.RequirePasswordChange, user)">Require password change</button>
-                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-signout-{id}")" @onclick="() => SignOutAsync(user)">Sign out everywhere</button>
-                                    <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="@($"admin-user-delete-{id}")" @onclick="() => OpenDelete(user)">Delete…</button>
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-reset-{id}")" aria-label="@($"Reset password of {who}")" aria-disabled="@busy" @onclick="e => ResetAsync(user, e)">Reset password…</button>
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-require-{id}")" aria-label="@($"Require password change for {who}")" aria-disabled="@busy" @onclick="e => RequireChangeAsync(user, e)">Require password change…</button>
+                                    <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-user-signout-{id}")" aria-label="@($"Sign out everywhere: {who}")" aria-disabled="@busy" @onclick="e => SignOutAsync(user, e)">Sign out everywhere…</button>
+                                    <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="@($"admin-user-delete-{id}")" aria-label="@($"Delete {who}")" aria-disabled="@busy" @onclick="e => OpenDelete(user, e)">Delete…</button>
                                 }
                                 @if (self)
                                 {
@@ -112,14 +154,16 @@
             </tbody>
         </table>
     </div>
-    @if (_users.Length > 0 && !Visible.Any())
+    @if (_rows.Length > PageSize) { @Pager(top: false) }
+    @if (_users.Length > 0 && _rows.Length == 0)
     {
         <p class="akml-hint" role="status" data-testid="admin-users-nomatch">No user matches “@_search.Trim()”.</p>
     }
+    </ListState>
 
     @if (_editing)
     {
-        <UserEditorDialog User="_editUser" Roles="_roles" OnSaved="OnSavedAsync" OnCancel="() => _editing = false" />
+        <UserEditorDialog User="_editUser" Roles="_roles" OnSaved="OnSavedAsync" OnRefused="LoadAsync" OnCancel="CloseEditor" />
     }
 
     @if (_deleting is { } doomed)
@@ -131,25 +175,50 @@
                     <h2 id="user-delete-title" class="akml-dialog-title">Delete @doomed.Username?</h2>
                 </div>
                 <div class="akml-dialog-body">
-                    <p id="user-delete-text" class="akml-admin-dialog-text">The account is removed and its sessions end. This cannot be undone. Its history stays until retention removes it; it is shown as "@doomed.Username (deleted account)".</p>
+                    <div id="user-delete-text" class="akml-admin-delete-text">
+                        <p>The account is removed and its sessions end. This cannot be undone.</p>
+                        <ul>
+                            <li>Their snippets, format styles, settings and personal connections are erased.</li>
+                            @if (LibraryAvailable)
+                            {
+                                <li>Shared folders they own become yours.</li>
+                            }
+                            <li>Their history stays until retention removes it; it is shown as "@doomed.Username (deleted account)".</li>
+                        </ul>
+                    </div>
                     @if (LibraryAvailable)
                     {
-                        <fieldset class="akml-admin-choice" data-testid="admin-user-delete-choice">
+                        <fieldset @ref="_deleteChoice" class="akml-admin-choice" data-testid="admin-user-delete-choice">
                             <legend>Their private saved queries</legend>
                             <label class="akml-field-inline">
-                                <input type="radio" name="private-queries" data-testid="admin-user-delete-transfer" checked="@(_queryChoice == QueryChoice.Transfer)" @onchange="() => _queryChoice = QueryChoice.Transfer" />
+                                <input type="radio" name="private-queries" data-testid="admin-user-delete-transfer" checked="@(_queryChoice == QueryChoice.Transfer)" @onchange="() => Choose(QueryChoice.Transfer)" />
                                 Transfer private queries to…
                             </label>
                             <select class="akml-select" data-testid="admin-user-delete-to" aria-label="Transfer private queries to" disabled="@(_queryChoice == QueryChoice.Delete)"
-                                    value="@_transferTo" @onchange="ChooseRecipient">
+                                    aria-invalid="@(RecipientMissing ? "true" : null)" aria-describedby="@(RecipientMissing ? "user-delete-message" : RecipientDisabled ? "user-delete-to-disabled" : null)" value="@_transferTo" @onchange="ChooseRecipient">
                                 <option value="">Choose a user</option>
-                                @foreach (var u in _users.Where(u => u.Id != doomed.Id && u.Status != UserStatuses.Deleted))
+                                @{ var recipients = InNameOrder.Where(u => u.Id != doomed.Id && u.Status != UserStatuses.Deleted).ToLookup(u => u.Status == UserStatuses.Disabled); }
+                                @foreach (var u in recipients[false])
                                 {
-                                    <option value="@u.Id">@u.DisplayName (@u.Username)</option>
+                                    <option @key="u.Id" dir="auto" value="@u.Id">@u.DisplayName (@u.Username)</option>
+                                }
+                                @* The engine lets a disabled account receive them: it can be enabled again (data-model §1.3). *@
+                                @if (recipients[true].Any())
+                                {
+                                    <optgroup label="Disabled accounts">
+                                        @foreach (var u in recipients[true])
+                                        {
+                                            <option @key="u.Id" dir="auto" value="@u.Id">@u.DisplayName (@u.Username)</option>
+                                        }
+                                    </optgroup>
                                 }
                             </select>
+                            @if (RecipientDisabled)
+                            {
+                                <span id="user-delete-to-disabled" class="akml-hint" role="status" data-testid="admin-user-delete-to-disabled">This account is disabled. They can't open the queries until it is enabled again.</span>
+                            }
                             <label class="akml-field-inline">
-                                <input type="radio" name="private-queries" data-testid="admin-user-delete-queries" checked="@(_queryChoice == QueryChoice.Delete)" @onchange="() => _queryChoice = QueryChoice.Delete" />
+                                <input type="radio" name="private-queries" data-testid="admin-user-delete-queries" checked="@(_queryChoice == QueryChoice.Delete)" @onchange="() => Choose(QueryChoice.Delete)" />
                                 Delete them
                             </label>
                             <span class="akml-hint">Deleted queries cannot be recovered.</span>
@@ -157,12 +226,12 @@
                     }
                     @if (_deleteMessage != null)
                     {
-                        <p class="akml-field-error" role="alert" data-testid="admin-user-delete-message">@_deleteMessage</p>
+                        <p id="user-delete-message" class="akml-field-error" role="alert" data-testid="admin-user-delete-message">@_deleteMessage</p>
                     }
                 </div>
                 <div class="akml-dialog-footer">
-                    <button type="button" class="akml-btn" data-testid="admin-user-delete-cancel" @ref="_deleteCancel" @onclick="CloseDelete">Cancel</button>
-                    <button type="button" class="akml-btn akml-btn--danger" data-testid="admin-user-delete-confirm" @onclick="DeleteAsync">Delete</button>
+                    <button type="button" class="akml-btn" data-testid="admin-user-delete-cancel" @ref="_deleteCancel" aria-disabled="@(_deleteBusy ? "true" : null)" @onclick="CancelDelete">Cancel</button>
+                    <button type="button" class="akml-btn akml-btn--danger" data-testid="admin-user-delete-confirm" aria-disabled="@(_deleteBusy ? "true" : null)" @onclick="DeleteAsync">Delete</button>
                 </div>
             </div>
         </div>
@@ -175,9 +244,24 @@
     private UserDto[] _users = Array.Empty<UserDto>();
     private IReadOnlyList<RoleDto> _roles = Array.Empty<RoleDto>();
     private string? _message;
-    private (string Username, string Password)? _temporary;
-    private bool _copied;
-    private bool _resetting;
+    private bool _loaded;
+    private string? _loadError;
+    /// <summary>The temporary passwords given on this page and not yet dismissed, in the order they were given (AD-28).</summary>
+    private readonly List<TemporaryPassword> _temporaries = new();
+    private readonly List<string> _resetting = new();   // whose new password is on its way and was seen by nobody yet
+    private TemporaryPasswordLock? _lock;
+    /// <summary>Whose temporary passwords would be lost with the page (CC-7).</summary>
+    private string[] NotCopied => _temporaries.Where(t => !t.Copied).Select(t => t.Username).Concat(_resetting).Distinct().ToArray();
+    private bool _refreshing;
+    private int _load;
+    private readonly OnePress _press = new();   // Disable takes the place of Enable, and the next password that of the one before
+    /// <summary>The accounts with an action on its way: a second press on one sends nothing (AD-12).</summary>
+    private readonly HashSet<string> _running = new(StringComparer.Ordinal);
+    /// <summary>The display names more than one account has: their buttons say the username too (AD-27).</summary>
+    private HashSet<string> _sharedNames = new();
+    /// <summary>The account the keyboard was on; after the next render the focus returns to it if the change took it away.</summary>
+    private string? _refocus;
+    private string? _unanswered;   // the account whose last action got no answer (CC-2)
     private bool _editing;
     private UserDto? _editUser;
     private UserDto? _deleting;
@@ -188,9 +272,38 @@
     // Tab trap (TA3 part C). The flag alone stops a second click.
     private bool _deleteBusy;
     private string _search = string.Empty;
+
+    // The list as it is shown (ER-5): the users the box finds, in the chosen order (Arrange), and the page of them.
+    private const int PageSize = 50;
+    private enum Column { Name, Username, Roles, Status, SignIn, Sessions }
+    private static readonly (Column Column, string Name, string Up, string Down)[] Columns =
+    {
+        (Column.Name, "Name", "A to Z", "Z to A"), (Column.Username, "Username", "A to Z", "Z to A"), (Column.Roles, "Roles", "A to Z", "Z to A"),
+        (Column.Status, "Status", "A to Z", "Z to A"), (Column.SignIn, $"Last sign-in ({AdminTime.Zone})", "oldest first", "newest first"),
+        (Column.Sessions, "Sessions", "fewest first", "most first"),
+    };
+    private UserDto[] _rows = Array.Empty<UserDto>();
+    private int _page;
+    private Column _sort;
+    private bool _descending;
+    private string? _countSaid;
+    private int _counting;
+    private string? _showFromTop;
+    private IJSObjectReference? _pages;
     private IJSObjectReference? _ui;
-    private ElementReference _tempCopy, _deletePanel, _deleteCancel;
-    private bool _focusTemporary, _deleteOpened, _deleteClosed, _deleteStashed;
+    private ElementReference _deletePanel, _deleteCancel, _deleteChoice, _tools, _table, _top;
+    private TemporaryPassword? _focusTemporary;
+    private bool _deleteOpened, _deleteClosed, _deleteStashed, _focusChoice;
+    private DialogRequest? _question;
+
+    private sealed class TemporaryPassword(string userId, string username, string password)
+    {
+        public string UserId { get; } = userId;
+        public string Username { get; } = username;
+        public string Password { get; } = password;
+        public bool Copied { get; set; }
+        public ElementReference CopyButton;
+    }
 
     private bool LibraryAvailable => Bridge.Advertises("library.v1");
 
@@ -201,36 +314,158 @@
     /// <summary>The signed-in administrator's own row: Delete is not offered there (TA10).</summary>
     private bool IsMe(UserDto user) => Team.Account?.UserId is { } me && string.Equals(me, user.Id, StringComparison.Ordinal);
 
-    /// <summary>The users in name order, narrowed by the box to those whose name, username, email or role holds its text (TA4).</summary>
-    private IEnumerable<UserDto> Visible
+    private IEnumerable<UserDto> InNameOrder =>
+        _users.OrderBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase).ThenBy(u => u.Username, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The account chosen to receive the private queries is disabled (AD-31).</summary>
+    private bool RecipientDisabled =>
+        _queryChoice == QueryChoice.Transfer && _users.Any(u => u.Id == _transferTo && u.Status == UserStatuses.Disabled);
+
+    /// <summary>Delete was pressed, or refused, without an account to receive the private queries (AD-34).</summary>
+    private bool RecipientMissing => _deleteMessage != null && _queryChoice == QueryChoice.Transfer && _transferTo.Length == 0;
+
+    /// <summary>The users narrowed by the box to those whose name, username, email, role or status holds its text (TA4, AD-15), in the
+    /// chosen order; two that are equal in it stand in name order. After every change of the users, the box or the order.</summary>
+    private void Arrange()
+    {
+        var text = _search.Trim();
+        var found = text.Length == 0 ? InNameOrder : InNameOrder.Where(u =>
+            u.DisplayName.Contains(text, StringComparison.CurrentCultureIgnoreCase)
+            || u.Username.Contains(text, StringComparison.OrdinalIgnoreCase)
+            || (u.Email?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false)
+            || RoleText(u).Contains(text, StringComparison.CurrentCultureIgnoreCase)
+            || HasWord(StatusText(u), text));
+        _rows = (_sort switch
+        {
+            Column.Username => Sorted(found, u => u.Username, StringComparer.OrdinalIgnoreCase),
+            Column.Roles => Sorted(found, RoleText, StringComparer.CurrentCultureIgnoreCase),
+            Column.Status => Sorted(found, StatusText, StringComparer.CurrentCultureIgnoreCase),
+            Column.SignIn => Sorted(found, u => u.LastSignInUtc ?? DateTimeOffset.MinValue),   // never is before every time
+            Column.Sessions => Sorted(found, u => u.ActiveSessions),
+            _ => Sorted(found, u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase),
+        }).ToArray();
+        _page = Math.Clamp(_page, 0, Math.Max(0, (_rows.Length - 1) / PageSize));
+    }
+
+    private IEnumerable<UserDto> Sorted<T>(IEnumerable<UserDto> users, Func<UserDto, T> by, IComparer<T>? comparer = null) =>
+        _descending ? users.OrderByDescending(by, comparer) : users.OrderBy(by, comparer);
+
+    private ArraySegment<UserDto> OnPage => new(_rows, Math.Min(_page * PageSize, _rows.Length), Math.Clamp(_rows.Length - _page * PageSize, 0, PageSize));
+
+    /// <summary>The page with this account, when the box finds it; otherwise the page stays.</summary>
+    private void ShowPageOf(string id)
+    {
+        var at = Array.FindIndex(_rows, u => u.Id == id);
+        if (at >= 0) _page = at / PageSize;
+    }
+
+    private string CountText
     {
         get
         {
-            var ordered = _users.OrderBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase).ThenBy(u => u.Username, StringComparer.OrdinalIgnoreCase);
-            var text = _search.Trim();
-            return text.Length == 0 ? ordered : ordered.Where(u =>
-                u.DisplayName.Contains(text, StringComparison.CurrentCultureIgnoreCase)
-                || u.Username.Contains(text, StringComparison.OrdinalIgnoreCase)
-                || (u.Email?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false)
-                || RoleNames(u).Contains(text, StringComparison.CurrentCultureIgnoreCase));
+            var all = _users.Length == 1 ? "1 user" : $"{_users.Length:N0} users";
+            return _search.Trim().Length == 0 ? all : $"{_rows.Length:N0} of {all}";
         }
     }
 
-    protected override async Task OnInitializedAsync()
+    private async Task SearchedAsync()
     {
-        if (!AdminPages.Allows(Team, "users")) return;
-        var roles = await Admin.RolesAsync();
-        _roles = roles.Roles;
-        await LoadAsync();
+        _page = 0;
+        Arrange();
+        var turn = ++_counting;
+        await Task.Delay(700);
+        if (turn == _counting) SayCount();
+    }
+
+    /// <summary>Nothing when nobody is found: "No user matches" says it.</summary>
+    private void SayCount() => _countSaid = _rows.Length == 0 && _users.Length > 0 ? null : CountText;
+
+    /// <summary>One press sorts by the column, the next one the other way round. A double click is one press.</summary>
+    private void SortBy(Column column, MouseEventArgs click)
+    {
+        if (!_press.IsRest(click)) SortBy(column, _sort == column && !_descending);
+    }
+
+    private void SortBy(Column column, bool descending)
+    {
+        (_sort, _descending, _page) = (column, descending, 0);
+        Arrange();
+    }
+
+    private static string SortValue(Column column, bool descending) => $"{column}{(descending ? "-down" : "")}";
+
+    private void SortChosen(ChangeEventArgs e)
+    {
+        var value = e.Value?.ToString();
+        foreach (var (column, _, _, _) in Columns)
+            foreach (var descending in new[] { false, true })
+                if (SortValue(column, descending) == value) SortBy(column, descending);
+    }
+
+    private RenderFragment Pager(bool top) => @<AdminPager TestId="@(top ? "admin-users-top-" : "admin-users-")" Label="@(top ? "Pages of users" : "Pages of users, below the table")"
+        Offset="_page * PageSize" Count="OnPage.Count" Total="_rows.Length" Announced="!top" OnTurn="to => Turn(to, top)" />;
+
+    private void Turn(string to, bool top)
+    {
+        _page = to switch { AdminPager.First => 0, AdminPager.Previous => _page - 1, AdminPager.Next => _page + 1, _ => _rows.Length };
+        Arrange();
+        if (!top) _showFromTop = to;   // the page begins above: the table is shown from there, with the focus on the same button
+    }
+
+    /// <summary>The status holds the text at the start of a word: almost every status is "Active", which "iv" should not find.</summary>
+    private static bool HasWord(string status, string text)
+    {
+        for (var at = status.IndexOf(text, StringComparison.OrdinalIgnoreCase); at >= 0; at = status.IndexOf(text, at + 1, StringComparison.OrdinalIgnoreCase))
+            if (at == 0 || !char.IsLetterOrDigit(status[at - 1])) return true;
+        return false;
+    }
+
+    /// <summary>The person as the row's buttons name them; with the username when another account has the same name (AD-27).</summary>
+    private string NameFor(UserDto user) =>
+        user.DisplayName.Length == 0 ? user.Username
+        : _sharedNames.Contains(user.DisplayName) ? $"{user.DisplayName} ({user.Username})" : user.DisplayName;
+
+    protected override void OnInitialized() => Team.Changed += OnAccountChanged;
+
+    /// <summary>
+    /// The permission went, and the refusal takes the place of the list (AdminPage): what was open about its accounts goes with it, so
+    /// it is not there again, as it was then, when the permission is back (UI test 2026-12-29, LE-2). A temporary password stays: it is
+    /// shown only once.
+    /// </summary>
+    private void OnAccountChanged() => _ = InvokeAsync(() =>
+    {
+        if (Team.HasPermission(TeamPermissions.UsersManage)) return;
+        CloseQuestion();
+        _editing = false;
+        if (_deleting != null) CloseDelete();
+        _refocus = null;   // the title of the refusal takes the focus
+        _message = null;
+        StateHasChanged();
+    });
+
+    private async Task<bool> AskAsync(DialogRequest question)
+    {
+        _question = question;
+        var sure = await Dialogs.ConfirmAsync(question);
+        if (ReferenceEquals(_question, question)) _question = null;
+        return sure;
+    }
+
+    private void CloseQuestion()
+    {
+        if (_question != null && Dialogs.Current is { } open && ReferenceEquals(open.Confirm, _question)) Dialogs.Complete(open, false);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_focusTemporary && _temporary != null)
+        if (_focusTemporary is { } temp)
         {
-            // The once-only password is above the table: focusing its Copy button brings it into view (TA5).
-            _focusTemporary = false;
-            try { await _tempCopy.FocusAsync(); } catch (InvalidOperationException) { }
+            // The once-only password is above the table: focusing its Copy button brings it into view (TA5). The question about
+            // leaving, opened while the reset was on its way, keeps the focus (CC-7).
+            _focusTemporary = null;
+            if (_temporaries.Contains(temp) && await UiAsync() is { } js)
+                try { await js.InvokeVoidAsync("focusUnlessDialog", temp.CopyButton); }
+                catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is closing */ }
         }
         if (_deleteOpened && _deleting != null)
         {
@@ -252,6 +487,43 @@
                 try { await _ui.InvokeVoidAsync("restoreFocus"); } catch (JSDisconnectedException) { }
             }
         }
+        if (_focusChoice && _deleting != null && await UiAsync() is { } module)
+        {
+            _focusChoice = false;
+            try
+            {
+                if (!await module.InvokeAsync<bool>("focusFirstInvalid", _deletePanel)) await module.InvokeVoidAsync("focusFirst", _deleteChoice);
+            }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is closing */ }
+        }
+        if (_showFromTop is { } button)
+        {
+            _showFromTop = null;
+            try
+            {
+                _pages ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-activity.js");
+                if (_pages != null) await _pages.InvokeVoidAsync("showFromTop", _top, $"[data-testid=admin-users-top-{button}]");
+            }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page works without it */ }
+        }
+        await RefocusAsync();
+    }
+
+    /// <summary>
+    /// The row that had the focus is gone, has moved or has lost the button: back to the same person's first button, else to
+    /// the box, never to the row that took its place (AD-12). Focus that is somewhere stays there.
+    /// </summary>
+    private async Task RefocusAsync()
+    {
+        if (_refocus is not { } id || _editing || _deleting != null) return;
+        _refocus = null;
+        if (await UiAsync() is not { } ui) return;
+        var row = OnPage.Any(u => u.Id == id && Reach.RowNote(u) == null);
+        try
+        {
+            await ui.InvokeVoidAsync("focusIfLost", row ? _table : _tools, row ? $"[data-testid='admin-user-{id}'] button" : "[data-testid='admin-user-search']");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is closing */ }
     }
 
     private async Task<IJSObjectReference?> UiAsync()
@@ -260,16 +532,67 @@
         catch (JSException) { return null; }
     }
 
-    private async Task LoadAsync()
+    private async Task RefreshAsync()
     {
-        var reply = await Admin.UsersAsync(new UserAdminRequest { Action = UserAdminActions.List });
-        _reach = null;
-        if (reply.Ok) _users = reply.Users;
-        else _message = reply.Message;
+        if (_refreshing) return;
+        _refreshing = true;
+        _message = null;
+        try { await LoadAsync(); }
+        finally { _refreshing = false; }
     }
 
-    private string RoleNames(UserDto user) =>
-        string.Join(", ", user.RoleIds.Select(id => _roles.FirstOrDefault(r => r.Id == id)?.Name ?? id));
+    private async Task LoadAsync()
+    {
+        var load = ++_load;
+        // The roles' names and what they allow are part of the list: without them a row shows ids and offers the wrong actions.
+        var rolesAnswer = Admin.RolesAsync();
+        var reply = await Admin.UsersAsync(new UserAdminRequest { Action = UserAdminActions.List });
+        var roles = await rolesAnswer;
+        // The two answers can be on either side of a colleague's change: read the roles once more for a role made in between.
+        if (reply.Ok && roles.Ok && reply.Users.Any(u => u.RoleIds.Any(id => roles.Roles.All(r => r.Id != id)))) roles = await Admin.RolesAsync();
+        if (load != _load) return;   // a later read is on its way
+        if (!reply.Ok || !roles.Ok)
+        {
+            _loadError = (reply.Ok ? roles.Message : reply.Message) ?? "The users could not be read.";
+            return;
+        }
+        _roles = roles.Roles;
+        _users = reply.Users;
+        _sharedNames = _users.GroupBy(u => u.DisplayName, StringComparer.CurrentCultureIgnoreCase).Where(g => g.Count() > 1)
+            .Select(g => g.Key).ToHashSet(StringComparer.CurrentCultureIgnoreCase);
+        _temporaries.RemoveAll(t => _users.All(u => u.Id != t.UserId));   // the account is deleted, and its password with it (AD-28)
+        _reach = null;
+        Arrange();
+        SayCount();
+        _loadError = null;
+        _loaded = true;
+        DeleteDialogFollows();
+        if (_unanswered == null) return;
+        _refocus = _unanswered;   // as after an answer: the button may have gone with the change
+        _unanswered = null;
+    }
+
+    /// <summary>CC-2: a deletion without an answer. The list read since knows whether it was made, or a colleague made it.</summary>
+    private void DeleteDialogFollows()
+    {
+        if (_deleting is not { } doomed) return;
+        if (_users.All(u => u.Id != doomed.Id))
+        {
+            CloseDelete();
+            Notifications.Notify(GoneText(doomed));
+        }
+        else if (LostAnswer.Is(_deleteMessage)) _deleteMessage = $"{doomed.Username} is still there. Press Delete again to delete the account.";
+    }
+
+    private string[] RoleNames(UserDto user) =>
+        user.RoleIds.Select(id => _roles.FirstOrDefault(r => r.Id == id)?.Name ?? UserEditorDialog.UnknownRole).ToArray();
+
+    /// <summary>A username, or the name of an account that was given none and shows its username: one that is wider than its
+    /// column goes on in the next line after a separator (AD-37).</summary>
+    private static RenderFragment Breakable(string name) =>
+        @<text>@foreach (var (part, at) in Regex.Split(name, "(?<=[._@-])(?![._@-]|$)").Select((p, i) => (p, i))) {if (at > 0) {<wbr />}@part}</text>;
+
+    private string RoleText(UserDto user) => string.Join(", ", RoleNames(user));
 
     private static string StatusText(UserDto user) => user.LockedUntilUtc != null
         ? $"Locked until {AdminTime.StampWithZone(user.LockedUntilUtc)}"
@@ -279,45 +602,105 @@
             _ => user.MustChangePassword ? "Active (password change due)" : "Active",
         };
 
-    private void OpenEditor(UserDto? user)
+    private void OpenEditor(UserDto? user, MouseEventArgs? click = null)
     {
+        if (user != null && !Starts(user, click)) return;
         _editUser = user;
         _editing = true;
         _message = null;
     }
 
+    private void CloseEditor()
+    {
+        _editing = false;
+        _refocus = _editUser?.Id;   // a colleague may have deleted the account meanwhile, and its row is gone
+    }
+
     private async Task OnSavedAsync((UserDto User, string? TemporaryPassword) saved)
     {
         _editing = false;
-        if (saved.TemporaryPassword != null) ShowTemporary(saved.User.Username, saved.TemporaryPassword);
+        if (saved.TemporaryPassword != null) ShowTemporary(saved.User, saved.TemporaryPassword);
         else Notifications.Notify($"Saved {saved.User.Username}.", NotificationKind.Success);
+        // UI test 2026-12-29, RT-21: Edit pressed again before the list was read opened the version before, and one's own save was "someone else".
+        _users = _users.Select(u => u.Id == saved.User.Id ? saved.User : u).ToArray();
+        Arrange();
         await LoadAsync();
+        // The person just added is in the list, whatever was searched for before (AD-28).
+        if (saved.TemporaryPassword != null && _rows.All(u => u.Id != saved.User.Id))
+        {
+            _search = string.Empty;
+            Arrange();
+            SayCount();
+        }
+        ShowPageOf(saved.User.Id);
+        _refocus = saved.User.Id;   // a new name can move the row
     }
 
-    /// <summary>Runs one action; on success says what happened (TA5), on a refusal shows the engine's words in place.</summary>
+    /// <summary>A press that starts something: not the rest of the one before, nor one on an account with an action on its way.</summary>
+    private bool Starts(UserDto user, MouseEventArgs? click) => !(click != null && _press.IsRest(click)) && !_running.Contains(user.Id);
+
+    private Task PressAsync(string action, UserDto user, MouseEventArgs click) => Starts(user, click) ? RunAsync(action, user) : Task.CompletedTask;
+
+    /// <summary>Runs one action; on success says what happened (TA5), on a refusal shows the engine's words in place and as a
+    /// notification: the place is above the list, out of sight from most rows (AD-12).</summary>
     private async Task<bool> RunAsync(string action, UserDto user, string? temporary = null)
     {
+        if (!_running.Add(user.Id)) return false;
         _message = null;
-        var reply = await Admin.UsersAsync(new UserAdminRequest { Action = action, UserId = user.Id, TemporaryPassword = temporary });
-        if (!reply.Ok) _message = reply.Message ?? reply.Problems.FirstOrDefault();
-        else if (Done(action, user, reply) is { } done) Notifications.Notify(done, NotificationKind.Success);
-        await LoadAsync();
-        return reply.Ok;
+        // The keyboard stays with the person (AD-12), also when the change moves the row to another page; not when the
+        // administrator went to another page meanwhile.
+        async Task ReadAsync()
+        {
+            var follow = OnPage.Any(u => u.Id == user.Id);
+            await LoadAsync();
+            if (follow) ShowPageOf(user.Id);
+        }
+        try
+        {
+            var reply = await Admin.UsersAsync(new UserAdminRequest { Action = action, UserId = user.Id, TemporaryPassword = temporary });
+            if (!reply.Ok)
+            {
+                // The temporary password shown for them may be dead, and the new one was seen by nobody (CC-2).
+                if (LostAnswer.Is(reply.Message))
+                {
+                    _unanswered = user.Id;
+                    if (action == UserAdminActions.ResetPassword) _temporaries.RemoveAll(t => t.UserId == user.Id);
+                }
+                await ReadAsync();   // first: it shows whether the account is still there, as for a role (AD-9)
+                _message = _users.All(u => u.Id != user.Id) ? GoneText(user)
+                    : reply.Message ?? reply.Problems.FirstOrDefault() ?? $"{user.Username} was not changed.";
+                Notifications.Notify(_message, NotificationKind.Error);
+                return false;
+            }
+            if (Done(action, user, reply) is { } done) Notifications.Notify(done, NotificationKind.Success);
+            await ReadAsync();
+            return true;
+        }
+        finally
+        {
+            _running.Remove(user.Id);
+            _refocus = user.Id;   // the button may have gone with the change, or the row with its account
+        }
     }
+
+    private static string GoneText(UserDto user) => $"{user.Username} no longer exists: it was deleted meanwhile.";
 
     private static string? Done(string action, UserDto user, UserAdminResponse reply) => action switch
     {
         UserAdminActions.Enable => $"Enabled {user.Username}.",
         UserAdminActions.Disable => $"Disabled {user.Username}. They are signed out.",
         UserAdminActions.Unlock => $"Unlocked {user.Username}.",
-        UserAdminActions.RequirePasswordChange => $"{user.Username} must change their password at the next sign-in.",
+        // AD-2: a page they have open asks for it at once.
+        UserAdminActions.RequirePasswordChange => $"{user.Username} must change their password "
+            + (reply.Users.FirstOrDefault()?.ActiveSessions > 0 ? "now, before they can go on working." : "at the next sign-in."),
         UserAdminActions.SignOutEverywhere => $"Signed out {user.Username} everywhere." + (reply.Message is { Length: > 0 } m ? " " + m : string.Empty),
         _ => null, // Reset password shows its temporary password instead.
     };
 
-    private async Task DisableAsync(UserDto user)
+    private async Task DisableAsync(UserDto user, MouseEventArgs click)
     {
-        var confirmed = await Dialogs.ConfirmAsync(new DialogRequest
+        if (!Starts(user, click)) return;
+        var confirmed = await AskAsync(new DialogRequest
         {
             Title = $"Disable {user.Username}?",
             Message = "They are signed out at once, and their running queries are stopped. You can enable the account again later.",
@@ -328,9 +711,25 @@
         if (confirmed) await RunAsync(UserAdminActions.Disable, user);
     }
 
-    private async Task SignOutAsync(UserDto user)
+    /// <summary>It stops the work of someone who is signed in, so it asks first like the other actions that do (AD-2).</summary>
+    private async Task RequireChangeAsync(UserDto user, MouseEventArgs click)
     {
-        var confirmed = await Dialogs.ConfirmAsync(new DialogRequest
+        if (!Starts(user, click)) return;
+        var confirmed = await AskAsync(new DialogRequest
+        {
+            Title = $"Require a new password from {user.Username}?",
+            Message = "If they are signed in, they must choose one now, before they can go on working; what they have open is kept. "
+                      + "Otherwise they are asked at the next sign-in. Their current password works until then.",
+            ConfirmLabel = "Require password change",
+            ConfirmTestId = "admin-user-require-confirm",
+        });
+        if (confirmed) await RunAsync(UserAdminActions.RequirePasswordChange, user);
+    }
+
+    private async Task SignOutAsync(UserDto user, MouseEventArgs click)
+    {
+        if (!Starts(user, click)) return;
+        var confirmed = await AskAsync(new DialogRequest
         {
             Title = $"Sign out {user.Username} everywhere?",
             Message = "Every session of the account ends now, and its running queries are stopped. They can sign in again.",
@@ -341,10 +740,10 @@
         if (confirmed) await RunAsync(UserAdminActions.SignOutEverywhere, user);
     }
 
-    private async Task ResetAsync(UserDto user)
+    private async Task ResetAsync(UserDto user, MouseEventArgs click)
     {
-        if (_resetting) return;
-        var confirmed = await Dialogs.ConfirmAsync(new DialogRequest
+        if (!Starts(user, click)) return;
+        var confirmed = await AskAsync(new DialogRequest
         {
             Title = $"Reset the password of {user.Username}?",
             Message = "Their password stops working at once and their sessions end. You get a temporary password to give them; they must change it when they sign in.",
@@ -353,37 +752,48 @@
             ConfirmTestId = "admin-user-reset-confirm",
         });
         if (!confirmed) return;
-        _resetting = true;
+        // CC-7: from here on leaving asks. Making the password asks the engine too, and a page left meanwhile resets nothing.
+        _resetting.Add(user.Username);
+        StateHasChanged();
         try
         {
             var temporary = await TemporaryPasswords.CreateAsync(Team, user.Username);
-            if (await RunAsync(UserAdminActions.ResetPassword, user, temporary)) ShowTemporary(user.Username, temporary);
+            if (_lock?.Gone != true && await RunAsync(UserAdminActions.ResetPassword, user, temporary)) ShowTemporary(user, temporary);
         }
-        finally { _resetting = false; }
+        finally { _resetting.Remove(user.Username); }
     }
 
-    private void ShowTemporary(string username, string password)
+    /// <summary>The keyboard goes on to the next password, after the last one to its person's row.</summary>
+    private void CloseTemporary(TemporaryPassword temp, MouseEventArgs click)
     {
-        _temporary = (username, password);
-        _copied = false;
-        _focusTemporary = true;
+        var at = _temporaries.IndexOf(temp);
+        if (at < 0 || _press.IsRest(click)) return;
+        _temporaries.RemoveAt(at);
+        if (_temporaries.Count > 0) _focusTemporary = _temporaries[Math.Min(at, _temporaries.Count - 1)];
+        else _refocus = temp.UserId;
     }
 
-    private async Task CopyAsync()
+    private void ShowTemporary(UserDto user, string password)
     {
-        if (_temporary is not { } temp) return;
+        _temporaries.RemoveAll(t => t.UserId == user.Id);   // a second reset: the first password no longer works
+        _temporaries.Add(_focusTemporary = new TemporaryPassword(user.Id, user.Username, password));
+    }
+
+    private async Task CopyAsync(TemporaryPassword temp)
+    {
         try
         {
-            _copied = await UiAsync() is { } ui && await ui.InvokeAsync<bool>("copyText", temp.Password);
+            temp.Copied = await UiAsync() is { } ui && await ui.InvokeAsync<bool>("copyText", temp.Password);
         }
         catch (JSException)
         {
-            _copied = false;
+            temp.Copied = false;
         }
     }
 
-    private void OpenDelete(UserDto user)
+    private void OpenDelete(UserDto user, MouseEventArgs click)
     {
+        if (!Starts(user, click)) return;
         _deleting = user;
         // No choice is made for the administrator: deleting the private queries cannot be undone (TA10, spec.md, web-ui.md §10).
         _queryChoice = QueryChoice.None;
@@ -394,18 +804,32 @@
 
     private void CloseDelete()
     {
+        _refocus = _deleting?.Id;
         _deleting = null;
         _deleteClosed = true;
     }
 
     private void DeleteKeyAsync(KeyboardEventArgs e)
     {
-        if (e.Key == "Escape" && !_deleteBusy) CloseDelete();
+        if (e.Key == "Escape") CancelDelete();
+    }
+
+    /// <summary>Not while the deletion is on its way: a dialog that closes then would look as if it had been stopped.</summary>
+    private void CancelDelete()
+    {
+        if (!_deleteBusy) CloseDelete();
+    }
+
+    private void Choose(QueryChoice choice)
+    {
+        _queryChoice = choice;
+        _deleteMessage = null;
     }
 
     private void ChooseRecipient(ChangeEventArgs e)
     {
         _transferTo = e.Value?.ToString() ?? string.Empty;
+        _deleteMessage = null;
         if (_transferTo.Length > 0) _queryChoice = QueryChoice.Transfer;
     }
 
@@ -415,6 +839,7 @@
         if (LibraryAvailable && (_queryChoice == QueryChoice.None || (_queryChoice == QueryChoice.Transfer && string.IsNullOrEmpty(_transferTo))))
         {
             _deleteMessage = "Choose who receives the private queries, or choose to delete them.";
+            _focusChoice = true;
             return;
         }
         _deleteBusy = true;
@@ -427,6 +852,12 @@
                 DeletePrivateQueries = !LibraryAvailable || _queryChoice == QueryChoice.Delete,
                 TransferQueriesToUserId = LibraryAvailable && _queryChoice == QueryChoice.Transfer ? _transferTo : null,
             });
+            if (!reply.Ok && _deleting != user)
+            {
+                // The dialog went with the permission (LE-2), and the answer has no other place.
+                Notifications.Notify(reply.Message ?? reply.Problems.FirstOrDefault() ?? $"{user.Username} was not deleted.", NotificationKind.Error);
+                return;
+            }
             if (!reply.Ok)
             {
                 _deleteMessage = reply.Message ?? reply.Problems.FirstOrDefault();
@@ -434,9 +865,14 @@
                 // merged fix d1): read the list again so it leaves the choice, and the stale choice with it.
                 await LoadAsync();
                 if (_transferTo.Length > 0 && !_users.Any(u => u.Id == _transferTo && u.Status != UserStatuses.Deleted)) _transferTo = string.Empty;
+                _focusChoice = RecipientMissing;
                 return;
             }
-            CloseDelete();
+            // The row goes with the dialog: one that stayed until the next answer would take the focus back and lose it again.
+            _users = _users.Where(u => u.Id != user.Id).ToArray();
+            Arrange();
+            _temporaries.RemoveAll(t => t.UserId == user.Id);
+            if (_deleting == user) CloseDelete();
             Notifications.Notify($"Deleted {user.Username}.", NotificationKind.Success);
             await LoadAsync();
         }
@@ -445,9 +881,13 @@
 
     public async ValueTask DisposeAsync()
     {
-        if (_ui != null)
+        Team.Changed -= OnAccountChanged;
+        // The dialogs are outside the sign-in gate: when the session ends, the question does not stay over the sign-in page.
+        CloseQuestion();
+        foreach (var module in new[] { _ui, _pages })
         {
-            try { await _ui.DisposeAsync(); }
+            if (module == null) continue;
+            try { await module.DisposeAsync(); }
             catch (JSDisconnectedException) { }
         }
     }

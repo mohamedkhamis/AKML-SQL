@@ -96,6 +96,15 @@ public sealed class SettingsPageTests
         await Assertions.Expect(Id(page, "results-set-header-0")).ToContainTextAsync("500");
 
         await SetNumberAsync(page, "[data-testid='caps-maxrows']", "50");
+        // UI test 2026-12-29, ER-7: a refused number goes back to the value in effect, and the keyboard is not lost with it.
+        await Id(page, "caps-maxrows").FillAsync("100001");
+        await Id(page, "caps-maxrows").PressAsync("Enter");
+        await Assertions.Expect(Id(page, "caps-maxrows")).ToHaveValueAsync("50");
+        await Assertions.Expect(Id(page, "caps-maxrows")).ToBeFocusedAsync();
+        await Id(page, "caps-maxrows").FillAsync("0");
+        await Id(page, "caps-maxrows").PressAsync("Tab");
+        await Assertions.Expect(Id(page, "caps-maxrows")).ToHaveValueAsync("50");
+        await Assertions.Expect(Id(page, "caps-timeout")).ToBeFocusedAsync();
         await OpenAsync(page, "queries");
         await Assertions.Expect(page.Locator("#setting-queries-max-rows-control")).ToHaveValueAsync("500");
 

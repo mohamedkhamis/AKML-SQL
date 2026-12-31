@@ -120,9 +120,9 @@ role label, `ChatTurn.AgentLabel`.
 
 | Input | Send enabled | Send tooltip | New chat enabled | New chat tooltip |
 |-------|--------------|--------------|------------------|------------------|
-| no usable agent | no | `No AI agent can answer yet — add one in Options` (web: `… in Settings`) | no | `No conversation yet` |
+| no usable agent | no | `No AI agent can answer yet — add one in Options` (web: no composer, the empty state says why) | no | `No conversation yet` |
 | composer empty | no | `Type a question first` | depends on turns | — |
-| answer in flight | no | `Wait for the answer to finish` | SSMS: no — `Wait for the answer to finish`; web: yes (stops the stream) | — |
+| answer in flight | no (web: the button is Stop) | `Wait for the answer to finish`; web `Stop the answer (Esc)` | SSMS: no — `Wait for the answer to finish`; web: yes (stops the stream) | — |
 | text present, idle | yes | `Send (Ctrl+Enter)` | yes when turns exist | `Start a new conversation — clears this one` |
 | conversation empty, idle | — | — | no | `The conversation is already empty` |
 

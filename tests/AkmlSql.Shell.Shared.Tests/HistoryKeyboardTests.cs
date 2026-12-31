@@ -112,7 +112,7 @@ namespace AkmlSql.Shell.Shared.Tests
 
             Assert.True(h.Control.HandleListKey(Key.Delete, ModifierKeys.None));
 
-            Assert.Equal("Remove 3 queries and their history?", question);
+            Assert.Equal("Remove 3 queries and their history? All their runs and versions are removed.", question);
             Assert.Equal(new long[] { 7, 8, 9 }, Assert.Single(h.Actions(HistoryActions.Delete)).EntryIds.OrderBy(i => i));
         }
 

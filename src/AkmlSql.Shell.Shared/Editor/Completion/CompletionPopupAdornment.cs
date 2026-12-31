@@ -44,6 +44,9 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         /// <summary>True if the main completion popup is currently showing.</summary>
         public bool IsPopupVisible => _popup.IsOpen && _popupContent.IsOpen;
 
+        /// <summary>True while the box is on the screen, also while it loads or with nothing in it that fits.</summary>
+        public bool IsShown => _popup.IsOpen;
+
         public CompletionPopupAdornment(IWpfTextView textView, IAdornmentLayer adornmentLayer)
         {
             _textView = textView;

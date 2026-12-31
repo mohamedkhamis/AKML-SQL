@@ -73,77 +73,137 @@ public sealed class BackupService(TeamServices team) : IDisposable
             case BackupActions.Status: return new() { Ok = true, Status = Status() };
             case BackupActions.List: return new() { Ok = true, Status = Status(), Backups = List() };
             case BackupActions.SetPassphrase:
+                var had = team.BackupKey.HasPassphrase;
                 var problems = team.BackupKey.SetPassphrase(request.Passphrase);
+                // UI test 2026-12-29, AD-18: that it changed, never the passphrase (a flag passes AuditSanitizer).
+                if (problems.Count == 0) AuditSetting(AuditEvents.BackupPassphraseChanged, userId, new { hadPassphrase = had });
                 return new() { Ok = problems.Count == 0, Message = problems.FirstOrDefault(), Status = Status() };
             case BackupActions.SetFolder:
                 try
                 {
                     var folder = ValidateFolder(request.Folder);
-                    var archives = ListArchives(folder);
+                    var archives = ListArchives(folder); var before = ReadState().Folder;
                     Update("folder=$folder", ("$folder", folder));
+                    if (!string.Equals(before, folder, StringComparison.OrdinalIgnoreCase))
+                        AuditSetting(AuditEvents.BackupFolderChanged, userId, new { before = new { folder = before }, after = new { folder } });
                     var status = Status();
                     status.Folder = folder;
                     return new() { Ok = true, Status = status, Backups = archives };
                 }
-                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
-                {
-                    var message = ex.Message == NetworkFolderText ? NetworkFolderText
-                        : "Choose an absolute, writable backup folder outside the web root and Team store.";
-                    return new() { Ok = false, Message = message, Status = Status() };
-                }
+                // UI test 2026-12-29, ER-6: one sentence for every reason left the administrator to guess.
+                catch (BackupFolderException ex) { return new() { Ok = false, Message = ex.Message, Status = Status() }; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                { return new() { Ok = false, Message = BackupFolderException.From(ex).Message, Status = Status() }; }
+                catch (SqliteException ex) when (BackupFolderException.IsDiskFull(ex))
+                { return new() { Ok = false, Message = "The folder was not saved, because the disk with the AKML server's own data is full.", Status = Status() }; }
             case BackupActions.BackupNow: return await MakeAsync("manual", userId).ConfigureAwait(false);
             case BackupActions.Download: return Download(request, userId);
             default: return new() { Ok = false, Message = "Unknown backup action." };
         }
     }
+    /// <exception cref="BackupFolderException">Why the folder cannot take the backups, in words for the page.</exception>
     public string ValidateFolder(string? path)
     {
         var full = CanonicalFolder(path);
-        var isDefault = string.Equals(full, CanonicalFolder(team.Location.DefaultBackupFolder), StringComparison.OrdinalIgnoreCase);
-        if ((!isDefault && Within(full, team.Location.Root)) || (!string.IsNullOrEmpty(WebRoot) && Within(full, WebRoot)) || WithinInstallWebFolder(full))
-            throw new ArgumentException("That folder is not a backup destination.");
-        Directory.CreateDirectory(full); var probe = Path.Combine(full, ".akml-write-" + Guid.NewGuid().ToString("N") + ".tmp");
-        try { using var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None); stream.WriteByte(0); }
-        finally { if (File.Exists(probe)) File.Delete(probe); }
+        bool inStore, inWebFiles;
+        try
+        {
+            inStore = Within(full, team.Location.Root) && !string.Equals(full, CanonicalFolder(team.Location.DefaultBackupFolder), StringComparison.OrdinalIgnoreCase);
+            inWebFiles = (!string.IsNullOrEmpty(WebRoot) && Within(full, WebRoot)) || WithinInstallWebFolder(full);
+        }
+        catch (ArgumentException ex) { throw new BackupFolderException(BackupFolderException.OwnFolders, ex); }   // not about the folder that was typed
+        if (inStore) throw new BackupFolderException(BackupFolderException.TeamStore);
+        if (inWebFiles) throw new BackupFolderException(BackupFolderException.WebFiles);
+        // ER-6: what this check makes on the way to a folder that cannot be used does not stay on the server. The deepest first.
+        var made = new List<string>();
+        for (var at = full; at != null && !Directory.Exists(at); at = Path.GetDirectoryName(at)) made.Add(at);
+        try
+        {
+            Directory.CreateDirectory(full); var probe = Path.Combine(full, ".akml-write-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try { using var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None); stream.WriteByte(0); }
+            finally { if (File.Exists(probe)) File.Delete(probe); }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            foreach (var folder in made)
+            {
+                try { Directory.Delete(folder); }   // an empty one only
+                catch (Exception left) when (left is IOException or UnauthorizedAccessException) { }
+            }
+            throw BackupFolderException.From(ex);
+        }
         return full;
     }
+
+    /// <summary>What Windows would refuse with an error that does not say which: a name it does not allow, or a too long one.</summary>
+    private static void CheckNames(string full)
+    {
+        foreach (var name in full[(Path.GetPathRoot(full) ?? string.Empty).Length..].Split(Path.DirectorySeparatorChar))
+        {
+            if (name.IndexOfAny(['<', '>', ':', '"', '|', '?', '*']) >= 0 || name.Any(char.IsControl)) throw new BackupFolderException(BackupFolderException.Characters);
+            if (name.Length > 255) throw new BackupFolderException(BackupFolderException.TooLong);
+        }
+    }
+
     internal static string CanonicalFolder(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) throw new ArgumentException("An absolute folder is required.");
+        // "Copy as path" in Windows gives the path in quotes, and it does start with its drive.
+        if (path?.Trim() is { Length: > 0 } typed && (typed[0] is '"' or '\'' or '\u201C' || typed[^1] == '"')) throw new BackupFolderException(BackupFolderException.Quotes);
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) throw new BackupFolderException(BackupFolderException.NotFull);
+        if (path.Contains('\0')) throw new BackupFolderException(BackupFolderException.Characters);
         // Code review of PR #262 (second round): checked before anything touches the path. A share (\\host\share) or a network
         // drive would have the engine — LocalSystem — authenticate to that host as the computer account at every check and every
         // scheduled backup: the NTLM relay BridgeSqlTargetGuard refuses for SQL connections.
-        if (IsNetworkPath(path)) throw new ArgumentException(NetworkFolderText);
+        if (IsNetworkPath(path)) throw new BackupFolderException(NetworkFolderText);
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         // Reject Win32 aliases that could make a safe-looking path refer to the store or web root.
-        if (OperatingSystem.IsWindows() && (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+        if (OperatingSystem.IsWindows() && (DevicePrefixes.Any(p => full.StartsWith(p, StringComparison.Ordinal)) ||
             full.Split(Path.DirectorySeparatorChar).Any(part => part.EndsWith('.') || part.EndsWith(' '))))
-            throw new ArgumentException("Use a direct folder path without Windows aliases.");
+            throw new BackupFolderException(BackupFolderException.Alias);
+        // Before the parts are put together again below: Path.Combine takes a part such as "D:x" for a path of its own.
+        if (OperatingSystem.IsWindows()) CheckNames(full);
+        // From the top down: a link may lead to another computer, so nothing below one is opened (UI test 2026-12-29, AD-24).
+        var chain = new Stack<DirectoryInfo>();
+        for (var folder = new DirectoryInfo(full); folder != null; folder = folder.Parent) chain.Push(folder);
+        foreach (var folder in chain)
+        {
+            if (!folder.Exists)
+            {
+                if (File.Exists(folder.FullName)) throw new BackupFolderException(BackupFolderException.IsFile(folder.Name));
+                break;
+            }
+            if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) throw new BackupFolderException(BackupFolderException.Link);
+        }
         if (OperatingSystem.IsWindows())
         {
             // TEMP commonly contains ADMINI~1. Expand existing short names before comparing protected roots.
             var missing = new Stack<string>(); var existing = new DirectoryInfo(full);
             while (!existing.Exists && existing.Parent is { } parent) { missing.Push(existing.Name); existing = parent; }
+            if (!existing.Exists) throw new BackupFolderException(BackupFolderException.NoDrive(existing.Name.TrimEnd('\\')));
             var longName = new StringBuilder(32768);
             var length = GetLongPathName(existing.FullName, longName, (uint)longName.Capacity);
-            if (length == 0 || length >= longName.Capacity) throw new ArgumentException("The folder cannot be resolved.");
+            if (length == 0 || length >= longName.Capacity) throw new BackupFolderException(existing.FullName.Length >= 260 ? BackupFolderException.TooLong : BackupFolderException.Unusable);
             full = longName.ToString(); foreach (var part in missing) full = Path.Combine(full, part);
         }
-        for (var folder = new DirectoryInfo(full); folder != null; folder = folder.Parent)
-            if (folder.Exists && (folder.Attributes & FileAttributes.ReparsePoint) != 0) throw new ArgumentException("Use a direct folder path.");
         return full;
     }
-    internal const string NetworkFolderText = "Choose a folder on a disk of this computer, not a network share or drive.";
+    internal const string NetworkFolderText = BackupFolderException.Network;
 
-    /// <summary>A UNC path (<c>\\host\share</c>, <c>//host/share</c>, <c>\\?\UNC\host\share</c>) or a path on a network drive.
-    /// The other <c>\\?\</c> and <c>\\.\</c> forms are left to the alias check.</summary>
+    /// <summary>The prefixes that hand a path to Windows past the usual rules.</summary>
+    private static readonly string[] DevicePrefixes = { @"\\?\", @"\\.\", @"\??\" };
+
+    /// <summary>A UNC path (<c>\\host\share</c>, <c>\\?\UNC\host\share</c>) or a path on a network drive, judged as Windows reads
+    /// it: either slash, in any mix (UI test 2026-12-29, AD-24: <c>/\host\share</c> passed). Only the text is looked at. The
+    /// other device forms are left to the alias check.</summary>
     internal static bool IsNetworkPath(string path)
     {
-        var trimmed = path.Trim();
-        if (trimmed.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
-        if (trimmed.StartsWith(@"\\?\", StringComparison.Ordinal) || trimmed.StartsWith(@"\\.\", StringComparison.Ordinal)) return false;
-        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return true;
-        if (!OperatingSystem.IsWindows() || Path.GetPathRoot(trimmed) is not { Length: > 0 } root) return false;
+        var full = path.Trim();
+        if (Path.IsPathFullyQualified(full)) full = Path.GetFullPath(full);
+        if (OperatingSystem.IsWindows()) full = full.Replace('/', '\\');
+        if (DevicePrefixes.FirstOrDefault(p => full.StartsWith(p, StringComparison.Ordinal)) is { } device)
+            return full.AsSpan(device.Length).StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase);
+        if (full.StartsWith(@"\\", StringComparison.Ordinal) || full.StartsWith("//", StringComparison.Ordinal)) return true;
+        if (!OperatingSystem.IsWindows() || Path.GetPathRoot(full) is not { Length: > 0 } root) return false;
         try { return new DriveInfo(root).DriveType == DriveType.Network; }
         catch (ArgumentException) { return false; }
     }
@@ -200,6 +260,11 @@ public sealed class BackupService(TeamServices team) : IDisposable
             {
                 var message = retaining ? "The backup was made, but older backups could not be removed. Check the backup folder."
                     : ex is InvalidDataException ? "The backup data could not be stored in the archive format."
+                    // A share that was stored before it was refused: name the reason, not the space on the disk (AD-24).
+                    : ex.Message == NetworkFolderText ? "The backup folder is on another computer. " + NetworkFolderText
+                    // ER-6: the same reasons as when the folder was chosen, read perhaps the morning after.
+                    : ex is BackupFolderException ? "The backup folder cannot be used. " + ex.Message
+                    : BackupFolderException.IsDiskFull(ex) ? "A disk is full. A backup needs space in the backup folder and, while it is made, on the disk with the AKML server's own data."
                     : team.BackupKey.HasPassphrase ? "The backup could not be completed. Check the backup folder and available space." : MissingPassphrase;
                 Update("last_failure_utc=$at,last_error=$error", ("$at", TeamStore.Iso(team.Store.Now())), ("$error", message));
                 Audit(AuditEvents.BackupFailed, AuditOutcomes.Failed, userId, name, size, message);
@@ -271,5 +336,7 @@ public sealed class BackupService(TeamServices team) : IDisposable
     }
     private void Audit(string name, string outcome, string? userId, string? file, long? size, string? error = null) => team.Audit.Write(new()
     { Event = name, Outcome = outcome, UserId = userId, Target = file, Details = JsonSerializer.Serialize(new { name = file, sizeBytes = size, error }) });
+    private void AuditSetting(string name, string userId, object details) => team.Audit.Write(new()
+    { Event = name, Outcome = AuditOutcomes.Succeeded, UserId = userId, Details = JsonSerializer.Serialize(details) });
     public void Dispose() => _timer?.Dispose();
 }

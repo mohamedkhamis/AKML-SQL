@@ -37,7 +37,7 @@ public sealed class QueryExecutionServiceTests
 
         public List<int> SentTypes { get; } = new();
 
-        public BridgeState State => BridgeState.Open;
+        public BridgeState State { get; set; } = BridgeState.Open;
         public string[] EngineCapabilities { get; set; } = Array.Empty<string>();
         public string? EngineVersion => "test";
 #pragma warning disable CS0067
@@ -105,6 +105,95 @@ public sealed class QueryExecutionServiceTests
 
         Assert.Equal(ExecuteStatus.Disconnected, result.Status);
         Assert.Equal(QueryExecutionService.DisconnectedMessage, result.ErrorMessage);
+    }
+
+    // UI test 2026-12-29, AD-2: "Change your password before you continue." was shown as a lost connection, with "the statement may
+    // still have run". A refusal is an answer: nothing ran.
+    [Fact]
+    public async Task A_refusal_gives_the_engines_own_words_not_a_lost_connection()
+    {
+        var bridge = new ScriptedBridge { Reply = (_, _, _) => throw new EngineRefusedException("Change your password before you continue.") };
+
+        var result = await Service(bridge).ExecuteAsync("SELECT 1;", 100, 30, "q4", CancellationToken.None);
+
+        Assert.Equal(ExecuteStatus.Error, result.Status);
+        Assert.Equal("Change your password before you continue.", result.ErrorMessage);
+        Assert.Equal("q4", result.QueryId);
+    }
+
+    /// <summary>UI test 2026-12-29, CB-1: an answer came, so "Could not reach the engine: Unexpected msgpack code 194" was wrong twice.</summary>
+    [Fact]
+    public async Task An_answer_that_cannot_be_read_does_not_say_that_the_engine_was_not_reached()
+    {
+        var bridge = new ScriptedBridge { Reply = (_, _, _) => throw new MessagePack.MessagePackSerializationException("Unexpected msgpack code 194") };
+
+        var result = await Service(bridge).ExecuteAsync("SELECT 1;", 100, 30, "q5", CancellationToken.None);
+
+        Assert.Equal((ExecuteStatus.Error, QueryExecutionService.UnreadableMessage), (result.Status, result.ErrorMessage));
+    }
+
+    // ── UI test 2026-12-29 (GR-6): what is known about an Apply that got no good answer ──────────────────────────────────
+
+    private static ApplyChangesRequest OneEdit() => new() { BaseTable = "demo", Edits = new[] { new CrudEditDto { Op = CrudOp.Insert } } };
+
+    [Fact]
+    public async Task An_Apply_whose_answer_was_lost_may_have_been_saved()
+    {
+        var bridge = new ScriptedBridge { Reply = (_, _, _) => throw new InvalidOperationException("Bridge disconnected.") };
+
+        var result = await Service(bridge).ApplyAsync(OneEdit(), CancellationToken.None);
+
+        Assert.Equal(ExecuteStatus.Disconnected, result.Status);
+        Assert.Equal(QueryExecutionService.ApplyNoAnswerMessage, result.ErrorMessage);
+    }
+
+    /// <summary>The link was gone before the request went out: the grid said "may have been saved" and locked the result.</summary>
+    [Fact]
+    public async Task An_Apply_or_a_query_that_never_left_the_browser_says_so()
+    {
+        var bridge = new ScriptedBridge { Reply = (_, _, _) => throw new RequestNotSentException(new InvalidOperationException("WebSocket is not open.")) };
+
+        var apply = await Service(bridge).ApplyAsync(OneEdit(), CancellationToken.None);
+        var run = await Service(bridge).ExecuteAsync("SELECT 1;", 100, 30, "q4", CancellationToken.None);
+
+        Assert.Equal((ExecuteStatus.NoConnection, QueryExecutionService.ApplyUnreachableMessage), (apply.Status, apply.ErrorMessage));
+        Assert.Equal((ExecuteStatus.Error, QueryExecutionService.NotSentMessage), (run.Status, run.ErrorMessage));
+    }
+
+    [Fact]
+    public async Task An_Apply_the_engine_refused_shows_the_engines_words_alone()
+    {
+        var bridge = new ScriptedBridge { Reply = (_, _, _) => throw new EngineRefusedException("You must change your password first.") };
+
+        var result = await Service(bridge).ApplyAsync(OneEdit(), CancellationToken.None);
+
+        Assert.Equal(ExecuteStatus.Error, result.Status);
+        Assert.Equal("You must change your password first.", result.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task An_Apply_while_the_link_is_down_is_not_sent()
+    {
+        var bridge = new ScriptedBridge { State = BridgeState.Reconnecting };
+
+        var result = await Service(bridge).ApplyAsync(OneEdit(), CancellationToken.None);
+
+        Assert.Equal(ExecuteStatus.NoConnection, result.Status);
+        Assert.Equal(QueryExecutionService.ApplyUnreachableMessage, result.ErrorMessage);
+        Assert.Empty(bridge.SentTypes);
+    }
+
+    /// <summary>The message stays by Apply after the user has picked another connection, so it may not say that the tab has none.</summary>
+    [Fact]
+    public async Task An_Apply_without_a_connection_says_that_there_was_none()
+    {
+        var bridge = new ScriptedBridge();
+
+        var result = await Service(bridge).ApplyAsync(new SqlSessionState("tab"), OneEdit(), CancellationToken.None);
+
+        Assert.Equal(ExecuteStatus.NoConnection, result.Status);
+        Assert.Equal("There was no connection to the database.", result.ErrorMessage);
+        Assert.Empty(bridge.SentTypes);
     }
 
     [Theory]

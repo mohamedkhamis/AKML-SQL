@@ -26,6 +26,8 @@ export const DB_VERSION = 6;
 
 const USER_DB_PATTERN = /^AkmlSqlWeb\.u\.[0-9a-f]{16}$/;
 const SIGNED_OUT_KEY = 'akml.team.signed-out';
+const TEAM_ENDED_KEY = 'akml.team.ended';
+const UNREMOVED_KEY = 'akml.team.unremoved';
 
 export function isTabSignedOut() {
     try {
@@ -39,6 +41,101 @@ export function isTabSignedOut() {
 export function setTabSignedOut(signedOut) {
     if (signedOut) sessionStorage.setItem(SIGNED_OUT_KEY, '1');
     else sessionStorage.removeItem(SIGNED_OUT_KEY);
+}
+
+/**
+ * UI test 2026-12-29, SI-22: Team mode ended under this tab; said once after the reload. Without tab storage it is not said.
+ * @param {1|2} end TeamModeEnd: 1 = the page was signed in, 2 = it showed the sign-in page.
+ */
+export function markTeamModeEnded(end) {
+    try { sessionStorage.setItem(TEAM_ENDED_KEY, String(end)); } catch { /* nowhere to keep it */ }
+}
+
+/** What markTeamModeEnded was called with in this tab since the last time this was asked; 0 when it was not. */
+export function takeTeamModeEnded() {
+    try {
+        const ended = Number(sessionStorage.getItem(TEAM_ENDED_KEY));
+        sessionStorage.removeItem(TEAM_ENDED_KEY);
+        return ended === 1 || ended === 2 ? ended : 0;
+    } catch {
+        return 0;
+    }
+}
+
+/**
+ * UI test 2026-12-29, FS-1: the user databases that somebody asked to remove and that are not known to be gone, each with whose
+ * it is. In localStorage, which has room while IndexedDB has none, so the next person at this computer is told too; the tab's own
+ * storage is the second choice.
+ */
+function unremovedMarks() {
+    for (const storage of ['localStorage', 'sessionStorage']) {
+        try {
+            const marks = JSON.parse(globalThis[storage].getItem(UNREMOVED_KEY));
+            if (marks) return Object.fromEntries(Object.entries(marks).filter(([name]) => USER_DB_PATTERN.test(name)));
+        } catch { /* not readable here */ }
+    }
+    return {};
+}
+
+function saveUnremovedMarks(marks) {
+    const value = Object.keys(marks).length ? JSON.stringify(marks) : null;
+    let kept = false;
+    for (const storage of ['localStorage', 'sessionStorage']) {
+        try {
+            if (value === null || kept) {
+                globalThis[storage].removeItem(UNREMOVED_KEY);
+            } else {
+                globalThis[storage].setItem(UNREMOVED_KEY, value);
+                kept = true;
+            }
+        } catch { /* the other one, or nowhere to keep it */ }
+    }
+}
+
+/** FS-1: this database is gone, or its owner signed in again and works in it: nothing says any more that it should go. */
+export function forgetUnremoved(name) {
+    const marks = unremovedMarks();
+    if (!(name in marks)) return;
+    delete marks[name];
+    saveUnremovedMarks(marks);
+}
+
+/** The databases that this address has in this browser; null where the browser does not list them. */
+async function databasesHere() {
+    try { return new Set((await indexedDB.databases()).map((db) => db.name)); } catch { return null; }
+}
+
+/** FS-1: what somebody asked to remove and is still here, or may be where the browser does not say: [{ database, username }]. */
+export async function unremovedData() {
+    const marks = unremovedMarks();
+    const names = Object.keys(marks);
+    if (names.length === 0) return [];
+    const here = await databasesHere();
+    const left = names.filter((name) => here === null || here.has(name));
+    if (left.length < names.length) saveUnremovedMarks(Object.fromEntries(left.map((name) => [name, marks[name]])));
+    return left.map((name) => ({ database: name, username: marks[name] || null }));
+}
+
+/**
+ * FS-1: tries again to remove one of these. True when it is gone, also when the first try got through meanwhile. When its owner
+ * signed in again since the page read of it, what is there now is new work: nothing is removed, and the answer is false.
+ */
+export async function removeUnremoved(name) {
+    const marks = unremovedMarks();
+    if (name in marks) return await deleteUserDatabase(name, marks[name]);
+    const here = await databasesHere();
+    return here !== null && !here.has(name);
+}
+
+/**
+ * FS-1: before the owner of a user database signs in again: what was to be removed goes first. False while another window holds it:
+ * the next open of the database would wait behind the deletion, and the page with it. A browser that refuses to remove it keeps
+ * nobody waiting, and without a removal nothing is touched.
+ */
+export async function finishRemoval(name) {
+    checkUserDbName(name);
+    const marks = unremovedMarks();
+    return !(name in marks) || await removeDatabase(name, marks[name]) !== 'held';
 }
 
 export const STORES = [
@@ -81,9 +178,11 @@ let _userDb = null;
 // Review R45: this page's user database was removed; its user stores stay shut until the page reloads (or selects again).
 let _userStoresClosed = false;
 // Review R45: where the tabs of this browser say that a user database was removed: { type: 'removed', name }.
+// UI test 2026-12-29, CD-2: and that the remembered sign-in is another one now: { type: 'sign-in' }.
 const REMOVED_CHANNEL = 'akml-user-database';
 let _channel = null;
-// Review R45: how long a delete waits for another window that still has the database open.
+const _signInWatchers = new Set();
+// Review R45: how long a delete waits, above all for another window that still has the database open.
 const BLOCKED_WAIT_MS = 5000;
 
 function checkUserDbName(name) {
@@ -121,6 +220,7 @@ function removedChannel() {
         _channel.onmessage = (event) => {
             const message = event?.data;
             if (message?.type === 'removed' && typeof message.name === 'string') userDatabaseRemoved(message.name);
+            else if (message?.type === 'sign-in') for (const look of [..._signInWatchers]) look();
         };
     } catch {
         _channel = null;   // no channel in this frame: the database's own version change still reaches the page
@@ -134,6 +234,33 @@ function announceRemoved(name) {
     } catch {
         // The channel is gone: the other tabs still hear the version change of the delete.
     }
+}
+
+/** CD-2: tells the other tabs of this browser that somebody signed in or out here. They read the record themselves. */
+export function announceSignIn() {
+    try {
+        removedChannel()?.postMessage({ type: 'sign-in' });
+    } catch {
+        // The channel is gone: a tab still looks when it is shown again.
+    }
+}
+
+/**
+ * CD-2: calls OnSignInsChangedAsync on `dotnet` when another tab signed in or out, and when this tab is shown again (a tab that
+ * was asleep may have missed it), until the returned object is disposed.
+ */
+export function watchSignIns(dotnet) {
+    const look = () => { dotnet.invokeMethodAsync('OnSignInsChangedAsync').catch(() => { /* the page is going away */ }); };
+    const onVisible = () => { if (document.visibilityState === 'visible') look(); };
+    _signInWatchers.add(look);
+    document.addEventListener('visibilitychange', onVisible);
+    removedChannel();
+    return {
+        dispose() {
+            _signInWatchers.delete(look);
+            document.removeEventListener('visibilitychange', onVisible);
+        },
+    };
 }
 
 /**
@@ -160,9 +287,17 @@ function userDatabaseRemoved(name) {
  * R45, this page's user stores are shut until it reloads: a late write neither creates the database again nor lands in
  * AkmlSqlWeb. Other tabs on it are told first. A delete that another window holds up is done when that window lets go; the
  * wait ends after BLOCKED_WAIT_MS, so a sign-out never hangs on a window that does not answer.
+ * UI test 2026-12-29, FS-1: true only when the browser said that the database is gone. Until then unremovedData names it, with
+ * `username`, on the pages that follow.
  */
-export async function deleteUserDatabase(name) {
+export async function deleteUserDatabase(name, username = null) {
+    return await removeDatabase(name, username) === 'gone';
+}
+
+/** 'gone', 'held' (another window has it open, and the deletion waits for that) or 'refused'. */
+async function removeDatabase(name, username) {
     checkUserDbName(name);
+    saveUnremovedMarks({ ...unremovedMarks(), [name]: username ?? '' });
     if (_userDb === name) {
         _userDb = null;
         _userStoresClosed = true;
@@ -173,21 +308,20 @@ export async function deleteUserDatabase(name) {
     if (entry?.promise) {
         try { (await entry.promise).close(); } catch { /* it never opened */ }
     }
-    await new Promise((resolve, reject) => {
-        let giveUp = null;
-        const settle = (finish, value) => {
-            if (giveUp !== null) clearTimeout(giveUp);
-            finish(value);
+    return await new Promise((resolve) => {
+        const settle = (outcome) => {
+            clearTimeout(giveUp);
+            if (outcome === 'gone') forgetUnremoved(name);
+            resolve(outcome);
         };
+        // Counted from here: a second try waits behind the first one, which the browser goes on with, and hears nothing (FS-1).
+        const giveUp = setTimeout(settle, BLOCKED_WAIT_MS, 'held');
         const req = indexedDB.deleteDatabase(name);
-        req.onsuccess = () => settle(resolve);
-        req.onerror = () => settle(reject, req.error);
+        req.onsuccess = () => settle('gone');
+        req.onerror = () => settle('refused');
         // Another window still has it open. The request stays queued and succeeds when that window closes its connection:
         // say it again and wait for that, but not for ever.
-        req.onblocked = () => {
-            announceRemoved(name);
-            giveUp ??= setTimeout(resolve, BLOCKED_WAIT_MS);
-        };
+        req.onblocked = () => announceRemoved(name);
     });
 }
 
@@ -243,12 +377,25 @@ export function openDb(name = DB_NAME) {
         // Spec 028 (M6): the v1->2 bump can be blocked by another tab still holding the old
         // connection. Without this the promise never settles and every IndexedDB-backed
         // operation hangs with no diagnostic. Surface it instead.
-        req.onblocked = () => reject(new Error(
+        req.onblocked = () => reject(Object.assign(new Error(
             'AkmlSqlWeb IndexedDB upgrade is blocked by another open AKML SQL tab. ' +
-            'Close other tabs of this app and reload.'));
+            'Close other tabs of this app and reload.'), { name: 'UpgradeBlocked' }));
     });
     entry.promise = opened;
     return opened;
+}
+
+/**
+ * UI test 2026-12-29, CN-20: whether this browser lets the app store data at this address. Asked once, before anything starts:
+ * null when the database opens (the first read then uses the same connection), otherwise why it does not. Never throws.
+ */
+export async function probe() {
+    try {
+        await openDb();
+        return null;
+    } catch (error) {
+        return { name: String(error?.name || 'Error'), message: String(error?.message || error || '') };
+    }
 }
 
 /** The object store of one operation; null for a user store after this page's database was removed (review R45). */
@@ -271,29 +418,115 @@ export async function get(storeName, key) {
     });
 }
 
+/** Replaces a record that still is `expected`; null for `replacement` deletes it, which a full browser can still do (FS-1). */
 export async function compareExchange(storeName, key, expected, replacement) {
     const store = await tx(storeName, 'readwrite');
     if (!store) throw new Error('The database is closed.');
-    return new Promise((resolve, reject) => {
-        let matched = false;
-        const transaction = store.transaction;
-        transaction.oncomplete = () => resolve(matched);
-        transaction.onabort = () => reject(transaction.error || new Error('The update was aborted.'));
+    return await written(store, (done, fail) => {
         const read = store.get(key);
         read.onsuccess = () => {
-            matched = (read.result ?? null) === expected;
-            if (matched) store.put(replacement, key);
+            const matched = (read.result ?? null) === expected;
+            done(matched);
+            if (!matched) return;
+            try {
+                if (replacement === null) store.delete(key);
+                else store.put(replacement, key);
+            } catch (error) {
+                fail(error);   // thrown out of here it would reach nobody who waits for this
+            }
         };
+    });
+}
+
+/**
+ * UI test 2026-12-29, CN-11: a write is stored once its transaction completes. With the disk full the browser can abort it after
+ * the request itself succeeded, and that went unnoticed. The error starts with its name ("QuotaExceededError: …"): .NET sees
+ * only the message.
+ */
+function written(store, write) {
+    return new Promise((resolve, reject) => {
+        const fail = (error) => reject(new Error(`${error?.name ?? 'AbortError'}: ${error?.message || 'The write was not stored.'}`));
+        let result;
+        const transaction = store.transaction;
+        transaction.oncomplete = () => resolve(result);
+        transaction.onabort = () => fail(transaction.error);
+        try {
+            write((value) => { result = value; }, fail);
+        } catch (error) {
+            fail(error);
+        }
     });
 }
 
 export async function set(storeName, key, value) {
     const store = await tx(storeName, 'readwrite');
     if (!store) return;
-    return await new Promise((resolve, reject) => {
-        const req = store.put(value, key);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
+    return await written(store, () => store.put(value, key));
+}
+
+/** A field of a stored record as `setUnlessChanged` compares it: line ends aside (the editor hands every text back with LF), and a
+ *  field an older build did not write is as good as an empty one. */
+const comparable = (value) => (typeof value === 'string' ? value.replace(/\r\n?/g, '\n') : value) || null;
+
+/**
+ * UI test 2026-12-29, CX-3: replace a record unless another window changed its `fields` since this window last read or wrote it
+ * (`base`, as JSON; null: this window has written none yet). The look and the write are one transaction, so of two windows the
+ * second always sees what the first one wrote. 'written'; 'changed' and 'gone' (deleted meanwhile) when nothing was. A record
+ * that says the same as `value` already is no other's work. A shut store takes nothing, as for `set`.
+ */
+export async function setUnlessChanged(storeName, key, value, base, fields) {
+    const store = await tx(storeName, 'readwrite');
+    if (!store) return 'written';
+    const known = base == null ? null : JSON.parse(base);
+    const same = (stored, other) => fields.every(f => comparable(stored[f]) === comparable(other[f]));
+    return await written(store, (answer) => {
+        const read = store.get(key);
+        read.onsuccess = () => {
+            let stored = null;
+            try { stored = read.result == null ? null : JSON.parse(read.result); } catch { stored = known; /* nobody can read it */ }
+            if (stored === null && known !== null) { answer('gone'); return; }
+            if (stored !== null && !(known !== null && same(stored, known)) && !same(stored, JSON.parse(value))) { answer('changed'); return; }
+            answer('written');
+            store.put(value, key);
+        };
+    });
+}
+
+/**
+ * CX-3: delete a record unless another window changed its `fields` since `base` (null: this window never read or wrote it), in one
+ * transaction. False when it stays. A shut store holds nothing to keep.
+ */
+export async function deleteUnlessChanged(storeName, key, base, fields) {
+    const store = await tx(storeName, 'readwrite');
+    if (!store) return true;
+    const known = base == null ? null : JSON.parse(base);
+    return await written(store, (answer) => {
+        const read = store.get(key);
+        read.onsuccess = () => {
+            answer(true);
+            if (read.result == null) return;
+            let stored = null;
+            try { stored = JSON.parse(read.result); } catch { /* nobody can read it */ }
+            if (stored !== null && !(known !== null && fields.every(f => comparable(stored[f]) === comparable(known[f])))) { answer(false); return; }
+            store.delete(key);
+        };
+    });
+}
+
+/**
+ * CX-3: write a record only over the one that was read (`expected`, as stored; null: none), in one transaction. False, and nothing
+ * written, when another window wrote it meanwhile. A shut store takes nothing, as for `set`; there is nobody to ask again.
+ */
+export async function setIfSame(storeName, key, expected, value) {
+    const store = await tx(storeName, 'readwrite');
+    if (!store) return true;
+    return await written(store, (answer) => {
+        const read = store.get(key);
+        read.onsuccess = () => {
+            const same = (read.result ?? null) === expected;
+            answer(same);
+            if (same) store.put(value, key);
+        };
     });
 }
 
@@ -305,16 +538,13 @@ export async function set(storeName, key, value) {
 export async function add(storeName, key, value) {
     const store = await tx(storeName, 'readwrite');
     if (!store) return false;
-    return await new Promise((resolve, reject) => {
+    return await written(store, (done) => {
         const req = store.add(value, key);
-        req.onsuccess = () => resolve(true);
+        done(true);
         req.onerror = (e) => {
-            if (req.error && req.error.name === 'ConstraintError') {
-                e.preventDefault();   // a taken key is an answer, not a failure: keep the transaction
-                resolve(false);
-            } else {
-                reject(req.error);
-            }
+            if (req.error?.name !== 'ConstraintError') return;   // the transaction aborts with it
+            e.preventDefault();   // a taken key is an answer, not a failure: keep the transaction
+            done(false);
         };
     });
 }
@@ -412,4 +642,5 @@ export function _resetForTests() {
     _userStoresClosed = false;
     try { _channel?.close(); } catch { /* already closed */ }
     _channel = null;
+    _signInWatchers.clear();
 }

@@ -221,6 +221,21 @@ public sealed class HandshakeHandlerTests
         }
     }
 
+    /// <summary>UI test 2026-12-29, CN-10: the page tells a restarted engine (its sessions are gone) from a link that was down.</summary>
+    [Fact]
+    public async Task An_accepted_handshake_names_this_run_of_the_engine_and_a_refused_one_does_not()
+    {
+        var first = await new HandshakeHandler().HandleAsync(MakeRequest(), CreateContext(), CancellationToken.None);
+        var again = await new HandshakeHandler().HandleAsync(MakeRequest(), CreateContext(), CancellationToken.None);
+        var refused = await new HandshakeHandler(() => true, _ => false, _ => false, _ => null, () => null)
+            .HandleAsync(MakeRequest(pin: "000000"), CreateContext(), CancellationToken.None);
+
+        Assert.False(string.IsNullOrEmpty(first.InstanceId));
+        Assert.Equal(first.InstanceId, again.InstanceId);
+        Assert.NotEqual(HandshakeStatus.Ok, refused.Status);
+        Assert.Null(refused.InstanceId);
+    }
+
     [Fact]
     public void The_database_selector_capability_is_advertised()
     {

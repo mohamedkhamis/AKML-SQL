@@ -62,11 +62,11 @@ public sealed record AccountResult(bool Ok, IReadOnlyList<string> Problems, stri
 /// <summary>Spec 048: the words of account refusals, shown as they are.</summary>
 public static class AccountTexts
 {
-    public const string UsernameRule = "Use 3 to 64 characters: letters, digits, '.', '_', '-' and '@'.";
-    public const string UsernameTaken = "That username is taken.";
-    public const string DisplayNameRule = "Enter a display name of at most 100 characters.";
-    public const string EmailRule = "Use at most 254 characters for the email.";
-    public const string RoleRequired = "Give the account at least one role.";
+    public const string UsernameRule = AccountFieldTexts.UsernameRule;
+    public const string UsernameTaken = AccountFieldTexts.UsernameTaken;
+    public const string DisplayNameRule = AccountFieldTexts.DisplayNameRule;
+    public const string EmailRule = AccountFieldTexts.EmailRule;
+    public const string RoleRequired = AccountFieldTexts.RoleRequired;
     public const string UnknownRole = "One of the roles does not exist.";
     public const string LastAdministrator =
         "This is the last active administrator. Give another active account the Administrator role first.";
@@ -74,6 +74,9 @@ public static class AccountTexts
     public const string NotFound = "The account does not exist.";
     public const string Deleted = "The account is deleted.";
     public const string CurrentPasswordWrong = "The current password is not correct.";
+
+    /// <summary>UI test 2026-12-29, SI-5: an empty box is asked for; it is not a wrong password.</summary>
+    public const string CurrentPasswordMissing = "Enter your current password.";
 
     /// <summary>Review R08: turning Team mode on again checks the owner's password, which a deleted account no longer has.</summary>
     public const string OwnerCannotBeDeleted =
@@ -283,7 +286,9 @@ public sealed class AccountStore
             AuditFailedChange(user, sourceAddress, "locked");
             return AccountResult.Refused(AccountTexts.TooManyWrongPasswords);
         }
-        if (_hasher.Verify(currentPassword ?? string.Empty, user.PasswordHash) == PasswordVerification.Failed)
+        // UI test 2026-12-29, SI-5: nothing was guessed, so nothing is counted or audited.
+        if (string.IsNullOrEmpty(currentPassword)) return AccountResult.Refused(AccountTexts.CurrentPasswordMissing);
+        if (_hasher.Verify(currentPassword, user.PasswordHash) == PasswordVerification.Failed)
         {
             CountWrongPassword(user, sourceAddress);
             AuditFailedChange(user, sourceAddress, "wrong_password");
@@ -439,16 +444,20 @@ public sealed class AccountStore
         return AccountResult.Success(Get(id));
     }
 
+    /// <summary>Whether a sign-in name has the form of <see cref="AccountTexts.UsernameRule"/>.</summary>
+    public static bool IsUsername(string? name) => !string.IsNullOrEmpty(name) && UsernamePattern.IsMatch(name);
+
+    public static bool IsDisplayName(string? name) => name?.Trim().Length is >= 1 and <= 100;
+
     private List<string> Validate(SqliteConnection conn, UserEdit edit, string? exceptUserId)
     {
         var problems = new List<string>();
-        if (string.IsNullOrEmpty(edit.Username) || !UsernamePattern.IsMatch(edit.Username))
+        if (!IsUsername(edit.Username))
             problems.Add(AccountTexts.UsernameRule);
         else if (UsernameTaken(conn, edit.Username, exceptUserId))
             problems.Add(AccountTexts.UsernameTaken);
 
-        var display = edit.DisplayName?.Trim() ?? string.Empty;
-        if (display.Length is < 1 or > 100) problems.Add(AccountTexts.DisplayNameRule);
+        if (!IsDisplayName(edit.DisplayName)) problems.Add(AccountTexts.DisplayNameRule);
         if (edit.Email is { Length: > 254 }) problems.Add(AccountTexts.EmailRule);
 
         if (edit.RoleIds == null || edit.RoleIds.Count == 0) problems.Add(AccountTexts.RoleRequired);
@@ -537,17 +546,23 @@ public sealed class AccountStore
             }
         }
 
-        for (var i = 0; i < users.Count; i++)
+        if (users.Count == 0) return users;
+        // One query for a list, not one per account (UI test 2026-12-29, LE-1).
+        var roles = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        using (var cmd = conn.CreateCommand())
         {
-            using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = "SELECT role_id FROM user_roles WHERE user_id = $u ORDER BY role_id";
-            cmd.Parameters.AddWithValue("$u", users[i].Id);
-            var roles = new List<string>();
+            cmd.CommandText = "SELECT user_id, role_id FROM user_roles" + (users.Count == 1 ? " WHERE user_id = $u" : string.Empty) + " ORDER BY user_id, role_id";
+            if (users.Count == 1) cmd.Parameters.AddWithValue("$u", users[0].Id);
             using var reader = cmd.ExecuteReader();
-            while (reader.Read()) roles.Add(reader.GetString(0));
-            users[i] = users[i] with { RoleIds = roles };
+            while (reader.Read())
+            {
+                if (!roles.TryGetValue(reader.GetString(0), out var held)) roles[reader.GetString(0)] = held = new List<string>();
+                held.Add(reader.GetString(1));
+            }
         }
+        for (var i = 0; i < users.Count; i++)
+            if (roles.TryGetValue(users[i].Id, out var held)) users[i] = users[i] with { RoleIds = held };
         return users;
     }
 

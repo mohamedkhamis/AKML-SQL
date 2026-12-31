@@ -65,6 +65,14 @@ internal sealed class QueryExecutionService : IQueryExecutionService
 
     public const string NoReplyMessage = "No result was received within the timeout; the statement may still be running on the engine.";
     public const string DisconnectedMessage = "The engine connection dropped; the statement may still have run.";
+    /// <summary>UI test 2026-12-29, GR-6: the link dropped (or the request ended) after the edits were sent. The engine finishes what it
+    /// began, so nobody here knows whether they were saved.</summary>
+    public const string ApplyNoAnswerMessage = "The connection to the AKML server dropped before it answered, so the changes may have been saved.";
+    public const string ApplyUnreachableMessage = "The AKML server cannot be reached right now.";
+    public const string NotSentMessage = "The AKML server cannot be reached right now, so the query was not sent.";
+    /// <summary>CB-1: an answer came and cannot be read (the page and the server are of different versions).</summary>
+    public const string UnreadableMessage = "The answer to this query could not be read, so its result is not known. Reload the page before you run it again.";
+    public const string ApplyNotConnectedMessage = "There was no connection to the database.";
     public const string ParseUnavailable = "Parse needs a newer engine: this one can only run a script, not check it.";
 
     /// <summary>Added to the reply deadline beyond the script's own timeouts (connect, queueing, transfer).</summary>
@@ -234,6 +242,16 @@ internal sealed class QueryExecutionService : IQueryExecutionService
         {
             return new ExecuteQueryResult { QueryId = queryId, Status = ExecuteStatus.Cancelled, ErrorMessage = "Cancelled." };
         }
+        catch (EngineRefusedException ex)
+        {
+            // An answer, not a lost connection: nothing ran, and the engine says why (UI test 2026-12-29, AD-2).
+            return new ExecuteQueryResult { QueryId = queryId, Status = ExecuteStatus.Error, ErrorMessage = ex.Message };
+        }
+        catch (RequestNotSentException ex)
+        {
+            _diagnostics.Log(DiagnosticLevel.Warn, "execute", $"ExecuteQuery: not sent: {ex.InnerException?.Message}");
+            return new ExecuteQueryResult { QueryId = queryId, Status = ExecuteStatus.Error, ErrorMessage = NotSentMessage };
+        }
         catch (InvalidOperationException ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "execute", $"ExecuteQuery: the bridge dropped: {ex.Message}");
@@ -242,7 +260,7 @@ internal sealed class QueryExecutionService : IQueryExecutionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "execute", $"ExecuteQuery failed: {ex.Message}");
-            return new ExecuteQueryResult { QueryId = queryId, Status = ExecuteStatus.Error, ErrorMessage = "Could not reach the engine: " + ex.Message };
+            return new ExecuteQueryResult { QueryId = queryId, Status = ExecuteStatus.Error, ErrorMessage = UnreadableMessage };
         }
     }
 
@@ -278,7 +296,11 @@ internal sealed class QueryExecutionService : IQueryExecutionService
     {
         if (_bridge.State != BridgeState.Open || !connected)
         {
-            return new ApplyChangesResult { Status = ExecuteStatus.NoConnection, ErrorMessage = "Not connected." };
+            return new ApplyChangesResult
+            {
+                Status = ExecuteStatus.NoConnection,
+                ErrorMessage = _bridge.State != BridgeState.Open ? ApplyUnreachableMessage : ApplyNotConnectedMessage,
+            };
         }
 
         try
@@ -288,14 +310,20 @@ internal sealed class QueryExecutionService : IQueryExecutionService
                 MessageTypes.ApplyChanges, request, ct).ConfigureAwait(false);
             return result ?? new ApplyChangesResult { Status = ExecuteStatus.Error, ErrorMessage = "Empty apply response." };
         }
-        catch (OperationCanceledException)
+        catch (EngineRefusedException ex)
         {
-            return new ApplyChangesResult { Status = ExecuteStatus.Cancelled, ErrorMessage = "Cancelled." };
+            // The engine answered and ran nothing (a role that changed, a password that must be changed first): its words say it all.
+            return new ApplyChangesResult { Status = ExecuteStatus.Error, ErrorMessage = ex.Message };
+        }
+        catch (RequestNotSentException ex)
+        {
+            _diagnostics.Log(DiagnosticLevel.Warn, "execute", $"ApplyChanges: not sent: {ex.InnerException?.Message}");
+            return new ApplyChangesResult { Status = ExecuteStatus.NoConnection, ErrorMessage = ApplyUnreachableMessage };
         }
         catch (Exception ex)
         {
-            _diagnostics.Log(DiagnosticLevel.Warn, "execute", $"ApplyChanges failed: {ex.Message}");
-            return new ApplyChangesResult { Status = ExecuteStatus.Error, ErrorMessage = "Could not reach the engine: " + ex.Message };
+            _diagnostics.Log(DiagnosticLevel.Warn, "execute", $"ApplyChanges: no answer: {ex.Message}");
+            return new ApplyChangesResult { Status = ExecuteStatus.Disconnected, ErrorMessage = ApplyNoAnswerMessage };
         }
     }
 }

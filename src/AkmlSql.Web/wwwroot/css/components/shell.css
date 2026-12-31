@@ -34,15 +34,18 @@
     transition: background-color var(--akml-motion-micro) var(--akml-ease),
                 border-color var(--akml-motion-micro) var(--akml-ease);
 }
-.akml-btn:hover:not(:disabled),
-.akml-tool-button:hover:not(:disabled) { background-color: var(--akml-surface-hover); }
-.akml-btn:active:not(:disabled) { background-color: var(--akml-surface-elevated); }
+.akml-btn:hover:not(:disabled, [aria-disabled="true"]),
+.akml-tool-button:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--akml-surface-hover); }
+.akml-btn:active:not(:disabled, [aria-disabled="true"]) { background-color: var(--akml-surface-elevated); }
 /* Dimmed once, by opacity. The disabled grey on top of it left "No database" at 2.3:1 (light) and 1.96:1 (dark)
    (UI review 2026-12-03, TH14). */
+/* A busy button is aria-disabled instead of disabled, so that it keeps the focus. It looks the same, and no rule for the pointer
+   (hover, active) is for it. It still takes the press, and its handler returns early: with pointer-events: none the second click of a
+   double click went through to what is behind the button, which took the focus (UI test 2026-12-29, WD-1). */
 .akml-btn:disabled,
-.akml-tool-button:disabled { cursor: default; opacity: 0.6; }
-/* A busy button keeps focus by being aria-disabled instead of disabled; it looks the same and takes no click. */
-.akml-btn[aria-disabled="true"] { cursor: default; opacity: 0.6; pointer-events: none; }
+.akml-btn[aria-disabled="true"],
+.akml-tool-button:disabled,
+.akml-tool-button[aria-disabled="true"] { cursor: default; opacity: 0.6; }
 
 /* A toggled command (a visible panel, an open menu). */
 .akml-btn.is-active,
@@ -57,7 +60,7 @@
     background-color: var(--akml-accent-primary);
     border-color: var(--akml-accent-primary);
 }
-.akml-btn--primary:hover:not(:disabled) {
+.akml-btn--primary:hover:not(:disabled, [aria-disabled="true"]) {
     background-color: var(--akml-accent-primarypressed);
     border-color: var(--akml-accent-primarypressed);
 }
@@ -71,22 +74,26 @@
     background-color: var(--akml-badge-error);
     border-color: var(--akml-badge-error);
 }
-.akml-btn--danger:hover:not(:disabled) { background-color: var(--akml-badge-error); border-color: var(--akml-text-primary); }
+.akml-btn--danger:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--akml-badge-error); border-color: var(--akml-text-primary); }
 .akml-btn--danger:disabled { color: var(--akml-text-ondanger); }
 
 /* A command that removes something but is not a confirm button: red only on hover (Delete… beside Save). */
-.akml-btn--destructive:hover:not(:disabled) { color: var(--akml-statustext-danger); }
+/* On the panel's fill: the red is 3.74:1 on the hover fill of the dark theme (UI test 2026-12-29, WD-3). */
+.akml-btn--destructive:hover:not(:disabled, [aria-disabled="true"]) { color: var(--akml-statustext-danger); background-color: var(--akml-surface-panel); border-color: currentColor; }
 
 /* A small button inside dense chrome (the status bar). */
 .akml-btn--compact { min-height: 20px; padding: 0 var(--akml-scalar-spacing-xs); }
 
 /* A link styled as a button (Edit… beside the style picker, a "Trust" link) keeps the button's look. */
 a.akml-btn { text-decoration: none; }
+/* Also under the pointer: the page's a:hover underlined the label and turned it blue on the blue button (UI test 2026-12-29, AD-53). */
+a.akml-btn:hover { color: var(--akml-text-primary); text-decoration: none; }
+a.akml-btn--primary:hover { color: var(--akml-text-onaccent); }
 
 /* Icon-only and borderless variants. An icon-only button MUST carry an aria-label. */
 .akml-btn--icon { width: 28px; padding: 0; }
 .akml-btn--ghost { background-color: transparent; border-color: transparent; }
-.akml-btn--ghost:hover:not(:disabled) { background-color: var(--akml-surface-hover); }
+.akml-btn--ghost:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--akml-surface-hover); }
 
 /* Toolbar groups (spec 041 FR-081): commands grouped with a thin separator between groups. */
 .akml-btn-group { display: inline-flex; align-items: center; gap: var(--akml-scalar-spacing-xs); }
@@ -147,7 +154,9 @@ a.akml-btn { text-decoration: none; }
 }
 .akml-dialog-title {
     flex: 1 1 auto;
+    min-width: 0;
     margin: 0;
+    overflow-wrap: anywhere;   /* a long name without spaces ran out of the dialog (UI test 2026-12-29) */
     font-size: 15px;
     font-weight: var(--akml-type-chrometitle-weight);
 }
@@ -156,8 +165,11 @@ a.akml-btn { text-decoration: none; }
     min-height: 0;
     overflow: auto;
     padding: var(--akml-scalar-spacing-l);
+    --akml-scroll-inset: var(--akml-scalar-spacing-l);   /* this padding, for a table header inside (see List tables) */
 }
 .akml-dialog-message { margin: 0 0 var(--akml-scalar-spacing-s); white-space: pre-wrap; }
+/* A long name without spaces breaks; it ran out of the dialog (UI test 2026-12-29, LQ-11). */
+.akml-dialog-message, .akml-dialog-details, .akml-dialog-body > .akml-hint, .akml-dialog-body > .akml-field-error { overflow-wrap: anywhere; }
 .akml-dialog-details {
     margin: var(--akml-scalar-spacing-s) 0 0;
     padding-left: var(--akml-scalar-spacing-l);
@@ -178,7 +190,8 @@ a.akml-btn { text-decoration: none; }
     gap: var(--akml-scalar-spacing-xs);
     margin-bottom: var(--akml-scalar-spacing-m);
 }
-.akml-field-inline { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); }
+/* A row with a checkbox is a target of its own: 24 px at least, also in a dense list (WCAG 2.5.8; UI test 2026-12-29, AD-57). */
+.akml-field-inline { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); min-height: 24px; }
 .akml-field-label { color: var(--akml-text-secondary); font-size: 12px; }
 .akml-input,
 .akml-select,
@@ -225,6 +238,11 @@ a.akml-btn { text-decoration: none; }
 .akml-page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-s); }
 
 /* ── List tables ─────────────────────────────────────────────────────────── */
+/* A sticky header stops at the padding of the box that scrolls, and the passing rows showed in the strip above it (UI test
+   2026-12-29, AD-40). A box that scrolls and has a padding states it here (.akml-main's is in MainLayout) and the header goes up
+   by it. */
+.akml-main { --akml-scroll-inset: var(--akml-scalar-spacing-m); }
+.akml-main--workspace { --akml-scroll-inset: 0px; }
 .akml-table {
     width: 100%;
     border-collapse: collapse;
@@ -232,7 +250,7 @@ a.akml-btn { text-decoration: none; }
 }
 .akml-table th {
     position: sticky;
-    top: 0;
+    top: calc(-1 * var(--akml-scroll-inset, 0px));
     z-index: 1;
     padding: 6px var(--akml-scalar-spacing-s);
     text-align: left;
@@ -246,8 +264,12 @@ a.akml-btn { text-decoration: none; }
     vertical-align: top;
     border-bottom: 1px solid var(--akml-border-subtle);
 }
+/* Quiet text is 4.04:1 on this fill in the dark theme, so all of it takes the primary colour while the pointer is on the row
+   (UI test 2026-12-29, WD-3). */
 .akml-table tbody tr:hover,
-.akml-list-row:hover { background-color: var(--akml-surface-hover); }
+.akml-list-row:hover { background-color: var(--akml-surface-hover); --akml-text-secondary: var(--akml-text-primary); }
+.akml-schema-tree-node:hover, .akml-hist-vrow:hover, .akml-problems-row:hover, .akml-peek-header { --akml-text-secondary: var(--akml-text-primary); }
+.akml-hist-vrow:hover .akml-hist-vlabel, .akml-hist-vrow.selected .akml-hist-vlabel { color: inherit; }   /* the link colour is 4.07:1 there */
 /* One selected-row look for every list: table rows and the History / Snippets list rows (FR-085). Text inside a
    selected row follows the row's colour. */
 .akml-table tbody tr.is-selected,
@@ -274,6 +296,9 @@ a.akml-btn { text-decoration: none; }
    enough to touch. So no button starts off-screen and nothing scrolls sideways. A viewport query, not a container
    query: a container would become the containing block of the dialogs rendered inside the page. */
 @media (max-width: 1023.98px) {
+    /* The head is hidden where it stands, far down the page: without a positioned box around it the window itself could scroll
+       by that much, and the menu went off the top (UI test 2026-12-29, AD-39, LE-4). */
+    .akml-table--stack { position: relative; }
     .akml-table--stack,
     .akml-table--stack tbody,
     .akml-table--stack tr,
@@ -311,6 +336,8 @@ a.akml-btn { text-decoration: none; }
         font-weight: var(--akml-type-chrometitle-weight);
         overflow-wrap: normal;
     }
+    /* On the hover and the selection fill the label takes the colour of its cell, also in high contrast (UI test 2026-12-29, WD-3). */
+    .akml-table--stack tbody tr:is(:hover, .is-selected, [aria-selected="true"]) td[data-label]::before { color: inherit; }
     .akml-table--stack td:not([data-label]) { padding-left: var(--akml-scalar-spacing-s); }
     .akml-table--stack td.akml-table-actions {
         margin-top: var(--akml-scalar-spacing-xs);
@@ -459,6 +486,18 @@ a.akml-btn { text-decoration: none; }
 .akml-menu-item[aria-disabled="true"] { color: var(--akml-text-disabled); cursor: default; }
 .akml-menu-check { flex: 0 0 16px; display: inline-flex; }
 .akml-menu-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A path gives way in its first part, so the last folder stays readable (Shared/MenuLabel.razor, UI test 2026-12-29, LQ-25). The last
+   folder is cut only when it leaves the first part no room: shrinking with it, even by a fraction of a pixel cost it its last letters.
+   What is kept for the first part and the separator is never more than they need: --akml-menu-head is the number of characters, and
+   none is narrower than 0.2em. A fixed 7em cut the last folder beside "My queries" although the menu had room. A short first part
+   (is-short) stays whole: there the last folder gives way. */
+.akml-menu-label--path { display: flex; min-width: 0; }
+.akml-menu-label-head, .akml-menu-label-tail { overflow: hidden; text-overflow: ellipsis; }
+.akml-menu-label-head { flex: 0 1 auto; min-width: 0; }
+.akml-menu-label-tail { flex: 0 0 auto; max-width: calc(100% - min(7em, var(--akml-menu-head, 30) * 0.2em + 0.9em)); }
+.is-short > .akml-menu-label-head { flex-shrink: 0; }
+.is-short > .akml-menu-label-tail { flex-shrink: 1; min-width: 0; }
+.akml-menu-label-sep { flex: 0 0 auto; white-space: pre; }
 .akml-menu-shortcut { flex: 0 0 auto; color: var(--akml-text-secondary); font-size: 11px; }
 .akml-menu-item:hover:not([aria-disabled="true"]) .akml-menu-shortcut,
 .akml-menu-item:focus .akml-menu-shortcut { color: var(--akml-text-onaccent); }
@@ -468,17 +507,23 @@ a.akml-btn { text-decoration: none; }
 /* ── Toasts (Shared/NotificationHost.razor, FR-086) ──────────────────────── */
 .akml-toast-stack {
     position: fixed;
-    right: var(--akml-scalar-spacing-l);
-    bottom: 40px; /* clear of the status bar */
+    right: calc(var(--akml-scalar-spacing-l) + var(--akml-toast-shift, 0px)); /* beside the AI panel (CA-4) */
+    bottom: calc(40px + var(--akml-toast-lift, 0px)); /* clear of the status bar, and of a grid's Discard and Apply (CN-5) */
     z-index: 1050;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     gap: var(--akml-scalar-spacing-s);
-    max-width: min(420px, calc(100vw - 32px));
+    max-width: min(420px, calc(100vw - 32px - var(--akml-toast-shift, 0px)));
+    max-height: calc(100vh - 40px - var(--akml-toast-lift, 0px) - var(--akml-scalar-spacing-s));
     pointer-events: none;
 }
+/* The area never leaves the window: long messages give way and scroll, each with its Dismiss button in place (CN-18). */
 .akml-toast {
+    flex: 0 1 auto;
+    min-height: 46px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     align-items: flex-start;
     gap: var(--akml-scalar-spacing-s);
@@ -495,7 +540,35 @@ a.akml-btn { text-decoration: none; }
 .akml-toast[data-kind="success"] { border-left-color: var(--akml-status-success); }
 .akml-toast[data-kind="warning"] { border-left-color: var(--akml-status-warning); }
 .akml-toast[data-kind="error"] { border-left-color: var(--akml-status-danger); }
-.akml-toast-text { flex: 1 1 auto; white-space: pre-wrap; }
+.akml-toast > .akml-btn { position: sticky; top: 0; }
+.akml-toast-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* UI test 2026-12-29, CN-18: a message lies above the Connect to database dialog (720px wide, in the middle) but never on its
+   buttons: in the space beside it, or, where that is too narrow, at the top. There the dialog starts under the messages; it
+   gives way at the top only, so Connect stays where it is when a message comes or goes. The messages take a third of the
+   window at most (or three first lines), so the form stays usable under three long ones. */
+@media (min-width: 1248px) {
+    body:has(.akml-connmgr-panel) .akml-toast-stack { max-width: min(420px, calc((100vw - 720px) / 2 - 32px)); }
+}
+@media (max-width: 1247.98px) {
+    body:has(.akml-connmgr-panel) .akml-toast-stack {
+        top: var(--akml-scalar-spacing-s);
+        bottom: auto;
+        right: max(var(--akml-scalar-spacing-l), calc((100vw - 720px) / 2));
+        max-width: min(720px, calc(100vw - 32px));
+        max-height: max(30vh, 160px);
+    }
+    body:has(.akml-toast-stack) .akml-connmgr-panel {
+        --akml-connmgr-usual: min(600px, calc(100vh - 48px));
+        --akml-connmgr-start: calc(var(--akml-toast-space, 0px) + 2 * var(--akml-scalar-spacing-s));
+        --akml-connmgr-gives: max(0px, calc(var(--akml-connmgr-start) - (100vh - var(--akml-connmgr-usual)) / 2));
+        margin-top: var(--akml-connmgr-gives);
+        min-height: calc(var(--akml-connmgr-usual) - var(--akml-connmgr-gives));
+        max-height: min(calc(100vh - 48px - var(--akml-connmgr-gives)), calc(100vh + var(--akml-connmgr-gives) - 2 * var(--akml-connmgr-start)));
+    }
+}
+@media (max-width: 600px) {   /* the dialog fills the window */
+    body:has(.akml-toast-stack) .akml-connmgr-panel { --akml-connmgr-usual: calc(100vh - 48px); }
+}
 
 @media (prefers-reduced-motion: reduce) {
     .akml-btn, .akml-tool-button { transition: none; }
@@ -518,6 +591,9 @@ a.akml-btn { text-decoration: none; }
 .akml-spin { animation: akml-spin 1.1s linear infinite; }
 @keyframes akml-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .akml-spin { animation: none; } }
+/* "Skip to content" is seen only while it has the focus (UI test 2026-12-29, CD-5); under menus and dialogs. */
+.akml-btn.akml-skip { position: fixed; top: var(--akml-scalar-spacing-xs); left: var(--akml-scalar-spacing-xs); z-index: 800; }
+.akml-btn.akml-skip:not(:focus) { width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); }
 
 /* ── Workspace splitter (SplitterComponent, spec 041 R35) ──────────────────── */
 /* A 12 px hit area around a 6 px track; the accent on hover, focus and while dragging. */
@@ -538,16 +614,59 @@ a.akml-btn { text-decoration: none; }
 .akml-workspace--dragging, .akml-workspace--dragging * { user-select: none; }
 
 /* High contrast uses an inverse system-color pair, including nested controls on highlighted rows. */
-[data-akml-theme="high-contrast"] .akml-btn:hover:not(:disabled),
-[data-akml-theme="high-contrast"] .akml-tool-button:hover:not(:disabled),
+[data-akml-theme="high-contrast"] .akml-btn:hover:not(:disabled, [aria-disabled="true"]),
+[data-akml-theme="high-contrast"] .akml-tool-button:hover:not(:disabled, [aria-disabled="true"]),
 [data-akml-theme="high-contrast"] .akml-table tbody tr:hover .akml-btn,
 [data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] .akml-btn,
 [data-akml-theme="high-contrast"] .akml-list-row:hover .akml-btn { background-color: var(--akml-surface-hover); }
-[data-akml-theme="high-contrast"] .akml-btn:hover:not(:disabled),
-[data-akml-theme="high-contrast"] .akml-tool-button:hover:not(:disabled),
+[data-akml-theme="high-contrast"] .akml-btn:hover:not(:disabled, [aria-disabled="true"]),
+[data-akml-theme="high-contrast"] .akml-tool-button:hover:not(:disabled, [aria-disabled="true"]),
 [data-akml-theme="high-contrast"] .akml-table tbody tr:hover *,
 [data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] *,
 [data-akml-theme="high-contrast"] .akml-list-row:hover * { color: var(--akml-text-onaccent); }
+/* The same for everything else that takes the hover or the selection fill and has no rule of its own (UI test 2026-12-29, WD-3). */
+[data-akml-theme="high-contrast"] .akml-ws-edge:hover,
+[data-akml-theme="high-contrast"] .akml-ws-edge:focus-visible,
+[data-akml-theme="high-contrast"] .akml-ws-edge.is-active,
+[data-akml-theme="high-contrast"] .akml-edge-nav:hover,
+[data-akml-theme="high-contrast"] .akml-status-conn:hover,
+[data-akml-theme="high-contrast"] .akml-connmgr-close:hover,
+[data-akml-theme="high-contrast"] .akml-problems-suppress:hover,
+[data-akml-theme="high-contrast"] .akml-refactor-item:hover:not(:disabled),
+[data-akml-theme="high-contrast"] .akml-refactor-item:focus-visible,
+[data-akml-theme="high-contrast"] .akml-schema-menu-item:hover:not(:disabled),
+[data-akml-theme="high-contrast"] .akml-schema-menu-item:focus-visible,
+[data-akml-theme="high-contrast"] .akml-schema-tree-node:hover,
+[data-akml-theme="high-contrast"] .akml-schema-tree-node:hover *,
+[data-akml-theme="high-contrast"] .akml-schema-tree-object.selected,
+[data-akml-theme="high-contrast"] .akml-schema-tree-object.selected *,
+[data-akml-theme="high-contrast"] .akml-hist-vrow:hover,
+[data-akml-theme="high-contrast"] .akml-hist-vrow:hover *,
+[data-akml-theme="high-contrast"] .akml-hist-vrow.selected,
+[data-akml-theme="high-contrast"] .akml-hist-vrow.selected *,
+[data-akml-theme="high-contrast"] .akml-results-pane .akml-connmgr-btn:hover:not(:disabled),
+[data-akml-theme="high-contrast"] .akml-editor .cm-activeLineGutter,
+[data-akml-theme="high-contrast"] .akml-peek-header,
+[data-akml-theme="high-contrast"] .akml-peek-header .akml-peek-close { color: var(--akml-text-onaccent); }
+[data-akml-theme="high-contrast"] .akml-problems-row:hover .akml-problems-suppress:not(:hover) { color: var(--akml-text-primary); }   /* keeps its own fill on the row */
+/* The buttons of such a row have the row's own fill, so their edge and focus ring take the text's colour; the one under the
+   pointer is the other way round, to tell it from its neighbours (UI test 2026-12-29, VA-5). */
+[data-akml-theme="high-contrast"] .akml-table tbody tr:hover .akml-btn,
+[data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] .akml-btn,
+[data-akml-theme="high-contrast"] .akml-list-row:hover .akml-btn,
+[data-akml-theme="high-contrast"] .akml-library-row.is-selected .akml-btn {
+    border-color: var(--akml-text-onaccent);
+    outline-color: var(--akml-text-onaccent);
+}
+[data-akml-theme="high-contrast"] .akml-table tbody tr:hover .akml-btn:hover:not(:disabled, [aria-disabled="true"]),
+[data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] .akml-btn:hover:not(:disabled, [aria-disabled="true"]),
+[data-akml-theme="high-contrast"] .akml-list-row:hover .akml-btn:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--akml-surface-panel); }
+[data-akml-theme="high-contrast"] .akml-table tbody tr:hover .akml-btn:hover:not(:disabled, [aria-disabled="true"]),
+[data-akml-theme="high-contrast"] .akml-table tbody tr:hover .akml-btn:hover:not(:disabled, [aria-disabled="true"]) *,
+[data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] .akml-btn:hover:not(:disabled, [aria-disabled="true"]),
+[data-akml-theme="high-contrast"] .akml-table tbody tr[aria-selected="true"] .akml-btn:hover:not(:disabled, [aria-disabled="true"]) *,
+[data-akml-theme="high-contrast"] .akml-list-row:hover .akml-btn:hover:not(:disabled, [aria-disabled="true"]),
+[data-akml-theme="high-contrast"] .akml-list-row:hover .akml-btn:hover:not(:disabled, [aria-disabled="true"]) * { color: var(--akml-text-primary); }
 /* A field keeps its own Field fill on a highlighted row, so its value keeps the field's text colour (UI review 2026-12-03, R47). */
 [data-akml-theme="high-contrast"] .akml-table tbody tr:hover select,
 [data-akml-theme="high-contrast"] .akml-table tbody tr:hover option,
@@ -594,8 +713,23 @@ a.akml-btn { text-decoration: none; }
    shows a highlighted control as the inverse pair: Canvas text on a CanvasText fill. The browser's own adjustment paints
    a Canvas backplate behind every run of text, which hides exactly that text (the active nav item, the Live pill and a
    selected cell were filled boxes with no word), and it removes the gradient that marks the header of a selected cell.
-   The adjustment is therefore off for this theme. The light and dark themes keep it: their colours are literal and the
-   browser replaces them (UI review 2026-12-03, TH1). */
+   The adjustment is therefore off for this theme (UI review 2026-12-03, TH1). Light and Dark are not shown while a contrast
+   theme is on: akml-theme.js takes the high-contrast theme then, because the browser removes the fill that marks a selected
+   row, cell or tab in them (UI test 2026-12-29, VA-1). */
 @media (forced-colors: active) {
     [data-akml-theme="high-contrast"] { forced-color-adjust: none; }
 }
+
+/* ── Shared building blocks (UI test 2026-12-29) ─────────────────────────────
+   Lists that are read from the engine (Shared/ListState.razor, AD-50): on an Administration page the content keeps the page's rhythm inside its box. */
+.akml-list-content:focus { outline: none; }   /* takes the focus only after Try again, so a reader goes on from there */
+.akml-admin-main .akml-list-content > * + * { margin-top: var(--akml-scalar-spacing-m); }
+.akml-admin-main .akml-list-content > p { margin-bottom: 0; }
+.akml-list-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-s); }
+.akml-list-error > p { margin: 0; }
+.akml-list-error + .akml-list-content { margin-top: var(--akml-scalar-spacing-m); }
+/* The heading of a group in a list (Format styles, Snippets), in line with its rows (UI test 2026-12-29, VA-4). */
+.akml-list-group { padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m) 2px; color: var(--akml-text-secondary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.akml-styles-list > .akml-hint { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); }
+/* A name typed by a person has dir="auto", so an ellipsis cuts its end and "(2)" stays behind it (VA-2). It keeps the alignment of its column. */
+[dir="auto"]:not(input, textarea) { text-align: -webkit-match-parent; text-align: match-parent; }

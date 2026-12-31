@@ -54,6 +54,16 @@ public sealed class RefactorPreviewPanelTests : BunitContext
         Assert.True(apply.HasAttribute("disabled"));
     }
 
+    /// <summary>A long line scrolls sideways in its pane: the keyboard has to reach the pane to scroll it (axe
+    /// scrollable-region-focusable, found while the join preview of UI test 2026-12-29, GR-9 was checked).</summary>
+    [Fact]
+    public void The_scrolling_code_can_be_reached_with_the_keyboard()
+    {
+        var cut = Render<RefactorPreviewPanel>(p => p.Add(x => x.Preview, new LightweightPreview("a", "b", System.Array.Empty<string>(), Changed: true)));
+
+        Assert.Equal(new[] { "Before", "After" }, cut.FindAll("pre[tabindex='0'][role=group]").Select(e => e.GetAttribute("aria-label")));
+    }
+
     [Fact]
     public async Task Apply_button_raises_OnApply_when_changed()
     {

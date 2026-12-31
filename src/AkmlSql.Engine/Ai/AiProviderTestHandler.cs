@@ -107,6 +107,18 @@ public class AiProviderTestHandler
 
             sw.Stop();
 
+            // The few tokens a model may write can all go into its reasoning: no text then says nothing about the service.
+            if (string.IsNullOrWhiteSpace(response.Text) && response.FinishReason != ChatFinishReason.Length)
+            {
+                Log.Warning("AI provider test got an empty answer: provider={Provider}, model={Model}", request.Provider, request.Model);
+                return CreateResponse(new AiProviderTestResponse
+                {
+                    Success = false,
+                    ErrorMessage = AiFailureTaxonomy.EmptyAnswer(request.Provider, request.Endpoint, request.ServiceName),
+                    LatencyMs = (int)sw.ElapsedMilliseconds
+                }, message.RequestId);
+            }
+
             Log.Information(
                 "AI provider test succeeded: provider={Provider}, model={Model}, latency={LatencyMs}ms",
                 request.Provider, request.Model, sw.ElapsedMilliseconds);
@@ -146,7 +158,8 @@ public class AiProviderTestHandler
                 request?.Provider ?? string.Empty,
                 request?.Model ?? string.Empty,
                 request?.Endpoint,
-                _aiTimeoutSeconds());
+                _aiTimeoutSeconds(),
+                request?.ServiceName);
 
             return CreateResponse(new AiProviderTestResponse
             {
@@ -163,8 +176,8 @@ public class AiProviderTestHandler
     /// so the live request path (the fallback chain) sanitizes with the same rules (FR-058).
     /// </summary>
     internal static string MapFailureMessage(Exception ex, string provider, string model,
-        string? endpoint, int timeoutSeconds)
-        => AiFailureTaxonomy.Map(ex, provider, model, endpoint, timeoutSeconds, "The provider test");
+        string? endpoint, int timeoutSeconds, string? serviceName = null)
+        => AiFailureTaxonomy.Map(ex, provider, model, endpoint, timeoutSeconds, "The provider test", serviceName);
 
     /// <summary>
     /// Wraps an <see cref="AiProviderTestResponse"/> in an <see cref="RpcMessage"/>.

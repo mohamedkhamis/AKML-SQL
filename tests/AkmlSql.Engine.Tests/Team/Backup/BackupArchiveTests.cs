@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -68,6 +69,64 @@ public sealed class BackupArchiveTests
         stream.Write(size); stream.Write(different); stream.Write(bytes.AsSpan(first));
         Assert.ThrowsAny<Exception>(() => Decrypt(stream.ToArray()));
     }
+    // --- UI test 2026-12-29, CC-3 -------------------------------------------------------------------------
+
+    internal static int FirstChunk(byte[] bytes) => 12 + BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(8, 4));
+    internal const int WholeChunk = 4 + 1_048_576 + 16;
+
+    /// <summary>A piece that opened proves the passphrase, so what goes wrong after it is the file.</summary>
+    [Theory]
+    [InlineData("later chunk")]
+    [InlineData("cut between chunks")]
+    [InlineData("cut to one chunk")]
+    [InlineData("later length")]
+    [InlineData("chunks swapped")]
+    public void Damage_behind_a_piece_that_opened_is_told_apart_from_a_wrong_passphrase(string damage)
+    {
+        var bytes = Encrypt(new byte[3 * 1_048_576 + 1]);
+        var first = FirstChunk(bytes);
+        if (damage == "later chunk") bytes[first + WholeChunk + 100] ^= 1;
+        if (damage == "cut between chunks") bytes = bytes[..(first + 2 * WholeChunk)];
+        if (damage == "cut to one chunk") bytes = bytes[..(first + WholeChunk)];
+        if (damage == "later length") bytes[first + WholeChunk] = 0x7f;
+        if (damage == "chunks swapped")
+            bytes = bytes[..(first + WholeChunk)].Concat(bytes[(first + 2 * WholeChunk)..(first + 3 * WholeChunk)])
+                .Concat(bytes[(first + WholeChunk)..(first + 2 * WholeChunk)]).Concat(bytes[(first + 3 * WholeChunk)..]).ToArray();
+
+        Assert.Throws<DamagedBackupException>(() => DecryptDirect(bytes, Phrase));
+        Assert.Throws<AuthenticationTagMismatchException>(() => DecryptDirect(bytes, "another incorrect passphrase"));
+    }
+
+    /// <summary>With nothing opened, neither can be said: the answer stays the one for both.</summary>
+    [Fact]
+    public void Damage_in_the_first_piece_is_not_told_apart()
+    {
+        var bytes = Encrypt(new byte[2 * 1_048_576]);
+        bytes[FirstChunk(bytes) + 100] ^= 1;
+        Assert.Throws<AuthenticationTagMismatchException>(() => DecryptDirect(bytes, Phrase));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    [InlineData(1_048_576)]
+    [InlineData(1_048_577)]
+    public void The_layout_shows_a_cut_file_without_a_passphrase(int length)
+    {
+        var bytes = Encrypt(new byte[length]);
+        BackupArchive.CheckLayout(new MemoryStream(bytes));
+        Assert.Throws<DamagedBackupException>(() => BackupArchive.CheckLayout(new MemoryStream(bytes[..^1])));
+        Assert.Throws<DamagedBackupException>(() => BackupArchive.CheckLayout(new MemoryStream(bytes[..FirstChunk(bytes)])));
+        Assert.Throws<DamagedBackupException>(() => BackupArchive.CheckLayout(new MemoryStream(bytes[..(FirstChunk(bytes) + 2)])));
+        Assert.Throws<DamagedBackupException>(() => BackupArchive.CheckLayout(new MemoryStream(bytes.Append((byte)0).ToArray())));
+    }
+
+    private static void DecryptDirect(byte[] bytes, string phrase)
+    {
+        using var output = new MemoryStream();
+        BackupArchive.Decrypt(new MemoryStream(bytes), output, phrase);
+    }
+
     [Fact]
     public void Creating_a_backup_refuses_a_manifest_larger_than_the_restore_limit()
     {

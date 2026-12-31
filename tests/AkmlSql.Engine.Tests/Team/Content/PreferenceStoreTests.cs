@@ -1,7 +1,9 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
+using AkmlSql.Engine.Team.Content;
 using AkmlSql.Engine.Tests.Pairing;
 using AkmlSql.Engine.Tests.Team.Handlers;
 using Xunit;
@@ -45,6 +47,60 @@ public sealed class PreferenceStoreTests : IDisposable
         Assert.Equal(replies.Length, replies.Select(reply => reply.UpdatedUtc).Distinct().Count());
         var latest = replies.MaxBy(reply => reply.UpdatedUtc)!;
         Assert.Equal(latest.Json, preferences.Get("owner").Json);
+    }
+
+    // ---- UI test 2026-12-29, ST-1: a browser saves only the settings that were changed in it.
+
+    private const string Stored = """{"format":"akmlsql-web-settings","version":2,"sections":{"editor":{"fontSize":14,"wordWrap":false},"queries":{"maxRows":777,"newer":true},"codeAnalysis":{"ruleOverrides":{"PE001":"off","BP001":"error"}},"laterSection":{"x":1}},"later":[1]}""";
+    private const string OldCopy = """{"format":"akmlsql-web-settings","version":1,"sections":{"editor":{"fontSize":14,"wordWrap":true},"queries":{"maxRows":1000}}}""";
+    private static void SameJson(string expected, string? actual) =>
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual!)), $"expected {expected}\ngot {actual}");
+
+    [Fact]
+    public void A_patch_changes_only_what_it_names_and_the_reply_is_the_stored_document()
+    {
+        var before = Call(new() { Action = "set", Json = Stored });
+        _h.Kit.Advance(TimeSpan.FromSeconds(1));
+        var reply = Call(new() { Action = "set", Json = OldCopy, Patch = """{"editor":{"wordWrap":true},"codeAnalysis":{"ruleOverrides":{"PE001":null}}}""" });
+        Assert.True(reply.Ok);
+        SameJson("""{"format":"akmlsql-web-settings","version":2,"sections":{"editor":{"fontSize":14,"wordWrap":true},"queries":{"maxRows":777,"newer":true},"codeAnalysis":{"ruleOverrides":{"BP001":"error"}},"laterSection":{"x":1}},"later":[1]}""", reply.Json);
+        Assert.True(reply.UpdatedUtc > before.UpdatedUtc);
+        var stored = Call(new());
+        Assert.Equal(reply.Json, stored.Json); Assert.Equal(reply.UpdatedUtc, stored.UpdatedUtc);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("""{"mine":true}""")]
+    public void A_patch_with_no_settings_document_to_go_into_stores_the_whole_one(string? stored)
+    {
+        if (stored != null) Assert.True(Call(new() { Action = "set", Json = stored }).Ok);
+        var reply = Call(new() { Action = "set", Json = OldCopy, Patch = """{"editor":{"wordWrap":true}}""" });
+        Assert.True(reply.Ok); Assert.Equal(OldCopy, reply.Json); Assert.Equal(OldCopy, Call(new()).Json);
+    }
+
+    [Fact]
+    public void A_patch_that_is_no_object_or_makes_the_document_too_large_keeps_the_previous_document()
+    {
+        Assert.True(Call(new() { Action = "set", Json = Stored }).Ok);
+        foreach (var patch in new[] { "{broken", "[]", "null", "", """{"editor":{"a":1,"a":2}}""", "{\"editor\":{\"x\":\"" + new string('x', PreferenceStore.MaxBytes - 30) + "\"}}" })
+        {
+            var reply = Call(new() { Action = "set", Json = OldCopy, Patch = patch });
+            Assert.False(reply.Ok); Assert.Equal(Stored, reply.Json);
+        }
+        Assert.Equal(Stored, Call(new()).Json);
+    }
+
+    [Fact]
+    public async Task Patches_sent_at_the_same_time_are_all_kept()
+    {
+        var preferences = _h.Team.Preferences;
+        Assert.True(preferences.Set("owner", PreferenceKeys.Settings, Stored).Ok);
+        var replies = await Task.WhenAll(Enumerable.Range(1, 16).Select(i => Task.Run(() =>
+            preferences.Set("owner", PreferenceKeys.Settings, OldCopy, $"{{\"codeAnalysis\":{{\"ruleOverrides\":{{\"R{i}\":\"off\"}}}}}}"))));
+        Assert.All(replies, reply => Assert.True(reply.Ok));
+        var rules = JsonNode.Parse(preferences.Get("owner").Json!)!["sections"]!["codeAnalysis"]!["ruleOverrides"]!.AsObject();
+        Assert.Equal(18, rules.Count);
     }
 
     [Fact]

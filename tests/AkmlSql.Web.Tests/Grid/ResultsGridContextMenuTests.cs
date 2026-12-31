@@ -241,6 +241,7 @@ public sealed class ResultsGridContextMenuTests : IDisposable
         var download = _host.Context.JSInterop.SetupModule("./js/akml-download.js");
         download.SetupVoid("downloadText", _ => true).SetVoidResult();
         var set = ReadOnlySet(new string?[] { "1", "[text 70000 chars]", null });
+        set.ColumnSqlTypes[1] = "nvarchar(max)";
         set.Truncated = true;
         var cut = _host.Render(set);
         _host.Dialogs.ConfirmAnswer = _ => false;

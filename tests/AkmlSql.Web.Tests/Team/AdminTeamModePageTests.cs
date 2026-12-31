@@ -26,6 +26,8 @@ public sealed class AdminTeamModePageTests : AdminPageTestBase
         var cut = Ctx.Render<AdminTeamMode>();
 
         Assert.Contains("Running statements get 30 seconds to finish.", cut.Find("[data-testid=admin-team-consequences]").TextContent);
+        // UI test 2026-12-29, SI-22: the open tabs of every person are out of reach too.
+        Assert.Contains("Open query tabs and AI agents stay in each person's browser", cut.Find("[data-testid=admin-team-consequences]").TextContent);
         Assert.True(cut.Find("[data-testid=admin-team-disable]").HasAttribute("disabled"));
 
         cut.Find("[data-testid=admin-team-disable-confirm]").Input("turn off");
@@ -37,6 +39,46 @@ public sealed class AdminTeamModePageTests : AdminPageTestBase
 
         Assert.Equal(new[] { "TURN OFF" }, Admin.Disables);
         Assert.Single(Team.SignOuts);
+    }
+
+    // UI test 2026-12-29, SI-11: the page the turn-on ends on offered nothing but turning Team mode off again.
+    [Fact]
+    public void Right_after_the_turn_on_it_says_what_comes_next_and_where()
+    {
+        Admin.Users.Add(new UserDto { Id = "owner", Username = "khamis", IsOwner = true });
+        Admin.Users.Add(new UserDto { Id = "gone", Username = "gone", Status = UserStatuses.Deleted });
+        var cut = Ctx.Render<AdminTeamMode>();
+
+        Assert.Equal("Team mode is on, and nobody else can sign in yet.", cut.Find("[data-testid=admin-team-next-text]").TextContent);
+        Assert.Equal("admin/users", cut.Find("[data-testid=admin-team-next-users]").GetAttribute("href"));
+        Assert.Equal("admin/connections", cut.Find("[data-testid=admin-team-next-connections]").GetAttribute("href"));
+        var page = cut.Markup;
+        Assert.True(page.IndexOf("admin-team-next-heading", StringComparison.Ordinal) < page.IndexOf("admin-team-disable-heading", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void What_is_done_already_is_no_next_step()
+    {
+        Admin.Users.Add(new UserDto { Id = "owner", Username = "khamis", IsOwner = true });
+        Admin.Users.Add(new UserDto { Id = "dina", Username = "dina" });
+        var cut = Ctx.Render<AdminTeamMode>();
+        Assert.Equal("Team mode is on, and no database connection is shared yet.", cut.Find("[data-testid=admin-team-next-text]").TextContent);
+        Assert.Empty(cut.FindAll("[data-testid=admin-team-next-users]"));
+
+        Admin.SharedConnections.Add(new SharedConnectionDto { Id = "c1", Name = "Northwind" });
+        Assert.Empty(Ctx.Render<AdminTeamMode>().FindAll("[data-testid=admin-team-next]"));
+    }
+
+    [Fact]
+    public void Somebody_who_may_not_manage_users_or_connections_is_not_sent_there()
+    {
+        Team.As("keeper", TeamPermissions.TeamManage);
+
+        var cut = Ctx.Render<AdminTeamMode>();
+
+        Assert.Empty(cut.FindAll("[data-testid=admin-team-next]"));
+        Assert.Empty(Admin.UserRequests);
+        Assert.Empty(Admin.ConnectionRequests);
     }
 
     [Fact]

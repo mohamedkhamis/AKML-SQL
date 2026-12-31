@@ -24,9 +24,9 @@ public sealed class RestoreOperationTests : IDisposable
     private readonly StringWriter _output = new(), _error = new();
     private int _opened;
     private TeamStoreLocation Location => TeamStoreLocator.Resolve(Path.Combine(_destination, "config.json"));
-    private TeamSupportCommand Command(string input) => new(new StringReader(input), _output, _error,
+    private TeamSupportCommand Command(string input, string? currentFolder = null) => new(new StringReader(input), _output, _error,
         _ => { _opened++; return TeamServices.Create(Location, true, keyProtector: new OtherMachine(), kdfIterations: 1000); },
-        _service, () => @"OTHER\administrator", () => (new OtherMachine(), new OtherMachine()));
+        _service, () => @"OTHER\administrator", () => (new OtherMachine(), new OtherMachine()), currentFolder);
     private Task<int> Run(string file, string phrase, bool yes = true) => Command(phrase + "\n").RunAsync(
         new[] { "restore", "--file", file, "--config", Location.ConfigPath! }.Concat(yes ? new[] { "--yes" } : Array.Empty<string>()).ToArray());
     private async Task<string> SnapshotAsync()
@@ -84,6 +84,23 @@ public sealed class RestoreOperationTests : IDisposable
         Assert.True(restored.BackupKey.TryGetKey(out var key, out _, out _)); CryptographicOperations.ZeroMemory(key);
         Assert.Contains("including audit entries", _output.ToString()); Assert.DoesNotContain(BackupArchiveTests.Phrase, _output.ToString() + _error);
     }
+    // UI test 2026-12-29, AD-22: whoever signed in after the backup was told that they had signed out.
+    [Fact]
+    public async Task A_session_that_started_after_the_backup_ends_as_restored_too()
+    {
+        var before = _source.SignedInUser("ana", BuiltInRoles.Developer);
+        var file = await SnapshotAsync();
+        var after = _source.SignedInUser("ben", BuiltInRoles.Developer);
+        Assert.Equal("unknown", _source.Team.Sessions.WhyNotValid("not-a-token"));
+
+        Assert.Equal(0, await Run(file, BackupArchiveTests.Phrase));
+
+        using var restored = TeamServices.Create(Location, true, keyProtector: new OtherMachine(), clock: () => _source.Kit.Now, kdfIterations: 1000);
+        Assert.Equal("restored", restored.Sessions.WhyNotValid(before.Token));
+        Assert.Equal("restored", restored.Sessions.WhyNotValid(after.Token));
+        Assert.Equal("restored", restored.Sessions.Check(after.Principal.SessionId!, after.UserId).EndReason);
+        Assert.Equal("restored", new AkmlSql.Engine.Team.Access.StoreSessionCheck(restored.Store).Check(after.Principal.SessionId!, after.UserId).EndReason);
+    }
     [Theory]
     [InlineData("wrong")]
     [InlineData("damaged")]
@@ -118,6 +135,250 @@ public sealed class RestoreOperationTests : IDisposable
     {
         Assert.Equal(1, await Run(await SnapshotAsync(), BackupArchiveTests.Phrase, yes: false));
         Assert.Equal(0, _opened); Assert.False(Directory.Exists(Location.Root)); Assert.Equal(0, _service.Calls);
+    }
+
+    // --- UI test 2026-12-29, AD-23 and AD-47 -----------------------------------------------------------
+
+    private async Task<int> RunBare(string input, params string[] args) =>
+        await Command(input).RunAsync(new[] { "restore", "--config", Location.ConfigPath! }.Concat(args).ToArray());
+
+    [Fact]
+    public async Task A_missing_backup_file_is_named_before_the_passphrase_is_asked_for()
+    {
+        var missing = Path.Combine(_destination, "AKML-Team-typo.akmlbackup");
+
+        Assert.Equal(1, await RunBare(BackupArchiveTests.Phrase + "\n", "--file", missing));
+
+        Assert.Contains("The backup file was not found: " + missing, _error.ToString());
+        Assert.DoesNotContain("passphrase", _output.ToString() + _error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task A_folder_given_as_the_backup_file_is_named_as_one()
+    {
+        Assert.Equal(1, await RunBare("", "--file", _destination));
+        Assert.Contains("is a folder", _error.ToString());
+    }
+
+    [Fact]
+    public async Task A_file_that_is_no_backup_is_refused_before_the_passphrase_is_asked_for()
+    {
+        var file = Path.Combine(_destination, "notes.akmlbackup"); File.WriteAllText(file, "not a backup at all");
+        Assert.Equal(6, await RunBare(BackupArchiveTests.Phrase + "\n", "--file", file));
+        Assert.Contains(file, _error.ToString());
+        Assert.DoesNotContain("passphrase", _output.ToString() + _error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // --- UI test 2026-12-29, CC-3: a damaged file and a wrong passphrase had one answer ----------------
+
+    private const string Combined = "The passphrase is not correct or the backup file is damaged.";
+
+    /// <summary>A snapshot of more than one chunk, so that a piece of it can open while another is damaged.</summary>
+    private Task<string> LargeSnapshotAsync()
+    {
+        var file = Path.Combine(_source.Team.Location.UsersFolder, "owner", "snippets", "large.akmlsnippet");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllBytes(file, RandomNumberGenerator.GetBytes(3 * 1_048_576));
+        return SnapshotAsync();
+    }
+
+    [Theory]
+    [InlineData(BackupArchiveTests.Phrase, true)]
+    [InlineData("incorrect backup phrase", false)]
+    public async Task A_damaged_backup_says_that_the_passphrase_was_correct_only_when_it_was(string phrase, bool correct)
+    {
+        var file = await LargeSnapshotAsync();
+        var bytes = File.ReadAllBytes(file); bytes[BackupArchiveTests.FirstChunk(bytes) + BackupArchiveTests.WholeChunk + 100] ^= 1; File.WriteAllBytes(file, bytes);
+
+        Assert.Equal(6, await Run(file, phrase));
+
+        if (correct) Assert.Contains("The passphrase is correct, but the backup file is damaged", _error.ToString());
+        else Assert.DoesNotContain("is correct", _error.ToString());
+        Assert.Equal(!correct, _error.ToString().Contains(Combined, StringComparison.Ordinal));
+        Assert.Contains("Nothing was changed.", _error.ToString());
+        Assert.Empty(Directory.GetDirectories(_destination));
+    }
+
+    [Fact]
+    public async Task A_cut_off_backup_is_named_before_the_passphrase_is_asked_for()
+    {
+        var file = await SnapshotAsync();
+        File.WriteAllBytes(file, File.ReadAllBytes(file)[..^100]);
+
+        Assert.Equal(6, await RunBare(BackupArchiveTests.Phrase + "\n", "--file", file));
+
+        Assert.Contains("incomplete or damaged", _error.ToString());
+        Assert.Contains(file, _error.ToString());
+        Assert.DoesNotContain("passphrase", _output.ToString() + _error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>What was encrypted is itself no usable store: the passphrase opened it, so it is not the reason.</summary>
+    [Theory]
+    [InlineData("manifest")]
+    [InlineData("database")]
+    [InlineData("no zip")]
+    public async Task Content_that_opens_and_does_not_add_up_is_damage_and_not_the_passphrase(string kind)
+    {
+        var file = await SnapshotAsync();
+        using var plain = new MemoryStream(); using (var input = File.OpenRead(file)) BackupArchive.Decrypt(input, plain, BackupArchiveTests.Phrase);
+        plain.Position = 0;
+        if (kind == "no zip") plain.SetLength(100);
+        else
+        {
+            using var zip = new ZipArchive(plain, ZipArchiveMode.Update, true);
+            var broken = new byte[5000];
+            JsonNode manifest; using (var stream = zip.GetEntry("manifest.json")!.Open()) manifest = JsonNode.Parse(stream)!;
+            if (kind == "database")
+            {
+                zip.GetEntry("team.db")!.Delete(); using (var team = zip.CreateEntry("team.db").Open()) team.Write(broken);
+                var entry = manifest["files"]!.AsArray().Single(f => (string?)f!["path"] == "team.db")!;
+                entry["sha256"] = Convert.ToHexString(SHA256.HashData(broken)).ToLowerInvariant(); entry["size"] = broken.Length;
+            }
+            else manifest["files"]![0]!["sha256"] = new string('0', 64);
+            zip.GetEntry("manifest.json")!.Delete(); using var writer = new StreamWriter(zip.CreateEntry("manifest.json").Open()); writer.Write(manifest.ToJsonString());
+        }
+        File.WriteAllBytes(file, BackupArchiveTests.Encrypt(plain.ToArray()));
+
+        Assert.Equal(6, await Run(file, BackupArchiveTests.Phrase));
+
+        Assert.Contains("The passphrase is correct, but the backup file is damaged", _error.ToString());
+        Assert.Empty(Directory.GetDirectories(_destination));
+    }
+
+    [Fact]
+    public async Task A_name_relative_to_the_current_folder_is_accepted()
+    {
+        var file = await SnapshotAsync();
+        var relative = Path.GetRelativePath(Environment.CurrentDirectory, file);
+
+        Assert.Equal(0, await Run(relative, BackupArchiveTests.Phrase));
+
+        Assert.True(File.Exists(Location.TeamDbPath));
+    }
+
+    [Fact]
+    public async Task Without_a_backup_file_the_answer_says_what_is_missing()
+    {
+        Assert.Equal(1, await RunBare(""));
+        Assert.Contains("Give the backup file with --file <path>.", _error.ToString());
+        Assert.Contains("team restore --file <path>", _error.ToString());
+        Assert.DoesNotContain("team unlock", _error.ToString());
+    }
+
+    /// <summary>A config on a share, say: the answer was "the passphrase is not correct", and none had been asked for.</summary>
+    [Fact]
+    public async Task A_config_that_cannot_be_used_is_named_and_not_the_passphrase()
+    {
+        var file = await SnapshotAsync();
+        Assert.Equal(1, await Command("").RunAsync(new[] { "restore", "--file", file, "--config", @"\\?\UNC\localhost\akml-no-such-share\config.json" }));
+        Assert.StartsWith("The folder of the config file (--config) cannot be used: ", _error.ToString());
+        Assert.DoesNotContain("passphrase is not correct", _error.ToString());
+        Assert.Equal(string.Empty, _output.ToString());
+    }
+
+    [Fact]
+    public async Task A_store_that_is_still_open_names_the_running_engine_and_is_kept()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var file = await SnapshotAsync();
+        Directory.CreateDirectory(Location.Root); File.WriteAllText(Location.TeamDbPath, "still in use");
+        using (new FileStream(Location.TeamDbPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            Assert.Equal(6, await Run(file, BackupArchiveTests.Phrase));
+
+        Assert.Contains("engine is still running", _error.ToString());
+        Assert.Contains(Location.Root, _error.ToString());
+        Assert.Contains("The previous Team store has been kept.", _error.ToString());
+        Assert.Equal("still in use", File.ReadAllText(Location.TeamDbPath));
+        Assert.Equal(new[] { Location.Root }, Directory.GetDirectories(_destination));
+    }
+
+    [Fact]
+    public async Task A_confirmation_that_is_not_RESTORE_says_that_nothing_was_changed()
+    {
+        Assert.Equal(1, await RunBare(BackupArchiveTests.Phrase + "\nyes\n", "--file", await SnapshotAsync()));
+        Assert.Contains("Nothing was changed.", _error.ToString());
+        Assert.Contains("RESTORE", _error.ToString());
+        Assert.False(Directory.Exists(Location.Root));
+    }
+
+    /// <summary>AD-45: a folder of one's own is not carried over, so the tool says where backups go now. The date reads as on the page.</summary>
+    [Fact]
+    public async Task A_restore_names_the_backups_date_and_where_backups_go_from_now_on()
+    {
+        Assert.Equal(0, await Run(await SnapshotAsync(), BackupArchiveTests.Phrase));
+        Assert.Contains("Backup: 2026-11-26 09:00 UTC (manual)", _output.ToString());
+        Assert.Contains(Location.DefaultBackupFolder, _output.ToString());
+    }
+
+    /// <summary>
+    /// AD-23: a console that stands in the store holds the folder a restore replaces, and the default backup folder is in it. The
+    /// restore could never work and a running engine was blamed. Said before anything is asked for, with the command to use.
+    /// </summary>
+    [Theory]
+    [InlineData("backups", true)]
+    [InlineData("backups", false)]
+    [InlineData("", false)]
+    public async Task A_command_started_inside_the_store_is_told_so_before_the_passphrase_is_asked_for(string below, bool nameOnly)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Location.Root, "backups")).FullName;
+        var file = Path.Combine(folder, "restore.akmlbackup"); File.Copy(await SnapshotAsync(), file);
+        var current = Path.Combine(Location.Root, below).ToUpperInvariant();
+
+        Assert.Equal(1, await Command(BackupArchiveTests.Phrase + "\nRESTORE\n", current).RunAsync(new[]
+            { "restore", "--config", Location.ConfigPath!, "--file", nameOnly ? "restore.akmlbackup" : file }));
+
+        Assert.Equal(string.Empty, _output.ToString());
+        Assert.Contains("inside the Team store", _error.ToString());
+        Assert.Contains($"--file \"{file}\"", _error.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Nothing was changed.", _error.ToString());
+        Assert.DoesNotContain("engine is still running", _error.ToString());
+        Assert.Equal(0, _service.Calls);
+        Assert.Equal(new[] { Location.Root }, Directory.GetDirectories(_destination));
+    }
+
+    [Theory]
+    [InlineData("")]                                      // the folder around the store
+    [InlineData("team.before-restore-20261230-100000")]   // begins with the store's name and is not in it
+    public async Task A_command_started_beside_the_store_restores_a_name_from_its_own_folder(string beside)
+    {
+        Directory.CreateDirectory(Location.Root);
+        var current = Directory.CreateDirectory(Path.Combine(_destination, beside)).FullName;
+        File.Copy(await SnapshotAsync(), Path.Combine(current, "restore.akmlbackup"));
+
+        Assert.Equal(0, await Command(BackupArchiveTests.Phrase + "\n", current).RunAsync(new[]
+            { "restore", "--config", Location.ConfigPath!, "--file", "restore.akmlbackup", "--yes" }));
+
+        Assert.True(File.Exists(Location.TeamDbPath));
+    }
+
+    /// <summary>AD-47: a mistyped <c>--config</c> made a store in a new folder and said "Team store restored."</summary>
+    [Fact]
+    public async Task The_store_is_named_before_the_restore_is_confirmed_and_a_missing_config_is_said()
+    {
+        var folder = Path.Combine(_destination, "typo", "deeper");
+        var config = Path.Combine(folder, "config.json");
+        var file = await SnapshotAsync();
+
+        Assert.Equal(1, await Command(BackupArchiveTests.Phrase + "\nno\n").RunAsync(new[] { "restore", "--file", file, "--config", config }));
+
+        var text = _output.ToString();
+        Assert.Contains("The config file does not exist: " + config, text);
+        Assert.Contains($"A new Team store will be created: {Path.Combine(folder, "team")}", text);
+        Assert.True(text.IndexOf("will be created", StringComparison.Ordinal) < text.IndexOf("Type RESTORE", StringComparison.Ordinal));
+        Assert.DoesNotContain("will be lost", text);   // there is nothing here to lose
+        // "Nothing was changed." has to be true of the folders the backup was unpacked beside, too.
+        Assert.Contains("Nothing was changed.", _error.ToString());
+        Assert.Empty(Directory.GetFileSystemEntries(_destination));
+    }
+
+    [Fact]
+    public async Task An_existing_store_that_will_be_replaced_is_named()
+    {
+        Directory.CreateDirectory(Location.Root); File.WriteAllText(Location.ConfigPath!, "{}");
+        Assert.Equal(1, await RunBare(BackupArchiveTests.Phrase + "\nno\n", "--file", await SnapshotAsync()));
+        Assert.Contains("This Team store will be replaced: " + Location.Root, _output.ToString());
+        Assert.Contains("will be lost, including audit entries", _output.ToString());
+        Assert.DoesNotContain("config file", _output.ToString());
     }
 
     [Fact]

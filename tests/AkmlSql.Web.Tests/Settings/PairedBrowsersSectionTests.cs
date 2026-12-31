@@ -56,6 +56,9 @@ public sealed class PairedBrowsersSectionTests : BunitContext
         Assert.Contains("This browser", current.TextContent);
         Assert.Contains("Paired", current.TextContent);
         Assert.Contains("Last used", current.TextContent);
+        // UI test 2026-12-29 (VA-3): year first, in local time.
+        Assert.Contains($"Paired {LocalTime.Day(new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero))} · Last used {LocalTime.Stamp(new DateTimeOffset(2026, 11, 21, 9, 0, 0, TimeSpan.Zero))}",
+            current.TextContent);
         var other = cut.Find("[data-testid=paired-browser-bbbbbbbb]");
         Assert.Contains("Expired", other.TextContent);
         Assert.DoesNotContain("This browser", other.TextContent);

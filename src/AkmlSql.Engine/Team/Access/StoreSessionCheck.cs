@@ -23,9 +23,9 @@ public sealed class StoreSessionCheck : ISignInSessionCheck
             "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $id";
         cmd.Parameters.AddWithValue("$id", sessionId);
         using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) return SignInSessionCheck.Ended("signed_out");
+        if (!reader.Read()) return SignInSessionCheck.Ended(TeamStore.MissingSessionReason(conn));
 
-        if (!string.Equals(reader.GetString(0), userId, StringComparison.Ordinal)) return SignInSessionCheck.Ended("signed_out");
+        if (!string.Equals(reader.GetString(0), userId, StringComparison.Ordinal)) return SignInSessionCheck.Ended("unknown");
         if (!reader.IsDBNull(1)) return SignInSessionCheck.Ended(reader.IsDBNull(2) ? "signed_out" : reader.GetString(2));
 
         var now = _store.Now();

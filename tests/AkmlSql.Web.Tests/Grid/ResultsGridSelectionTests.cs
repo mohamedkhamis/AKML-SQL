@@ -117,9 +117,11 @@ public sealed class ResultsGridSelectionTests : IDisposable
     {
         var ui = _host.Context.JSInterop.SetupModule("./js/akml-ui.js");
         ui.Setup<bool>("copyText", _ => true).SetResult(true);
-        var cut = _host.Render(ReadOnlySet(
+        var set = ReadOnlySet(
             new string?[] { "1", "[text 70000 chars]", null },
-            new string?[] { "2", "[text 90000 chars]", null }));
+            new string?[] { "2", "[text 90000 chars]", null });
+        set.ColumnSqlTypes[1] = "nvarchar(max)";
+        var cut = _host.Render(set);
 
         Press(cut, "a", ctrl: true);
         Press(cut, "c", ctrl: true);

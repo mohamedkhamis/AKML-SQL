@@ -1,6 +1,8 @@
 using AkmlSql.Web.Services;
 using AkmlSql.Web.Shared;
+using AkmlSql.Web.Tests.Bridge;
 using Bunit;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -44,6 +46,63 @@ public sealed class DialogHostTests : BunitContext
         Assert.Equal(dialog.GetAttribute("aria-describedby"), cut.Find("[data-testid=dialog-message]").Id);
     }
 
+    /// <summary>UI test 2026-12-29, ER-4: something to know about a value that may be confirmed.</summary>
+    [Fact]
+    public void A_warning_shows_under_the_box_and_blocks_nothing()
+    {
+        var cut = Render<DialogHost>();
+        var name = _dialogs.PromptAsync(new PromptRequest
+        {
+            Title = "Rename", InitialValue = "One",
+            Validate = v => v.Length == 0 ? "Enter a name." : null,
+            Warn = v => v == "Two" ? "There is one already." : null,
+        });
+        cut.WaitForElement("[data-testid=dialog-input]");
+        Assert.Empty(cut.FindAll("[data-testid=dialog-warning]"));
+
+        cut.Find("[data-testid=dialog-input]").Input("Two");
+        Assert.Equal("There is one already.", cut.Find("[data-testid=dialog-warning]").TextContent);
+        Assert.Equal("akml-dialog-warning", cut.Find("[data-testid=dialog-input]").GetAttribute("aria-describedby"));
+        Assert.Equal("false", cut.Find("[data-testid=dialog-input]").GetAttribute("aria-invalid"));
+
+        cut.Find("[data-testid=dialog-input]").Input("");
+        Assert.Empty(cut.FindAll("[data-testid=dialog-warning]"));
+
+        cut.Find("[data-testid=dialog-input]").Input("Two");
+        cut.Find("[data-testid=dialog-confirm]").Click();
+        Assert.Equal("Two", name.Result);
+    }
+
+    /// <summary>UI test 2026-12-29: a question stood over the sign-in page and had to be answered before anyone could sign in.</summary>
+    [Fact]
+    public void The_end_of_the_session_cancels_every_dialog_and_one_asked_after_it()
+    {
+        var bridge = new FakeEngineBridge();
+        bridge.SetState(BridgeState.Open);
+        Services.AddSingleton<IEngineBridge>(bridge);
+        var cut = Render<DialogHost>();
+        var confirm = _dialogs.ConfirmAsync(new DialogRequest { Title = "Your changes are not saved", Message = "Orders" });
+        var choice = _dialogs.ChooseAsync(new DialogRequest { Title = "Save changes?", AlternateLabel = "Don't save" });
+        var prompt = _dialogs.PromptAsync(new PromptRequest { Title = "New folder" });
+        cut.WaitForElement("[data-testid=dialog]");
+
+        // The link alone is down: the page keeps the work, and the question.
+        bridge.SetState(BridgeState.Reconnecting);
+        Assert.NotEmpty(cut.FindAll("[data-testid=dialog]"));
+
+        bridge.SetState(BridgeState.SignInRequired);
+
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=dialog]")));
+        Assert.False(confirm.Result);
+        Assert.Equal(DialogChoice.Cancel, choice.Result);
+        Assert.Null(prompt.Result);
+
+        var late = _dialogs.ConfirmAsync(new DialogRequest { Title = "Asked too late" });
+        cut.WaitForAssertion(() => Assert.True(late.IsCompleted));
+        Assert.False(late.Result);
+        Assert.Empty(cut.FindAll("[data-testid=dialog]"));
+    }
+
     [Fact]
     public void Details_are_listed()
     {
@@ -56,8 +115,24 @@ public sealed class DialogHostTests : BunitContext
         });
 
         var items = cut.WaitForElements("[data-testid=dialog-details] li");
+        // Focus goes to a button, so a screen reader reads only what describes the dialog: the list belongs to it (AI-12).
+        Assert.Equal("akml-dialog-message akml-dialog-details", cut.Find("[data-testid=dialog]").GetAttribute("aria-describedby"));
+        Assert.Equal("akml-dialog-details", cut.Find("[data-testid=dialog-details]").Id);
         Assert.Equal(2, items.Count);
         Assert.Equal("AI assistance: 3 providers and their keys", items[1].TextContent);
+    }
+
+    // UI test 2026-12-29, AI-15: what a settings import left out.
+    [Fact]
+    public async Task An_alert_can_carry_a_list_and_still_has_one_button()
+    {
+        var cut = Render<DialogHost>();
+        var task = _dialogs.AlertAsync(new DialogRequest { Title = "Settings imported", Message = "Please note:", Details = new[] { "One", "Two" } });
+
+        Assert.Equal(new[] { "One", "Two" }, cut.WaitForElements("[data-testid=dialog-details] li").Select(e => e.TextContent));
+        Assert.Empty(cut.FindAll("[data-testid=dialog-cancel]"));
+        cut.Find("[data-testid=dialog-confirm]").Click();
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
@@ -204,6 +279,57 @@ public sealed class DialogHostTests : BunitContext
         // Before the input takes focus, so no Enter can arrive unguarded.
         var order = module.Invocations.Select(i => i.Identifier).ToList();
         Assert.True(order.IndexOf("stashFocus") < order.IndexOf("suppressEnterDefault"));
+    }
+
+    // ── UI test 2026-12-29 (CN-17): a question asked from inside another dialog ──────────────────────────
+    // Every dialog has the class .akml-dialog, so a stash by that class took "Connect to database" for the question that was
+    // opening, stored nothing, and closing gave back the entry of "Connect to database": the keyboard went behind both.
+
+    [Fact]
+    public void The_question_stores_the_focus_against_its_own_panel_and_gives_back_only_what_it_stored()
+    {
+        var module = JSInterop.SetupModule("./js/akml-ui.js");
+        module.Mode = JSRuntimeMode.Loose;
+        module.Setup<bool>("stashFocus", _ => true).SetResult(true);
+        var cut = Render<DialogHost>();
+        _ = _dialogs.ConfirmAsync(new DialogRequest { Title = "Delete saved connection", Message = "m" });
+        cut.WaitForElement("[data-testid=dialog-cancel]");
+
+        cut.WaitForAssertion(() => Assert.IsType<ElementReference>(Assert.Single(module.Invocations["stashFocus"]).Arguments[0]));
+        cut.Find("[data-testid=dialog-cancel]").Click();
+
+        cut.WaitForAssertion(() => Assert.Single(module.Invocations["restoreFocus"]));
+    }
+
+    [Fact]
+    public void A_question_that_stored_nothing_takes_no_entry_of_the_dialog_underneath()
+    {
+        var module = JSInterop.SetupModule("./js/akml-ui.js");
+        module.Mode = JSRuntimeMode.Loose;
+        module.Setup<bool>("stashFocus", _ => true).SetResult(false);
+        var cut = Render<DialogHost>();
+        _ = _dialogs.ConfirmAsync(new DialogRequest { Title = "t", Message = "m" });
+        cut.WaitForAssertion(() => Assert.NotEmpty(module.Invocations["trapTab"]));
+
+        cut.Find("[data-testid=dialog-cancel]").Click();
+
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=dialog]")));
+        Assert.Empty(module.Invocations["restoreFocus"]);
+    }
+
+    [Theory]
+    [InlineData("SQLQuery1", 1)]
+    [InlineData("", 0)]
+    public void A_suggested_name_is_selected_so_typing_replaces_it(string initial, int selections)
+    {
+        var module = JSInterop.SetupModule("./js/akml-ui.js");
+        module.Mode = JSRuntimeMode.Loose;
+        var cut = Render<DialogHost>();
+        _ = _dialogs.PromptAsync(new PromptRequest { Title = "Save query as", Label = "Name", InitialValue = initial });
+        cut.WaitForElement("[data-testid=dialog-input]");
+
+        cut.WaitForAssertion(() => JSInterop.VerifyFocusAsyncInvoke());
+        cut.WaitForAssertion(() => Assert.Equal(selections, module.Invocations["selectText"].Count));
     }
 
     [Fact]

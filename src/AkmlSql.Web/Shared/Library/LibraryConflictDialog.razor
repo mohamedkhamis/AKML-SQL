@@ -2,24 +2,48 @@
     Spec 048 (T082, FR-038, web-ui.md §6): the saved query changed since the tab opened it. Three answers — save mine as the
     newest version (the other change stays a version), save as a copy, or Cancel. Cancel is the default: it has the focus on
     open and Escape chooses it, and neither save is an Enter target (the FR-005 safety pattern).
+    UI test 2026-12-29 (LQ-31): it names who saved the other version and when, and shows the two texts side by side on request.
+    Without Team mode there is no name, only the time (CB-4).
+    Tab stays inside, and the focus goes back to the editor with the answer (LQ-5).
+    RT-17: after a restored backup the version there can be older than the tab's; "version 3 is newer than your version 4" was said then.
 *@
 @using AkmlSql.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
 
 <div class="akml-scrim" data-testid="library-conflict-scrim">
-    <div class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="library-conflict-title"
+    <div @ref="_panel" class="akml-dialog @(_comparing ? "akml-dialog--wide akml-library-conflict--comparing" : null)" role="dialog" aria-modal="true" aria-labelledby="library-conflict-title"
          aria-describedby="library-conflict-message" tabindex="-1" data-testid="library-conflict-dialog" @onkeydown="OnKeyDownAsync">
         <div class="akml-dialog-header">
-            <h2 class="akml-dialog-title" id="library-conflict-title">Saved meanwhile</h2>
+            <h2 class="akml-dialog-title" id="library-conflict-title">@(IsBehind ? "An older version is saved" : "Saved meanwhile")</h2>
         </div>
         <div class="akml-dialog-body">
-            <p class="akml-dialog-message" id="library-conflict-message" data-testid="library-conflict-message">
-                @Question.Name was saved again after you opened it: version @Question.CurrentVersion is newer than your version @Question.OpenedVersion.
-            </p>
+            @if (IsBehind)
+            {
+                <p class="akml-dialog-message" id="library-conflict-message" data-testid="library-conflict-message">Your tab holds version @Question.OpenedVersion of <span dir="auto">@Question.Name</span>, and Saved queries has version @Question.CurrentVersion@if (Question.Newest is { } older)
+                    {<text>, saved @if (!string.IsNullOrEmpty(older.ModifiedBy)) {<text>by <span dir="auto">@older.ModifiedBy</span></text>@(" ")}on <span class="akml-library-conflict-when">@LocalTime.Stamp(older.ModifiedUtc)</span></text>}. That is so after a backup was restored: the text in your tab may be the only copy.</p>
+            }
+            else
+            {
+                <p class="akml-dialog-message" id="library-conflict-message" data-testid="library-conflict-message"><span dir="auto">@Question.Name</span> was saved again after you opened it: version @Question.CurrentVersion@if (Question.Newest is { } newest)
+                    {<text>, saved @if (!string.IsNullOrEmpty(newest.ModifiedBy)) {<text>by <span dir="auto">@newest.ModifiedBy</span></text>@(" ")}on <span class="akml-library-conflict-when">@LocalTime.Stamp(newest.ModifiedUtc)</span>,</text>} is newer than your version @Question.OpenedVersion.</p>
+            }
             <ul class="akml-dialog-details">
-                <li>Save mine as the newest version: the other change stays in Versions.</li>
-                <li>Save as a copy: a new saved query, and this tab moves to it.</li>
+                <li>Save mine as the newest version: @(IsBehind ? $"version {Question.CurrentVersion}" : "the other change") stays in Versions.</li>
+                <li>Save as a copy: a new saved query, and the tab moves to it.</li>
             </ul>
+            @if (Question is { Newest: not null, Mine: not null })
+            {
+                <button type="button" class="akml-btn akml-library-conflict-compare" data-testid="library-conflict-compare"
+                        @onclick="() => _comparing = !_comparing">@(_comparing ? "Hide the comparison" : "Compare the two texts")</button>
+            }
         </div>
+        @if (_comparing)
+        {
+            <TextCompareView Left="@(Question.Newest!.SqlText)" Right="@(Question.Mine!)" LeftLabel="@($"Version {Question.CurrentVersion}")"
+                             RightLabel="Your tab" TestId="library-conflict-compare-view" />
+        }
         <div class="akml-dialog-footer">
             <button @ref="_cancel" type="button" class="akml-btn" data-testid="library-conflict-cancel"
                     @onclick="() => ChooseAsync(LibraryConflictChoice.Cancel)">Cancel</button>
@@ -36,17 +60,31 @@
 
     [Parameter] public EventCallback<LibraryConflictChoice> OnDone { get; set; }
 
+    /// <summary><c>akml-ui.js</c>, when the host has it already: the dialog takes the keyboard without waiting for it.</summary>
+    [Parameter] public IJSObjectReference? Ui { get; set; }
+
+    private ElementReference _panel;
     private ElementReference _cancel;
+    private DialogFocus? _focus;
+    private bool _comparing;
+
+    private bool IsBehind => Question.CurrentVersion > 0 && Question.CurrentVersion < Question.OpenedVersion;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
-        try { await _cancel.FocusAsync(); }
-        catch (Exception) { /* not attached (prerender, a test host) */ }
+        _focus = new DialogFocus(JS);
+        await _focus.OpenAsync(Ui, _panel, _cancel);
     }
 
-    private Task ChooseAsync(LibraryConflictChoice choice) => OnDone.InvokeAsync(choice);
+    private async Task ChooseAsync(LibraryConflictChoice choice)
+    {
+        if (_focus != null) await _focus.CloseAsync();
+        await OnDone.InvokeAsync(choice);
+    }
 
     private Task OnKeyDownAsync(KeyboardEventArgs e) =>
         e.Key == "Escape" ? ChooseAsync(LibraryConflictChoice.Cancel) : Task.CompletedTask;
+
+    public ValueTask DisposeAsync() => _focus?.DisposeAsync() ?? ValueTask.CompletedTask;
 }

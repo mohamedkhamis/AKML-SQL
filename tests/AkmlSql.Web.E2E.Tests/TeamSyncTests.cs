@@ -131,6 +131,46 @@ public sealed class TeamSyncTests(ITestOutputHelper output)
         output.WriteLine("V23: private styles/snippets across two browser contexts and published team content passed.");
     }
 
+    // UI test 2026-12-29, ST-1: a page left open saves only the setting changed in it.
+    [Fact]
+    public async Task A_setting_changed_in_a_second_browser_keeps_what_the_first_one_saved()
+    {
+        using var bundle = new EngineServedBundle();
+        await using var engine = await SandboxEngine.StartTeamAsync("khamis", OwnerPassword, "backup passphrase long enough", webRoot: bundle.Root);
+        await using var account = await TeamTestClient.SignInAsync(engine.Port, "khamis", OwnerPassword);
+        await using var a = await EngineServedBrowser.OpenAsync(engine, "/settings/queries");
+        await a.SignInAsync("khamis", OwnerPassword); await a.DismissFirstSignInNoticeAsync();
+        await using var b = await EngineServedBrowser.OpenAsync(engine, "/settings/queries");
+        await b.SignInAsync("khamis", OwnerPassword); await b.DismissFirstSignInNoticeAsync();
+        await Assertions.Expect(b.Page.Locator("#setting-queries-max-rows-control")).ToHaveValueAsync("1000", new() { Timeout = 60000 });
+
+        await a.Page.Locator("#setting-queries-max-rows-control").FillAsync("777");
+        await a.Page.Locator("#setting-queries-max-rows-control").PressAsync("Tab");
+        await WaitForQueriesAsync(account, 777, 30);
+        await b.Page.Locator("#setting-queries-timeout-control").FillAsync("45");
+        await b.Page.Locator("#setting-queries-timeout-control").PressAsync("Tab");
+
+        await WaitForQueriesAsync(account, 777, 45);
+        await Assertions.Expect(b.Page.Locator("#setting-queries-max-rows-control")).ToHaveValueAsync("777");
+    }
+
+    private static async Task WaitForQueriesAsync(TeamTestClient account, int maxRows, int timeout)
+    {
+        var deadline = Stopwatch.StartNew(); string? json = null;
+        while (deadline.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            json = (await account.SendAsync<PreferencesRequest,PreferencesResponse>(MessageTypes.PreferencesRequest, new())).Json;
+            if (json != null)
+            {
+                using var document = JsonDocument.Parse(json);
+                var queries = document.RootElement.GetProperty("sections").GetProperty("queries");
+                if (queries.GetProperty("maxRows").GetInt32() == maxRows && queries.GetProperty("commandTimeoutSeconds").GetInt32() == timeout) return;
+            }
+            await Task.Delay(100);
+        }
+        Assert.Fail($"The account never held {maxRows} rows and {timeout} seconds: {json}");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -150,10 +190,11 @@ public sealed class TeamSyncTests(ITestOutputHelper output)
         await page.EvaluateAsync("async rows => { const db = await import('./js/akml-indexeddb.js'); for (const [store,key,value] of rows) await db.set(store,key,value); }", source);
         await browser.SignInAsync("khamis", OwnerPassword); await browser.DismissFirstSignInNoticeAsync();
         await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToBeVisibleAsync();
-        await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToContainTextAsync("1 styles");
-        await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToContainTextAsync("1 snippets");
-        await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToContainTextAsync("1 saved connections");
-        await Assertions.Expect(page.GetByTestId("legacy-import-decline")).ToBeFocusedAsync();
+        await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToContainTextAsync("1 style");
+        await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToContainTextAsync("1 snippet");
+        await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToContainTextAsync("1 saved connection");
+        // UI test 2026-12-29, SI-2: the dialog itself has the focus, so an Enter meant for the notice before it answers nothing.
+        await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToBeFocusedAsync();
         await page.Keyboard.PressAsync("Shift+Tab");
         await Assertions.Expect(page.GetByTestId("legacy-import-accept")).ToBeFocusedAsync();
         await page.Keyboard.PressAsync("Tab");
@@ -165,13 +206,19 @@ public sealed class TeamSyncTests(ITestOutputHelper output)
             { await ApplyThemeAsync(page, theme); await ScanAsync(page, theme, "Legacy import"); }
             await page.GetByTestId("legacy-import-accept").ClickAsync();
             // UI review 2026-12-03, R48: the result is a notification, not a row under the status bar.
-            await Assertions.Expect(page.GetByTestId("toast").Filter(new() { HasText = "Imported 5 items; 0 skipped." })).ToBeVisibleAsync();
+            await Assertions.Expect(page.GetByTestId("toast").Filter(new() { HasText = "Imported 5 items." })).ToBeVisibleAsync();
             await page.GotoAsync(browser.Origin + "/styles");
             await Assertions.Expect(page.Locator("[data-testid=style-row][data-style='Legacy browser style']")).ToBeVisibleAsync(new() { Timeout = 60000 });
             await page.GotoAsync(browser.Origin + "/snippets");
             await Assertions.Expect(page.GetByText("Legacy browser snippet", new() { Exact = true })).ToBeVisibleAsync(new() { Timeout = 60000 });
         }
-        else await page.Keyboard.PressAsync("Escape");
+        else
+        {
+            await page.Keyboard.PressAsync("Escape");   // Ask me later: the question comes back with the page
+            await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToHaveCountAsync(0);
+            await page.ReloadAsync();
+            await page.GetByTestId("legacy-import-decline").ClickAsync(new() { Timeout = 60000 });
+        }
         await Assertions.Expect(page.GetByTestId("legacy-import-dialog")).ToHaveCountAsync(0);
         await page.ReloadAsync();
         await Assertions.Expect(page.GetByTestId("status-account")).ToBeVisibleAsync(new() { Timeout = 60000 });

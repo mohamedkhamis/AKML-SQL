@@ -1,25 +1,64 @@
 @*
     Spec 048 (T082): shows ILibraryDialogs' current question — the save dialog or the conflict dialog — one at a time.
     Mounted once in MainLayout, like DialogHost; position:fixed through the shared scrim.
+    UI test 2026-12-29 (LQ-31): the end of the session cancels them. They stood over the sign-in page, with the query's texts.
 *@
 @using AkmlSql.Web.Services
-@implements IDisposable
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
 @inject ILibraryDialogs Dialogs
+@inject IJSRuntime JS
+@inject IServiceProvider Services
 
 @switch (Dialogs.Current)
 {
     case LibrarySaveQuestion save:
-        <LibrarySaveDialog @key="save" Question="save" OnDone="@(answer => Dialogs.Complete(save, answer))" />
+        <LibrarySaveDialog @key="save" Question="save" Ui="_ui" OnDone="@(answer => Dialogs.Complete(save, answer))" />
         break;
     case LibraryConflictQuestion conflict:
-        <LibraryConflictDialog @key="conflict" Question="conflict" OnDone="@(choice => Dialogs.Complete(conflict, choice))" />
+        <LibraryConflictDialog @key="conflict" Question="conflict" Ui="_ui" OnDone="@(choice => Dialogs.Complete(conflict, choice))" />
         break;
 }
 
 @code {
-    protected override void OnInitialized() => Dialogs.Changed += OnChanged;
+    private IEngineBridge? _bridge;
+    private IJSObjectReference? _ui;
 
-    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+    protected override void OnInitialized()
+    {
+        Dialogs.Changed += OnChanged;
+        _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
+        if (_bridge != null) _bridge.StateChanged += OnBridgeChanged;
+    }
 
-    public void Dispose() => Dialogs.Changed -= OnChanged;
+    /// <summary>LQ-5: read before a dialog needs it, so a dialog takes the keyboard with its first paint.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js"); }
+        catch (JSDisconnectedException) { /* tab closing */ }
+        catch (JSException) { /* the dialog tries again */ }
+        catch (InvalidOperationException) { /* no JS (prerender, a test host) */ }
+    }
+
+    private void OnBridgeChanged(BridgeState state)
+    {
+        if (state == BridgeState.SignInRequired) OnChanged();
+    }
+
+    private void OnChanged() => _ = InvokeAsync(() =>
+    {
+        // Also a question asked after the session ended, by an answer that came late.
+        while (_bridge?.State == BridgeState.SignInRequired && Dialogs.Current is { } question) Dialogs.Complete(question, null);
+        StateHasChanged();
+    });
+
+    public async ValueTask DisposeAsync()
+    {
+        Dialogs.Changed -= OnChanged;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeChanged;
+        if (_ui == null) return;
+        try { await _ui.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
 }

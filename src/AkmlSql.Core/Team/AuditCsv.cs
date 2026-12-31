@@ -15,10 +15,12 @@ namespace AkmlSql.Core.Team
                 ? (entry.Username ?? users.First(u => u.Id == entry.UserId).Username) + " (deleted account)"
                 : entry.Username ?? "—";
 
-        public static string Build(IEnumerable<AuditEntryDto> entries, IEnumerable<DirectoryUserDto> users)
+        public static string Build(IEnumerable<AuditEntryDto> entries, IEnumerable<DirectoryUserDto> users, IEnumerable<RoleDto>? roles = null)
         {
             var directory = users.ToArray();
-            var csv = new StringBuilder("Id,AtUtc,Event,User,Source,Outcome,Target,Connection,Server,Database,Statement,Shortened,RowsAffected,DurationMs,Details\r\n");
+            // UI test 2026-12-29, AD-5: Target and Details keep the ids; the last two columns say whom and what they are.
+            var names = new AuditNames(directory, roles);
+            var csv = new StringBuilder("Id,AtUtc,Event,User,Source,Outcome,Target,Connection,Server,Database,Statement,Shortened,RowsAffected,DurationMs,Details,TargetName,Changes\r\n");
             // UI review 2026-12-03, TA14: every line ends with CRLF. AppendLine wrote Environment.NewLine, which is LF in the
             // browser, after a header written with CRLF. The number columns are written as numbers: the formula guard is for
             // text, and it turned the -1 of a statement without a row count into the text '-1.
@@ -27,7 +29,9 @@ namespace AkmlSql.Core.Team
                 csv.Append(string.Join(",", new[] { Number(e.Id), Cell(e.AtUtc.ToString("O")), Cell(e.Event),
                     Cell(UserLabel(e, directory)), Cell(e.SourceAddress), Cell(e.Outcome), Cell(e.Target), Cell(e.ConnectionName),
                     Cell(e.Server), Cell(e.Database), Cell(e.StatementText), Cell(e.Shortened ? "true" : "false"),
-                    Number(e.RowsAffected), Number(e.DurationMs), Cell(e.Details) }));
+                    Number(e.RowsAffected), Number(e.DurationMs), Cell(e.Details),
+                    Cell(string.Join(", ", new[] { names.Target(e), names.TargetOwner(e) }.Where(n => n != null))),
+                    Cell(string.Join("; ", names.Changes(e))) }));
                 csv.Append("\r\n");
             }
             return csv.ToString();

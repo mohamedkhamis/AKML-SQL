@@ -42,15 +42,13 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
             case SharedConnectionAdminActions.Get:
             {
                 var record = Store.Get(request.ConnectionId ?? string.Empty);
-                return record == null
-                    ? Refused(ConnectionTexts.NotFound)
-                    : new SharedConnectionAdminResponse { Ok = true, Connections = new[] { record.ToDto() }, Grants = Store.Grants(record.Id).ToArray() };
+                return record == null ? Refused(ConnectionTexts.NotFound) : WithGrants(record.Id, record);
             }
 
             case SharedConnectionAdminActions.GetGrants:
                 return Store.Get(request.ConnectionId ?? string.Empty) == null
                     ? Refused(ConnectionTexts.NotFound)
-                    : new SharedConnectionAdminResponse { Ok = true, Grants = Store.Grants(request.ConnectionId!).ToArray() };
+                    : WithGrants(request.ConnectionId!);
 
             case SharedConnectionAdminActions.Test:
             {
@@ -61,8 +59,13 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
                 // A form without an id has no stored password to use (and the store reads any row for a null id).
                 var wouldUseStored = !string.IsNullOrEmpty(dto.Id) && string.IsNullOrEmpty(request.NewPassword)
                                      && dto.AuthMode != SharedConnectionAuthModes.EngineWindows;
-                if (wouldUseStored && Store.Get(dto.Id) is { HasPassword: true } stored && !SharedConnectionStore.SameEndpoint(stored, dto))
-                    return Refused(RetypePasswordText);
+                if (wouldUseStored)
+                {
+                    // UI test 2026-12-29 (AD-10): a form from before someone else's change is not a form its user changed.
+                    if (Store.Get(dto.Id) is not { } stored) return Refused(ConnectionTexts.NotFound);
+                    if (stored.RowVersion != dto.RowVersion) return Reply(ConnectionResult.ConflictResult());
+                    if (stored.HasPassword && !SharedConnectionStore.SameEndpoint(stored, dto)) return Refused(RetypePasswordText);
+                }
                 var test = await Team.Connections.Resolver.TestAsync(dto, request.NewPassword, ct).ConfigureAwait(false);
                 return new SharedConnectionAdminResponse { Ok = test.Ok, Test = test, Message = test.Ok ? null : test.Message };
             }
@@ -91,7 +94,7 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
             {
                 var id = request.ConnectionId ?? string.Empty;
                 var before = Store.Get(id);
-                var holders = before == null ? Array.Empty<string>() : HoldersOf(id);
+                var holders = before == null ? Array.Empty<string>() : Store.HoldersOf(id);
                 var result = Store.Delete(id);
                 Audit(me.UserId, AuditEvents.ConnectionDeleted, result, before, passwordReplaced: false, targetId: id);
                 if (result.Ok)
@@ -106,8 +109,8 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
             {
                 var id = request.ConnectionId ?? string.Empty;
                 var beforeGrants = Store.Get(id) == null ? Array.Empty<ConnectionGrantDto>() : Store.Grants(id).ToArray();
-                var holdersBefore = Store.Get(id) == null ? Array.Empty<string>() : HoldersOf(id);
-                var result = Store.SetGrants(id, request.Grants ?? Array.Empty<ConnectionGrantDto>());
+                var holdersBefore = Store.Get(id) == null ? Array.Empty<string>() : Store.HoldersOf(id);
+                var result = Store.SetGrants(id, request.Grants ?? Array.Empty<ConnectionGrantDto>(), request.GrantsVersion);
                 Team.Audit.Write(new AuditEvent
                 {
                     Event = AuditEvents.ConnectionGrantsChanged,
@@ -126,8 +129,8 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
 
                 // FR-030: who lost it is disconnected and told within the call; everyone whose grants changed refreshes.
                 Team.Connections.Recheck(connectionId: id);
-                foreach (var userId in holdersBefore.Union(HoldersOf(id), StringComparer.Ordinal)) Team.Notifier.PermissionsChanged(userId);
-                return new SharedConnectionAdminResponse { Ok = true, Connections = new[] { result.Connection!.ToDto() }, Grants = Store.Grants(id).ToArray() };
+                foreach (var userId in holdersBefore.Union(Store.HoldersOf(id), StringComparer.Ordinal)) Team.Notifier.PermissionsChanged(userId);
+                return WithGrants(id, result.Connection);
             }
 
             default:
@@ -135,9 +138,16 @@ public sealed class SharedConnectionAdminHandler(TeamServices team)
         }
     }
 
-    /// <summary>The users who hold a grant on the connection, directly or through a role.</summary>
-    private string[] HoldersOf(string connectionId) =>
-        Team.Accounts.List(includeDeleted: false).Where(u => Store.LevelsFor(u.Id).ContainsKey(connectionId)).Select(u => u.Id).ToArray();
+    /// <summary>The connection's grants with the version of that very list (UI test 2026-12-29, AD-8).</summary>
+    private SharedConnectionAdminResponse WithGrants(string id, SharedConnectionRecord? connection = null)
+    {
+        var grants = Store.Grants(id).ToArray();
+        return new SharedConnectionAdminResponse
+        {
+            Ok = true, Grants = grants, GrantsVersion = GrantList.Version(grants),
+            Connections = connection == null ? Array.Empty<SharedConnectionDto>() : new[] { connection.ToDto() },
+        };
+    }
 
     private static object Grant(ConnectionGrantDto g) => new { type = g.PrincipalType, id = g.PrincipalId, level = g.Level };
 

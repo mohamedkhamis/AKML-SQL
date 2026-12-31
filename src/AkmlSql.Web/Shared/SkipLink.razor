@@ -1,0 +1,39 @@
+@*
+    UI test 2026-12-29, CD-5: the first thing Tab reaches in the app, seen only while it has the focus. It moves the focus over the
+    navigation to the page: the SQL in the editor, otherwise the title of the page, in Settings that of the section (akml-ui.js
+    skipToContent). A button and not a link to #…: with the page's base address that link would leave the page.
+*@
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<button type="button" class="akml-btn akml-skip" data-testid="skip-to-content" @ref="_button" @onclick="SkipAsync">Skip to content</button>
+
+@code {
+    private ElementReference _button;
+    private IJSObjectReference? _ui;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            // Enter held down: its repeats would be new lines in the editor that has the focus then.
+            if (_ui != null) await _ui.InvokeVoidAsync("holdEnterRepeats", _button);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { /* the page is going away */ }
+    }
+
+    private async Task SkipAsync()
+    {
+        try { if (_ui != null) await _ui.InvokeVoidAsync("skipToContent"); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { if (_ui != null) await _ui.DisposeAsync(); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+}

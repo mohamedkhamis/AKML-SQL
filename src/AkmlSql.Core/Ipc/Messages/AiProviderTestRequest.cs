@@ -24,5 +24,12 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Model identifier to test (e.g. "gpt-4o", "claude-sonnet-4-20250514").</summary>
         [Key(3)]
         public string Model { get; set; } = string.Empty;
+
+        /// <summary>
+        /// What an error message calls the service: "Groq", or the agent's name for an unknown custom
+        /// endpoint. Display only. Null (an older shell): the engine names the service itself.
+        /// </summary>
+        [Key(4)]
+        public string? ServiceName { get; set; }
     }
 }

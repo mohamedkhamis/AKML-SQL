@@ -1,0 +1,70 @@
+@*
+    UI test 2026-12-29, CN-11: the browser keeps the query tabs for the next visit. When it cannot (its storage is full), the user is
+    told once, in a message that stays, and the browser asks before the page is reloaded or closed. Mounted once in MainLayout: the
+    text is lost from every page, not only from the editor. Not on the sign-in page: the queries are out of reach there, so the
+    question held a person back for nothing (the commands that lead there ask first, LeaveQuestion).
+*@
+@using AkmlSql.Web.Services
+@implements IDisposable
+@inject IEditorSessionStore Store
+@inject INotificationService Notifications
+@inject IServiceProvider Services
+
+@if (_failure != EditorStoreFailure.None)
+{
+    <UnsavedLock />
+}
+
+@code {
+    internal const string FullText =
+        "This browser's storage is full, so it no longer keeps your SQL for the next visit. Save your queries before you reload or close this page.";
+    internal const string OtherText =
+        "This browser could not keep your SQL for the next visit. Save your queries before you reload or close this page.";
+    internal const string KeptAgainText = "This browser keeps your SQL for the next visit again.";
+
+    private EditorStoreFailure _failure;
+    private ITeamAccount? _team;
+    private IEngineBridge? _bridge;
+
+    protected override void OnInitialized()
+    {
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
+        Store.FailureChanged += OnFailureChanged;
+        if (_team != null) _team.Changed += OnFailureChanged;
+        if (_bridge != null) _bridge.StateChanged += OnBridgeStateChanged;
+        Show();
+    }
+
+    private bool OutOfReach => _team?.IsLeaving == true || _bridge?.State == BridgeState.SignInRequired;
+
+    private void OnBridgeStateChanged(BridgeState state) => OnFailureChanged();
+
+    private void OnFailureChanged() => _ = InvokeAsync(() =>
+    {
+        Show();
+        StateHasChanged();
+    });
+
+    private void Show()
+    {
+        var failure = OutOfReach ? EditorStoreFailure.None : Store.Failure;
+        if (failure == _failure) return;
+        bool was = _failure != EditorStoreFailure.None;
+        _failure = failure;
+        if (was)
+        {
+            foreach (var note in Notifications.Visible.Where(n => n.Text is FullText or OtherText)) Notifications.Dismiss(note.Id);
+        }
+        if (OutOfReach) return;
+        if (_failure == EditorStoreFailure.None) Notifications.Notify(KeptAgainText, NotificationKind.Success);
+        else Notifications.NotifyUntilDismissed(_failure == EditorStoreFailure.StorageFull ? FullText : OtherText, NotificationKind.Error);
+    }
+
+    public void Dispose()
+    {
+        Store.FailureChanged -= OnFailureChanged;
+        if (_team != null) _team.Changed -= OnFailureChanged;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeStateChanged;
+    }
+}

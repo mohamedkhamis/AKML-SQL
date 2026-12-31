@@ -1375,7 +1375,8 @@ find them. Publish a team snippet and use it as another user (quickstart V23).
   - **Legacy import:**
     - offered once;
     - Import brings in the counted items;
-    - "Not now" leaves the browser data untouched;
+    - "Not now" leaves the browser data untouched (since the UI test of 2026-12-29 "Don't import" for good and "Ask me
+      later" for this page, web-ui.md §12);
     - the choice persists.
   - **Snippets and Format styles pages:** the Mine / Team / Built-in groups, and the publish buttons only with
     `team.publish`.

@@ -4,63 +4,93 @@
     The name has focus on open; Enter in it saves, Escape cancels.
     UI review 2026-12-03, PS11: the engine keeps two saved queries of one name in a folder (data-model §1.9 sets no rule), so
     a name the chosen folder already has is a warning, not an error: Save still works, and keeps both.
+    UI test 2026-12-29 (LQ-9): the dialog opens with the press of the keys; when it waited for the folders, the first letters of the name
+    went into the SQL text. The folders and what else the library knows come later (Question.Read), never over something typed, and
+    Save waits for them.
+    The name is selected (LQ-30); an empty one says so at once (LQ-36); Tab stays inside and the focus goes back (LQ-5).
+    An answer that could not be saved comes back as a new question with what was typed and why (Question.Problem).
+    UI test 2026-12-29 (LN-1): "Not saved." only when that is known. After a lost answer the list is read again when the connection is back,
+    and the message then says what became of the save.
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
 @inject IServiceProvider Services
 
 <div class="akml-scrim" data-testid="library-save-scrim">
-    <div class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="library-save-title" tabindex="-1"
+    <div @ref="_panel" class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="library-save-title" tabindex="-1"
+         aria-describedby="@(Problem != null ? "library-save-problem" : null)"
          data-testid="library-save-dialog" @onkeydown="OnKeyDownAsync">
         <div class="akml-dialog-header">
             <h2 class="akml-dialog-title" id="library-save-title">@Question.Title</h2>
         </div>
         <div class="akml-dialog-body akml-library-form">
+            @if (Problem != null)
+            {
+                <p class="@(_known.Saved ? "akml-hint" : "akml-field-error")" id="library-save-problem" role="alert" dir="auto" data-testid="library-save-problem">@Problem</p>
+            }
             <label class="akml-field">
                 <span class="akml-field-label">Name</span>
-                <input @ref="_nameInput" class="akml-input" type="text" spellcheck="false" maxlength="200" data-testid="library-save-name"
-                       value="@_name" aria-invalid="@(NameError != null ? "true" : "false")"
+                <input @ref="_nameInput" class="akml-input" type="text" dir="auto" spellcheck="false" maxlength="200" data-testid="library-save-name"
+                       value="@_name" readonly="@_saveWhenRead" aria-invalid="@(ShownError != null ? "true" : "false")"
                        aria-describedby="@DescribedBy"
-                       @oninput="e => _name = e.Value?.ToString() ?? string.Empty" @onkeydown="OnNameKeyDownAsync" />
+                       @oninput="OnNameInput" @onkeydown="OnNameKeyDownAsync" />
             </label>
-            @if (NameError != null && _touched)
+            @if (ShownError != null)
             {
-                <p class="akml-field-error" id="library-save-name-error" role="alert" data-testid="library-save-name-error">@NameError</p>
+                <p class="akml-field-error" id="library-save-name-error" role="alert" data-testid="library-save-name-error">@ShownError</p>
             }
             @if (NameTaken)
             {
                 <p class="akml-hint" id="library-save-name-taken" role="status" data-testid="library-save-name-taken">
-                    This folder already has a saved query named “@_name.Trim()”. Saving keeps both.
+                    This folder already has a saved query named “<span dir="auto">@_name.Trim()</span>”. Saving keeps both.
                 </p>
             }
             <label class="akml-field">
                 <span class="akml-field-label">Folder</span>
-                <select class="akml-select" data-testid="library-save-folder" value="@_folderId"
+                <select class="akml-select" data-testid="library-save-folder" value="@_folderId" title="@FolderPath" aria-busy="@(_reading ? "true" : null)"
                         @onchange="e => _folderId = e.Value?.ToString() ?? _folderId">
-                    @foreach (var folder in Question.Folders)
+                    @if (!Ready)
                     {
-                        <option value="@folder.Id" selected="@(folder.Id == _folderId)">@folder.Path</option>
+                        <option value="">@(_reading ? "Loading…" : "Not loaded")</option>
+                    }
+                    @foreach (var folder in _known.Folders)
+                    {
+                        <option dir="auto" value="@folder.Id" selected="@(folder.Id == _folderId)">@folder.Path</option>
                     }
                 </select>
             </label>
+            @if (FolderPath is { Length: > ShownPath } path)
+            {
+                <p class="akml-hint" data-testid="library-save-folder-path">Saves in <span dir="auto">@path</span></p>
+            }
+            @if (_known.ReadError != null)
+            {
+                <p class="akml-field-error" role="alert" data-testid="library-save-read-error">
+                    @_known.ReadError <button type="button" class="akml-btn akml-btn--compact" data-testid="library-save-retry" @onclick="RetryAsync">Try again</button>
+                </p>
+            }
             <label class="akml-field">
                 <span class="akml-field-label">Description (optional)</span>
-                <textarea class="akml-textarea" rows="3" maxlength="2000" data-testid="library-save-description"
-                          @oninput="e => _description = e.Value?.ToString()">@_description</textarea>
+                <textarea class="akml-textarea" dir="auto" rows="3" maxlength="2000" readonly="@_saveWhenRead" data-testid="library-save-description"
+                          @oninput="OnDescriptionInput">@_description</textarea>
             </label>
             <label class="akml-field-inline">
-                <input type="checkbox" data-testid="library-save-link" checked="@_link" disabled="@(!Question.CanLink)"
+                <input type="checkbox" data-testid="library-save-link" checked="@_link" disabled="@(!_known.CanLink)"
                        aria-describedby="library-save-link-detail" @onchange="e => _link = e.Value is true" />
                 Link this connection
             </label>
             <p class="akml-hint" id="library-save-link-detail" data-testid="library-save-link-detail">
-                @(Question.CanLink ? Question.LinkDescription : Question.LinkUnavailableReason)
+                @(_reading ? "Loading…" : _known.CanLink ? _known.LinkDescription : _known.LinkUnavailableReason)
             </p>
         </div>
         <div class="akml-dialog-footer">
+            <p class="akml-hint akml-library-save-status" role="status" data-testid="library-save-status">@(_saveWhenRead ? "Saves as soon as the folders are loaded…" : null)</p>
             <button type="button" class="akml-btn" data-testid="library-save-cancel" @onclick="CancelAsync">Cancel</button>
             <button type="button" class="akml-btn akml-btn--primary" data-testid="library-save-confirm"
-                    disabled="@(NameError != null)" title="@NameError" @onclick="SaveAsync">Save</button>
+                    disabled="@(NameError != null)" aria-disabled="@(_saveWhenRead ? "true" : null)" title="@NameError" @onclick="SaveAsync">Save</button>
         </div>
     </div>
 </div>
@@ -71,82 +101,195 @@
     /// <summary>The answer, or null on Cancel or Escape.</summary>
     [Parameter] public EventCallback<LibrarySaveAnswer?> OnDone { get; set; }
 
+    /// <summary><c>akml-ui.js</c>, when the host has it already: the dialog takes the keyboard without waiting for it.</summary>
+    [Parameter] public IJSObjectReference? Ui { get; set; }
+
+    private ElementReference _panel;
     private ElementReference _nameInput;
+    private DialogFocus? _focus;
     private string _name = string.Empty;
     private string _folderId = string.Empty;
     private string? _description;
     private bool _link;
     private bool _touched;
     private LibrarySaveQuestion? _shown;
-    private IReadOnlyList<QueryHeaderDto> _existing = Array.Empty<QueryHeaderDto>();
 
-    protected override async Task OnInitializedAsync()
+    /// <summary>The question with what the library has said; the question alone until then.</summary>
+    private LibrarySaveQuestion _known = default!;
+    private bool _reading;
+    /// <summary>Save was pressed before the folders were there. The boxes are read-only until then: what is typed on is meant for the
+    /// query, and would change the name that was confirmed.</summary>
+    private bool _saveWhenRead;
+    private bool _named;
+    private bool _described;
+    private bool _closed;
+
+    /// <summary>What the library said last, also while it is read again.</summary>
+    private string? _problem;
+    private string? Problem => _problem == null || _known.Saved || LostAnswer.Is(_problem) ? _problem : "Not saved. " + _problem;
+
+    private IEngineBridge? _bridge;
+
+    protected override void OnInitialized()
     {
-        // The names already saved, to warn about a second one in the same folder; without a library to ask, no warning.
-        if (Services.GetService(typeof(ILibraryService)) is not ILibraryService { IsAvailable: true } library) return;
-        try
-        {
-            var tree = await library.TreeAsync();
-            if (tree.Ok) _existing = tree.Queries;
-        }
-        catch (Exception) { /* the warning is a help, never a reason not to save */ }
+        _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
+        if (_bridge != null) _bridge.StateChanged += OnBridgeChanged;
     }
 
+    /// <summary>What could not be read is read again when the connection is back, and so is what a lost answer leaves open.</summary>
+    private void OnBridgeChanged(BridgeState state)
+    {
+        if (state != BridgeState.Open) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (_closed || Question.Read == null || (_known.ReadError == null && !LostAnswer.Is(_problem))) return;
+            await ReadAsync();
+            StateHasChanged();
+        });
+    }
+
+    private bool Ready => !_reading && _known.ReadError == null;
+
+    /// <summary>The closed folder box shows about this many characters; a longer path is written out below it, or folders deep down
+    /// would all read the same.</summary>
+    private const int ShownPath = 50;
+
+    private string? FolderPath => _known.Folders.FirstOrDefault(f => f.Id == _folderId)?.Path;
+
     /// <summary>The chosen folder holds a saved query of this name (trimmed, any letter case).</summary>
-    private bool NameTaken => NameError == null && _existing.Any(q => q.FolderId == _folderId
-        && string.Equals(q.Name.Trim(), _name.Trim(), StringComparison.CurrentCultureIgnoreCase));
+    private bool NameTaken => NameError == null && LibraryNames.Taken(_known.Existing, _folderId, _name);
 
     private string? DescribedBy
     {
         get
         {
             var ids = new List<string>();
-            if (NameError != null) ids.Add("library-save-name-error");
+            if (ShownError != null) ids.Add("library-save-name-error");
             if (NameTaken) ids.Add("library-save-name-taken");
             return ids.Count == 0 ? null : string.Join(" ", ids);
         }
     }
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
         if (ReferenceEquals(_shown, Question)) return;
         _shown = Question;
         _name = Question.Name ?? string.Empty;
-        _folderId = Question.FolderId ?? Question.Folders.FirstOrDefault()?.Id ?? string.Empty;
-        _description = Question.Description;
-        _link = Question.CanLink && Question.Link;
-        _touched = false;
+        _touched = _named = _described = _saveWhenRead = false;
+        _problem = null;
+        Fill(Question);
+        if (Question.Read != null) await ReadAsync();
+    }
+
+    /// <summary>Everything but the name, and the description only while nobody has written one. The name too when Save goes on with a query
+    /// that is there already (LN-1), while nobody has typed one.</summary>
+    private void Fill(LibrarySaveQuestion known)
+    {
+        _known = known;
+        _problem = known.Problem;
+        if (known.ReadError != null) return;
+        // Read a second time (LN-1), the folder and the link that were chosen stay.
+        var again = _filled && known.Folders.Any(f => f.Id == _folderId);
+        if (!again) _folderId = known.FolderId ?? known.Folders.FirstOrDefault()?.Id ?? string.Empty;
+        if (!_described) _description = known.Description;
+        if (known.Saved && !_named) _name = known.Name;
+        _link = known.CanLink && (again ? _link : known.Link);
+        _filled = known.Folders.Count > 0;
+    }
+
+    private bool _filled;
+
+    private async Task ReadAsync()
+    {
+        if (_reading) return;
+        var question = Question;
+        _reading = true;
+        _known = question with { Problem = _problem, Saved = _known.Saved, Folders = _known.Folders, CanLink = _known.CanLink, LinkDescription = _known.LinkDescription };
+        var known = await question.Read!();
+        if (_closed || !ReferenceEquals(question, _shown)) return;
+        _reading = false;
+        Fill(known);
+        if (!_saveWhenRead) return;
+        _saveWhenRead = false;
+        // That the folder has the name already, or that the query was saved after all, could not be seen when Save was pressed: it is shown first.
+        if (Ready && !NameTaken && !_known.Saved) await SaveAsync();
+    }
+
+    private async Task RetryAsync()
+    {
+        try { await _nameInput.FocusAsync(); }   // the pressed button goes
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+        await ReadAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
-        try { await _nameInput.FocusAsync(); }
-        catch (Exception) { /* not attached (prerender, a test host) */ }
+        _focus = new DialogFocus(JS);
+        await _focus.OpenAsync(Ui, _panel, _nameInput, selectText: true);
+        try { if (_focus.Ui is { } ui) await ui.InvokeVoidAsync("suppressEnterDefault", _nameInput); }
+        catch (JSDisconnectedException) { /* tab closing */ }
+        catch (JSException) { /* element gone */ }
+        catch (ObjectDisposedException) { /* the session ended meanwhile */ }
+    }
+
+    private void OnNameInput(ChangeEventArgs e)
+    {
+        _name = e.Value?.ToString() ?? string.Empty;
+        _touched = _named = true;
+    }
+
+    private void OnDescriptionInput(ChangeEventArgs e)
+    {
+        _description = e.Value?.ToString();
+        _described = true;
     }
 
     /// <summary>1–200 characters (data-model §1.9); the engine checks it again.</summary>
     private string? NameError => string.IsNullOrWhiteSpace(_name) ? "Enter a name."
         : _name.Trim().Length > 200 ? "A name has at most 200 characters."
-        : string.IsNullOrEmpty(_folderId) ? "Choose a folder."
+        : Ready && string.IsNullOrEmpty(_folderId) ? "Choose a folder."
         : null;
+
+    /// <summary>The box, its description and the message say the same at the same time: not before the user typed or tried.</summary>
+    private string? ShownError => _touched ? NameError : null;
 
     private async Task SaveAsync()
     {
         _touched = true;
-        if (NameError != null) return;
-        await OnDone.InvokeAsync(new LibrarySaveAnswer(_name.Trim(), _folderId, _description, Question.CanLink && _link));
+        if (NameError != null || _saveWhenRead) return;
+        if (Ready)
+        {
+            await AnswerAsync(new LibrarySaveAnswer(_name.Trim(), _folderId, _description, _known.CanLink && _link));
+            return;
+        }
+        _saveWhenRead = true;
+        if (!_reading) await ReadAsync();
     }
 
-    private Task CancelAsync() => OnDone.InvokeAsync(null);
+    private Task CancelAsync() => AnswerAsync(null);
+
+    private async Task AnswerAsync(LibrarySaveAnswer? answer)
+    {
+        _closed = true;
+        if (_focus != null) await _focus.CloseAsync();
+        await OnDone.InvokeAsync(answer);
+    }
 
     private async Task OnNameKeyDownAsync(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter") await SaveAsync();
+        if (e.Key == "Enter" && !e.Repeat && !e.IsComposing) await SaveAsync();
     }
 
     private async Task OnKeyDownAsync(KeyboardEventArgs e)
     {
         if (e.Key == "Escape") await CancelAsync();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _closed = true;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeChanged;
+        return _focus?.DisposeAsync() ?? ValueTask.CompletedTask;
     }
 }

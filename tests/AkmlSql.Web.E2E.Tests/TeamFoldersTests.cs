@@ -86,9 +86,11 @@ public sealed class TeamFoldersTests(ITestOutputHelper output)
         await Assertions.Expect(viewer.GetByTestId("doc-name")).ToHaveTextAsync(query.Name);
         await viewerBrowser.TypeInEditorAsync("SELECT 'viewer cannot save 048';");
         await viewer.Keyboard.PressAsync("Control+s");
-        var refusedSave = viewer.GetByTestId("toast").Filter(new() { HasTextString = "view" });
-        await Assertions.Expect(refusedSave).ToBeVisibleAsync(Slow);
-        await refusedSave.GetByTestId("toast-close").ClickAsync();
+        // UI test 2026-12-29, LQ-11: the refusal offers to keep the changes in a query of ana's own.
+        var refusedSave = viewer.Locator("[data-dialog-id='library-cannot-save']");
+        await Assertions.Expect(refusedSave).ToContainTextAsync("only view", new() { Timeout = 30_000 });
+        await viewer.GetByTestId("library-cannot-save-cancel").ClickAsync();
+        await Assertions.Expect(refusedSave).ToHaveCountAsync(0);
         if (connectionId != null)
         {
             // Opening the saved query already bound this viewer's granted connection and its database.
@@ -161,6 +163,7 @@ public sealed class TeamFoldersTests(ITestOutputHelper output)
             await ScanAsync("Administration / Shared folders");
             await page.GetByTestId("admin-folder-access").ClickAsync();
             await Assertions.Expect(page.GetByTestId("folder-grants-cancel")).ToBeFocusedAsync();
+            await Assertions.Expect(page.GetByTestId("folder-grants-save")).ToBeEnabledAsync();   // after the list was read (AD-6)
             await ScanAsync("Who has access");
             await page.Keyboard.PressAsync("Tab");
             await Assertions.Expect(page.GetByTestId("folder-grants-save")).ToBeFocusedAsync();

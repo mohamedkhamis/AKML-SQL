@@ -235,6 +235,9 @@ public interface ISqlConnectionService
     /// <summary><see cref="ConnectAsync(ConnectionTarget, CancellationToken)"/> for a given tab.</summary>
     Task<ConnectResult> ConnectAsync(ConnectionTarget target, SqlSessionState session, CancellationToken ct) => ConnectAsync(target, ct);
 
+    /// <summary>UI test 2026-12-29, CN-4: a connect still on its way for this tab is not wanted any more; the tab stays as it is.</summary>
+    void AbandonConnect(SqlSessionState session) { }
+
     /// <summary>
     /// A restored tab's first connect in this page (R2): <c>SessionDisconnect</c> for its persisted session id, the reply
     /// awaited (an open transaction left by the previous page is rolled back first), then a connect with its binding and
@@ -266,11 +269,14 @@ internal sealed class SqlConnectionService : ISqlConnectionService
 {
     private readonly IEngineBridge _bridge;
     private readonly IDiagnosticsRingBuffer _diagnostics;
+    private readonly IEngineAutoConnect? _autoConnect;
 
     /// <param name="team">Spec 048 (US5): the account's Team connections (the level a shared connection gives it).</param>
-    public SqlConnectionService(IEngineBridge bridge, IDiagnosticsRingBuffer diagnostics, ITeamConnections? team = null)
+    /// <param name="autoConnect">CB-1: why the engine is not there, for a browser that never reached it since the page opened.</param>
+    public SqlConnectionService(IEngineBridge bridge, IDiagnosticsRingBuffer diagnostics, ITeamConnections? team = null, IEngineAutoConnect? autoConnect = null)
     {
         _team = team;
+        _autoConnect = autoConnect;
         if (team != null) team.Changed += OnTeamConnectionsChanged;
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
@@ -359,6 +365,8 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     // The engine a session was opened on: the bridge reopening on another one is a new target for every connected tab.
     // A drop of the link alone changes nothing here (the status bar shows Offline or Cached, and the engine may well still
     // hold the session); a run that comes back without a connection says so (MarkConnectionLost).
+    // UI test 2026-12-29, CN-10: the same engine after a restart holds none of the sessions. The tabs are marked as lost, and the shown
+    // one connects again at once when that needs no password; the others do when they are shown, as after a reload.
     private void OnBridgeStateChanged(BridgeState state)
     {
         if (state != BridgeState.Open) return;
@@ -366,13 +374,32 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         lock (_pendingReleases) pending = _pendingReleases.Count > 0;
         if (pending && _bridge.Advertises(CapabilitySessionDisconnect)) _ = SendPendingReleasesAsync();
         var url = _bridge.ConnectedUrl;
+        var instance = _bridge.LastHandshake?.InstanceId;
         foreach (var session in _sessions.ToArray())
         {
-            if (!session.IsConnected || string.Equals(url, session.EngineUrl, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!session.IsConnected) continue;
+            if (string.Equals(url, session.EngineUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                if (instance == null || session.EngineInstance == null || instance == session.EngineInstance) continue;
+                session.EngineRestarted = session.RestartToSay = true;
+                session.RestartRolledBack |= session.TransactionState != AkmlSql.Core.TransactionState.None;
+                MarkConnectionLost(session);
+                if (ReferenceEquals(session, _active) && session.CanReconnectAlone) _ = ReattachAsync(session, null, CancellationToken.None);
+                continue;
+            }
             session.EngineUrl = url;
+            session.EngineInstance = instance;
             session.ConnectionGeneration++;
             Changed(session);
         }
+        ReadUnknownShared();
+    }
+
+    // UI test 2026-12-29, CB-3: only the editor and the Connect dialog read the list of shared connections. A tab that connects on another
+    // page needs its row too: the name the status bar shows, and the level the grid goes by.
+    private void ReadUnknownShared()
+    {
+        if (_team != null && _sessions.Any(s => s.IsConnected && s.SharedConnectionId is { } id && _team.FindShared(id) == null)) _ = _team.RefreshAsync();
     }
 
     /// <summary>A new target: the session now writes to a different server, database, login, kind or engine.</summary>
@@ -380,6 +407,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     {
         session.ConnectionGeneration++;
         session.EngineUrl = _bridge.ConnectedUrl;
+        session.EngineInstance = _bridge.LastHandshake?.InstanceId;
     }
 
     // One stable id per query tab — used by ConnectionChanged, DocumentChanged, and completion.
@@ -446,6 +474,50 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         Changed(session);
     }
 
+    // ── UI test 2026-12-29, CB-1: what went wrong with the AKML server itself ─────────────────────────────────────
+
+    /// <summary>With Team mode on, what the classic texts call the engine is the AKML server (CN-16).</summary>
+    private string Say(string text) => _bridge.TeamMode == TeamStates.On ? InTeamWords(text) : text;
+
+    internal static string InTeamWords(string text) =>
+        text.Replace("engine machine", "AKML server").Replace("the engine", "the AKML server").Replace("The engine", "The AKML server");
+
+    private string CannotReach => Say("Can't reach the engine.");
+
+    /// <summary>
+    /// The link is not open: only a browser without a valid pairing is told to pair an engine, not one whose engine is away, also since
+    /// before the page opened. The status bar beside it goes by the same failure.
+    /// </summary>
+    private string NotOpenText(string then) => AwayText(_bridge, _autoConnect) ?? $"Pair an engine first (Engine connections → Add), {then}.";
+
+    /// <summary>Why the engine this browser is paired with is not there; null when it has to be paired first.</summary>
+    internal static string? AwayText(IEngineBridge bridge, IEngineAutoConnect? autoConnect)
+    {
+        if (bridge.TeamMode == TeamStates.On) return "Can't reach the AKML server.";
+        const string away = "Can't reach the engine.";
+        if (bridge.State is BridgeState.Reconnecting or BridgeState.Connecting) return away;
+        return autoConnect?.LastFailure switch
+        {
+            { Kind: EngineConnectFailureKind.Unreachable } => away,
+            { Kind: EngineConnectFailureKind.Rejected } refused => refused.Message,
+            { } => null,
+            null => bridge.State == BridgeState.Failed ? away : null,
+        };
+    }
+
+    /// <summary>
+    /// A refusal is an answer and says it all. A request that never left, and one the link broke under, are told apart. Whatever else
+    /// the socket throws means that nothing was sent; its own words are for the log.
+    /// </summary>
+    private string FailureText(Exception ex) => ex switch
+    {
+        EngineRefusedException => ex.Message,
+        EngineLinkLostException { Sent: true } => Say("The connection to the engine was lost before it answered. Try again."),
+        OperationCanceledException => Say("The engine did not answer in time. Try again."),
+        MessagePack.MessagePackSerializationException => Say("The answer of the engine could not be read. Reload the page and try again."),
+        _ => CannotReach,
+    };
+
     // ── Spec 048 (US5, T128): Team connections ─────────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -463,7 +535,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
 
     private async Task<ConnectResult> TestTeamAsync(ConnectionTarget target, bool remember, CancellationToken ct)
     {
-        if (_bridge.State != BridgeState.Open) return ConnectResult.Failed("Can't reach the AKML server.");
+        if (_bridge.State != BridgeState.Open) return ConnectResult.Failed(CannotReach);
         try
         {
             var response = await _bridge.SendAsync<TestSqlConnectionRequest, TestSqlConnectionResponse>(MessageTypes.TestSqlConnection,
@@ -477,7 +549,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                     RememberPassword = remember,
                     CopyPasswordFromSessionId = string.IsNullOrEmpty(target.Password) ? target.CopyPasswordFrom : null,
                 }, ct).ConfigureAwait(false);
-            if (response == null) return ConnectResult.Failed("The engine did not return a result for the connection test.");
+            if (response == null) return ConnectResult.Failed(Say("The engine did not return a result for the connection test."));
             return response.Ok
                 ? new ConnectResult(true, ServerVersion: response.ServerVersion, Remembered: remember && response.Remembered)
                 : new ConnectResult(false, string.IsNullOrEmpty(response.ErrorMessage) ? "The connection test failed." : response.ErrorMessage,
@@ -486,13 +558,13 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"TestSqlConnection (Team) send failed: {ex.GetType().Name}");
-            return ConnectResult.Failed("Could not reach the engine: " + ex.Message);
+            return ConnectResult.Failed(FailureText(ex));
         }
     }
 
     private async Task<(bool Ok, IReadOnlyList<string> Databases, string? Error)> ListTeamDatabasesAsync(ConnectionTarget target, CancellationToken ct)
     {
-        if (_bridge.State != BridgeState.Open) return (false, Array.Empty<string>(), "Can't reach the AKML server.");
+        if (_bridge.State != BridgeState.Open) return (false, Array.Empty<string>(), CannotReach);
         try
         {
             var response = await _bridge.SendAsync<ListDatabasesRequest, ListDatabasesResponse>(MessageTypes.ListDatabases,
@@ -506,7 +578,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                     PersonalRowVersion = target.PersonalRowVersion,
                     CopyPasswordFromSessionId = string.IsNullOrEmpty(target.Password) ? target.CopyPasswordFrom : null,
                 }, ct).ConfigureAwait(false);
-            if (response == null) return (false, Array.Empty<string>(), "The engine did not return a database list.");
+            if (response == null) return (false, Array.Empty<string>(), Say("The engine did not return a database list."));
             return response.Ok
                 ? (true, response.Databases ?? new List<string>(), null)
                 : (false, Array.Empty<string>(), string.IsNullOrEmpty(response.ErrorMessage) ? "Could not list databases." : response.ErrorMessage);
@@ -514,7 +586,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ListDatabases (Team) send failed: {ex.GetType().Name}");
-            return (false, Array.Empty<string>(), "Could not reach the engine: " + ex.Message);
+            return (false, Array.Empty<string>(), FailureText(ex));
         }
     }
 
@@ -526,6 +598,9 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     private async Task<ConnectResult> ConnectTeamAsync(ConnectionTarget target, SqlSessionState session, int epoch, CancellationToken ct)
     {
         bool typed = !string.IsNullOrEmpty(target.Password);
+        // UI test 2026-12-29, CN-12: the tab New query was opened from gives its password to the test too, or the test asks for it.
+        // A shared connection never needs one: the engine signs in for it.
+        target = target with { CopyPasswordFrom = typed || target.PersonalConnectionId == null ? null : target.CopyPasswordFrom ?? session.CopyPasswordFrom };
         var tested = await TestTeamAsync(target, remember: target.PersonalConnectionId != null && typed && target.RememberPassword, ct).ConfigureAwait(false);
         if (!tested.Ok)
         {
@@ -546,25 +621,26 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                 SharedConnectionId = target.SharedConnectionId,
                 PersonalConnectionId = target.PersonalConnectionId,
                 PersonalRowVersion = target.PersonalRowVersion,
-                CopyPasswordFromSessionId = typed ? null : target.CopyPasswordFrom ?? session.CopyPasswordFrom,
+                CopyPasswordFromSessionId = target.CopyPasswordFrom,
             }, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ConnectionChanged (Team) send failed: {ex.GetType().Name}");
-            return ConnectResult.Failed("Could not reach the engine: " + ex.Message);
+            return ConnectResult.Failed(FailureText(ex));
         }
 
         var binding = ConnectionBinding.FromTarget(target, target.SavedConnectionId);
         if (target.PersonalConnectionId != null && typed && target.RememberPassword) binding.RememberPassword = tested.Remembered;
-        session.Server = target.Server?.Trim();
+        session.Server = HistoryPlace.ServerText(target.Kind, target.Server, target.Port);   // GR-1: with its port, which History records
         session.Database = target.Database?.Trim();
         session.WindowsAuth = target.Kind == AkmlSql.Core.DatabaseKind.SqlServer && target.WindowsAuth;
         session.Login = session.WindowsAuth ? null : target.User?.Trim();
         session.Kind = target.Kind;
         session.PgServerKey = null;
         session.ServerVersionText = target.Kind == AkmlSql.Core.DatabaseKind.PostgreSql ? VersionNumberOf(tested.ServerVersion) : null;
-        session.TransactionState = AkmlSql.Core.TransactionState.None;
+        session.NoteNewConnection();
+        session.EngineRestarted = false;
         session.IsConnected = true;
         session.MayBeOnEngine = true;
         session.Binding = binding;
@@ -579,6 +655,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         _diagnostics.Log(DiagnosticLevel.Info, "sql-connect",
             $"Requested engine connect to {(target.SharedConnectionId != null ? "shared" : "personal")} connection {session.Server}/{session.Database}.");
         Changed(session);
+        ReadUnknownShared();
         return tested;
     }
 
@@ -589,10 +666,56 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     {
         foreach (var session in _sessions.ToList())
         {
+            // UI test 2026-12-29, CN-3: the user's own connection was saved: its tabs, and New query from them, go on with it.
+            if (OwnConnectionOf(session.Binding) is { } own && session.Binding!.FollowSaved(own)) Changed(session);
             if (session.SharedConnectionId is not { } id || _team?.FindShared(id) is not { } shared || shared.Level == session.GrantLevel) continue;
             session.GrantLevel = shared.Level;
             Changed(session);
         }
+    }
+
+    private SavedSqlConnection? OwnConnectionOf(ConnectionBinding? binding) =>
+        binding?.PersonalConnectionId is { } id && _team?.Personal.FirstOrDefault(p => p.Id == id) is { } row ? TeamSavedSqlConnectionStore.FromPersonal(row) : null;
+
+    internal const string SharedConnectionGone = "The shared connection this tab used is no longer available to you.";
+    internal const string OwnConnectionRemoved = "The connection this tab used was removed.";
+    internal const string OwnConnectionsNotAllowed = "You no longer have permission to use your own connections.";
+    internal static string OwnConnectionChanged(string name) => $"{name} was changed.";
+    internal static string DatabaseNoLongerAllowed(string name, string database) => $"{name} no longer allows {database}.";
+
+    /// <summary>
+    /// UI test 2026-12-29, CN-3 and CN-6: a tab's reconnect to a connection of Team mode was refused. What the account may use is
+    /// read again. A connection of the user's own that was only renamed, or lost its remembered password, is still the one the
+    /// tab was on: it is opened as it is now. One that is gone, or leads somewhere else, is given up with the reason, so that the
+    /// tab stops trying and its next run opens the Connect to database dialog. Any other failure stays a failure to report.
+    /// </summary>
+    private async Task<ConnectResult> AfterRefusedReattachAsync(SqlSessionState session, ConnectionBinding binding, long? version, string? password,
+        ConnectResult refused, CancellationToken ct)
+    {
+        if (_team == null || (binding.SharedConnectionId == null && binding.PersonalConnectionId == null)) return refused;
+        int epoch = session.ConnectEpoch;
+        // Not answered, or the tab was connected or closed meanwhile: nothing is known, or nothing is left to say.
+        if (await _team.RefreshAsync().ConfigureAwait(false) == null || session.IsReleased || session.ConnectEpoch != epoch) return refused;
+
+        ConnectResult GivenUp(string text)
+        {
+            MarkConnectionRevoked(session, text);
+            return refused with { Error = text };
+        }
+
+        if (binding.SharedConnectionId != null)
+        {
+            if (_team.FindShared(binding.SharedConnectionId) is not { } shared) return GivenUp(SharedConnectionGone);
+            return TeamSavedSqlConnectionStore.FromShared(shared).AllowsDatabase(binding.Database)
+                ? refused with { ConnectionName = shared.Name }
+                : GivenUp(DatabaseNoLongerAllowed(shared.Name, binding.Database));
+        }
+        if (!_team.CanAddPersonal) return GivenUp(OwnConnectionsNotAllowed);
+        if (OwnConnectionOf(binding) is not { } own) return GivenUp(OwnConnectionRemoved);
+        if (own.RowVersion == version) return refused with { ConnectionName = own.Name };
+        if (!binding.SameConnectionAs(own)) return GivenUp(OwnConnectionChanged(own.Name));
+        binding.FollowSaved(own);
+        return await ConnectAsync(binding.ToTarget(password), session, ct).ConfigureAwait(false) with { ConnectionName = own.Name };
     }
 
     /// <summary>
@@ -601,6 +724,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     /// </summary>
     public void MarkConnectionRevoked(SqlSessionState session, string text)
     {
+        session.NoteConnectionEnded();
         session.IsConnected = false;
         session.NeedsReattach = false;
         session.RevokedText = text;
@@ -662,9 +786,9 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         string? copyFrom = null)
     {
         var (pg, error) = ParsePostgresTarget(target);
-        if (pg is null) return (false, Array.Empty<string>(), error);
+        if (pg is null) return (false, Array.Empty<string>(), Say(error!));
         if (_bridge.State != BridgeState.Open)
-            return (false, Array.Empty<string>(), "Pair an engine first (Engine connections → Add), then list databases.");
+            return (false, Array.Empty<string>(), NotOpenText("then list databases"));
         if (!EngineSupportsPostgres) return (false, Array.Empty<string>(), PostgresUnavailable);
 
         try
@@ -677,14 +801,14 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                     CopyPasswordFromSessionId = copyFrom,
                 },
                 ct).ConfigureAwait(false);
-            if (response == null) return (false, Array.Empty<string>(), "The engine did not return a database list.");
+            if (response == null) return (false, Array.Empty<string>(), Say("The engine did not return a database list."));
             if (response.Ok) return (true, response.Databases ?? new List<string>(), null);
             return (false, Array.Empty<string>(), string.IsNullOrEmpty(response.ErrorMessage) ? "Could not list databases." : response.ErrorMessage);
         }
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ListDatabases (PostgreSQL) send failed: {ex.Message}");
-            return (false, Array.Empty<string>(), "Could not reach the engine: " + ex.Message);
+            return (false, Array.Empty<string>(), FailureText(ex));
         }
     }
 
@@ -692,6 +816,9 @@ internal sealed class SqlConnectionService : ISqlConnectionService
 
     public async Task<ConnectResult> ConnectAsync(ConnectionTarget target, SqlSessionState session, CancellationToken ct)
     {
+        // CN-1: a run holds the engine's connection, and its rows are edited on it. Before anything is sent, and again
+        // (Superseded) when the engine has tried the new connection: a run may start meanwhile.
+        if (session.IsBusy) return ConnectResult.Failed(BusyTabText);
         int epoch = ++session.ConnectEpoch;
         if (session.IsReleased) return ConnectResult.Failed(ClosedTabText);
 
@@ -749,17 +876,18 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ConnectionChanged (PostgreSQL) send failed: {ex.Message}");
-            return ConnectResult.Failed("Could not reach the engine: " + ex.Message);
+            return ConnectResult.Failed(FailureText(ex));
         }
 
-        session.Server = pg.Host + ":" + pg.Port;
+        session.Server = HistoryPlace.ServerText(AkmlSql.Core.DatabaseKind.PostgreSql, pg.Host, pg.Port);
         session.PgServerKey = PgConnectionString.ServerKey(pg.Host, pg.Port);
         session.Database = pg.Database;
         session.WindowsAuth = false;
         session.Login = pg.User;
         session.Kind = AkmlSql.Core.DatabaseKind.PostgreSql;
         session.ServerVersionText = VersionNumberOf(tested.ServerVersion);
-        session.TransactionState = AkmlSql.Core.TransactionState.None;
+        session.NoteNewConnection();
+        session.EngineRestarted = false;
         session.IsConnected = true;
         session.MayBeOnEngine = true;
         session.Binding = ConnectionBinding.FromTarget(target, target.SavedConnectionId);
@@ -837,8 +965,6 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         bool supported = kind == AkmlSql.Core.DatabaseKind.PostgreSql ? EngineSupportsPostgres : EngineRemembersSqlServerPasswords;
         if (_bridge.State != BridgeState.Open || !supported) return null;
         if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(user)) return null;
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(CredentialAnswerTimeout);
         try
         {
             var response = await _bridge.SendAsync<CredentialRequest, CredentialResponse>(
@@ -852,14 +978,14 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                     Login = user.Trim(),
                     TrustServerCertificate = trustServerCertificate,
                 },
-                limit.Token).ConfigureAwait(false);
+                CredentialAnswerTimeout, ct).ConfigureAwait(false);
             if (response is not { Ok: true }) return null;
             return response.Has;
         }
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect",
-                limit.IsCancellationRequested && !ct.IsCancellationRequested
+                ex is OperationCanceledException && !ct.IsCancellationRequested
                     ? "Credential request: the engine did not answer in time."
                     : $"Credential request failed: {ex.Message}");
             return null;
@@ -869,10 +995,10 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     private async Task<ConnectResult> TestPostgresAsync(ConnectionTarget target, CancellationToken ct, string? copyFrom = null)
     {
         var (pg, error) = ParsePostgresTarget(target);
-        if (pg is null) return ConnectResult.Failed(error!);
+        if (pg is null) return ConnectResult.Failed(Say(error!));
 
         if (_bridge.State != BridgeState.Open)
-            return ConnectResult.Failed("Pair an engine first (Engine connections → Add), then test the PostgreSQL connection.");
+            return ConnectResult.Failed(NotOpenText("then test the PostgreSQL connection"));
         if (!EngineSupportsPostgres) return ConnectResult.Failed(PostgresUnavailable);
 
         try
@@ -886,7 +1012,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                 },
                 ct).ConfigureAwait(false);
 
-            if (response == null) return ConnectResult.Failed("The engine did not return a result for the connection test.");
+            if (response == null) return ConnectResult.Failed(Say("The engine did not return a result for the connection test."));
             if (response.Ok)
             {
                 _diagnostics.Log(DiagnosticLevel.Info, "sql-connect",
@@ -904,7 +1030,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"TestSqlConnection (PostgreSQL) send failed: {ex.Message}");
-            return ConnectResult.Failed("Could not reach the engine: " + ex.Message);
+            return ConnectResult.Failed(FailureText(ex));
         }
     }
 
@@ -1081,10 +1207,10 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         // Identifier + loopback (SSRF) guard — single-sourced in ValidateTarget so ConnectAsync and
         // TestAsync enforce IDENTICAL rules. Runs before anything touches the bridge.
         var (ok, error) = ValidateTarget(server, database, windowsAuth);
-        if (!ok) return ConnectResult.Failed(error!);
+        if (!ok) return ConnectResult.Failed(Say(error!));
 
         if (_bridge.State != BridgeState.Open)
-            return ConnectResult.Failed("Pair an engine first (Engine connections → Add), then connect to a database.");
+            return ConnectResult.Failed(NotOpenText("then connect to a database"));
 
         // Review WEB-19: ConnectionChanged is a notification — the engine cannot say the password was wrong or the server
         // is down. So, as for PostgreSQL, the engine first opens the connection (the test) and only a server that accepted
@@ -1120,7 +1246,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ConnectionChanged send failed: {ex.Message}");
-            return ConnectResult.Failed("Could not reach the engine: " + ex.Message);
+            return ConnectResult.Failed(FailureText(ex));
         }
 
         session.Server = server.Trim();
@@ -1130,7 +1256,8 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         session.Kind = AkmlSql.Core.DatabaseKind.SqlServer;
         session.PgServerKey = null;
         session.ServerVersionText = null;
-        session.TransactionState = AkmlSql.Core.TransactionState.None;
+        session.NoteNewConnection();
+        session.EngineRestarted = false;
         session.IsConnected = true;
         session.MayBeOnEngine = true;
         session.Binding = binding;
@@ -1162,10 +1289,10 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         // so omitting this would make Test an SSRF/confused-deputy hole. Behaviour is unchanged:
         // loopback-only; remote/UNC/Azure targets are rejected here, never reaching the engine.
         var (ok, error) = ValidateTarget(server, database, windowsAuth);
-        if (!ok) return ConnectResult.Failed(error!);
+        if (!ok) return ConnectResult.Failed(Say(error!));
 
         if (_bridge.State != BridgeState.Open)
-            return ConnectResult.Failed("Pair an engine first (Engine connections → Add), then test the database connection.");
+            return ConnectResult.Failed(NotOpenText("then test the database connection"));
 
         var connStr = BuildConnectionString(server.Trim(), database.Trim(), windowsAuth, user, password, trustServerCertificate);
 
@@ -1180,7 +1307,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                 ct).ConfigureAwait(false);
 
             if (response == null)
-                return ConnectResult.Failed("The engine did not return a result for the connection test.");
+                return ConnectResult.Failed(Say("The engine did not return a result for the connection test."));
 
             if (response.Ok)
             {
@@ -1197,7 +1324,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"TestSqlConnection send failed: {ex.Message}");
-            return ConnectResult.Failed("Could not reach the engine: " + ex.Message);
+            return ConnectResult.Failed(FailureText(ex));
         }
     }
 
@@ -1213,10 +1340,10 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         // this connection under its own identity, so an unguarded server is an SSRF/confused-deputy
         // lever. Enumerate against "master" (always present, and the guard requires a non-empty db).
         var (ok, error) = ValidateTarget(server, "master", windowsAuth);
-        if (!ok) return (false, Array.Empty<string>(), error);
+        if (!ok) return (false, Array.Empty<string>(), Say(error!));
 
         if (_bridge.State != BridgeState.Open)
-            return (false, Array.Empty<string>(), "Pair an engine first (Engine connections → Add), then list databases.");
+            return (false, Array.Empty<string>(), NotOpenText("then list databases"));
 
         var connStr = BuildConnectionString(server.Trim(), "master", windowsAuth, user, password, trustServerCertificate);
 
@@ -1228,7 +1355,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
                 ct).ConfigureAwait(false);
 
             if (response == null)
-                return (false, Array.Empty<string>(), "The engine did not return a database list.");
+                return (false, Array.Empty<string>(), Say("The engine did not return a database list."));
             if (response.Ok)
                 return (true, response.Databases ?? new List<string>(), null);
             return (false, Array.Empty<string>(),
@@ -1237,7 +1364,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ListDatabases send failed: {ex.Message}");
-            return (false, Array.Empty<string>(), "Could not reach the engine: " + ex.Message);
+            return (false, Array.Empty<string>(), FailureText(ex));
         }
     }
 
@@ -1264,10 +1391,14 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     /// <summary>The text a connect gives back when it gave way: the tab was closed, or a newer connect of it started.</summary>
     internal const string ClosedTabText = "This query tab was closed.";
     internal const string SupersededText = "A newer connect of this query tab replaced this one.";
+    /// <summary>UI test 2026-12-29, CN-1: a tab's connection never changes under its own run.</summary>
+    internal const string BusyTabText = "Wait for the current run to finish.";
+
+    public void AbandonConnect(SqlSessionState session) => session.ConnectEpoch++;
 
     // Checked when a connect's ConnectionChanged is due, after its awaits.
     private static string? Superseded(SqlSessionState session, int epoch) =>
-        session.IsReleased ? ClosedTabText : session.ConnectEpoch != epoch ? SupersededText : null;
+        session.IsReleased ? ClosedTabText : session.ConnectEpoch != epoch ? SupersededText : session.IsBusy ? BusyTabText : null;
 
     public async Task<DisconnectResult> DisconnectSessionAsync(SqlSessionState session, bool release, CancellationToken ct)
     {
@@ -1327,6 +1458,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
 
         // Any reply means the engine has already forgotten the session's connection; a refusal only says the close
         // itself waits for a statement that is still running.
+        if (response is { RolledBack: true }) session.NoteConnectionEnded(rolledBack: true);
         ForgetConnection(session);
         if (response == null) return new DisconnectResult(false, false, DisconnectUnconfirmed);
         _diagnostics.Log(DiagnosticLevel.Info, "sql-connect", $"Disconnected (rolledBack={response.RolledBack}, ok={response.Ok}, release={release}).");
@@ -1362,7 +1494,11 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     {
         if (session.Binding is not { } binding) return ConnectResult.Failed("This query tab has no connection to restore.");
         session.NeedsReattach = true;   // ConnectAsync releases the engine's stale session first
+        int epoch = session.ConnectEpoch + 1;
+        var version = binding.PersonalRowVersion;
         var result = await ConnectAsync(binding.ToTarget(password), session, ct).ConfigureAwait(false);
+        if (!result.Ok && !result.PasswordRequired && !session.PasswordMissing && session.ConnectEpoch == epoch)
+            result = await AfterRefusedReattachAsync(session, binding, version, password, result, ct).ConfigureAwait(false);
         if (result.Ok) session.NeedsReattach = false;
         return result;
     }
@@ -1374,8 +1510,9 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         if (_bridge.State != BridgeState.Open || !_bridge.Advertises(CapabilitySessionDisconnect)) return;
         try
         {
-            await _bridge.SendAsync<SessionDisconnectRequest, SessionDisconnectResponse>(
+            var response = await _bridge.SendAsync<SessionDisconnectRequest, SessionDisconnectResponse>(
                 MessageTypes.SessionDisconnect, new SessionDisconnectRequest { SessionId = session.SessionId }, ct).ConfigureAwait(false);
+            if (response is { RolledBack: true }) session.NoteConnectionEnded(rolledBack: true);
         }
         catch (Exception ex)
         {
@@ -1391,6 +1528,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
     public void MarkConnectionLost(SqlSessionState session)
     {
         if (!session.IsConnected) return;
+        session.NoteConnectionEnded();
         session.IsConnected = false;
         session.NeedsReattach = session.Binding != null;
         session.ConnectionGeneration++;
@@ -1399,6 +1537,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
 
     private void ForgetConnection(SqlSessionState session)
     {
+        session.NoteConnectionEnded();
         session.ConnectionGeneration++;
         session.IsConnected = false;
         session.Server = null;
@@ -1427,12 +1566,13 @@ internal sealed class SqlConnectionService : ISqlConnectionService
             var (ok, error) = ValidateTarget(Server, Database ?? "master", WindowsAuth);
             if (!ok) return (false, Array.Empty<string>(), error);
         }
+        if (_bridge.State != BridgeState.Open) return (false, Array.Empty<string>(), CannotReach);
         if (!CanChangeDatabase) return (false, Array.Empty<string>(), "Switching database needs a newer engine.");
         try
         {
             var response = await _bridge.SendAsync<ListDatabasesRequest, ListDatabasesResponse>(
                 MessageTypes.ListDatabases, new ListDatabasesRequest { SessionId = SessionId }, ct).ConfigureAwait(false);
-            if (response == null) return (false, Array.Empty<string>(), "The engine did not return a database list.");
+            if (response == null) return (false, Array.Empty<string>(), Say("The engine did not return a database list."));
             return response.Ok
                 ? (true, response.Databases ?? new List<string>(), null)
                 : (false, Array.Empty<string>(), string.IsNullOrEmpty(response.ErrorMessage) ? "Could not list databases." : response.ErrorMessage);
@@ -1440,7 +1580,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ListDatabases (session) failed: {ex.Message}");
-            return (false, Array.Empty<string>(), "Could not reach the engine: " + ex.Message);
+            return (false, Array.Empty<string>(), FailureText(ex));
         }
     }
 
@@ -1459,15 +1599,20 @@ internal sealed class SqlConnectionService : ISqlConnectionService
             var (ok, error) = ValidateTarget(Server, database ?? string.Empty, WindowsAuth);
             if (!ok) return (false, error, false);
         }
+        if (_bridge.State != BridgeState.Open) return (false, CannotReach, false);
         if (!CanChangeDatabase) return (false, "Switching database needs a newer engine.", false);
         try
         {
             var response = await _bridge.SendAsync<ChangeDatabaseRequest, ChangeDatabaseResponse>(
                 MessageTypes.ChangeDatabase, new ChangeDatabaseRequest { SessionId = session.SessionId, DatabaseName = database!.Trim() }, ct).ConfigureAwait(false);
-            if (response == null) return (false, "The engine did not answer.", false);
+            if (response == null) return (false, Say("The engine did not answer."), false);
             if (!response.Ok) return (false, string.IsNullOrEmpty(response.ErrorMessage) ? "Could not switch database." : response.ErrorMessage, false);
             _diagnostics.Log(DiagnosticLevel.Info, "sql-connect", $"Switched to {response.DatabaseName}" + (response.ConnectionWasReset ? " (the connection was reopened)." : "."));
+            // GR-7: a PostgreSQL switch is a new connection, as is a SQL Server one that had to be opened again.
+            if (response.ConnectionWasReset) session.NoteNewConnection();
+            int generation = session.ConnectionGeneration;
             ReportCurrentDatabase(session, string.IsNullOrEmpty(response.DatabaseName) ? database!.Trim() : response.DatabaseName);
+            if (response.ConnectionWasReset && generation == session.ConnectionGeneration) Changed(session);   // the same database again
             // Spec 042 (FR-009): a PostgreSQL switch reconnects, and no transaction survives it.
             if (session.Kind == AkmlSql.Core.DatabaseKind.PostgreSql) ReportTransactionState(session, (AkmlSql.Core.TransactionState)response.TransactionState);
             return (true, null, response.ConnectionWasReset);
@@ -1475,7 +1620,7 @@ internal sealed class SqlConnectionService : ISqlConnectionService
         catch (Exception ex)
         {
             _diagnostics.Log(DiagnosticLevel.Warn, "sql-connect", $"ChangeDatabase failed: {ex.Message}");
-            return (false, "Could not reach the engine: " + ex.Message, false);
+            return (false, FailureText(ex), false);
         }
     }
 

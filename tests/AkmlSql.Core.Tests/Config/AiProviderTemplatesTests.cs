@@ -103,6 +103,20 @@ namespace AkmlSql.Core.Tests.Config
             Assert.Equal(expected, AiProviderTemplates.Label(provider, endpoint, providerLabel));
         }
 
+        /// <summary>UI test 2026-12-29, SS-8: messages never call a service "custom".</summary>
+        [Theory]
+        [InlineData("custom", "https://api.groq.com/openai/v1", "My agent", "Groq")]
+        [InlineData("custom", "https://llm.example.com/v1", " My agent ", "My agent")]
+        [InlineData("custom", "http://localhost:8000/v1", "", "localhost:8000")]
+        [InlineData("custom", "https://llm.example.com/v1", null, "llm.example.com")]
+        [InlineData("custom", "", null, "Custom")]
+        [InlineData("Kimi (Moonshot)", null, "My agent", "Kimi (Moonshot)")]
+        [InlineData("", "", null, "")]
+        public void ServiceName_is_what_a_person_calls_the_service(string provider, string? endpoint, string? agentName, string expected)
+        {
+            Assert.Equal(expected, AiProviderTemplates.ServiceName(provider, endpoint, agentName));
+        }
+
         [Theory]
         [InlineData("https://api.groq.com/openai/v1", "https://api.groq.com/other", true)]
         [InlineData("https://api.groq.com/openai/v1", "HTTPS://API.GROQ.COM", true)]

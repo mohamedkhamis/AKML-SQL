@@ -13,6 +13,11 @@ export function anchorBelow(rect, gap = 4) {
     return [Math.round(rect.left), Math.round(rect.bottom + gap)];
 }
 
+/** The anchor under a menu's own button (UI test 2026-12-29, ER-3), however it was pressed; null when it is not drawn. */
+export function cornerOf(el) {
+    return el && typeof el.getBoundingClientRect === 'function' ? anchorBelow(el.getBoundingClientRect()) : null;
+}
+
 /** The anchor under the focused element (the menu button just activated), or null when nothing is focused. */
 export function focusedCorner(doc = (typeof document === 'undefined' ? null : document)) {
     const el = doc && doc.activeElement;

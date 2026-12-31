@@ -40,8 +40,12 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
         var ids = request.EntryIds ?? Array.Empty<long>();
         if (await scope.Database.OwnsAllAsync(ids, scope.UserId).ConfigureAwait(false))
             return (scope.Database.ForUser(scope.UserId), null);
-        if (!scope.CanReview) return (null, HistoryTeamTexts.NotFound);
+        // HS-3: none of the entries is the caller's: a deletion would take 0 runs and 0 versions, as when they are gone. Whether they
+        // are somebody else's is not said; only a reviewer, who may read them, is told that they are read-only.
         var owners = await scope.Database.OwnersOfAsync(ids).ConfigureAwait(false);
+        if (request.Action == HistoryActions.CountDeletion && (scope.CanReview ? owners.Count == 0 : !owners.Contains(scope.UserId)))
+            return (scope.Database.ForUser(scope.UserId), null);
+        if (!scope.CanReview) return (null, HistoryTeamTexts.NotFound);
         if (owners.Count != 1 || !await scope.Database.OwnsAllAsync(ids, owners[0]).ConfigureAwait(false))
             return (null, HistoryTeamTexts.NotFound);
         if (!IsRead(request.Action)) return (null, HistoryTeamTexts.ReviewReadOnly);
@@ -139,38 +143,7 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
 
             var searchRequest = MessagePackSerializer.Deserialize<HistorySearchRequest>(request.Payload);
 
-            var filter = new HistoryFilter
-            {
-                SearchText = searchRequest.SearchText,
-                Server = searchRequest.Server,
-                Database = searchRequest.Database,
-                Status = searchRequest.Status,
-                FavoritesOnly = searchRequest.FavoritesOnly,
-                Deduplicate = searchRequest.Deduplicate,
-                Offset = searchRequest.Offset,
-                Limit = searchRequest.Limit > 0 ? searchRequest.Limit : 100,
-                IsOpen = searchRequest.IsOpen,
-                NameFilter = searchRequest.NameFilter,
-                CamelCaseTokens = searchRequest.CamelCaseTokens,
-                PathFilter = searchRequest.PathFilter,
-                SqlOnly = searchRequest.SqlOnly,
-                Kind = searchRequest.Kind
-            };
-
-            // Parse ISO 8601 date strings to DateTime
-            if (!string.IsNullOrEmpty(searchRequest.DateFrom) &&
-                DateTime.TryParse(searchRequest.DateFrom, CultureInfo.InvariantCulture,
-                    DateTimeStyles.RoundtripKind, out var dateFrom))
-            {
-                filter.DateFrom = dateFrom;
-            }
-
-            if (!string.IsNullOrEmpty(searchRequest.DateTo) &&
-                DateTime.TryParse(searchRequest.DateTo, CultureInfo.InvariantCulture,
-                    DateTimeStyles.RoundtripKind, out var dateTo))
-            {
-                filter.DateTo = dateTo;
-            }
+            var filter = FilterOf(searchRequest);
 
             // Spec 048 (FR-043): the caller's own rows, or with activity.review another user's, read-only and audited.
             var db = _database;
@@ -269,7 +242,7 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
                     {
                         Success = fullSql != null,
                         FullSqlText = fullSql,
-                        Error = fullSql == null ? "Entry not found" : null
+                        Error = fullSql == null ? HistoryActions.NotFound : null
                     });
                 }
 
@@ -351,12 +324,36 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
                     });
                 }
 
+                case HistoryActions.CountDeletion:
+                {
+                    var (runs, count) = await db.CountDeletionAsync(actionRequest.EntryIds ?? Array.Empty<long>(), actionRequest.GroupScope == true);
+                    return CreateActionResponse(request.RequestId, new HistoryActionResponse
+                    {
+                        Success = true,
+                        RunCount = runs,
+                        VersionCount = count
+                    });
+                }
+
                 case HistoryActions.DeleteAll:
                 {
                     await db.DeleteAllNonFavoriteAsync();
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
                     {
                         Success = true
+                    });
+                }
+
+                case HistoryActions.CountOlder:
+                {
+                    var older = actionRequest.EntryIds.Length == 0
+                        ? null
+                        : await db.CountOlderAsync(actionRequest.EntryIds[0], actionRequest.KeepFavorites ?? true, actionRequest.GroupScope == true);
+                    return CreateActionResponse(request.RequestId, new HistoryActionResponse
+                    {
+                        Success = older != null,
+                        EntryCount = older,
+                        Error = older == null ? HistoryActions.NotFound : null
                     });
                 }
 
@@ -368,6 +365,19 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
                         {
                             Success = false,
                             Error = "EntryIds required for RemoveOlderThan"
+                        });
+                    }
+
+                    // HS-2: GroupScope removes whole entries of the list; without it (an earlier page, SSMS without grouping) single runs.
+                    if (actionRequest.GroupScope == true)
+                    {
+                        var older = await db.DeleteRowsOlderThanAsync(actionRequest.EntryIds[0], actionRequest.KeepFavorites ?? true);
+                        return CreateActionResponse(request.RequestId, new HistoryActionResponse
+                        {
+                            Success = older != null,
+                            DeletedCount = older?.Runs ?? 0,
+                            EntryCount = older?.Rows,
+                            Error = older == null ? HistoryActions.NotFound : null
                         });
                     }
 
@@ -413,8 +423,7 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
                     // Canonicalize and validate the path
                     var canonicalPath = Path.GetFullPath(actionRequest.ExportPath);
 
-                    // Build filter from the optional Filter field, or use an empty filter
-                    var filter = BuildFilterFromRequest(actionRequest);
+                    var filter = actionRequest.Filter == null ? new HistoryFilter() : FilterOf(actionRequest.Filter);
 
                     var exportFormat = (ExportFormat)actionRequest.ExportFormat.Value;
                     await db.ExportAsync(filter, exportFormat, canonicalPath);
@@ -468,7 +477,7 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
                     // each with the server and database it ran on (HIS-12).
                     var versions = actionRequest.GroupScope == true
                         ? (await db.GetVersionsForGroupAsync(actionRequest.EntryIds[0]))
-                            .Select(v => new HistoryVersionDto { Id = v.Id, SqlText = v.SqlText, SavedAt = v.SavedAt, Server = v.Server, Database = v.Database })
+                            .Select(v => new HistoryVersionDto { Id = v.Id, SqlText = v.SqlText, SavedAt = v.SavedAt, Server = v.Server, Database = v.Database, Kind = (int)v.Kind, IsEntry = v.IsEntry })
                         : (await db.GetVersionsAsync(actionRequest.EntryIds[0]))
                             .Select(v => new HistoryVersionDto { Id = v.Id, SqlText = v.SqlText, SavedAt = v.SavedAt });
                     return CreateActionResponse(request.RequestId, new HistoryActionResponse
@@ -617,18 +626,8 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
         };
     }
 
-    /// <summary>
-    /// Builds a <see cref="HistoryFilter"/> from the optional Filter field on an action request.
-    /// Falls back to an empty filter if none is provided.
-    /// </summary>
-    private static HistoryFilter BuildFilterFromRequest(HistoryActionRequest request)
+    private static HistoryFilter FilterOf(HistorySearchRequest f)
     {
-        if (request.Filter == null)
-        {
-            return new HistoryFilter();
-        }
-
-        var f = request.Filter;
         var filter = new HistoryFilter
         {
             SearchText = f.SearchText,
@@ -637,12 +636,17 @@ public class HistoryRequestHandler(HistoryDatabase database, IHistoryScopes? sco
             Status = f.Status,
             FavoritesOnly = f.FavoritesOnly,
             Deduplicate = f.Deduplicate,
-            Offset = 0,
-            Limit = int.MaxValue, // Export: no pagination
+            Offset = f.Offset,
+            Limit = f.Limit > 0 ? f.Limit : 100,
+            IsOpen = f.IsOpen,
             NameFilter = f.NameFilter,
+            CamelCaseTokens = f.CamelCaseTokens,
+            PathFilter = f.PathFilter,
+            SqlOnly = f.SqlOnly,
             Kind = f.Kind
         };
 
+        // ISO 8601 date strings
         if (!string.IsNullOrEmpty(f.DateFrom) &&
             DateTime.TryParse(f.DateFrom, CultureInfo.InvariantCulture,
                 DateTimeStyles.RoundtripKind, out var dateFrom))

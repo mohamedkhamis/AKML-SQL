@@ -55,6 +55,20 @@ public sealed class SnippetImportMessageTests : BunitContext
         Assert.Equal(before + 1, (await _store.ListAsync()).Count);
     }
 
+    /// <summary>UI test 2026-12-29, SN-1: the import keeps your snippet of that shortcode, and says there are two now.</summary>
+    [Fact]
+    public async Task An_import_with_a_shortcode_you_already_use_keeps_both_and_says_so()
+    {
+        await _store.SaveAsync(new WebSnippet { Metadata = new WebSnippetMetadata { Shortcode = "x", Title = "Mine" }, Body = new[] { "SELECT 1;" } });
+        var json = JsonSerializer.Serialize(new WebSnippet { Metadata = new WebSnippetMetadata { Shortcode = "x", Title = "Theirs" }, Body = new[] { "SELECT 2;" } });
+
+        var (page, before) = await ImportAsync(json, "x.akmlsnippet");
+
+        page.WaitForAssertion(() => Assert.Equal("Imported 'x'. Another of your snippets uses this shortcode too, and both are kept; change one to tell them apart.",
+            page.Find("[data-testid=snippet-status]").TextContent.Trim()));
+        Assert.Equal(before + 1, (await _store.ListAsync()).Count);
+    }
+
     [Theory]
     [InlineData("nope", "nope.txt")]
     [InlineData("[ 1, 2 ]", "array.akmlsnippet")]

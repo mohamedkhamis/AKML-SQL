@@ -63,10 +63,10 @@ public sealed class EditorDocumentTests
     [Fact]
     public void The_title_reads_name_modified_server_database_and_the_product()
     {
-        Assert.Equal("orders-audit* - SERVER.db - AKML SQL", EditorDocument.TitleFor("orders-audit", true, "SERVER", "db"));
-        Assert.Equal("orders-audit - SERVER.db - AKML SQL", EditorDocument.TitleFor("orders-audit", false, "SERVER", "db"));
-        Assert.Equal("SQLQuery1 - AKML SQL", EditorDocument.TitleFor("SQLQuery1", false, null, null));
-        Assert.Equal("SQLQuery1* - AKML SQL", EditorDocument.TitleFor("SQLQuery1", true, "", null));
+        Assert.Equal("orders-audit* — SERVER.db — AKML SQL", EditorDocument.TitleFor("orders-audit", true, "SERVER", "db"));
+        Assert.Equal("orders-audit — SERVER.db — AKML SQL", EditorDocument.TitleFor("orders-audit", false, "SERVER", "db"));
+        Assert.Equal("SQLQuery1 — AKML SQL", EditorDocument.TitleFor("SQLQuery1", false, null, null));
+        Assert.Equal("SQLQuery1* — AKML SQL", EditorDocument.TitleFor("SQLQuery1", true, "", null));
     }
 
     private const string Sample = "SELECT N'Grüße' AS hello; -- ✓";

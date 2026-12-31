@@ -18,23 +18,27 @@
         @foreach (var entry in Entries)
         {
             <tr data-testid="@($"audit-row-{entry.Id}")">
-                <td data-label="Time (@AdminTime.Zone)" class="akml-admin-nowrap">@AdminTime.Seconds(entry.AtUtc)</td><td data-label="User">@AuditCsv.UserLabel(entry, Users)</td>
+                <td data-label="Time (@AdminTime.Zone)" class="akml-admin-nowrap">@AdminTime.Seconds(entry.AtUtc)</td><td data-label="User"><span dir="auto">@AuditCsv.UserLabel(entry, Users)</span></td>
                 @* Live QA cycle 2 (M10): the event and outcome in words; the id stays in the tooltip and the CSV. *@
-                <td data-label="Event" class="akml-audit-event" title="@entry.Event">@AuditLabels.Event(entry.Event)</td><td data-label="Outcome">@AuditLabels.Outcome(entry.Outcome)</td><td data-label="Connection">@entry.ConnectionName</td>
+                <td data-label="Event" class="akml-audit-event" title="@entry.Event">@AuditLabels.Event(entry.Event, entry.Outcome)
+                    @if (About(entry) is { } about) { <span class="akml-audit-about"><span dir="auto">@about</span>@if (_names.TargetOwner(entry) is { } of) {<text>, </text><span dir="auto">@of</span>}</span> }
+                    @if (Reason(entry) is { } why) { <span class="akml-audit-about">@why</span> }</td><td data-label="Outcome">@AuditLabels.Outcome(entry.Outcome)</td><td data-label="Connection"><span dir="auto">@entry.ConnectionName</span></td>
                 <td class="akml-table-actions"><button type="button" class="akml-btn akml-btn--compact" data-testid="@($"audit-detail-{entry.Id}")"
                     aria-expanded="@(_detail == entry.Id ? "true" : "false")" aria-controls="@($"audit-detail-content-{entry.Id}")"
-                    aria-label="@($"Details for {AuditLabels.Event(entry.Event)} at {entry.AtUtc.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC")" @onclick="() => _detail = _detail == entry.Id ? null : entry.Id">Details</button></td>
+                    aria-label="@($"Details for {AuditLabels.Event(entry.Event, entry.Outcome)} at {entry.AtUtc.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC")" @onclick="() => _detail = _detail == entry.Id ? null : entry.Id">Details</button></td>
             </tr>
             @if (_detail == entry.Id)
             {
-                var facts = Facts(entry);
+                var facts = Facts(entry, _names);
+                var changes = _names.Changes(entry);
                 var hasStatement = !string.IsNullOrWhiteSpace(entry.StatementText);
-                var hasDetails = !string.IsNullOrWhiteSpace(entry.Details);
+                var hasDetails = !string.IsNullOrWhiteSpace(entry.Details) && !IsSaidInWords(entry);
                 <tr class="akml-admin-detail-row"><td colspan="6"><div class="akml-admin-audit-detail" id="@($"audit-detail-content-{entry.Id}")" data-testid="@($"audit-detail-content-{entry.Id}")">
-                    @if (facts.Count > 0 || hasStatement || hasDetails)
+                    @if (facts.Count > 0 || changes.Count > 0 || hasStatement || hasDetails)
                     {
                         <dl class="akml-admin-facts">
-                            @foreach (var (label, value) in facts) { <dt>@label</dt><dd>@value</dd> }
+                            @foreach (var (label, value) in facts) { <dt>@label</dt><dd dir="auto">@value</dd> }
+                            @foreach (var change in changes) { <dt>@change.Kind</dt><dd><span dir="auto">@change.Name</span>@(change.Detail == null ? null : ", " + change.Detail)</dd> }
                             @if (hasStatement)
                             {
                                 <dt>Statement</dt>
@@ -55,20 +59,76 @@
 <style>
     /* Event names are dotted words with no spaces (connection.grant.changed): let them break at a narrow width. */
     .akml-audit-event { overflow-wrap: anywhere; }
+    .akml-audit-about { display: block; color: var(--akml-text-secondary); }
 </style>
 
 @code {
     [Parameter] public AuditEntryDto[] Entries { get; set; } = Array.Empty<AuditEntryDto>();
     [Parameter] public DirectoryUserDto[] Users { get; set; } = Array.Empty<DirectoryUserDto>();
+    [Parameter] public RoleDto[] Roles { get; set; } = Array.Empty<RoleDto>();
     private long? _detail;
+    private AuditNames _names = new(null, null);
+
+    protected override void OnParametersSet() => _names = new(Users, Roles);
+
+    /// <summary>
+    /// UI test 2026-12-29, AD-5: whom or what the event is about, in the row itself. Not a person who did it to their own
+    /// account, and not a connection its own column names already.
+    /// </summary>
+    private string? About(AuditEntryDto entry)
+    {
+        var (kind, id) = AuditNames.Split(entry.Target);
+        if ((kind == PrincipalTypes.User && id == entry.UserId) || (kind == "connection" && !string.IsNullOrEmpty(entry.ConnectionName))) return null;
+        return _names.Target(entry);
+    }
+
+    private static readonly string[] WordedDetails = { "targetName", "targetOwner", "targetOwnerId", "omitted" };
+
+    /// <summary>Everything in the details is shown as a labelled value already: their JSON would only repeat it in code words.</summary>
+    private static bool IsSaidInWords(AuditEntryDto entry)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(entry.Details!);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.EnumerateObject().All(p => p.Value.ValueKind == JsonValueKind.Null || WordedDetails.Contains(p.Name)
+                    || (p.Name == "reason" && (Reason(entry) ?? ReasonGiven(entry)) != null)
+                    || (p.Name == "action" && entry.Event is not ("user.updated" or "session.ended")));   // these two stand for several actions
+        }
+        catch (JsonException) { return false; }
+    }
+
+    /// <summary>UI test 2026-12-29, AD-21: why a sign-in failed, in words; null when the entry has no such reason.</summary>
+    private static string? Reason(AuditEntryDto entry) =>
+        entry.Event is "sign_in" or "password.changed" or "team.enabled" ? AuditLabels.Reason(Recorded(entry, "reason")) : null;
+
+    /// <summary>The sentence somebody got who was refused, or the error of a backup. It speaks to that person, so it is not in the row.</summary>
+    private static string? ReasonGiven(AuditEntryDto entry) =>
+        (Recorded(entry, "reason") ?? Recorded(entry, "error")) is { } text && text.Trim().Contains(' ') ? text : null;
+
+    private static string? Recorded(AuditEntryDto entry, string property)
+    {
+        if (entry.Outcome is not ("failed" or "refused") || string.IsNullOrWhiteSpace(entry.Details)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(entry.Details);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty(property, out var value)
+                && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        }
+        catch (JsonException) { return null; }
+    }
 
     /// <summary>The labelled values an entry really has, in reading order.</summary>
-    internal static List<(string Label, string Value)> Facts(AuditEntryDto entry)
+    internal static List<(string Label, string Value)> Facts(AuditEntryDto entry, AuditNames names)
     {
         var facts = new List<(string, string)>();
         void Add(string label, string? value) { if (!string.IsNullOrWhiteSpace(value)) facts.Add((label, value!)); }
+        Add("Reason", Reason(entry));
+        Add("Reason given", ReasonGiven(entry));
         Add("Source address", entry.SourceAddress);
-        Add("Target", entry.Target);
+        // "role:" alone: a role without a name was refused.
+        Add("Target", names.Target(entry) ?? (entry.Target?.EndsWith(':') == true ? null : entry.Target));
+        Add("Owner", names.TargetOwner(entry));
         var hasServer = !string.IsNullOrWhiteSpace(entry.Server);
         var hasDatabase = !string.IsNullOrWhiteSpace(entry.Database);
         if (hasServer && hasDatabase) facts.Add(("Server / database", $"{entry.Server} / {entry.Database}"));

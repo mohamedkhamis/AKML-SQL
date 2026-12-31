@@ -1,5 +1,6 @@
 using AkmlSql.Core;
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Engine.Execution;
 using Npgsql;
 using NpgsqlTypes;
 using Serilog;
@@ -81,7 +82,19 @@ public sealed class PgApplyRunner
                 }
             }
 
-            await ExecuteAsync(connection, inUserTransaction ? "RELEASE SAVEPOINT " + Savepoint : "COMMIT", ct).ConfigureAwait(false);
+            try
+            {
+                await ExecuteAsync(connection, inUserTransaction ? "RELEASE SAVEPOINT " + Savepoint : "COMMIT", ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!inUserTransaction && connection.State != System.Data.ConnectionState.Open)
+            {
+                // UI test 2026-12-29, GR-6: the server may have finished the commit. (A lost connection undoes the user's own transaction.)
+                Log.Warning(ex, "PgApplyRunner: the connection dropped during the commit");
+                return new ApplyChangesResult
+                {
+                    Status = ExecuteStatus.Disconnected, ErrorMessage = ApplyChangesHandler.CommitUnknownText, Results = Array.Empty<CrudEditResult>(),
+                };
+            }
             return new ApplyChangesResult { Status = ExecuteStatus.Ok, Results = results };
         }
         catch

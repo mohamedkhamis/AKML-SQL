@@ -25,14 +25,14 @@ public sealed class NotificationHostTests : BunitContext
     public void An_info_toast_is_a_polite_status_and_leaves_on_its_own()
     {
         var cut = Render<NotificationHost>();
-        _notes.Notify("Copied 4 rows.", NotificationKind.Info, TimeSpan.FromMilliseconds(40));
+        _notes.Notify("Copied 4 rows.", NotificationKind.Info, TimeSpan.FromSeconds(1));   // long enough to look at it on a busy machine
 
         var toast = cut.WaitForElement("[data-testid=toast]");
         Assert.Equal("status", toast.GetAttribute("role"));
         Assert.Equal("polite", toast.GetAttribute("aria-live"));
         Assert.Contains("Copied 4 rows.", toast.TextContent);
 
-        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=toast]")), TimeSpan.FromSeconds(3));
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=toast]")), TimeSpan.FromSeconds(15));
     }
 
     [Fact]
@@ -85,6 +85,26 @@ public sealed class NotificationHostTests : BunitContext
         cut.WaitForElement("[data-testid=toast]");
 
         Assert.Empty(cut.FindAll("[data-testid=error-banner]"));
+    }
+
+    /// <summary>UI test 2026-12-29 (CN-18): the height of the messages is published only while there are any.</summary>
+    [Fact]
+    public void Their_height_is_watched_while_messages_are_shown()
+    {
+        var module = JSInterop.SetupModule("./js/akml-toasts.js");
+        module.Mode = JSRuntimeMode.Loose;
+        var cut = Render<NotificationHost>();
+        Assert.Empty(module.Invocations);
+
+        _notes.Notify("Copy failed.", NotificationKind.Error);
+        cut.WaitForAssertion(() => Assert.Single(module.Invocations["watch"]));
+        _notes.Notify("Copy failed again.", NotificationKind.Error);
+        cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll("[data-testid=toast]").Count));
+        Assert.Single(module.Invocations["watch"]);
+        Assert.Empty(module.Invocations["unwatch"]);
+
+        foreach (var note in _notes.Visible) _notes.Dismiss(note.Id);
+        cut.WaitForAssertion(() => Assert.Single(module.Invocations["unwatch"]));
     }
 
     [Fact]

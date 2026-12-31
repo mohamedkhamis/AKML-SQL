@@ -2,6 +2,9 @@
     Spec 048 (T139): shared-root grants. Subfolders inherit; the engine checks the owner/administrator on every call.
     UI review 2026-12-03: focus stays in the dialog after Add, Remove and Save (TA3, TV3, R18); a long name cannot push Add out
     of the dialog (TV2); an access box keeps its text in a hovered row in high contrast (R47).
+    UI test 2026-12-29: as in "Who can use" a shared connection, the list says when it is loading or could not be read (AD-6),
+    Save takes along who is chosen in the picker (AD-7), and a change made from a list that someone else changed since is
+    refused, with a way to the current one (AD-8).
 *@
 @using AkmlSql.Core.Ipc.Messages
 @using AkmlSql.Core.Team
@@ -15,54 +18,66 @@
 <div class="akml-scrim">
     <div @ref="_panel" tabindex="-1" class="akml-dialog akml-folder-grants" role="dialog" aria-modal="true" aria-labelledby="folder-grants-title"
          data-testid="folder-grants-editor" @onkeydown="OnKeyDownAsync">
-        <div class="akml-dialog-header"><h2 id="folder-grants-title" class="akml-dialog-title">Who has access to @Folder.Name</h2></div>
-        <div class="akml-dialog-body akml-folder-grants-body">
+        <div class="akml-dialog-header"><h2 id="folder-grants-title" class="akml-dialog-title">Who has access to <span dir="auto">@Folder.Name</span></h2></div>
+        <div class="akml-dialog-body akml-folder-grants-body" inert="@(_doing != null)">
             <p class="akml-hint">Subfolders use this access. Viewers can open, run and copy queries. Editors can also add, change, move and delete them.</p>
-            @if (_rows.Count == 0)
-            {
-                <p class="akml-hint">Only the owner and administrators can use this folder.</p>
-            }
-            else
-            {
-                <table class="akml-table">
+            <ListState Loaded="_loaded" Error="@_loadError" IsEmpty="_rows.Count == 0" OnRetry="LoadAsync"
+                       TestId="folder-grants" ErrorTestId="folder-grants-error">
+                <Empty><p class="akml-hint" data-testid="folder-grants-empty">Only the owner and administrators can use this folder.</p></Empty>
+                <ChildContent>
+                <table class="akml-table" @onkeydown="_press.Keys">
                     <thead><tr><th scope="col">Role or user</th><th scope="col">Access</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr></thead>
                     <tbody>
                         @foreach (var row in _rows)
                         {
                             var r = row;
                             <tr data-testid="@($"folder-grant-{r.PrincipalType}-{r.PrincipalId}")">
-                                <td class="akml-folder-grants-name">@NameOf(r.PrincipalType, r.PrincipalId)</td>
+                                <td class="akml-folder-grants-name"><span dir="auto">@NameOf(r.PrincipalType, r.PrincipalId)</span></td>
                                 <td><select class="akml-select" aria-label="@($"Access for {NameOf(r.PrincipalType, r.PrincipalId)}")" data-testid="folder-grant-access"
                                             value="@r.Access" @onchange="e => r.Access = e.Value?.ToString() ?? FolderAccessLevels.View">
                                     <option value="view">View</option><option value="edit">Edit</option>
                                 </select></td>
                                 <td><button type="button" id="@RemoveId(r)" class="akml-btn akml-btn--compact" aria-label="@($"Remove {NameOf(r.PrincipalType, r.PrincipalId)}")"
-                                            data-testid="folder-grant-remove" @onclick="() => Remove(r)">Remove</button></td>
+                                            data-testid="folder-grant-remove" @onclick="e => Remove(r, e)">Remove</button></td>
                             </tr>
                         }
                     </tbody>
                 </table>
-            }
+                </ChildContent>
+            </ListState>
             <div class="akml-folder-grants-add">
-                <select id="@PickerId" class="akml-select" aria-label="Role or user to add" data-testid="folder-grant-principal" @bind="_adding">
+                <select id="@PickerId" class="akml-select" aria-label="Role or user to add" data-testid="folder-grant-principal" disabled="@(!_loaded)" @bind="_adding">
                     <option value="">Add a role or user…</option>
                     <optgroup label="Roles">
                         @foreach (var role in _roles.Where(r => !_rows.Any(g => g.PrincipalType == PrincipalTypes.Role && g.PrincipalId == r.Id)))
-                        { <option value="@($"role:{role.Id}")">@role.Name</option> }
+                        { <option dir="auto" value="@($"role:{role.Id}")">@role.Name</option> }
                     </optgroup>
                     <optgroup label="Users">
                         @foreach (var user in _users.Where(u => !u.IsDeleted && !_rows.Any(g => g.PrincipalType == PrincipalTypes.User && g.PrincipalId == u.Id)))
-                        { <option value="@($"user:{user.Id}")">@user.DisplayName (@user.Username)</option> }
+                        { <option dir="auto" value="@($"user:{user.Id}")">@user.DisplayName (@user.Username)</option> }
                     </optgroup>
                 </select>
                 <button type="button" class="akml-btn" data-testid="folder-grant-add" disabled="@(!_loaded || string.IsNullOrEmpty(_adding))" @onclick="Add">Add</button>
             </div>
             @if (_message != null)
-            { <p class="akml-field-error" role="alert" data-testid="folder-grants-error">@_message</p> }
+            {
+                <div @ref="_problemBox">
+                    <p class="akml-field-error" role="alert" data-testid="folder-grants-error">@_message</p>
+                    @if (_conflict)
+                    {
+                        <button type="button" id="@ReloadId" class="akml-btn akml-folder-grants-reload" data-testid="folder-grants-reload" @onclick="ReloadAsync">Load the current list</button>
+                    }
+                </div>
+            }
+            @if (_reloaded)
+            {
+                <p class="akml-hint akml-folder-grants-note" role="status" data-testid="folder-grants-reloaded">This is the current list. Make your change again, then save.</p>
+            }
         </div>
         <div class="akml-dialog-footer">
+            <p class="akml-hint akml-folder-grants-status" role="status" data-testid="folder-grants-status">@_doing</p>
             <button @ref="_cancel" type="button" class="akml-btn" data-testid="folder-grants-cancel" @onclick="CancelAsync">Cancel</button>
-            <button type="button" class="akml-btn akml-btn--primary" data-testid="folder-grants-save" disabled="@(!_loaded)" aria-disabled="@(_busy ? "true" : null)" @onclick="SaveAsync">Save</button>
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="folder-grants-save" disabled="@(!_loaded)" aria-disabled="@(_doing != null ? "true" : null)" @onclick="SaveAsync">Save</button>
         </div>
     </div>
 </div>
@@ -74,7 +89,28 @@
     /* A select is as wide as its longest option unless told otherwise: a long user name pushed Add out of the dialog (TV2). */
     .akml-folder-grants-add select { flex: 1 1 0; min-width: 0; }
     .akml-folder-grants-name { overflow-wrap: anywhere; }
-    .akml-folder-grants .akml-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; pointer-events: none; }
+    .akml-folder-grants-note { margin: 0; }
+    .akml-folder-grants-reload { margin-top: var(--akml-scalar-spacing-s); }
+    /* What is going on, to the left of the buttons, so that they stay where they are. */
+    .akml-folder-grants-status { flex: 1 1 0; align-self: center; margin: 0; }
+    /* On a phone each name has its own line, with its access and Remove below it: beside them it was 47 px wide and broke into
+       pieces of three letters (UI test 2026-12-29, AD-49). */
+    @@media (max-width: 599.98px) {
+        .akml-folder-grants .akml-table, .akml-folder-grants .akml-table tbody, .akml-folder-grants .akml-table td { display: block; }
+        .akml-folder-grants .akml-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+        .akml-folder-grants .akml-table tr {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            align-items: center;
+            gap: var(--akml-scalar-spacing-xs);
+            padding: var(--akml-scalar-spacing-xs) 0;
+            border-bottom: 1px solid var(--akml-border-subtle);
+        }
+        .akml-folder-grants .akml-table td { padding-block: 0; border-bottom: none; }
+        .akml-folder-grants .akml-table td:first-child { grid-column: 1 / -1; }
+        .akml-folder-grants .akml-table td select { width: 100%; }
+        .akml-folder-grants .akml-table td .akml-btn { min-height: 32px; padding-inline: var(--akml-scalar-spacing-s); }
+    }
     /* shell.css turns every descendant of a hovered table row to the inverse text colour in high contrast; a select keeps its
        field fill, so its value vanished (R47). The field keeps the field's own text colour. */
     [data-akml-theme="high-contrast"] .akml-folder-grants .akml-table tbody tr:hover select,
@@ -83,34 +119,60 @@
 
 @code {
     [Parameter, EditorRequired] public FolderDto Folder { get; set; } = default!;
-    [Parameter] public EventCallback OnSaved { get; set; }
+    /// <summary>The list was saved. Carries what Save added by itself ("Added Ana (ana): view."), null when nothing.</summary>
+    [Parameter] public EventCallback<string?> OnSaved { get; set; }
+    /// <summary>The engine refused a request: the folder may have been deleted meanwhile.</summary>
+    [Parameter] public EventCallback OnRefused { get; set; }
+    /// <summary>The dialog is to close: cancelled, or saved.</summary>
     [Parameter] public EventCallback OnCancel { get; set; }
     private List<FolderGrantDto> _rows = new();
+    private readonly Admin.OnePress _press = new();
     private DirectoryUserDto[] _users = Array.Empty<DirectoryUserDto>();
     private RoleDto[] _roles = Array.Empty<RoleDto>();
     private string _adding = string.Empty;
-    private string? _message;
-    private bool _busy;
     private bool _loaded;
+    private string? _loadError;
+    private string? _version;            // which list _rows was read from, as the engine names it
+    private string? _message;
+    private bool _conflict, _reloaded;
+    private string? _doing;              // set while a save or a reload runs, in words
+    private bool _revealProblem;
     private ElementReference _panel;
     private ElementReference _cancel;
+    private ElementReference _problemBox;
     private IJSObjectReference? _ui;
     private bool _focusStashed;
     private string? _focusNext;
+    private bool _gone;                  // closed; the answer to a save can still come, and another dialog may be open then
 
     private const string PickerId = "folder-grants-principal";
+    private const string ReloadId = "folder-grants-reload";
 
     private static string RemoveId(FolderGrantDto g) => $"folder-grant-remove-{g.PrincipalType}-{g.PrincipalId}";
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
     {
-        var directory = await Admin.DirectoryAsync();
+        _loadError = await ReadAsync();
+        if (_loadError != null) await OnRefused.InvokeAsync();
+    }
+
+    /// <summary>Reads the list and the names in it; answers why it could not, and then leaves what is there as it is.</summary>
+    private async Task<string?> ReadAsync()
+    {
+        var names = Admin.DirectoryAsync();
+        var reply = await Library.GrantsAsync(new() { FolderId = Folder.Id });
+        var directory = await names;
+        if (!reply.Ok) return reply.Message ?? "Who has access to this folder could not be read.";
+        if (!directory.WasRead()) return "The names of the roles and users could not be read.";
         _users = directory.Users;
         _roles = directory.Roles;
-        var reply = await Library.GrantsAsync(new() { FolderId = Folder.Id });
-        if (!reply.Ok) { _message = reply.Message ?? "The grants could not be read."; return; }
         _rows = reply.Grants.Select(g => new FolderGrantDto { PrincipalType = g.PrincipalType, PrincipalId = g.PrincipalId, Access = g.Access }).ToList();
+        _version = reply.GrantsVersion;
+        _adding = string.Empty;
         _loaded = true;
+        return null;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -133,6 +195,11 @@
                 _focusNext = null;
                 await _ui.InvokeVoidAsync("focusById", id);
             }
+            if (_revealProblem && _ui != null)
+            {
+                _revealProblem = false;
+                await _ui.InvokeVoidAsync("scrollToElement", _problemBox);   // below a long list it was out of sight
+            }
         }
         catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
     }
@@ -143,33 +210,96 @@
 
     private void Add()
     {
+        if (AddChosen() != null) _focusNext = PickerId;   // Add turns disabled under the focus
+    }
+
+    /// <summary>Puts the role or user chosen in the picker into the list; null when none is chosen.</summary>
+    private FolderGrantDto? AddChosen()
+    {
         var parts = _adding.Split(':', 2);
-        if (parts.Length != 2) return;
-        _rows.Add(new() { PrincipalType = parts[0], PrincipalId = parts[1], Access = FolderAccessLevels.View });
+        if (!_loaded || parts.Length != 2) return null;
+        var row = new FolderGrantDto { PrincipalType = parts[0], PrincipalId = parts[1], Access = FolderAccessLevels.View };
+        _rows.Add(row);
         _adding = string.Empty;
-        _focusNext = PickerId;   // Add turns disabled under the focus
+        return row;
     }
 
     /// <summary>The removed row's button leaves with it: focus goes to the row that takes its place, the one before it after the
-    /// last row, or the picker when none is left.</summary>
-    private void Remove(FolderGrantDto g)
+    /// last row, or the picker when none is left. The second click of a double click does not remove that row too.</summary>
+    private void Remove(FolderGrantDto g, MouseEventArgs click)
     {
         var at = _rows.IndexOf(g);
+        if (at < 0 || _press.IsRest(click)) return;
         _rows.Remove(g);
         _focusNext = _rows.Count == 0 ? PickerId : RemoveId(_rows[Math.Min(at, _rows.Count - 1)]);
     }
 
+    private readonly List<HashSet<(string, string, string)>> _unanswered = new();   // the saves that got no answer: one may have been stored (CC-2)
+    private static HashSet<(string, string, string)> Set(IEnumerable<FolderGrantDto> grants) => grants.Select(g => (g.PrincipalType, g.PrincipalId, g.Access)).ToHashSet();
+
     private async Task SaveAsync()
     {
-        if (_busy || !_loaded) return;
-        _busy = true;
+        if (_doing != null || !_loaded) return;
+        _doing = "Saving…";
+        _message = null;
+        _conflict = _reloaded = false;
+        var refused = false;
         try
         {
-            var reply = await Library.GrantsAsync(new() { Action = "set", FolderId = Folder.Id, Grants = _rows.ToArray() });
-            if (!reply.Ok) { _message = reply.Message ?? "The grants were not saved."; return; }
-            await OnSaved.InvokeAsync();
+            // Chosen but Add not pressed: it closed as saved and gave the person nothing (AD-7).
+            var added = AddChosen();
+            var request = new FolderGrantsRequest { Action = "set", FolderId = Folder.Id, Grants = _rows.ToArray(), GrantsVersion = _version };
+            var reply = await Library.GrantsAsync(request);
+            if (reply.Conflict && _unanswered.Count > 0)
+            {
+                // CC-2: the list in the way may be one's own, from a save that got no answer. The change goes on from there.
+                var now = await Library.GrantsAsync(new() { FolderId = Folder.Id });
+                if (now.Ok && _unanswered.Exists(mine => mine.SetEquals(Set(now.Grants))))
+                {
+                    request.GrantsVersion = _version = now.GrantsVersion;
+                    reply = await Library.GrantsAsync(request);
+                }
+            }
+            if (!reply.Ok)
+            {
+                if (LostAnswer.Is(reply.Message)) _unanswered.Add(Set(request.Grants));
+                _message = reply.Message ?? "The list was not saved.";
+                _conflict = reply.Conflict;
+                refused = _revealProblem = true;
+            }
+            else
+            {
+                if (!_gone) await OnCancel.InvokeAsync();
+                await OnSaved.InvokeAsync(added == null ? null : $"Added {NameOf(added.PrincipalType, added.PrincipalId)}: {added.Access}.");
+            }
         }
-        finally { _busy = false; }
+        finally { _doing = null; }
+        if (refused) await OnRefused.InvokeAsync();
+    }
+
+    /// <summary>After a refused change (AD-8): the list as it is now takes the place of the one on screen.</summary>
+    private async Task ReloadAsync()
+    {
+        if (_doing != null) return;
+        _doing = "Loading…";
+        try
+        {
+            await FocusPanelAsync();
+            _message = await ReadAsync();
+            _conflict = _revealProblem = _message != null;
+            _reloaded = _message == null;
+            _focusNext = _message == null ? PickerId : ReloadId;   // the pressed button goes with the message
+        }
+        finally { _doing = null; }
+        if (_message != null) await OnRefused.InvokeAsync();
+    }
+
+    /// <summary>The body cannot be used while the list is read, and the pressed button is in it: its focus fell to the page, where
+    /// Escape does nothing for the dialog.</summary>
+    private async Task FocusPanelAsync()
+    {
+        try { await _panel.FocusAsync(preventScroll: true); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
     }
 
     private Task CancelAsync() => OnCancel.InvokeAsync();
@@ -177,6 +307,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        _gone = true;
         if (_ui == null) return;
         try { if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus"); await _ui.DisposeAsync(); }
         catch (JSDisconnectedException) { /* host closing */ }

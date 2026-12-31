@@ -149,7 +149,7 @@ public sealed class PgExecuteRunner
                         break;
 
                     case Fate.Cancelled when LimitReached():
-                        outcome.AddEngineError(ExecuteOutcome.ScriptTimeLimitText(limitSpan));
+                        outcome.AddEngineError(ExecuteOutcome.ScriptTimeLimitText(limitSpan, commandTimeoutSeconds, statements.Count));
                         outcome.Stop(ExecuteStatus.TimedOut);
                         outcome.SkipAfterStop(remaining);
                         break;
@@ -161,7 +161,7 @@ public sealed class PgExecuteRunner
 
                     case Fate.TimedOut:
                         outcome.AddEngineError(
-                            $"The statement timed out after {commandTimeoutSeconds} seconds and was cancelled on the server. The session is still connected.");
+                            ExecuteOutcome.CommandTimeoutText(commandTimeoutSeconds, "statement") + " The session is still connected.");
                         outcome.Stop(ExecuteStatus.TimedOut);
                         outcome.SkipAfterStop(remaining);
                         break;

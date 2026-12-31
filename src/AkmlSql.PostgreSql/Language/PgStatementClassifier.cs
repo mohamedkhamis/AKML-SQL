@@ -34,7 +34,10 @@ public static class PgStatementClassifier
     {
         var text = sql ?? string.Empty;
         var parsed = PgParser.Parse(text);
-        if (!parsed.Success || parsed.Tree == null) return StatementClassification.Unparseable;
+        // UI test 2026-12-29, GR-12: the parser's error travels with the refusal, so a typo reads as a typo.
+        if (parsed.Error is { } error)
+            return StatementClassification.UnparseableWith(new[] { new StatementSyntaxError(error.Line, error.Column, error.Message) });
+        if (parsed.Tree == null) return StatementClassification.Unparseable;
 
         var context = new Context();
         var statements = new List<ClassifiedStatement>();

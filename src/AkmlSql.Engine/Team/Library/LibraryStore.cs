@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Core.Team;
+using AkmlSql.Core.Text;
 using AkmlSql.Engine.Team.Audit;
 using AkmlSql.Engine.Team.Connections;
 using Microsoft.Data.Sqlite;
@@ -21,10 +23,18 @@ public enum FolderAccess { None, Review, View, Edit, Owner, Admin }
 /// <summary>The words of library refusals, shown as they are.</summary>
 public static class LibraryTexts
 {
-    public const string NotFound = "The saved query or folder does not exist.";
+    // One sentence for both: a caller is not told that something they may not see exists (UI test 2026-12-29, LQ-12).
+    public const string NotFound = "The saved query or folder was deleted, or you no longer have access to it.";
+    public const string VersionNotFound = "This version is no longer kept.";
+    // One sentence for restored, removed for good and not visible to the caller.
+    public const string NotInDeleted = "This query is no longer in Recently deleted.";
+    // For someone who can restore it: Recently deleted shows them the query, or the top folder it was deleted with.
+    public const string Deleted = "This saved query was deleted. You can restore it from Recently deleted on the Saved queries page.";
+    public const string DeletedWithFolder =
+        "This saved query was deleted, and so was the folder {0} it was in. You can restore the folder from Recently deleted on the Saved queries page.";
     public const string ReviewNeeded = "You don't have permission to review another user's library. Ask an administrator.";
     public const string ShareNeeded = "You don't have permission to create shared folders. Ask an administrator.";
-    public const string ViewOnly = "You have view access to this shared folder. Copy the query to My queries to save your changes.";
+    public const string ViewOnly = "You have view access to this shared folder. To keep changes to a query, use Save to Saved queries in the editor.";
     public const string GrantsNeeded = "Only the folder's owner or an administrator can change who has access.";
     public const string SharedPurgeNeeded =
         "Only the folder's owner or an administrator can delete a shared folder permanently. It stays in Recently deleted for 30 days.";
@@ -120,22 +130,24 @@ public sealed partial class LibraryStore
         var headers = new List<QueryHeaderDto>();
         using (var cmd = conn.CreateCommand())
         {
+            // UI test 2026-12-29, LQ-6: a query of exactly that name leads (Enter in the picker opens the first), before those full of the word.
+            // Compared here: SQLite's NOCASE knows only A to Z, and the search itself finds "Übersicht" for "übersicht".
+            conn.CreateFunction("akml_same_name", (string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase));
             cmd.CommandText =
-                HeaderSelect + ", snippet(queries_fts, -1, '', '', '…', 12) " +
-                "FROM queries_fts JOIN queries q ON q.rowid = queries_fts.rowid JOIN folders f ON f.id = q.folder_id " +
-                "LEFT JOIN users u ON u.id = q.modified_by WHERE " + where + " ORDER BY rank LIMIT $limit OFFSET $offset";
+                HeaderSelect + " FROM queries_fts JOIN queries q ON q.rowid = queries_fts.rowid JOIN folders f ON f.id = q.folder_id " +
+                "LEFT JOIN users u ON u.id = q.modified_by WHERE " + where + " ORDER BY akml_same_name(q.name, $name) DESC, rank LIMIT $limit OFFSET $offset";
             cmd.Parameters.AddWithValue("$m", match);
+            cmd.Parameters.AddWithValue("$name", text!.Trim());
             cmd.Parameters.AddWithValue("$u", owner);
             cmd.Parameters.AddWithValue("$limit", limit);
             cmd.Parameters.AddWithValue("$offset", offset);
             using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-            {
-                var header = ReadHeader(reader);
-                header.Excerpt = reader.IsDBNull(HeaderColumns) ? null : reader.GetString(HeaderColumns);
-                headers.Add(header);
-            }
+            while (reader.Read()) headers.Add(ReadHeader(reader));
         }
+        // UI test 2026-12-29, LQ-2: not FTS5's snippet(), whose cost grows with the square of the hits in one text.
+        foreach (var header in headers)
+            header.Excerpt = LibraryExcerpt.Build(SearchWords(text), ScalarText(conn, null, "SELECT sql_text FROM queries WHERE id = $id", ("$id", header.Id)),
+                header.Description, header.Name);
         SetConnectionAccess(headers, conn, null, caller.UserId);
         return new LibraryResponse { Ok = true, Queries = headers.ToArray(), Total = total };
     }
@@ -145,8 +157,31 @@ public sealed partial class LibraryStore
         using var conn = _store.Open();
         using var tx = conn.BeginTransaction(deferred: true);
         var row = FindQuery(conn, queryId, includeDeleted: false, tx);
-        if (row == null || !CanRead(conn, caller, forUserId, row, out var access, tx)) return NotFoundRead();
+        if (row == null || !CanRead(conn, caller, forUserId, row, out var access, tx))
+        {
+            var own = string.IsNullOrEmpty(forUserId) || forUserId == caller.UserId;
+            return new LibraryResponse { Ok = false, Message = own ? QueryNotFoundText(conn, tx, caller, queryId) : LibraryTexts.NotFound };
+        }
         if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewQuery, caller, "query:" + queryId);
+
+        var header = ReadHeaders(conn, caller.UserId, "q.id = $id", tx, ("$id", queryId)).Single();
+        return new LibraryResponse { Ok = true, Query = ToQuery(header, row.SqlText) };
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, LQ-20: the text of a query in Recently deleted, to read before Restore or Delete permanently, for those
+    /// <see cref="Deleted"/> lists it to. <see cref="Get"/> stays closed to deleted queries: Open and Save rely on that.
+    /// </summary>
+    public LibraryResponse GetDeleted(LibraryCaller caller, string? forUserId, string queryId)
+    {
+        using var conn = _store.Open();
+        using var tx = conn.BeginTransaction(deferred: true);
+        var row = FindQuery(conn, queryId, includeDeleted: true, tx);
+        if (row?.DeletedUtc == null || row.DeletedUtc <= _store.Now() - DeletedKeptFor
+            || FindFolder(conn, tx, row.FolderId) is not { DeletedUtc: null }
+            || !CanRead(conn, caller, forUserId, row, out var access, tx) || access == FolderAccess.View)
+            return new LibraryResponse { Ok = false, Message = LibraryTexts.NotInDeleted };
+        if (access == FolderAccess.Review) AuditReview(AuditEvents.ReviewQuery, caller, "query:" + queryId, new { deleted = true });
 
         var header = ReadHeaders(conn, caller.UserId, "q.id = $id", tx, ("$id", queryId)).Single();
         return new LibraryResponse { Ok = true, Query = ToQuery(header, row.SqlText) };
@@ -208,7 +243,7 @@ public sealed partial class LibraryStore
         cmd.Parameters.AddWithValue("$id", queryId);
         cmd.Parameters.AddWithValue("$v", version);
         using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) return NotFoundRead();
+        if (!reader.Read()) return new LibraryResponse { Ok = false, Message = LibraryTexts.VersionNotFound };
         var text = reader.GetString(4);
         return new LibraryResponse
         {
@@ -233,12 +268,42 @@ public sealed partial class LibraryStore
 
         var scope = VisibleWhere(access == FolderAccess.Review, writableShared: true);
         var cutoff = TeamStore.Iso(_store.Now() - DeletedKeptFor);
-        var folders = ReadFolders(conn, scope + " AND f.deleted_utc > $cut " +
-            "AND (f.parent_id IS NULL OR (SELECT p.deleted_utc FROM folders p WHERE p.id = f.parent_id) IS NULL)", ("$u", owner), ("$cut", cutoff));
+        var tops = scope + " AND f.deleted_utc > $cut " +
+            "AND (f.parent_id IS NULL OR (SELECT p.deleted_utc FROM folders p WHERE p.id = f.parent_id) IS NULL)";
+        var folders = ReadFolders(conn, tops, ("$u", owner), ("$cut", cutoff));
+        var contents = CountContents(conn, tops, ("$u", owner), ("$cut", cutoff));
         var queries = ReadHeaders(conn, caller.UserId,
             scope + " AND f.deleted_utc IS NULL AND q.deleted_utc > $cut", null, ("$u", owner), ("$cut", cutoff));
         var accessOf = AccessResolver(conn, caller, folders);
-        return new LibraryResponse { Ok = true, Folders = folders.Select(f => Dto(f, f.Kind == FolderKinds.Private ? access : accessOf(f))).ToArray(), Queries = queries.ToArray() };
+        return new LibraryResponse
+        {
+            Ok = true,
+            Folders = folders.Select(f =>
+            {
+                var dto = Dto(f, f.Kind == FolderKinds.Private ? access : accessOf(f));
+                if (contents.TryGetValue(f.Id, out var inside)) (dto.QueryCount, dto.SubfolderCount, dto.DeletedEarlierCount) = inside;
+                return dto;
+            }).ToArray(),
+            Queries = queries.ToArray(),
+        };
+    }
+
+    /// <summary>What removing each folder of <paramref name="where"/> for good takes with it (<see cref="DeleteFolderTree"/>), by folder id.</summary>
+    private static Dictionary<string, (int Queries, int Subfolders, int DeletedEarlier)> CountContents(SqliteConnection conn, string where,
+        params (string Name, object? Value)[] args)
+    {
+        using var cmd = conn.CreateCommand();
+        // Deleting a folder gives everything it takes along the folder's own time; another time is an earlier deletion.
+        cmd.CommandText =
+            "WITH RECURSIVE tree(top, top_utc, id) AS (SELECT f.id, f.deleted_utc, f.id FROM folders f WHERE " + where +
+            " UNION SELECT t.top, t.top_utc, c.id FROM folders c JOIN tree t ON c.parent_id = t.id) " +
+            "SELECT t.top, COUNT(q.id), COUNT(DISTINCT t.id) - 1, COALESCE(SUM(q.deleted_utc <> t.top_utc), 0) " +
+            "FROM tree t LEFT JOIN queries q ON q.folder_id = t.id GROUP BY t.top";
+        foreach (var (name, value) in args) cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        var counts = new Dictionary<string, (int, int, int)>(StringComparer.Ordinal);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) counts[reader.GetString(0)] = (reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3));
+        return counts;
     }
 
     // ======================================================================================================== writes
@@ -436,9 +501,13 @@ public sealed partial class LibraryStore
     private LibraryActionResponse Save(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
     {
         var row = OwnQuery(conn, tx, caller, r.QueryId, includeDeleted: false);
-        if (row == null) return NotFound();
+        if (row == null)
+            return new LibraryActionResponse { Ok = false, Status = LibraryStatuses.NotFound, Message = QueryNotFoundText(conn, tx, caller, r.QueryId) };
         var problem = CheckText(r.SqlText) ?? (r.Name == null ? null : CheckName(r.Name)) ?? CheckDescription(r.Description);
         if (problem != null) return Refused(problem);
+        // UI test 2026-12-29, LQ-10: a save that changes nothing is not a version and no conflict, whatever version it started
+        // from. Ctrl+S on unchanged text pushed real versions out of the 100 that are kept.
+        if (ChangesNothing(row, r)) return Done(conn, tx, caller, queryId: row.Id);
         if (!r.Force && r.BaseVersion != row.Version)
             return new LibraryActionResponse { Ok = false, Status = LibraryStatuses.Conflict, CurrentVersion = row.Version,
                 Message = $"This query was saved elsewhere (version {row.Version}) after you opened version {r.BaseVersion}." };
@@ -446,13 +515,45 @@ public sealed partial class LibraryStore
         return SaveNewVersion(conn, tx, caller, row, r.SqlText!, r.Name?.Trim(), r.Description, r.ConnectionRef, r.Database, r.Kind);
     }
 
+    /// <summary>
+    /// UI test 2026-12-29, LQ-12: why a query cannot be opened or saved to. That it was deleted, and what to restore, is for those
+    /// Recently deleted would show it to (<see cref="Deleted"/>: write access, 30 days); anyone else gets the one sentence for both.
+    /// </summary>
+    private string QueryNotFoundText(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string? queryId)
+    {
+        var row = OwnQuery(conn, tx, caller, queryId, includeDeleted: true);
+        if (row == null) return LibraryTexts.NotFound;
+        var cutoff = _store.Now() - DeletedKeptFor;
+        if (row.DeletedUtc <= cutoff) return LibraryTexts.NotFound;
+        FolderRow? top = null;
+        var seen = new HashSet<string>();
+        for (var folder = FindFolder(conn, tx, row.FolderId); folder != null && seen.Add(folder.Id); folder = FindFolder(conn, tx, folder.ParentId))
+        {
+            if (folder.DeletedUtc == null) continue;
+            if (folder.DeletedUtc <= cutoff) return LibraryTexts.NotFound;
+            top = folder;
+        }
+        return top != null ? string.Format(CultureInfo.InvariantCulture, LibraryTexts.DeletedWithFolder, top.Name)
+            : row.DeletedUtc != null ? LibraryTexts.Deleted : LibraryTexts.NotFound;
+    }
+
+    /// <summary>Everything the save sends is what the query already holds, line ends aside (the browser sends LF); a field it leaves
+    /// out keeps its value.</summary>
+    private static bool ChangesNothing(QueryRow row, LibraryActionRequest r) =>
+        SavedQueryText.SameText(r.SqlText!, row.SqlText)
+        && (r.Name == null || r.Name.Trim() == row.Name)
+        && (r.Description == null || NullIfEmpty(r.Description) == row.Description)
+        && (NullIfEmpty(r.ConnectionRef) ?? row.ConnectionRef) == row.ConnectionRef
+        && (NullIfEmpty(r.Database) ?? row.Database) == row.Database
+        && (r.Kind == null || KindOrDefault(r.Kind) == row.Kind);
+
     private LibraryActionResponse RestoreVersion(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, LibraryActionRequest r)
     {
         var row = OwnQuery(conn, tx, caller, r.QueryId, includeDeleted: false);
         if (row == null) return NotFound();
         if (r.Version == row.Version) return Done(conn, tx, caller, queryId: row.Id);
         var text = ScalarText(conn, tx, "SELECT sql_text FROM query_versions WHERE query_id = $id AND version = $v", ("$id", row.Id), ("$v", r.Version));
-        if (text == null) return NotFound();
+        if (text == null) return new LibraryActionResponse { Ok = false, Status = LibraryStatuses.NotFound, Message = LibraryTexts.VersionNotFound };
         return SaveNewVersion(conn, tx, caller, row, text, null, null, null, null, null);
     }
 
@@ -481,8 +582,9 @@ public sealed partial class LibraryStore
         var row = OwnQuery(conn, tx, caller, r.QueryId, includeDeleted: false);
         if (row == null) return NotFound();
         if (CheckName(r.Name) is { } problem) return Refused(problem);
-        Exec(conn, tx, "UPDATE queries SET name = $n, modified_utc = $t, modified_by = $u WHERE id = $id",
-            ("$n", r.Name!.Trim()), ("$t", Now()), ("$u", caller.UserId), ("$id", row.Id));
+        // UI test 2026-12-29, LQ-16: modified_by and modified_utc say who wrote the text and when, and the next save keeps them
+        // with the version; a rename changes no text.
+        Exec(conn, tx, "UPDATE queries SET name = $n WHERE id = $id", ("$n", r.Name!.Trim()), ("$id", row.Id));
         return Done(conn, tx, caller, queryId: row.Id);
     }
 
@@ -500,7 +602,7 @@ public sealed partial class LibraryStore
     {
         var row = FindQuery(conn, r.QueryId, includeDeleted: false, tx);
         if (row == null || !CanRead(conn, caller, null, row, out var access, tx)) return NotFound();
-        var name = string.IsNullOrWhiteSpace(r.Name) ? row.Name + " (copy)" : r.Name!;
+        var name = string.IsNullOrWhiteSpace(r.Name) ? SavedQueryText.CopyName(row.Name) : r.Name!;
         if (name.Length > 200) name = name[..200];
         var target = r.TargetFolderId ?? (access == FolderAccess.View ? EnsureRoot(conn, caller.UserId, tx) : row.FolderId);
         return SaveAs(conn, tx, caller, target, name, row.Description, row.SqlText, row.ConnectionRef, row.Database, row.Kind);
@@ -610,9 +712,7 @@ public sealed partial class LibraryStore
 
     private const string HeaderSelect =
         "SELECT q.id, q.folder_id, q.name, q.description, q.connection_ref, q.database_name, q.kind, q.modified_utc, " +
-        "COALESCE(u.display_name, q.modified_by), q.version";
-
-    private const int HeaderColumns = 10;
+        "COALESCE(u.display_name, q.modified_by), q.version, q.deleted_utc";
 
     private List<QueryHeaderDto> ReadHeaders(SqliteConnection conn, string callerId, string where, SqliteTransaction? tx,
         params (string Name, object? Value)[] args)
@@ -663,6 +763,7 @@ public sealed partial class LibraryStore
             ModifiedUtc = TeamStore.ParseIso(reader.GetValue(7)) ?? DateTimeOffset.MinValue,
             ModifiedBy = reader.IsDBNull(8) ? null : reader.GetString(8),
             Version = reader.GetInt32(9),
+            DeletedUtc = TeamStore.ParseIso(reader.GetValue(10)),
         };
     }
 
@@ -670,7 +771,7 @@ public sealed partial class LibraryStore
     {
         Id = h.Id, FolderId = h.FolderId, Name = h.Name, Description = h.Description, ConnectionRef = h.ConnectionRef,
         Database = h.Database, Kind = h.Kind, ModifiedUtc = h.ModifiedUtc, ModifiedBy = h.ModifiedBy, Version = h.Version,
-        ConnectionUsable = h.ConnectionUsable, SqlText = sql,
+        ConnectionUsable = h.ConnectionUsable, SqlText = sql, DeletedUtc = h.DeletedUtc,
     };
 
     private sealed record FolderRow(string Id, string? ParentId, string Kind, string Owner, string Name, DateTimeOffset? DeletedUtc);
@@ -938,9 +1039,12 @@ public sealed partial class LibraryStore
     internal static string? MatchExpression(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var terms = Words.Matches(text).Select(m => "\"" + m.Value.Replace("\"", "\"\"") + "\"*").Take(16).ToList();
+        var terms = SearchWords(text).Select(word => "\"" + word + "\"*").ToList();
         return terms.Count == 0 ? null : string.Join(" ", terms);
     }
+
+    /// <summary>The words a search looks for: letters, digits and underscores, at most 16 of them.</summary>
+    private static List<string> SearchWords(string? text) => Words.Matches(text ?? string.Empty).Select(m => m.Value).Take(16).ToList();
 
     private LibraryActionResponse Done(SqliteConnection conn, SqliteTransaction tx, LibraryCaller caller, string? queryId = null, string? folderId = null)
     {

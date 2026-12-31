@@ -112,12 +112,38 @@ namespace AkmlSql.Engine.Execution
         public static string TooManyBatchesText(int batches) =>
             $"The script has {batches.ToString("N0", CultureInfo.InvariantCulture)} batches; one run can take at most {MaxBatches.ToString("N0", CultureInfo.InvariantCulture)}. Split it into smaller scripts.";
 
-        /// <summary>The engine's text when a script reaches its time limit (<see cref="ExecuteLimits.ScriptTimeLimit"/>).</summary>
-        public static string ScriptTimeLimitText(TimeSpan limit) =>
-            $"The script was stopped after {FormatDuration(limit)}, the longest it may run (the timeout for each command it runs, at most {FormatDuration(TimeSpan.FromSeconds(ExecuteLimits.ScriptTimeLimitCeilingSeconds))} in all).";
+        /// <summary>The engine's text when a script reaches its time limit (<see cref="ExecuteLimits.ScriptTimeLimit"/>): what happened,
+        /// then what to do (UI test 2026-12-29, ER-2). These replies are read in the web editor, whose toolbar has the timeout.</summary>
+        /// <param name="commandTimeoutSeconds">The timeout of each command, as applied.</param>
+        /// <param name="commandRuns">How many commands the script runs (a batch once for each time <c>GO n</c> runs it).</param>
+        public static string ScriptTimeLimitText(TimeSpan limit, int commandTimeoutSeconds, long commandRuns)
+        {
+            if (limit.TotalSeconds >= ExecuteLimits.ScriptTimeLimitCeilingSeconds)
+                return $"The script was stopped after {FormatDuration(limit)}, the longest any script may run. Split it into shorter scripts.";
+            // Only what the limit was really made of (a caller may have set its own).
+            var each = commandRuns > 1 && limit == ExecuteLimits.ScriptTimeLimit(commandTimeoutSeconds, commandRuns)
+                ? $"{FormatDuration(TimeSpan.FromSeconds(commandTimeoutSeconds))} for each of its {commandRuns.ToString("N0", CultureInfo.InvariantCulture)} commands"
+                : null;
+            return StoppedText("script", limit, each, commandTimeoutSeconds);
+        }
+
+        /// <summary>The same for one command that reached the timeout. SQL Server's client says "Execution Timeout Expired … or the server
+        /// is not responding", which leaves open whether anything is wrong with the server.</summary>
+        public static string CommandTimeoutText(int commandTimeoutSeconds, string what = "command") =>
+            StoppedText(what, TimeSpan.FromSeconds(commandTimeoutSeconds), null, commandTimeoutSeconds);
+
+        private static string StoppedText(string what, TimeSpan after, string? each, int commandTimeoutSeconds)
+        {
+            const string Longest = "the longest a command may run";
+            var atMost = commandTimeoutSeconds >= ExecuteLimits.CommandTimeoutCeilingSeconds;
+            var why = each != null ? $"its time limit: {each}{(atMost ? ", " + Longest : null)}" : atMost ? Longest : "its time limit";
+            var next = atMost ? "Split the work into smaller steps." : "Raise the timeout in the toolbar to give it more time.";
+            return $"The {what} was stopped after {FormatDuration(after)}, {why}. {next}";
+        }
 
         private static string FormatDuration(TimeSpan t)
         {
+            if (Math.Round(t.TotalSeconds) == 1) return "1 second";
             if (t.TotalSeconds < 120) return $"{Math.Round(t.TotalSeconds).ToString(CultureInfo.InvariantCulture)} seconds";
             if (t.TotalMinutes < 120) return $"{Math.Round(t.TotalMinutes).ToString(CultureInfo.InvariantCulture)} minutes";
             return $"{Math.Round(t.TotalHours, 1).ToString(CultureInfo.InvariantCulture)} hours";
@@ -332,8 +358,8 @@ namespace AkmlSql.Engine.Execution
         /// <summary>
         /// Spec 048 (statement-classes.md §4): the script was refused before anything ran. Its batches are listed as Skipped (so
         /// the browser maps each line), and each refused statement is an Error line at its batch and line. A PostgreSQL line is the
-        /// script's (with SQLSTATE 42501, insufficient_privilege, as the browser reads a PostgreSQL position); a T-SQL line is its
-        /// batch's.
+        /// script's (with SQLSTATE 42501, insufficient_privilege, or 42601, syntax_error, and the column, as the browser reads a
+        /// PostgreSQL position); a T-SQL line is its batch's.
         /// </summary>
         public void RefuseStatements(IReadOnlyList<SqlBatchSpan>? batches, IEnumerable<AkmlSql.Engine.Team.Statements.StatementRefusal> refusals,
             bool postgres)
@@ -361,7 +387,9 @@ namespace AkmlSql.Engine.Execution
                     Kind = ExecuteMessageKind.Error,
                     Text = refusal.Text,
                     Line = postgres ? refusal.Line : refusal.BatchLine,
-                    SqlState = postgres && refusal.Line > 0 ? "42501" : null,
+                    Column = postgres ? refusal.Column : 0,
+                    SqlState = !postgres || refusal.Line <= 0 ? null
+                        : AkmlSql.Core.Team.StatementRefusalTexts.IsSyntaxText(refusal.Text) ? "42601" : "42501",
                 });
             }
         }

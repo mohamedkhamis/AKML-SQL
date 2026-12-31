@@ -110,6 +110,26 @@ public sealed class RoleAdminHandlerTests : IDisposable
         }).Roles.Single().Name);
     }
 
+    /// <summary>UI test 2026-12-29 (seen with AD-33): the end of a long name was cut off with its number, so the second copy got the
+    /// name of the first and was refused as taken.</summary>
+    [Fact]
+    public void A_role_with_a_long_name_can_be_copied_more_than_once()
+    {
+        var role = Create(new string('n', 55) + "\U0001F600" + new string('n', 7), TeamPermissions.RunRead);
+
+        var names = Enumerable.Range(0, 11).Select(_ =>
+        {
+            var reply = Send(new RoleAdminRequest { Action = RoleAdminActions.Copy, CopyFromRoleId = role.Id });
+            Assert.True(reply.Ok, reply.Message);
+            return Assert.Single(reply.Roles).Name;
+        }).ToList();
+
+        Assert.All(names, n => Assert.InRange(n.Length, 60, 64));
+        Assert.Equal(names, names.Distinct());
+        Assert.EndsWith(" (11)", names[^1]);
+        Assert.All(names, n => Assert.False(char.IsHighSurrogate(n[^1]) || n.Contains("\uD83D ", StringComparison.Ordinal), n));   // no half of a character
+    }
+
     [Fact]
     public void A_role_still_assigned_cannot_be_deleted()
     {

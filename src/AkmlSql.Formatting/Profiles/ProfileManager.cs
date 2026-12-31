@@ -689,6 +689,8 @@ public partial class ProfileManager
     private static readonly System.Text.Json.JsonSerializerOptions IndentedJson =
         new() { WriteIndented = true };
 
+    private const int MaxFileNameChars = 255;   // NTFS
+
     /// <summary>
     /// The corruption-prevention idiom this class advertises as a design decision, in ONE
     /// place: write to a sibling temp file, then atomically move over the destination.
@@ -704,6 +706,9 @@ public partial class ProfileManager
     private void WriteAtomic(string path, string text)
     {
         var tempPath = path + ".tmp";
+        // UI test 2026-12-29, SI-4: Windows' own words for a file name that is too long name the whole path.
+        if (path.EndsWith(ProfileExtension, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(tempPath).Length > MaxFileNameChars)
+            throw new ArgumentException($"A style name can have up to {MaxFileNameChars - ProfileExtension.Length - ".tmp".Length} characters.");
         File.WriteAllText(tempPath, text);
         File.Move(tempPath, path, overwrite: true);
         _nameResolutionCache.Clear();

@@ -71,7 +71,7 @@ public sealed class TeamHistoryTests : IAsyncLifetime
     private static RpcMessage Message<T>(int type, T payload) =>
         new() { MessageType = type, RequestId = 7, Payload = MessagePackSerializer.Serialize(payload) };
 
-    private async Task<long> RecordAsync(string? userId, string sql, string sessionKey = "tab-1")
+    private async Task<long> RecordAsync(string? userId, string sql, string? sessionKey = "tab-1")
     {
         var reply = await AsAsync(userId, () => _handler.HandleRecordAsync(Message(MessageTypes.HistoryRecord, new HistoryRecordRequest
         {
@@ -189,6 +189,7 @@ public sealed class TeamHistoryTests : IAsyncLifetime
                      new HistoryActionRequest { Action = HistoryActions.ToggleFavorite, EntryIds = new[] { first } },
                      new HistoryActionRequest { Action = HistoryActions.Rename, EntryIds = new[] { first }, NewName = "mine now" },
                      new HistoryActionRequest { Action = HistoryActions.Delete, EntryIds = new[] { first } },
+                     new HistoryActionRequest { Action = HistoryActions.CountDeletion, EntryIds = new[] { first }, GroupScope = true },
                      new HistoryActionRequest { Action = HistoryActions.RemoveOlderThan, EntryIds = new[] { second }, KeepFavorites = false },
                  })
         {
@@ -221,8 +222,97 @@ public sealed class TeamHistoryTests : IAsyncLifetime
 
         Assert.False(reply.Success);
         Assert.Equal(2, await CountAsync(TeamDbPath, "SELECT COUNT(*) FROM history"));
+        var counted = await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.CountDeletion, EntryIds = new[] { mine, bens }, GroupScope = true });
+        Assert.Equal((false, HistoryTeamTexts.NotFound), (counted.Success, counted.Error));
         Assert.True((await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.Delete, EntryIds = new[] { mine } })).Success);
         Assert.Equal(1, await CountAsync(TeamDbPath, "SELECT COUNT(*) FROM history"));
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, HS-3: an entry deleted in another window is 0 runs and 0 versions, so the page can say that it is gone. The
+    /// answer for another person's entry is the same to the byte, whatever is asked: it never says that there is one.
+    /// </summary>
+    [Theory]
+    [InlineData(HistoryActions.CountDeletion)]
+    [InlineData(HistoryActions.Delete)]
+    [InlineData(HistoryActions.CountOlder)]
+    [InlineData(HistoryActions.RemoveOlderThan)]
+    [InlineData(HistoryActions.GetFullSql)]
+    [InlineData(HistoryActions.GetEntries)]
+    [InlineData(HistoryActions.GetVersions)]
+    [InlineData(HistoryActions.Rename)]
+    [InlineData(HistoryActions.ToggleFavorite)]
+    public async Task An_entry_that_is_gone_and_another_persons_get_the_same_answer(int action)
+    {
+        var gone = await RecordAsync(_ana, "SELECT 'gone'", "tab-0");
+        Assert.True((await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.Delete, EntryIds = new[] { gone }, GroupScope = true })).Success);
+        var mine = await RecordAsync(_ana, "SELECT 'ana'");
+        var bens = await RecordAsync(_ben, "SELECT 'ben'");
+
+        foreach (var with in new[] { Array.Empty<long>(), new[] { mine } })
+        {
+            var replies = new List<byte[]>();
+            foreach (var id in new[] { gone, bens })
+            {
+                var request = new HistoryActionRequest { Action = action, EntryIds = with.Append(id).ToArray(), GroupScope = true, KeepFavorites = true, NewName = "x" };
+                replies.Add((await AsAsync(_ana, () => _handler.HandleActionAsync(Message(MessageTypes.HistoryAction, request))))!.Payload!);
+            }
+            Assert.Equal(replies[0], replies[1]);
+            var reply = MessagePackSerializer.Deserialize<HistoryActionResponse>(replies[0]);
+            if (action == HistoryActions.CountDeletion && with.Length == 0) Assert.Equal((true, (int?)0, (int?)0), (reply.Success, reply.RunCount, reply.VersionCount));
+            else Assert.Equal((false, HistoryTeamTexts.NotFound), (reply.Success, reply.Error));
+        }
+        Assert.Equal(2, await CountAsync(TeamDbPath, "SELECT COUNT(*) FROM history"));
+    }
+
+    [Fact]
+    public async Task A_reviewer_is_told_that_an_entry_is_gone_and_still_changes_nothing_of_another_person()
+    {
+        var anas = await RecordAsync(_ana, "SELECT 'ana'");
+        HistoryActionRequest Count(long id) => new() { Action = HistoryActions.CountDeletion, EntryIds = new[] { id }, GroupScope = true };
+
+        Assert.Equal((true, (int?)0), ((await ActAsync(_rae, Count(9999))).Success, (await ActAsync(_rae, Count(9999))).VersionCount));
+        foreach (var action in new[] { HistoryActions.CountDeletion, HistoryActions.CountOlder, HistoryActions.RemoveOlderThan })
+        {
+            var reply = await ActAsync(_rae, new HistoryActionRequest { Action = action, EntryIds = new[] { anas }, GroupScope = true });
+            Assert.Equal((false, HistoryTeamTexts.ReviewReadOnly), (reply.Success, reply.Error));
+        }
+    }
+
+    [Fact]
+    public async Task Older_entries_are_counted_and_removed_among_the_callers_own()
+    {
+        await RecordAsync(_ben, "SELECT 'ben old'");
+        await RecordAsync(_ana, "SELECT 'ana old'");
+        await RecordAsync(_ana, "SELECT 'ana old too'", "tab-3");
+        await Task.Delay(1100);   // the times are compared by the second
+        var anchor = await RecordAsync(_ana, "SELECT 'ana new'", "tab-2");
+        HistoryActionRequest Older(int action) => new() { Action = action, EntryIds = new[] { anchor }, KeepFavorites = true, GroupScope = true };
+
+        Assert.Equal(2, (await ActAsync(_ana, Older(HistoryActions.CountOlder))).EntryCount);
+        Assert.Equal(2, (await ActAsync(_ana, Older(HistoryActions.RemoveOlderThan))).EntryCount);
+        Assert.Equal(new[] { "SELECT 'ana new'" }, Texts(await SearchAsync(_ana)));
+        Assert.Equal(new[] { "SELECT 'ben old'" }, Texts(await SearchAsync(_ben)));
+        Assert.Equal(1, await CountAsync(TeamDbPath, $"SELECT COUNT(*) FROM query_sessions WHERE user_id = '{_ben}'"));
+    }
+
+    /// <summary>UI test 2026-12-29, HS-2: without a query session the same text of two people is two rows with one key; each acts on their own.</summary>
+    [Fact]
+    public async Task The_same_text_of_two_users_is_two_rows()
+    {
+        var mine = await RecordAsync(_ana, "SELECT 'same'", null);
+        await RecordAsync(_ben, "SELECT 'same'", null);
+        await RecordAsync(_ben, "SELECT 'same'", null);
+
+        var counted = await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.CountDeletion, EntryIds = new[] { mine }, GroupScope = true });
+        Assert.Equal((1, 1), (counted.RunCount, counted.VersionCount));
+        Assert.True((await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.ToggleFavorite, EntryIds = new[] { mine }, GroupScope = true })).IsFavorite);
+        Assert.False(Assert.Single((await SearchAsync(_ben, group: true)).Entries).IsFavorite);
+
+        // "Clear history (except starred)" of Ben: Ana's star does not keep his.
+        Assert.True((await ActAsync(_ben, new HistoryActionRequest { Action = HistoryActions.DeleteAll })).Success);
+        Assert.Empty((await SearchAsync(_ben)).Entries);
+        Assert.Equal(1, (await ActAsync(_ana, new HistoryActionRequest { Action = HistoryActions.Delete, EntryIds = new[] { mine }, GroupScope = true })).DeletedCount);
     }
 
     [Fact]

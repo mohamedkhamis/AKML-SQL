@@ -26,7 +26,7 @@ internal static class LibraryCallers
     }
 }
 
-/// <summary>Spec 048 (T079, ipc-team.md §4.4): <c>Library</c> (261) — tree, search, get, versions, getVersion, deleted.</summary>
+/// <summary>Spec 048 (T079, ipc-team.md §4.4): <c>Library</c> (261) — tree, search, get, versions, getVersion, deleted, getDeleted.</summary>
 public sealed class LibraryHandler(TeamServices team) : TeamHandlerBase(team), IRpcRequestHandler<LibraryRequest, LibraryResponse>
 {
     public int RequestMessageType => MessageTypes.LibraryRequest;
@@ -46,6 +46,7 @@ public sealed class LibraryHandler(TeamServices team) : TeamHandlerBase(team), I
             LibraryReadActions.Versions => library.Versions(caller, request.ForUserId, request.QueryId ?? string.Empty),
             LibraryReadActions.GetVersion => library.GetVersion(caller, request.ForUserId, request.QueryId ?? string.Empty, request.Version),
             LibraryReadActions.Deleted => library.Deleted(caller, request.ForUserId),
+            LibraryReadActions.GetDeleted => library.GetDeleted(caller, request.ForUserId, request.QueryId ?? string.Empty),
             _ => new LibraryResponse { Ok = false, Message = LibraryTexts.UnknownAction },
         });
     }

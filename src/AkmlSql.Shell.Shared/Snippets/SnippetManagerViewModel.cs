@@ -6,6 +6,7 @@ using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Shell.Shared.Ipc;
@@ -28,6 +29,7 @@ namespace AkmlSql.Shell.Shared.Snippets
         private string _editBody = string.Empty;
         private string _editCategory = string.Empty;
         private string _editTags = string.Empty;
+        private string? _editSource;   // the snippet being edited, as the engine delivered it; null for a new one
         private bool _isEditing;
         private bool _isBuiltIn;
         private string _statusMessage = string.Empty;
@@ -153,7 +155,8 @@ namespace AkmlSql.Shell.Shared.Snippets
                 var request = new SnippetListRequest
                 {
                     Query = string.Empty,
-                    SourceFilter = 0 // All
+                    SourceFilter = 0, // All
+                    IncludeContent = true
                 };
 
                 var response = ThreadHelper.JoinableTaskFactory.Run(async () =>
@@ -203,33 +206,9 @@ namespace AkmlSql.Shell.Shared.Snippets
                 var isNew = _selectedSnippet == null || string.IsNullOrEmpty(_selectedSnippet.Id);
                 var snippetId = isNew ? Guid.NewGuid().ToString() : _selectedSnippet!.Id;
 
-                var tags = ParseTags(_editTags);
-                var bodyLines = _editBody.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
-
-                var snippetObj = new Dictionary<string, object>
-                {
-                    ["metadata"] = new Dictionary<string, object>
-                    {
-                        ["id"] = snippetId,
-                        ["shortcode"] = _editShortcode,
-                        ["name"] = _editName,
-                        ["description"] = _editDescription,
-                        ["category"] = _editCategory,
-                        ["tags"] = tags
-                    },
-                    // Spec 030 T046 / FR-036 — serialize the current custom variables instead of wiping
-                    // them. Keys (name/default/tooltip/schemaAware) match SnippetVariable's JsonPropertyName
-                    // exactly because the engine's HandleSave deserializes with default (case-SENSITIVE)
-                    // JsonSerializerOptions.
-                    ["variables"] = SerializeVariables(),
-                    ["body"] = bodyLines
-                };
-
-                var json = JsonSerializer.Serialize(snippetObj, JsonOptions.CamelCase);
-
                 var request = new SnippetSaveRequest
                 {
-                    SnippetJson = json,
+                    SnippetJson = ToJson(snippetId),
                     IsNew = isNew
                 };
 
@@ -259,6 +238,35 @@ namespace AkmlSql.Shell.Shared.Snippets
                 StatusMessage = "Failed to save snippet.";
                 Log.Error(ex, "SnippetManagerViewModel: failed to save snippet");
             }
+        }
+
+        /// <summary>
+        /// The edited snippet as the engine and a file hold it. What the dialog does not show (author, context, surroundsWith,
+        /// created, dialect) stays as the edited snippet has it. The keys are the engine's own: it reads them case-sensitively.
+        /// </summary>
+        internal string ToJson(string id, bool indented = false)
+        {
+            var root = Parse(_editSource) ?? new JsonObject();
+            if (root["metadata"] is not JsonObject metadata) root["metadata"] = metadata = new JsonObject();
+            metadata["id"] = id;
+            metadata["shortcode"] = _editShortcode;
+            metadata["name"] = _editName;
+            metadata["description"] = _editDescription;
+            metadata["category"] = _editCategory;
+            metadata["tags"] = JsonSerializer.SerializeToNode(ParseTags(_editTags));
+            root["variables"] = JsonSerializer.SerializeToNode(SerializeVariables());
+            root["body"] = JsonSerializer.SerializeToNode(_editBody.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None));
+            return root.ToJsonString(new JsonSerializerOptions { WriteIndented = indented });
+        }
+
+        /// <summary>The text of a listed snippet as it was written, or null when the engine sent none (one of an earlier release).</summary>
+        private static string? BodyOf(SnippetInfo snippet) =>
+            Parse(snippet.SnippetJson)?["body"] is JsonArray lines ? string.Join("\n", lines.Select(l => (string?)l ?? string.Empty)) : null;
+
+        private static JsonObject? Parse(string? json)
+        {
+            try { return string.IsNullOrEmpty(json) ? null : JsonNode.Parse(json!) as JsonObject; }
+            catch (JsonException ex) { Log.Warning(ex, "SnippetManagerViewModel: a snippet could not be read"); return null; }
         }
 
         /// <summary>
@@ -322,6 +330,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             _selectedSnippet = null;
             OnPropertyChanged(nameof(SelectedSnippet));
 
+            _editSource = null;
             EditShortcode = string.Empty;
             EditName = string.Empty;
             EditDescription = string.Empty;
@@ -346,6 +355,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             _selectedSnippet = null;
             OnPropertyChanged(nameof(SelectedSnippet));
 
+            _editSource = null;
             EditShortcode = shortcode ?? string.Empty;
             EditName = string.Empty;
             EditDescription = string.Empty;
@@ -423,6 +433,7 @@ namespace AkmlSql.Shell.Shared.Snippets
         /// </summary>
         private void OnSelectedSnippetChanged()
         {
+            _editSource = _selectedSnippet?.SnippetJson;
             if (_selectedSnippet == null)
             {
                 IsEditing = false;
@@ -465,17 +476,17 @@ namespace AkmlSql.Shell.Shared.Snippets
             }
             OnPropertyChanged(nameof(Variables));
 
-            // Load the snippet body from the engine via SnippetExpand (with FormatOnExpand=false).
-            // SnippetExpandResponse.ExpandedText contains the raw body with placeholders intact.
-            EditBody = LoadSnippetBody(_selectedSnippet.Shortcode);
+            // UI test 2026-12-29, SN-1: the text of this row, as it was written. Asking by shortcode gave the text of the other
+            // snippet with that shortcode, already expanded; only an engine of an earlier release still needs that.
+            EditBody = BodyOf(_selectedSnippet) ?? LoadSnippetBody(_selectedSnippet.Id, _selectedSnippet.Shortcode);
             StatusMessage = IsBuiltIn ? "Built-in snippet (read-only)." : "Ready to edit.";
         }
 
         /// <summary>
-        /// Loads the raw snippet body from the engine via SnippetExpand with FormatOnExpand=false.
+        /// Loads the snippet body from an engine that lists no content, via SnippetExpand with FormatOnExpand=false.
         /// Returns an empty string if the engine is unavailable or the snippet is not found.
         /// </summary>
-        private string LoadSnippetBody(string shortcode)
+        private string LoadSnippetBody(string id, string shortcode)
         {
             try
             {
@@ -487,6 +498,7 @@ namespace AkmlSql.Shell.Shared.Snippets
                 {
                     SessionId = string.Empty,
                     Shortcode = shortcode,
+                    SnippetId = id ?? string.Empty,
                     FormatOnExpand = false
                 };
 

@@ -1,4 +1,5 @@
 using AkmlSql.Core.Ipc;
+using AkmlSql.Core.Team;
 using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.Team.Sessions;
 using Serilog;
@@ -20,6 +21,12 @@ public readonly record struct SignInSessionCheck(bool IsValid, string? EndReason
 public interface ISignInSessionCheck
 {
     SignInSessionCheck Check(string sessionId, string userId);
+
+    /// <summary>
+    /// The same for a request that is no activity (<paramref name="isActivity"/> false): it does not keep the session from going
+    /// idle (UI test 2026-12-29, SI-21).
+    /// </summary>
+    SignInSessionCheck Check(string sessionId, string userId, bool isActivity) => Check(sessionId, userId);
 }
 
 /// <summary>
@@ -41,8 +48,8 @@ public interface ISignInSessionCheck
 /// </summary>
 public sealed class AccessGuard
 {
-    public const string SessionEndedText = "Your session has ended. Sign in again.";
-    public const string PasswordChangeDueText = "Change your password before you continue.";
+    public const string SessionEndedText = TeamAccessTexts.SessionEnded;
+    public const string PasswordChangeDueText = PasswordChangeTexts.Due;
     public const string NotInTeamModeText = "This isn't available while Team mode is on.";
     public const string NoRuleText = "You don't have permission to do this. Ask an administrator.";
 
@@ -123,7 +130,11 @@ public sealed class AccessGuard
             return EndSession(msg, "team mode turned on");
         }
 
-        var check = _sessions.Check(sessionId, principal.UserId);
+        // UI test 2026-12-29, SI-21: what a page does by itself, also when it connects again after a link drop, does not keep its
+        // session. CD-4: nor does what it reads anew after the engine told it of a change. Ping is somebody at the page.
+        var isActivity = msg.MessageType == MessageTypes.Ping
+            || !(TeamAccessMap.IsSentByThePageItself(msg.MessageType) || BridgeConnection.IsReconnecting || BridgeConnection.IsReadingAfterNotice);
+        var check = _sessions.Check(sessionId, principal.UserId, isActivity);
         if (!check.IsValid) return EndSession(msg, "session ended: " + (check.EndReason ?? "expired"));
 
         var access = _permissions.Get(principal.UserId);

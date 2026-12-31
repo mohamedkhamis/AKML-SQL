@@ -302,6 +302,8 @@ public sealed class TeamServices : IDisposable
     {
         public long Write(AuditEvent auditEvent) => current().Write(auditEvent);
 
+        public void WriteAll(IReadOnlyCollection<AuditEvent> auditEvents) => current().WriteAll(auditEvents);
+
         public void Complete(long id, string outcome, long? rowsAffected, long? durationMs, string? details) =>
             current().Complete(id, outcome, rowsAffected, durationMs, details);
     }

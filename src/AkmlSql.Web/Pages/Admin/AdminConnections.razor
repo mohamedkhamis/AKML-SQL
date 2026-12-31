@@ -5,141 +5,300 @@
     a connection, or taking it away from someone, disconnects the sessions on it at once.
     UI review 2026-12-03 (TA4, TV15 item 4): the row buttons sit in a box inside the cell, and Delete is the quiet
     destructive style; the solid red one is kept for the confirmation.
+    UI test 2026-12-29: after a refusal the list is read again, and a connection that someone else deleted leaves with its dialog
+    (AD-10); a deletion shows that it runs and is confirmed, and the focus goes to the next row, not to its Delete (AD-46).
 *@
 @using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
 @using AkmlSql.Web.Services
 @using AkmlSql.Web.Shared.Admin
 @inject ITeamAdminClient Admin
+@inject ITeamAccount Team
 @inject IDialogService Dialogs
 @inject INotificationService Notifications
-@inject IServiceProvider Services
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
-<AdminPage PageId="connections" Title="Connections">
+<AdminPage PageId="connections" Title="Connections" OnAvailable="OpenAsync">
     <p class="akml-hint akml-connections-note" role="note">
         Users see only the connections granted to them. Passwords stay on the AKML server and are never shown again.
     </p>
 
-    <div class="akml-page-actions">
-        <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-connection-add" @onclick="() => Edit(null)">
-            <Icon Name="plus" /><span>Add connection</span>
-        </button>
+    <div @ref="_content" class="akml-admin-stack">
+        <div class="akml-page-actions">
+            <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-connection-add" @onclick="() => Edit(null)">
+                <Icon Name="plus" /><span>Add connection</span>
+            </button>
+        </div>
+
+        <p class="akml-visually-hidden" role="status">@(_deleting.Count > 0 ? "Deleting…" : null)</p>
+        @if (_message != null)
+        {
+            <p class="akml-field-error" role="alert" data-testid="admin-connections-message">@_message</p>
+        }
+
+        <ListState Loaded="_loaded" Error="@_loadError" IsEmpty="_connections.Length == 0" OnRetry="ReadAgainAsync" TestId="admin-connections">
+            <Empty><p class="akml-hint" data-testid="admin-connections-empty">No shared connections yet. Add one, then choose who can use it.</p></Empty>
+            <ChildContent>
+            <table class="akml-table akml-table--stack" data-testid="admin-connections">
+                <thead>
+                    <tr><th scope="col">Name</th><th scope="col">Server</th><th scope="col">Databases</th><th scope="col">Sign-in</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var connection in _connections)
+                    {
+                        var c = connection;
+                        var deleting = _deleting.Contains(c.Id);
+                        var busy = deleting ? "true" : null;
+                        <tr @key="c.Id" data-testid="@($"admin-connection-{c.Id}")">
+                            <td data-label="Name" class="akml-conn-cell"><span class="akml-conn-name" dir="auto">@c.Name</span> <span class="akml-pill akml-pill--neutral">@(c.Kind == ConnectionKinds.PostgreSql ? "PostgreSQL" : "SQL Server")</span></td>
+                            <td data-label="Server" class="akml-conn-cell"><span class="akml-conn-name">@c.Server@(c.Port is { } port ? $", {port}" : string.Empty)</span></td>
+                            <td data-label="Databases">@(c.AllowedDatabases.Length > 0 ? string.Join(", ", c.AllowedDatabases) : $"Any (default {c.DefaultDatabase})")</td>
+                            <td data-label="Sign-in">@(c.AuthMode == SharedConnectionAuthModes.EngineWindows ? "The AKML server's Windows account" : $"{c.Login}{(c.HasPassword ? " · password stored" : string.Empty)}")</td>
+                            <td class="akml-table-actions"><div class="akml-admin-row-actions">
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-edit" aria-label="@($"Edit {c.Name}")" aria-disabled="@busy" @onclick="() => Edit(c)">Edit…</button>
+                                <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-access" aria-label="@($"Who can use {c.Name}")" aria-disabled="@busy" @onclick="() => Grants(c)">Who can use it</button>
+                                <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="admin-connection-delete" aria-label="@($"{(deleting ? "Deleting" : "Delete")} {c.Name}")" aria-disabled="@busy" @onclick="() => DeleteAsync(c)">@(deleting ? "Deleting…" : "Delete…")</button>
+                            </div></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            </ChildContent>
+        </ListState>
     </div>
 
-    @if (_message != null)
+    @* Inside the page: they go with it when the permission is taken away. *@
+    @if (_editing is { } editing)
     {
-        <p class="akml-field-error" role="alert" data-testid="admin-connections-message">@_message</p>
+        <ConnectionEditor @key="editing" Connection="editing.Connection" OnSaved="@(saved => OnSavedAsync(editing, saved))"
+                          OnRefused="() => OnEditRefusedAsync(editing)" OnCancel="() => _editing = null" />
     }
-
-    @if (_connections.Length == 0)
+    @if (_grantsFor is { } grantsFor)
     {
-        <p class="akml-hint" data-testid="admin-connections-empty">No shared connections yet. Add one, then choose who can use it.</p>
-    }
-    else
-    {
-        <table class="akml-table akml-table--stack" data-testid="admin-connections">
-            <thead>
-                <tr><th scope="col">Name</th><th scope="col">Server</th><th scope="col">Databases</th><th scope="col">Sign-in</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
-            </thead>
-            <tbody>
-                @foreach (var connection in _connections)
-                {
-                    var c = connection;
-                    <tr data-testid="@($"admin-connection-{c.Id}")">
-                        <td data-label="Name">@c.Name <span class="akml-pill akml-pill--neutral">@(c.Kind == ConnectionKinds.PostgreSql ? "PostgreSQL" : "SQL Server")</span></td>
-                        <td data-label="Server">@c.Server@(c.Port is { } port ? $", {port}" : string.Empty)</td>
-                        <td data-label="Databases">@(c.AllowedDatabases.Length > 0 ? string.Join(", ", c.AllowedDatabases) : $"Any (default {c.DefaultDatabase})")</td>
-                        <td data-label="Sign-in">@(c.AuthMode == SharedConnectionAuthModes.EngineWindows ? "This server's Windows account" : $"{c.Login}{(c.HasPassword ? " · password stored" : string.Empty)}")</td>
-                        <td class="akml-table-actions"><div class="akml-admin-row-actions">
-                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-edit" aria-label="@($"Edit {c.Name}")" @onclick="() => Edit(c)">Edit</button>
-                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-connection-access" aria-label="@($"Who can use {c.Name}")" @onclick="() => Grants(c)">Who can use it</button>
-                            <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="admin-connection-delete" aria-label="@($"Delete {c.Name}")" @onclick="() => DeleteAsync(c)">Delete</button>
-                        </div></td>
-                    </tr>
-                }
-            </tbody>
-        </table>
+        <ConnectionGrantsEditor @key="grantsFor.Id" Connection="grantsFor" LoginCanWrite="@LastTest(grantsFor)?.LoginCanWrite" LoginWriteScope="@LastTest(grantsFor)?.LoginWriteScope"
+                                OnSaved="@((string? also) => OnGrantsSavedAsync(grantsFor, also))"
+                                OnRefused="() => OnGrantsRefusedAsync(grantsFor)" OnCancel="() => _grantsFor = null" />
     }
 </AdminPage>
 
-@if (_editing)
-{
-    <ConnectionEditor Connection="_editConnection" OnSaved="OnSavedAsync" OnCancel="() => _editing = false" />
-}
-@if (_grantsFor is { } grantsFor)
-{
-    <ConnectionGrantsEditor Connection="grantsFor" LoginCanWrite="@LastTest(grantsFor.Id)?.LoginCanWrite" LoginWriteScope="@LastTest(grantsFor.Id)?.LoginWriteScope"
-                            OnSaved="OnGrantsSavedAsync" OnCancel="() => _grantsFor = null" />
-}
-
 <style>
     .akml-connections-note { max-width: 72ch; }
+    /* A long name without spaces breaks: it made the table wider than the page, and Edit and Delete were out of sight. The width of
+       the cell keeps an ordinary one in whole words; on the name itself it held the kind away from a short one. */
+    .akml-conn-cell { min-width: 14ch; }
+    .akml-conn-name { overflow-wrap: anywhere; }
 </style>
 
 @code {
+    /// <summary>One opening of the editor; <see cref="Connection"/> is null for a new connection.</summary>
+    private sealed class Editing(SharedConnectionDto? connection)
+    {
+        public SharedConnectionDto? Connection { get; } = connection;
+    }
+
     private SharedConnectionDto[] _connections = Array.Empty<SharedConnectionDto>();
     private string? _message;
-    private bool _editing;
-    private SharedConnectionDto? _editConnection;
+    private bool _loaded;
+    private string? _loadError;
+    private int _load;
+    private Editing? _editing;
     private SharedConnectionDto? _grantsFor;
+    private bool _asking;
+    private DialogRequest? _question;
+    private readonly HashSet<string> _deleting = new(StringComparer.Ordinal);
+    private ElementReference _content;
+    private string? _focusNear;
+    private IJSObjectReference? _ui;
 
     // The last test of each connection on this page: the grants editor warns when a read-only grant meets a login that writes.
-    private readonly Dictionary<string, ConnectionTestDto> _tests = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (SharedConnectionDto Tested, ConnectionTestDto Result)> _tests = new(StringComparer.Ordinal);
 
-    protected override async Task OnInitializedAsync()
+    protected override void OnInitialized() => Team.Changed += OnAccountChanged;
+
+    /// <summary>The permission went, and the refusal takes the place of the list (AdminPage): a question about its connections does not
+    /// stay over it, to be confirmed when the permission is back (UI test 2026-12-29, LE-2).</summary>
+    private void OnAccountChanged() => _ = InvokeAsync(() =>
     {
-        if (!AdminPages.Allows(Services.GetService(typeof(ITeamAccount)) as ITeamAccount, "connections")) return;
-        await LoadAsync();
+        if (!Team.HasPermission(TeamPermissions.ConnectionsManage)) CloseQuestion();
+    });
+
+    private void CloseQuestion()
+    {
+        if (_question != null && Dialogs.Current is { } open && ReferenceEquals(open.Confirm, _question)) Dialogs.Complete(open, false);
+    }
+
+    /// <summary>The page is shown: when it opens, and when a permission taken away is given back. A dialog that went with the page
+    /// does not come back with it, without what was typed.</summary>
+    private Task OpenAsync()
+    {
+        _editing = null;
+        _grantsFor = null;
+        return LoadAsync();
     }
 
     private async Task LoadAsync()
     {
-        var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.List });
-        if (!reply.Ok) { _message = reply.Message ?? "The connections could not be read."; return; }
-        _connections = reply.Connections;
         _message = null;
+        await ReadAgainAsync();
     }
 
-    private ConnectionTestDto? LastTest(string id) => _tests.TryGetValue(id, out var test) ? test : null;
+    /// <summary>What was said about a change stays: that nobody knows whether it was made, above the list that shows it (CC-2).</summary>
+    private async Task ReadAgainAsync() => _loadError = await ReadAsync();
+
+    /// <summary>Reads the list; answers why it could not, and then leaves what is there as it is.</summary>
+    private async Task<string?> ReadAsync()
+    {
+        var load = ++_load;
+        var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.List });
+        if (load != _load) return _loadError;   // a later read is on its way
+        if (!reply.Ok) return reply.Message ?? "The connections could not be read.";
+        Show(reply.Connections);
+        _loadError = null;
+        _loaded = true;
+        return null;
+    }
+
+    /// <summary>Puts a list on screen. When a row has gone, the focus that was in it goes to the first button of the row that took its
+    /// place (Edit, never another Delete), of the one before it, or to Add connection.</summary>
+    private void Show(SharedConnectionDto[] connections)
+    {
+        bool Stays(SharedConnectionDto c) => connections.Any(n => n.Id == c.Id);
+        var gone = Array.FindLastIndex(_connections, c => !Stays(c));
+        if (gone >= 0)
+        {
+            var near = _connections.Skip(gone + 1).FirstOrDefault(Stays) ?? _connections.Take(gone).LastOrDefault(Stays);
+            _focusNear = near == null ? "[data-testid='admin-connection-add']" : $"[data-testid='admin-connection-{near.Id}'] button";
+        }
+        _connections = connections;
+    }
+
+    /// <summary>After a refusal the list on screen may be out of date: reads it again. True when the connection is no longer in it.</summary>
+    private async Task<bool> GoneAsync(SharedConnectionDto connection)
+    {
+        await ReadAgainAsync();
+        return _loadError == null && _connections.All(c => c.Id != connection.Id);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusNear is not { } near || _editing != null || _grantsFor != null) return;
+        _focusNear = null;
+        try
+        {
+            _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await _ui.InvokeVoidAsync("focusIfLost", _content, near);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is closing */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Team.Changed -= OnAccountChanged;
+        // The dialogs are outside the sign-in gate: when the session ends, the question does not stay over the sign-in page.
+        CloseQuestion();
+        if (_ui == null) return;
+        try { await _ui.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// <summary>The last test, as long as it was a test of the connection as it is now (AD-38).</summary>
+    private ConnectionTestDto? LastTest(SharedConnectionDto now) =>
+        _tests.TryGetValue(now.Id, out var test) && test.Tested is var then
+        && (then.Kind, then.Server, then.Port, then.DefaultDatabase, then.AuthMode, then.Login, then.Options)
+           == (now.Kind, now.Server, now.Port, now.DefaultDatabase, now.AuthMode, now.Login, now.Options) ? test.Result : null;
 
     private void Edit(SharedConnectionDto? connection)
     {
-        _editConnection = connection;
-        _editing = true;
+        if (connection != null && _deleting.Contains(connection.Id)) return;
+        _editing = new Editing(connection);
     }
 
-    private async Task OnSavedAsync((SharedConnectionDto Connection, ConnectionTestDto? Test) saved)
+    private async Task OnSavedAsync(Editing editing, (SharedConnectionDto Connection, ConnectionTestDto? Test) saved)
     {
-        _editing = false;
-        if (saved.Test is { Ok: true } test) _tests[saved.Connection.Id] = test;
+        // It may have been cancelled while it was saving, and another one opened.
+        var open = _editing == editing;
+        if (open) _editing = null;
+        if (saved.Test is { Ok: true } test) _tests[saved.Connection.Id] = (saved.Connection, test);
         Notifications.Notify($"Saved the connection {saved.Connection.Name}.", NotificationKind.Success);
+        // In the list at once: were it not read again, the next edit would start from the old version and be refused as a conflict.
+        Show(_connections.Any(c => c.Id == saved.Connection.Id)
+            ? _connections.Select(c => c.Id == saved.Connection.Id ? saved.Connection : c).ToArray()
+            : _connections.Append(saved.Connection).ToArray());
+        // A new connection is used by no one yet: go straight to who can use it. Before the list is read again, or on a slow link
+        // it takes the place of a dialog opened meanwhile.
+        if (open && editing.Connection == null) _grantsFor = saved.Connection;
         await LoadAsync();
-        // A new connection is used by no one yet: go straight to who can use it.
-        if (_editConnection == null && _connections.FirstOrDefault(c => c.Id == saved.Connection.Id) is { } created) _grantsFor = created;
     }
 
-    private void Grants(SharedConnectionDto connection) => _grantsFor = connection;
-
-    private async Task OnGrantsSavedAsync()
+    private async Task OnEditRefusedAsync(Editing editing)
     {
-        var name = _grantsFor?.Name;
-        _grantsFor = null;
-        Notifications.Notify($"Saved who can use {name}. Anyone who lost it was disconnected.", NotificationKind.Success);
+        if (editing.Connection is not { } connection) { await ReadAgainAsync(); return; }
+        if (!await GoneAsync(connection)) return;
+        if (_editing == editing) _editing = null;
+        Notifications.NotifyUntilDismissed($"The connection {connection.Name} was deleted meanwhile. Your changes were not saved.", NotificationKind.Warning);
+    }
+
+    private void Grants(SharedConnectionDto connection)
+    {
+        if (!_deleting.Contains(connection.Id)) _grantsFor = connection;
+    }
+
+    /// <summary>The dialog closed itself, if it was still open.</summary>
+    private async Task OnGrantsSavedAsync(SharedConnectionDto connection, string? also)
+    {
+        Notifications.Notify($"Saved who can use {connection.Name}. {(also == null ? null : also + " ")}Anyone who lost it was disconnected.", NotificationKind.Success);
         await LoadAsync();
+    }
+
+    private async Task OnGrantsRefusedAsync(SharedConnectionDto connection)
+    {
+        if (!await GoneAsync(connection)) return;
+        if (_grantsFor?.Id == connection.Id) _grantsFor = null;
+        Notifications.NotifyUntilDismissed($"The connection {connection.Name} was deleted meanwhile. No one can use it any more.", NotificationKind.Warning);
     }
 
     private async Task DeleteAsync(SharedConnectionDto connection)
     {
-        var sure = await Dialogs.ConfirmAsync(new DialogRequest
+        if (_asking || _deleting.Contains(connection.Id)) return;
+        _asking = true;
+        try
         {
-            Title = "Delete shared connection",
-            Message = $"Delete the shared connection {connection.Name}? Everyone using it is disconnected now, and its stored password is removed.",
-            ConfirmLabel = "Delete connection",
-            Destructive = true,
-            DialogId = "admin-connection-delete",
-        });
-        if (!sure) return;
-        var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.Delete, ConnectionId = connection.Id });
-        if (!reply.Ok) { _message = reply.Message; return; }
-        await LoadAsync();
+            if (!await Dialogs.ConfirmAsync(_question = new DialogRequest
+                {
+                    Title = "Delete shared connection",
+                    Message = $"Delete the shared connection {connection.Name}? Everyone using it is disconnected now, and its stored password is removed.",
+                    ConfirmLabel = "Delete connection",
+                    Destructive = true,
+                    DialogId = "admin-connection-delete",
+                })) return;
+        }
+        finally { _asking = false; _question = null; }
+
+        _deleting.Add(connection.Id);
+        _message = null;
+        StateHasChanged();
+        try
+        {
+            var reply = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.Delete, ConnectionId = connection.Id });
+            if (reply.Ok)
+            {
+                Show(_connections.Where(c => c.Id != connection.Id).ToArray());
+                Notifications.Notify($"Deleted the connection {connection.Name}.", NotificationKind.Success);
+                StateHasChanged();
+                await LoadAsync();
+            }
+            else if (await GoneAsync(connection))
+            {
+                Notifications.Notify($"The connection {connection.Name} had already been deleted.");
+            }
+            else
+            {
+                // Above the list, out of sight from most rows: said as a notification too, which stays.
+                _message = reply.Message ?? $"The connection {connection.Name} was not deleted.";
+                Notifications.Notify(_message, NotificationKind.Error);
+            }
+        }
+        finally { _deleting.Remove(connection.Id); }
     }
 }

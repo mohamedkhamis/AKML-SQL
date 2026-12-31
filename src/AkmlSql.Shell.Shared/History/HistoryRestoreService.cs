@@ -101,7 +101,7 @@ namespace AkmlSql.Shell.Shared.History
             {
                 try
                 {
-                    Opener(entry, reconnect);
+                    Opener(entry, reconnect && !HistoryQueryOpener.IsPostgreSql(entry));
                     opened++;
                 }
                 catch (Exception ex)

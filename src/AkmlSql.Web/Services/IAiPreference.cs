@@ -24,6 +24,13 @@ public interface IAiPreference
     /// where every agent is keyed by its provider id.
     /// </summary>
     async Task<string> GetActiveProviderAsync() => await GetActiveAsync().ConfigureAwait(false);
+
+    /// <summary>
+    /// Whether an agent runs on this computer (<see cref="AiProviders.RunsLocally"/>) — what Fully local allows, and what gets a
+    /// PostgreSQL script with its values. It is asked for the agent a request goes to, not for "the active one", which another
+    /// window can change meanwhile. False for an empty id. The default knows only the active agent's provider.
+    /// </summary>
+    async Task<bool> IsLocalAsync(string agentId) => AiProviders.IsLocal(await GetActiveProviderAsync().ConfigureAwait(false));
 }
 
 internal sealed class AiPreference : IAiPreference
@@ -52,5 +59,12 @@ internal sealed class AiPreference : IAiPreference
         // The agent record lives in the same store, under the agent's id.
         var record = await _store.GetAsync(StoreNames.AiKeys, agentId).ConfigureAwait(false);
         return AiKeyVault.ProviderIdOf(record) ?? agentId;
+    }
+
+    public async Task<bool> IsLocalAsync(string agentId)
+    {
+        if (string.IsNullOrEmpty(agentId)) return false;
+        var record = await _store.GetAsync(StoreNames.AiKeys, agentId).ConfigureAwait(false);
+        return AiProviders.RunsLocally(AiKeyVault.ProviderIdOf(record) ?? agentId, AiKeyVault.ConfigOf(record)?.Endpoint);
     }
 }

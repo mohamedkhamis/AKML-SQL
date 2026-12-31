@@ -210,7 +210,11 @@ create another shared root.
 | Record | stamped with the principal; a browser-supplied user is ignored (none exists on the wire) |
 | Search | `user_id = principal`; `ForUserId` needs `activity.review` (read-only, audited `review.history`) |
 | GetFullSql · GetVersions · GetDiff | own entries; other users' with `activity.review` |
-| ToggleFavorite · Rename · Delete · RemoveOlderThan · session rename and close | own entries only, every id checked; one foreign id refuses the whole action |
+| ToggleFavorite · Rename · Delete · RemoveOlderThan · CountOlder · session rename and close | own entries only, every id checked; one foreign id refuses the whole action |
+| CountDeletion | own entries only. When none of the ids is the caller's the answer is 0 runs and 0 versions, whether the entry was deleted or is another user's; own and other ids together are refused. A reviewer is told "Another user's history is read-only." |
+
+An entry that does not exist and one that is another user's get the same answer, to the byte, from every action of a caller without `activity.review`
+(`TeamHistoryTests.An_entry_that_is_gone_and_another_persons_get_the_same_answer`; UI test 2026-12-29, HS-3).
 
 ## 7. Connections (R13, R14)
 
@@ -235,11 +239,18 @@ create another shared root.
      lookup. Classic mode keeps the loopback-only rule (research R14).
 3. The classic `BridgeSqlTargetGuard` rules still apply (TCP only for remote servers).
 4. The session's statement classes are the user's permitted classes.
+5. **As built after the UI test of 2026-12-29 (CN-3, CN-12).** The row version a tab names must be the stored one; that is
+   unchanged. The browser gives its open tabs the new version when the connection is saved, or after a refusal, only while the
+   connection still names the same kind, server, sign-in and security options. The test before a connect names the tab New query
+   was opened from (`CopyPasswordFromSessionId`) as the connect does.
 
 **Revoking a grant or deleting a connection**:
 
 1. The engine sessions using it disconnect (`SessionManager.Disconnect` plus `SessionConnections.CloseAsync`).
 2. `AccountNotice{connectionRevoked}` is pushed (FR-030).
+3. **As built after the UI test of 2026-12-29 (AD-17).** A query that runs at that moment ends with
+   `ExecuteQueryResult.StoppedReason` (key 16): the text of the notice. The same goes for a connection an administrator changed
+   and for a PostgreSQL session opened again because its rights changed.
 
 **Read-only PostgreSQL sessions** open with `default_transaction_read_only=on` (R12).
 

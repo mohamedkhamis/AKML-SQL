@@ -1,14 +1,15 @@
 # SQL History
 
+AKML SQL records every query you execute — automatically, without you saving anything. The history is crash-safe: if SSMS closes unexpectedly, your executed queries are still there on the next start.
+
 ## History in the browser with Team mode
 
 In [Team mode](team-mode.md), History lists the signed-in account's runs. Users do not see another account's history.
-An administrator with **Review activity** can select a user for read-only review, including SQL text and versions;
-the review is audited. The page tells users that administrators can view their query history. Changing or deleting
+An administrator with the permission **Review the audit log, history and private saved queries** can select a user for
+read-only review, including SQL text and versions; the review is audited. The page tells users that administrators can
+view their query history. Changing or deleting
 another user's history through review is refused. History remains on the AKML server when a user signs out or
 removes that browser's local data. The SSMS window described below remains its own desktop history.
-
-AKML SQL records every query you execute — automatically, without you saving anything. The history is crash-safe: if SSMS closes unexpectedly, your executed queries are still there on the next start.
 
 ## Open the history window
 
@@ -72,20 +73,22 @@ Select a query, then use **Open**, or the row's **⋯** menu (also on right-clic
 
 - **Open query** — switches to the query's tab when it is open; otherwise opens it in a new tab with its text.
 - **Copy SQL** — copies the text.
-- **Re-execute** — runs it again on the server and database it ran on. If that connection isn't known, the text opens in a new tab for you to connect and run.
+- **Re-execute** — runs it again on the server and database it ran on. If that connection isn't known, the text opens in a new tab for you to connect and run. In the web edition, when the open query tab is connected somewhere else, a question names both places first and lets you run it there or only open it. The web edition also asks when it can't be sure where the query started: when a script changes its database with `USE` on the way, or when the entry doesn't hold a PostgreSQL server's port.
 - **Rename query** — gives the query a name of its own (not while it is open in a tab, since an open query takes its tab's name).
 - **Compare…** — see below.
-- **Remove query and its history** — removes the query and all its versions, after asking.
-- **Remove queries older than this…** — removes every older query, after asking. Starred queries are kept.
+- **Remove query and its history** — removes the query with all its runs and versions, after asking. The question says how many go: with a search or a filter that can be more than the row shows, because the row counts only the runs that match.
+- **Remove queries older than this…** — removes every query that last ran before the one you chose, with all its runs and versions, also those that the search or the filters hide. The question says how many go. Starred queries are kept, and so are all versions of the chosen query and of newer ones.
 
-Open, Copy SQL and Re-execute use the version selected in the Versions panel, so you can go back to an earlier edit by picking it first.
+Open, Copy SQL, Re-execute and Compare use the version selected in the Versions panel, so you can go back to an earlier edit by picking it first. When you select a query, the version it shows is selected: with a search or a filter that is the newest one that matches, not always the current one. An earlier version opens in a new tab, also when the query is open.
+
+A query tab that ran on SQL Server and on PostgreSQL has one entry for each, with the same name. They are starred and removed separately. SSMS can open and copy a PostgreSQL query, but not run it.
 
 The toolbar's **⋯** menu has **Export…** (save your history as a CSV, JSON or SQL file) and **Clear history…**.
 
 ## Compare versions
 
 - Right-click an earlier version in the Versions panel and choose **Compare with current** to see what changed since.
-- **Compare…** on a row compares the query's previous version with its current text. Select two queries (Ctrl+click) and choose **Compare…** to compare them with each other.
+- **Compare…** on a row compares the version you see with the current one, or the current one with the version before it. Select two queries (Ctrl+click) and choose **Compare…** to compare them with each other.
 
 The comparison window shows the two texts side by side, labelled with name and time, with added, removed and changed lines highlighted.
 

@@ -25,8 +25,15 @@ namespace AkmlSql.Web.Services;
 /// </summary>
 public interface ISnippetStore
 {
-    /// <summary>Return every snippet (built-in + user). Built-ins precede user.</summary>
+    /// <summary>
+    /// Return every snippet (built-in + user). Built-ins precede user. In Team mode the engine holds them, and this, a save and a
+    /// delete throw what it refuses as <see cref="EngineRefusedException"/>, in its words; any other failure is the link or this browser
+    /// (<see cref="Failure"/>; UI test 2026-12-29, PO-2).
+    /// </summary>
     Task<IReadOnlyList<WebSnippet>> ListAsync();
+
+    /// <summary>The words for what a call of this store threw.</summary>
+    string Failure(Exception exception) => exception.Message;
 
     /// <summary>Spec 042 (FR-066): the snippets of one database kind - the built-ins of that kind and the user's own that carry it.</summary>
     Task<IReadOnlyList<WebSnippet>> ListAsync(DatabaseKind kind);
@@ -51,6 +58,9 @@ public interface ISnippetStore
     /// list (completion) drops it and reads the store again.
     /// </summary>
     event Action? Changed;
+
+    /// <summary>Raises <see cref="Changed"/> after the team's snippets were changed past this store (published, or removed from the team).</summary>
+    void NotifyChanged() { }
 }
 
 /// <summary>Snippet shape used by the web edition. Matches the engine's `Snippet` POCO shape (JSON-compatible) so future engine round-trips are byte-for-byte.</summary>
@@ -109,6 +119,11 @@ internal sealed class SnippetStore : ISnippetStore
 
     /// <inheritdoc />
     public event Action? Changed;
+
+    public void NotifyChanged() => Changed?.Invoke();
+
+    public string Failure(Exception exception) =>
+        IsTeam && exception is not (UnansweredException or EngineRefusedException or IOException or JsonException or Microsoft.JSInterop.JSException) ? "Can't reach the AKML server." : exception.Message;
 
     public SnippetStore(IIndexedDbAdapter store) : this(store, null) { }
 
@@ -182,9 +197,14 @@ internal sealed class SnippetStore : ISnippetStore
         var json = JsonSerializer.Serialize(snippet);
         if (IsTeam)
         {
-            var response = await _bridge!.SendAsync<SnippetSaveRequest,SnippetSaveResponse>(MessageTypes.SnippetSave,
-                new() { SnippetJson = EngineJson(snippet) }, CancellationToken.None).ConfigureAwait(false);
-            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The snippet could not be saved.");
+            SnippetSaveResponse response;
+            try
+            {
+                response = await _bridge!.SendAsync<SnippetSaveRequest,SnippetSaveResponse>(MessageTypes.SnippetSave,
+                    new() { SnippetJson = EngineJson(snippet) }, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (LostAnswer.Unanswered(ex)) { throw LostAnswer.Of(LostAnswer.OfSnippetSave, ex); }
+            if (!response.Success) throw new EngineRefusedException(response.ErrorMessage ?? "The snippet could not be saved.");
             Changed?.Invoke(); return;
         }
 
@@ -224,9 +244,14 @@ internal sealed class SnippetStore : ISnippetStore
 
         if (IsTeam)
         {
-            var response = await _bridge!.SendAsync<SnippetDeleteRequest,SnippetDeleteResponse>(MessageTypes.SnippetDelete,
-                new() { SnippetId = id }, CancellationToken.None).ConfigureAwait(false);
-            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The snippet could not be deleted.");
+            SnippetDeleteResponse response;
+            try
+            {
+                response = await _bridge!.SendAsync<SnippetDeleteRequest,SnippetDeleteResponse>(MessageTypes.SnippetDelete,
+                    new() { SnippetId = id }, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (LostAnswer.Unanswered(ex)) { throw LostAnswer.Of(LostAnswer.OfSnippetDelete, ex); }
+            if (!response.Success) throw new EngineRefusedException(response.ErrorMessage ?? "The snippet could not be deleted.");
             Changed?.Invoke(); return;
         }
 
@@ -251,21 +276,23 @@ internal sealed class SnippetStore : ISnippetStore
 
     /// <summary>
     /// True iff the bridge is open AND the engine advertises the
-    /// `snippets.write` capability.
+    /// `snippets.write` capability. UI test 2026-12-29, RT-14: not after Team mode was turned off. The engine then keeps the owner's
+    /// snippets for the next time, and this browser's older copy replaced them.
     /// </summary>
     private bool IsBridgeSnippetWriteAvailable() =>
         _bridge != null &&
         _bridge.State == BridgeState.Open &&
+        _bridge.TeamMode != TeamStates.Off &&
         Array.IndexOf(_bridge.EngineCapabilities, CapabilitySnippetsWrite) >= 0;
 
     private async Task<IReadOnlyList<WebSnippet>> ListTeamAsync()
     {
         var result = new List<WebSnippet>();
-        foreach (var kind in new[] { 0, 1 })
+        var replies = await Task.WhenAll(new[] { 0, 1 }.Select(kind => _bridge!.SendAsync<SnippetListRequest,SnippetListResponse>(MessageTypes.SnippetList,
+            new() { Kind = kind, IncludeContent = true }, CancellationToken.None))).ConfigureAwait(false);   // together: the popup may wait for them (CB-5)
+        for (var kind = 0; kind < replies.Length; kind++)
         {
-            var reply = await _bridge!.SendAsync<SnippetListRequest,SnippetListResponse>(MessageTypes.SnippetList,
-                new() { Kind = kind, IncludeContent = true }, CancellationToken.None).ConfigureAwait(false);
-            foreach (var entry in reply.Snippets)
+            foreach (var entry in replies[kind].Snippets)
             {
                 if (entry.SnippetJson == null) continue;
                 var item = JsonSerializer.Deserialize<WebSnippet>(entry.SnippetJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });

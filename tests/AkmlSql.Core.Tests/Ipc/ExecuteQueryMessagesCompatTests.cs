@@ -131,6 +131,11 @@ public class ExecuteQueryMessagesCompatTests
         // Position, not length: spec 042 appended ReadOnlyReason (12) after BatchIndex (11).
         Assert.True(set.Length >= 12);
         Assert.Equal(4, System.Convert.ToInt32(set[11]));
+
+        // UI test 2026-12-29, ER-2: CutBySize (14) after DefaultsKnown (13); a set from an older engine was cut at the row limit.
+        set = MessagePackSerializer.Deserialize<object[]>(MessagePackSerializer.Serialize(new ExecuteResultSet { CutBySize = true }));
+        Assert.Equal(true, set[14]);
+        Assert.False(MessagePackSerializer.Deserialize<ExecuteResultSet>(MessagePackSerializer.Serialize(new LegacyExecuteResultSet { Truncated = true })).CutBySize);
     }
 
     [Fact]

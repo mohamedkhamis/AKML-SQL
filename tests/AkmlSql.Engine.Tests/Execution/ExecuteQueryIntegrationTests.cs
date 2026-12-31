@@ -519,6 +519,22 @@ public sealed class ExecuteQueryIntegrationTests
         Assert.True(capped.ResultSets[0].Truncated);
         Assert.Equal("(3 rows returned; more exist)", capped.Messages.Single());
         Assert.Equal(10, capped.MessageDetails.Single().RowCount);
+        Assert.False(capped.ResultSets[0].CutBySize);
+    }
+
+    /// <summary>UI test 2026-12-29, ER-2: 491 of 900 rows with a limit of 1,000. Raising the limit gave the same 491 rows.</summary>
+    [SkippableFact]
+    public async Task A_set_cut_by_the_size_of_the_reply_says_so()
+    {
+        Skip.IfNot(TryReachLocalSql(), "No local SQL Server reachable on (local)/tempdb.");
+        var (t, sid) = await ConnectedAsync();
+
+        var r = await RunAsync(t, sid, "SELECT TOP (900) REPLICATE('x', 8000) a, REPLICATE('y', 8000) b, REPLICATE('z', 8000) c, REPLICATE('w', 8000) d FROM sys.all_objects;", 1, maxRows: 1000);
+
+        var set = Assert.Single(r.ResultSets);
+        Assert.True(set.Truncated);
+        Assert.InRange(set.Rows.Length, 1, 899);
+        Assert.True(set.CutBySize);
     }
 
     [SkippableFact]

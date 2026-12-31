@@ -1,4 +1,5 @@
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Text;
 using AkmlSql.Web.Services;
 
 namespace AkmlSql.Web.Tests.Library;
@@ -17,11 +18,21 @@ internal sealed class FakeLibrary : ILibraryService
 
     public List<object> Requests { get; } = new();
 
+    /// <summary>UI test 2026-12-29 (AD-50): while set, a read waits for it (a slow link).</summary>
+    public TaskCompletionSource? Gate { get; set; }
+
+    /// <summary>UI test 2026-12-29 (LQ-2): what one read waits for, so that two answers can cross; its answer is that of the time it was asked.</summary>
+    public Func<LibraryRequest, Task?>? Hold { get; set; }
+
     public FolderGrantDto[] Grants { get; set; } = Array.Empty<FolderGrantDto>();
+
+    /// <summary>Overrides the answer about who has access (null: the library's own).</summary>
+    public Func<FolderGrantsRequest, FolderGrantsResponse?>? GrantsAnswer { get; set; }
 
     public Task<FolderGrantsResponse> GrantsAsync(FolderGrantsRequest request)
     {
         Requests.Add(request);
+        if (GrantsAnswer?.Invoke(request) is { } answer) return Task.FromResult(answer);
         if (request.Action == "set") Grants = request.Grants;
         return Task.FromResult(new FolderGrantsResponse { Ok = true, Grants = Grants });
     }
@@ -34,11 +45,26 @@ internal sealed class FakeLibrary : ILibraryService
 
     public HashSet<string> Deleted { get; } = new();
 
+    /// <summary>UI test 2026-12-29 (LQ-20): when Recently deleted says its items were deleted; null as from an older engine.</summary>
+    public DateTimeOffset? DeletedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>While set, a write waits for it (a slow link).</summary>
+    public TaskCompletionSource? ActGate { get; set; }
+
     /// <summary>Another user's library a reviewer may read: user id → its queries (in that user's own root).</summary>
     public Dictionary<string, List<QueryDto>> Reviewed { get; } = new();
 
+    /// <summary>False: the user under review never opened Saved queries, so the engine has no root folder of theirs.</summary>
+    public bool ReviewedHasRoot { get; set; } = true;
+
+    /// <summary>Overrides the answer to an import (null: the library's own).</summary>
+    public Func<IReadOnlyList<ImportFileDto>, LibraryActionResponse?>? ImportAnswer { get; set; }
+
     /// <summary>Overrides the answer to a write (null: the library's own).</summary>
     public Func<LibraryActionRequest, LibraryActionResponse?>? ActAnswer { get; set; }
+
+    /// <summary>Overrides the answer to a read (null: the library's own).</summary>
+    public Func<LibraryRequest, LibraryResponse?>? ReadAnswer { get; set; }
 
     public List<IReadOnlyList<ImportFileDto>> Imports { get; } = new();
 
@@ -74,13 +100,29 @@ internal sealed class FakeLibrary : ILibraryService
         ConnectionUsable = q.ConnectionUsable,
     };
 
+    private QueryHeaderDto DeletedHeader(QueryDto q)
+    {
+        var header = Header(q);
+        header.DeletedUtc = DeletedAt;
+        return header;
+    }
+
     private IEnumerable<QueryDto> Live => Queries.Where(q => !Deleted.Contains(q.Id) && !Deleted.Contains(q.FolderId));
 
-    public Task<LibraryResponse> ReadAsync(LibraryRequest request)
+    public async Task<LibraryResponse> ReadAsync(LibraryRequest request)
     {
-        Requests.Add(request);
+        var reply = await AnswerAsync(request);
+        if (Hold?.Invoke(request) is { } wait) await wait;
+        return reply;
+    }
+
+    private Task<LibraryResponse> AnswerAsync(LibraryRequest request)
+    {
+        lock (Requests) Requests.Add(request);
+        if (ReadAnswer?.Invoke(request) is { } answer) return Task.FromResult(answer);
         if (request.ForUserId != null) return Task.FromResult(Review(request));
-        LibraryResponse reply = request.Action switch
+        LibraryResponse reply;
+        lock (Queries) reply = request.Action switch   // two saves can run at once
         {
             LibraryReadActions.Tree => new()
             {
@@ -88,7 +130,7 @@ internal sealed class FakeLibrary : ILibraryService
                 Folders = Folders.Where(f => !Deleted.Contains(f.Id)).ToArray(),
                 Queries = Live.Select(q => Header(q)).ToArray(),
             },
-            LibraryReadActions.Search => Search(Live, request.Text),
+            LibraryReadActions.Search => Search(Live, request.Text, request.Limit),
             LibraryReadActions.Get => Live.FirstOrDefault(q => q.Id == request.QueryId) is { } q
                 ? new() { Ok = true, Query = q }
                 : new() { Ok = false, Message = "The saved query or folder was not found." },
@@ -98,12 +140,15 @@ internal sealed class FakeLibrary : ILibraryService
             {
                 Ok = true,
                 // The engine's Deleted listing keeps a folder's kind and the caller's access (an administrator reads Owner).
-                Folders = Folders.Where(f => Deleted.Contains(f.Id)).Select(f => new FolderDto { Id = f.Id, Name = f.Name, ParentId = f.ParentId, Kind = f.Kind, OwnerUserId = f.OwnerUserId, Access = f.Access, DeletedUtc = DateTimeOffset.UtcNow }).ToArray(),
-                Queries = Queries.Where(q => Deleted.Contains(q.Id)).Select(q => Header(q)).ToArray(),
+                Folders = Folders.Where(f => Deleted.Contains(f.Id)).Select(f => new FolderDto { Id = f.Id, Name = f.Name, ParentId = f.ParentId, Kind = f.Kind, OwnerUserId = f.OwnerUserId, Access = f.Access, DeletedUtc = DeletedAt ?? DateTimeOffset.UtcNow, QueryCount = f.QueryCount, SubfolderCount = f.SubfolderCount, DeletedEarlierCount = f.DeletedEarlierCount }).ToArray(),
+                Queries = Queries.Where(q => Deleted.Contains(q.Id) && !Deleted.Contains(q.FolderId)).Select(DeletedHeader).ToArray(),
             },
+            LibraryReadActions.GetDeleted => Queries.FirstOrDefault(q => q.Id == request.QueryId && Deleted.Contains(q.Id)) is { } gone
+                ? new() { Ok = true, Query = new QueryDto { Id = gone.Id, FolderId = gone.FolderId, Name = gone.Name, SqlText = gone.SqlText, Version = gone.Version, DeletedUtc = DeletedAt } }
+                : new() { Ok = false, Message = "This query is no longer in Recently deleted." },
             _ => new() { Ok = false, Message = "Unknown." },
         };
-        return Task.FromResult(reply);
+        return Gate is { } gate ? gate.Task.ContinueWith(_ => reply, TaskScheduler.Default) : Task.FromResult(reply);
     }
 
     private LibraryResponse Review(LibraryRequest request)
@@ -113,29 +158,31 @@ internal sealed class FakeLibrary : ILibraryService
         var root = new FolderDto { Id = "root-" + request.ForUserId, Name = "My queries", OwnerUserId = request.ForUserId!, Access = FolderAccessLevels.Review };
         return request.Action switch
         {
-            LibraryReadActions.Tree => new() { Ok = true, Folders = new[] { root }, Queries = theirs.Select(q => Header(q)).ToArray() },
+            LibraryReadActions.Tree => new() { Ok = true, Folders = ReviewedHasRoot ? new[] { root } : Array.Empty<FolderDto>(), Queries = theirs.Select(q => Header(q)).ToArray() },
             LibraryReadActions.Get => theirs.FirstOrDefault(q => q.Id == request.QueryId) is { } q ? new() { Ok = true, Query = q } : new() { Ok = false },
-            LibraryReadActions.Search => Search(theirs, request.Text),
+            LibraryReadActions.Search => Search(theirs, request.Text, request.Limit),
             LibraryReadActions.Versions => new() { Ok = true, Versions = theirs.Where(q => q.Id == request.QueryId).Select(Version).ToArray() },
             _ => new() { Ok = true },
         };
     }
 
-    private static LibraryResponse Search(IEnumerable<QueryDto> queries, string? text)
+    private static LibraryResponse Search(IEnumerable<QueryDto> queries, string? text, int limit)
     {
         var t = text?.Trim() ?? string.Empty;
         var hits = queries.Where(q => q.Name.Contains(t, StringComparison.OrdinalIgnoreCase) || q.SqlText.Contains(t, StringComparison.OrdinalIgnoreCase)
                                       || (q.Description?.Contains(t, StringComparison.OrdinalIgnoreCase) ?? false))
             .Select(q => Header(q, q.SqlText.Split('\n').FirstOrDefault(l => l.Contains(t, StringComparison.OrdinalIgnoreCase)) ?? q.Name))
             .ToArray();
-        return new LibraryResponse { Ok = true, Queries = hits, Total = hits.Length };
+        return new LibraryResponse { Ok = true, Queries = hits.Take(limit > 0 ? limit : 50).ToArray(), Total = hits.Length };
     }
 
     public Task<LibraryActionResponse> ActAsync(LibraryActionRequest request)
     {
-        Requests.Add(request);
+        lock (Requests) Requests.Add(request);
         if (ActAnswer?.Invoke(request) is { } answer) return Task.FromResult(answer);
-        return Task.FromResult(Act(request));
+        LibraryActionResponse reply;
+        lock (Queries) reply = Act(request);
+        return ActGate is { } gate ? gate.Task.ContinueWith(_ => reply, TaskScheduler.Default) : Task.FromResult(reply);
     }
 
     private LibraryActionResponse Act(LibraryActionRequest r)
@@ -151,9 +198,14 @@ internal sealed class FakeLibrary : ILibraryService
                 return Ok(saved);
             }
             case LibraryActions.Save when query != null:
+                // As the engine (LQ-10): what changes nothing is no version and no conflict.
+                if (SavedQueryText.SameText(r.SqlText ?? query.SqlText, query.SqlText) && (r.Name ?? query.Name) == query.Name
+                    && (r.Description ?? query.Description ?? string.Empty) == (query.Description ?? string.Empty)) return Ok(query);
                 if (r.BaseVersion != query.Version && !r.Force)
                     return new LibraryActionResponse { Ok = false, Status = LibraryStatuses.Conflict, CurrentVersion = query.Version, Message = "Saved meanwhile." };
                 query.SqlText = r.SqlText ?? query.SqlText;
+                query.Name = r.Name ?? query.Name;
+                if (r.Description != null) query.Description = r.Description.Length == 0 ? null : r.Description;
                 query.Version++;
                 Versions[query.Id].Add(Version(query));
                 return Ok(query);
@@ -170,7 +222,7 @@ internal sealed class FakeLibrary : ILibraryService
                 return Ok(query);
             case LibraryActions.Restore:
                 Deleted.Remove(r.QueryId ?? r.FolderId ?? string.Empty);
-                return query != null ? Ok(query) : new LibraryActionResponse { Ok = true };
+                return query != null ? Ok(query) : new LibraryActionResponse { Ok = true, Folder = Folders.FirstOrDefault(f => f.Id == r.FolderId) };
             case LibraryActions.Purge:
                 Deleted.Remove(r.QueryId ?? r.FolderId ?? string.Empty);
                 Queries.RemoveAll(q => q.Id == r.QueryId);
@@ -206,9 +258,10 @@ internal sealed class FakeLibrary : ILibraryService
     public Task<LibraryActionResponse> ImportAsync(string? folderId, IReadOnlyList<ImportFileDto> files)
     {
         Imports.Add(files);
+        if (ImportAnswer?.Invoke(files) is { } answer) return Task.FromResult(answer);
         foreach (var f in files) Add(Path.GetFileNameWithoutExtension(f.Name), f.Content, folderId ?? RootId);
         return Task.FromResult(new LibraryActionResponse { Ok = true, Imported = files.Count });
     }
 
-    public IEnumerable<T> Sent<T>() => Requests.OfType<T>();
+    public IEnumerable<T> Sent<T>() { lock (Requests) return Requests.OfType<T>().ToArray(); }
 }

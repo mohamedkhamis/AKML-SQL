@@ -41,6 +41,22 @@ public sealed class AiPanelTests
         Assert.Equal("settings/ai-assistance", empty.QuerySelector("a")!.GetAttribute("href"));
     }
 
+    /// <summary>UI test 2026-12-29: the panel stays behind Chat, where another agent can be chosen or the last one be gone.</summary>
+    [Fact]
+    public void Back_in_front_of_Chat_it_reads_the_agent_again()
+    {
+        var preference = new FakeAiPreference("");
+        using var ctx = NewCtx(provider: "", capable: true);
+        ctx.Services.AddSingleton<IAiPreference>(preference);
+        var cut = ctx.Render<AiPanel>(p => p.Add(x => x.Shown, false));
+        Assert.Single(cut.FindAll("[data-testid=ai-empty]"));
+
+        preference.SetActiveAsync("ollama");
+        cut.Render(p => p.Add(x => x.Shown, true));
+
+        cut.WaitForAssertion(() => Assert.Contains("Explain", cut.Find(".akml-ai-buttons").TextContent));
+    }
+
     [Fact]
     public void CapableProvider_ShowsFiveActions()
     {

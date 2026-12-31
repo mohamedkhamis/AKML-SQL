@@ -235,6 +235,10 @@ it. Three Team states, stored in `team.db`:
 - **Sweeper.** Every 15 s it ends sessions past their idle or maximum time.
 - **Running statements count as activity.** A session with a running statement is not idle (FR-012). The sweeper
   asks the connection registry whether any engine session owned by that sign-in session has a running query.
+- **What the page sends by itself does not** (as built after the UI test of 2026-12-29, SI-21). The schema check every 30 s
+  kept a connected session alive for its whole maximum time. The page reports keys and clicks with `Ping` instead, and the
+  sweeper warns a minute before the end (ipc-team.md §4.7). Nor does what an open page reads anew after an administrator's
+  change (CD-4): the engine goes by the 15 seconds after its notice, not by a list of requests.
 - **Ending a session** (sign-out, revoke, disable, delete, password change by an administrator or the user, policy
   change) does two things:
   1. It closes that session's bridge connections. `BridgeConnection` gains a lookup by sign-in session id, next to
@@ -547,7 +551,9 @@ editor's text-with-baseline model (spec 041).
     sections FR-050 names: General, Editor, Format, Queries and Code analysis. AI and Layout stay per browser.
   - It is stored with `Preferences` (271) under the key `settings`, with `updatedUtc`.
   - At sign-in the browser pulls it and imports it when it is newer than its last sync.
-  - On any change it pushes after 2 s of quiet. The whole document is last-writer-wins.
+  - On any change it pushes after 2 s of quiet: only the settings that were changed, which the engine merges into the
+    stored document, so the last writer wins per setting (owner decision 2026-12-30 after the UI test of 2026-12-29,
+    ST-1; before, the whole document was last-writer-wins and a page left open put old values back).
 - **Styles and snippets** stay on the engine, where they already live. In Team mode the engine keeps one
   `ProfileManager` and one `SnippetRequestHandler` per user, cached in an LRU of 50. Each has the user's own folder
   as its personal or custom folder and `team\shared\…` as its team folder. The existing profile and snippet

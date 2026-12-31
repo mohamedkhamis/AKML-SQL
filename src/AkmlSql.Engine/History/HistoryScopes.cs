@@ -1,3 +1,5 @@
+using AkmlSql.Core.Ipc.Messages;
+
 namespace AkmlSql.Engine.History;
 
 /// <summary>
@@ -30,7 +32,7 @@ public static class HistoryTeamTexts
     public const string ReviewReadOnly = "Another user's history is read-only.";
 
     /// <summary>An entry that is not the caller's (and not reviewable): it does not exist for them.</summary>
-    public const string NotFound = "Entry not found";
+    public const string NotFound = HistoryActions.NotFound;
 
     /// <summary>Export to a file and SSMS's open-state reconciliation are for the engine's own machine, never a browser.</summary>
     public const string NotFromBrowser = "This history action isn't available from a browser.";

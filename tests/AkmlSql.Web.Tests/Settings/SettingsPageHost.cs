@@ -35,8 +35,10 @@ internal sealed class SettingsPageHost : IDisposable
         public Task<DisconnectResult> DisconnectSessionAsync(SqlSessionState session, bool release, CancellationToken ct)
         {
             DisconnectedSessions.Add(session);
-            return Task.FromResult(new DisconnectResult(true, false, null));
+            return Task.FromResult(new DisconnectResult(DisconnectWarning == null, false, DisconnectWarning));
         }
+        /// <summary>What a Disconnect the engine did not confirm says.</summary>
+        public string? DisconnectWarning { get; set; }
         public string? ServerVersionText { get; set; }
 
         /// <summary>Spec 042 (FR-106): every request to forget a remembered PostgreSQL password, in order.</summary>
@@ -66,6 +68,22 @@ internal sealed class SettingsPageHost : IDisposable
             SqlForgets.Add((server, login));
             if (OnForget != null) await OnForget();
             return ForgetAnswer;
+        }
+
+        /// <summary>UI test 2026-12-29 (CN-2): every target connected, in order.</summary>
+        public List<ConnectionTarget> Targets { get; } = new();
+
+        public string? ConnectError { get; set; }
+
+        /// <summary>UI test 2026-12-29 (CN-13): what a connect is refused with, by its target; null lets it through.</summary>
+        public Func<ConnectionTarget, string?>? Refusal { get; set; }
+
+        public async Task<ConnectResult> ConnectAsync(ConnectionTarget target, CancellationToken ct)
+        {
+            Targets.Add(target);
+            if ((ConnectError ?? Refusal?.Invoke(target)) is { } refused) return new ConnectResult(false, refused);
+            var (ok, error) = await ConnectAsync(target.Server, target.Database, target.WindowsAuth, target.User, target.Password, ct);
+            return new ConnectResult(ok, error);
         }
 
         public Task<(bool Ok, string? Error)> ConnectAsync(string server, string database, bool windowsAuth, string? user, string? password, CancellationToken ct)

@@ -66,6 +66,20 @@ public sealed class SharedFolderAccessTests : IDisposable
         if (access == null) Assert.Equal(LibraryStatuses.NotFound, saved.Status);
     }
 
+    /// <summary>UI test 2026-12-29, LQ-20: a deleted shared query is read by those who can restore it, not by viewers.</summary>
+    [Theory]
+    [InlineData("owner", true)]
+    [InlineData("editor", true)]
+    [InlineData("admin", true)]
+    [InlineData("viewer", false)]
+    [InlineData("none", false)]
+    public void A_deleted_shared_query_is_read_by_those_whose_recently_deleted_shows_it(string who, bool reads)
+    {
+        Assert.True(Act("editor", new LibraryActionRequest { Action = LibraryActions.Delete, QueryId = Query }).Ok);
+        Assert.Equal(reads, _library.Deleted(Who(who), null).Queries.Any(q => q.Id == Query));
+        Assert.Equal(reads, _library.GetDeleted(Who(who), null, Query).Ok);
+    }
+
     [Theory]
     [InlineData("Revenue")]
     [InlineData("margin")]
@@ -113,6 +127,63 @@ public sealed class SharedFolderAccessTests : IDisposable
         var versions = _library.Versions(Who("viewer"), null, Query).Versions;
         Assert.Equal(new[] { "test-owner", "test-editor", "test-owner" }, versions.Select(v => v.SavedBy));
         Assert.Equal("SELECT 2;", _library.GetVersion(Who("viewer"), null, Query, 2).Versions.Single().SqlText);
+    }
+
+    /// <summary>UI test 2026-12-29, LQ-16: a rename made the person who renamed the author of the text, for good at the next save.</summary>
+    [Fact]
+    public void A_rename_leaves_who_wrote_the_text_and_when()
+    {
+        _kit.Advance(TimeSpan.FromMinutes(5));
+        var written = _kit.Now;
+        Assert.True(Act("editor", new LibraryActionRequest { Action = LibraryActions.Save, QueryId = Query, SqlText = "SELECT 2;", BaseVersion = 1 }).Ok);
+        _kit.Advance(TimeSpan.FromMinutes(5));
+
+        var renamed = Act("owner", new LibraryActionRequest { Action = LibraryActions.Rename, QueryId = Query, Name = "Revenue by month" });
+
+        Assert.Equal("Revenue by month", renamed.Query!.Name);
+        Assert.Equal(("test-editor", written), (renamed.Query.ModifiedBy, renamed.Query.ModifiedUtc));
+        void VersionTwoIsTheEditors()
+        {
+            var two = _library.Versions(Who("viewer"), null, Query).Versions.Single(v => v.Version == 2);
+            Assert.Equal(("test-editor", written), (two.SavedBy, two.SavedUtc));
+        }
+        VersionTwoIsTheEditors();
+        _kit.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(Act("owner", new LibraryActionRequest { Action = LibraryActions.Save, QueryId = Query, SqlText = "SELECT 3;", BaseVersion = 2 }).Ok);
+        VersionTwoIsTheEditors();
+    }
+
+    /// <summary>UI test 2026-12-29, LQ-12: only who can restore the query is told that it was deleted.</summary>
+    [Fact]
+    public void Who_may_restore_a_deleted_shared_query_is_told_so_and_nobody_else()
+    {
+        Assert.True(Act("owner", new LibraryActionRequest { Action = LibraryActions.DeleteFolder, FolderId = Shared }).Ok);
+        LibraryActionResponse Save(string who) =>
+            Act(who, new LibraryActionRequest { Action = LibraryActions.Save, QueryId = Query, SqlText = "SELECT 2;", BaseVersion = 1 });
+
+        foreach (var who in new[] { "owner", "editor", "admin" })
+        {
+            Assert.Equal((LibraryStatuses.NotFound, "This saved query was deleted, and so was the folder Reports it was in. You can restore the folder from Recently deleted on the Saved queries page."),
+                (Save(who).Status, Save(who).Message));
+            Assert.Contains(_library.Deleted(Who(who), null).Folders, f => f.Name == "Reports");
+        }
+        Assert.Equal((LibraryStatuses.NotFound, LibraryTexts.NotFound), (Save("none").Status, Save("none").Message));
+        Assert.Equal(LibraryTexts.NotFound, _library.Get(Who("none"), null, Query).Message);
+        Assert.Equal(LibraryTexts.NotFound, _library.Get(Who("viewer"), null, Query).Message);
+        Assert.DoesNotContain(_library.Deleted(Who("viewer"), null).Folders, f => f.Name == "Reports");
+    }
+
+    /// <summary>UI test 2026-12-29, LQ-10: a colleague's save that changed nothing made everybody else's next save a conflict.</summary>
+    [Fact]
+    public void A_colleagues_save_without_changes_is_no_conflict_for_the_next_saver()
+    {
+        Assert.True(Act("editor", new LibraryActionRequest { Action = LibraryActions.Save, QueryId = Query, SqlText = "SELECT 048 AS sharedneedle;", BaseVersion = 1 }).Ok);
+
+        var saved = Act("owner", new LibraryActionRequest { Action = LibraryActions.Save, QueryId = Query, SqlText = "SELECT 2;", BaseVersion = 1 });
+
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Equal(2, saved.Query!.Version);
+        Assert.Equal(new[] { "test-owner", "test-owner" }, _library.Versions(Who("viewer"), null, Query).Versions.Select(v => v.SavedBy));
     }
 
     [Theory]

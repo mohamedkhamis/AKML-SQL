@@ -72,9 +72,7 @@ public sealed class SecretLeakScanTests
             StatementText = "SELECT 1; -- Password='" + shared + "'", Details = JsonSerializer.Serialize(new { Password = temporary, SessionToken = signin.SessionToken, Passphrase = "backup passphrase long", safe = "kept" }) });
         var audit = Send<AuditSearchRequest,AuditSearchResponse>(MessageTypes.AuditSearchRequest, new() { ForExport = true, Limit = 1000 });
         Assert.NotEmpty(audit.Entries);
-        var csvType = typeof(TeamPermissions).Assembly.GetType("AkmlSql.Core.Team.AuditCsv");
-        Assert.NotNull(csvType);
-        var csv = (string)csvType!.GetMethod("Build")!.Invoke(null, new object[] { audit.Entries, Array.Empty<DirectoryUserDto>() })!;
+        var csv = AuditCsv.Build(audit.Entries, Array.Empty<DirectoryUserDto>());
         var text = new List<string>(responses) { csv, logs.Read() };
         Assert.Contains("Team mode turned on", logs.Read());
         foreach (var db in new[] { h.Kit.Location.TeamDbPath, h.Kit.Location.AuditDbPath })

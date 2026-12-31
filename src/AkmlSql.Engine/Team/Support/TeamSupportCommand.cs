@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -71,19 +72,33 @@ public sealed class TeamSupportCommand
 
     public const string InputEncodingText = "Standard input is not UTF-8 text. Supply the password and the passphrase as UTF-8.";
 
-    public const string Usage =
-        "Usage:\n" +
-        "  AkmlSql.Engine team status [--config <path>]\n" +
-        "  AkmlSql.Engine team on --owner <name> [--display <name>] [--config <path>]   (password, then passphrase, on standard input)\n" +
-        "  AkmlSql.Engine team off --yes [--config <path>]\n" +
-        "  AkmlSql.Engine team reset-password --user <name> [--config <path>]\n" +
-        "  AkmlSql.Engine team unlock --user <name> [--config <path>]\n" +
-        "  AkmlSql.Engine team restore --file <path> [--yes] [--config <path>]   (passphrase on standard input)";
+    /// <summary>One verb: its line of the usage, the options that take a value and those that stand alone. <paramref name="Needs"/>
+    /// is the option it cannot do without, with what to say when it is missing.</summary>
+    private sealed record Verb(string Name, string Usage, string[] Values, string[] Flags, (string Option, string Text)? Needs = null);
+
+    private static readonly Verb[] Verbs =
+    {
+        new("status", "[--config <path>]", new[] { "--config" }, Array.Empty<string>()),
+        new("on", "[--owner <name> [--display <name>]] [--config <path>]   (password on standard input; the first time --owner too, and the passphrase after the password)",
+            new[] { "--owner", "--display", "--config" }, Array.Empty<string>()),
+        new("off", "--yes [--config <path>]", new[] { "--config" }, new[] { "--yes" }),
+        new("reset-password", "--user <name> [--config <path>]", new[] { "--user", "--config" }, Array.Empty<string>(),
+            ("--user", "Name the account with --user <name>.")),
+        new("unlock", "--user <name> [--config <path>]", new[] { "--user", "--config" }, Array.Empty<string>(),
+            ("--user", "Name the account with --user <name>.")),
+        new("restore", "--file <path> [--yes] [--config <path>]   (passphrase on standard input)", new[] { "--file", "--config" }, new[] { "--yes" },
+            ("--file", "Give the backup file with --file <path>.")),
+    };
+
+    public static readonly string Usage = "Usage:\n" + string.Join("\n", Verbs.Select(UsageLine));
+
+    private const string PassphraseOrDamageText = "The passphrase is not correct or the backup file is damaged. Nothing was changed.";
+
+    // UI test 2026-12-29, CC-3: said only when the passphrase opened a part of the file.
+    private const string DamagedText = "The passphrase is correct, but the backup file is damaged and cannot be restored. Nothing was changed. " +
+        "Copy the file again from where it was made, or use another backup.";
 
     private const string TemporaryAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-
-    /// <summary>The verbs that open the Team store (<c>restore</c> replaces it instead).</summary>
-    private static readonly string[] StoreVerbs = { "status", "on", "off", "reset-password", "unlock" };
 
     private readonly TextReader _in;
     private readonly TextWriter _out;
@@ -92,18 +107,21 @@ public sealed class TeamSupportCommand
     private readonly IServiceControl _service;
     private readonly Func<string> _windowsAccount;
     private readonly Func<(IKeyProtector Master, IKeyProtector Backup)> _restoreProtectors;
+    private readonly string _currentFolder;
     private bool _inputStarted;
 
     /// <param name="open">Opens the Team services for a <c>--config</c> path (null: the service's default).</param>
+    /// <param name="currentFolder">The folder the command was started in (null: the process's own).</param>
     public TeamSupportCommand(TextReader stdin, TextWriter stdout, TextWriter stderr, Func<string?, TeamServices> open,
         IServiceControl service, Func<string>? windowsAccount = null,
-        Func<(IKeyProtector Master, IKeyProtector Backup)>? restoreProtectors = null)
+        Func<(IKeyProtector Master, IKeyProtector Backup)>? restoreProtectors = null, string? currentFolder = null)
     {
         _in = stdin;
         _out = stdout;
         _err = stderr;
         _open = open;
         _service = service;
+        _currentFolder = currentFolder ?? Environment.CurrentDirectory;
         _windowsAccount = windowsAccount ?? (() => Environment.UserDomainName + "\\" + Environment.UserName);
         _restoreProtectors = restoreProtectors ?? (() => OperatingSystem.IsWindows()
             ? (new DpapiMachineKeyProtector(TeamSecretVault.MasterKeyEntropy), new DpapiMachineKeyProtector(BackupKeyStore.Entropy))
@@ -165,19 +183,30 @@ public sealed class TeamSupportCommand
 
     private async Task<int> RunVerbAsync(string[] args)
     {
-        if (args.Length == 0) return UsageError();
-        var verb = args[0];
-        var options = ParseOptions(args.Skip(1).ToArray());
-        if (verb == "restore") return await RestoreAsync(options).ConfigureAwait(false);
         // Asking how the tool is used needs no elevation: only a verb the tool has opens the store, and with it asks the ACL.
-        if (!StoreVerbs.Contains(verb, StringComparer.Ordinal)) return UsageError();
+        if (args.Length == 0 || Verbs.FirstOrDefault(v => v.Name == args[0]) is not { } verb)
+        {
+            _err.WriteLine(Usage);
+            return 1;
+        }
+        // UI test 2026-12-29, AD-47: before anything is opened. An option that was dropped without a word meant, for a mistyped
+        // --config, that the command changed the installed service's store.
+        if (ParseOptions(verb, args.AsSpan(1), out var options) is { } problem) return Misused(verb, problem);
+        if (verb.Name == "restore") return await RestoreAsync(verb, options).ConfigureAwait(false);
 
         TeamServices team;
+        var config = options.GetValueOrDefault("--config");
         try
         {
-            team = _open(options.GetValueOrDefault("--config"));
+            team = _open(config);
             RequireAccess(team.Location);
+            // Asked after the ACL: Windows calls a file missing that this account may not see.
+            if (config != null && !File.Exists(config)) return Misused(verb, "The config file was not found: " + Path.GetFullPath(config));
             team.Mode.Refresh();
+        }
+        catch (Exception ex) when (config != null && (ex is ArgumentException or NotSupportedException or PathTooLongException))
+        {
+            return Misused(verb, $"The config file (--config) cannot be used: {config}");
         }
         catch (Exception ex) when (IsAccessDenied(ex))
         {
@@ -187,14 +216,14 @@ public sealed class TeamSupportCommand
 
         try
         {
-            return verb switch
+            return verb.Name switch
             {
                 "status" => Status(team),
-                "on" => await OnAsync(team, options).ConfigureAwait(false),
+                "on" => await OnAsync(team, verb, options).ConfigureAwait(false),
                 "off" => await OffAsync(team, options).ConfigureAwait(false),
                 "reset-password" => ResetPassword(team, options),
                 "unlock" => Unlock(team, options),
-                _ => UsageError(),
+                _ => throw new InvalidOperationException("No such verb: " + verb.Name),
             };
         }
         catch (Exception ex) when (IsAccessDenied(ex))
@@ -223,14 +252,14 @@ public sealed class TeamSupportCommand
         var admins = users.Where(u => u.IsActive && u.RoleIds.Contains(BuiltInRoles.Administrator))
             .Select(u => u.Username).OrderBy(n => n, StringComparer.OrdinalIgnoreCase);
         _out.WriteLine("Administrators: " + string.Join(", ", admins));
-        _out.WriteLine("Last backup: " + (LastBackup(team) ?? "never"));
+        _out.WriteLine("Last backup: " + (LastBackup(team) is { } last ? Stamp(last) : "never"));
         Audit(team, "status", null);
         return 0;
     }
 
-    private async Task<int> RestoreAsync(Dictionary<string, string> options)
+    private async Task<int> RestoreAsync(Verb verb, Dictionary<string, string> options)
     {
-        if (!options.TryGetValue("--file", out var file) || !Path.IsPathFullyQualified(file)) return UsageError();
+        var file = Path.GetFullPath(options["--file"], _currentFolder);
         var config = options.GetValueOrDefault("--config") ?? TeamStoreLocator.DefaultServiceConfigPath;
         TeamStoreLocation location;
         try
@@ -244,7 +273,17 @@ public sealed class TeamSupportCommand
         }
         catch (UnauthorizedAccessException) { _err.WriteLine(ElevationText); return 5; }
         catch (Exception ex) when (ex is IOException or ArgumentException)
-        { _err.WriteLine("The passphrase is not correct or the backup file is damaged."); return 6; }
+        { return Misused(verb, $"The folder of the config file (--config) cannot be used: {config}\n{ex.Message}"); }
+
+        // UI test 2026-12-29, AD-23: a wrong file name was answered with "the passphrase is not correct", after asking for it.
+        if (CheckArchive(file) is { } wrong) return wrong;
+        if (IsInside(_currentFolder, location.Root))
+        {
+            // Changing this process's own folder would not help: the console window that started it holds the folder too.
+            _err.WriteLine("This command was started inside the Team store, in the folder that a restore replaces: " + _currentFolder);
+            _err.WriteLine($"Nothing was changed. Go to another folder, such as {Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)}, and run the command again with the full path of the backup: --file \"{file}\"");
+            return 1;
+        }
 
         _out.WriteLine("Backup passphrase (standard input):");
         var passphrase = ReadSecret();
@@ -254,18 +293,31 @@ public sealed class TeamSupportCommand
             prepared = RestoreOperation.Prepare(location, file, passphrase);
         }
         catch (NewerBackupSchemaException) { _err.WriteLine("This backup needs a newer AKML SQL build."); return 7; }
+        catch (DamagedBackupException) { _err.WriteLine(DamagedText); return 6; }
         catch (UnauthorizedAccessException) { _err.WriteLine(ElevationText); return 5; }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or CryptographicException or JsonException or FormatException or SqliteException or ArgumentException or OverflowException)
-        { _err.WriteLine("The passphrase is not correct or the backup file is damaged."); return 6; }
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or CryptographicException or JsonException or FormatException or OverflowException)
+        { _err.WriteLine(PassphraseOrDamageText); return 6; }
+        catch (Exception ex) when (ex is IOException or ArgumentException or SqliteException)
+        { _err.WriteLine("The backup could not be unpacked. Nothing was changed. Reason: " + ex.Message); return 6; }
         using (prepared)
         {
-            _out.WriteLine($"Backup: {prepared.Header.CreatedUtc:O} ({prepared.Header.Kind})");
-            _out.WriteLine("Everything in Team mode after this date will be lost, including audit entries.");
+            _out.WriteLine($"Backup: {Stamp(prepared.Header.CreatedUtc)} ({prepared.Header.Kind})");
+            // UI test 2026-12-29, AD-47: a mistyped --config made a new store elsewhere and reported this server as restored.
+            var replaces = Directory.Exists(location.Root);
+            if (!File.Exists(config))
+                _out.WriteLine($"The config file does not exist: {config}\nIf this server already has a Team store, check --config.");
+            _out.WriteLine((replaces ? "This Team store will be replaced: " : "A new Team store will be created: ") + location.Root);
+            if (replaces) _out.WriteLine("Everything in Team mode after this date will be lost, including audit entries.");
             if (!options.ContainsKey("--yes"))
             {
                 _out.WriteLine("Type RESTORE to continue:");
-                if (_in.ReadLine() != "RESTORE") return 1;
+                if (_in.ReadLine() != "RESTORE")
+                {
+                    _err.WriteLine("The answer was not RESTORE, in capital letters. Nothing was changed.");
+                    return 1;
+                }
             }
+            var kept = replaces ? "The previous Team store has been kept." : "Nothing was changed.";
             var restart = false;
             var code = 0;
             try
@@ -278,10 +330,21 @@ public sealed class TeamSupportCommand
                 var protectors = _restoreProtectors();
                 var old = prepared.Apply(protectors.Master, protectors.Backup, passphrase, _windowsAccount());
                 _out.WriteLine(old == null ? "Team store restored." : "Team store restored. Previous store: " + old);
+                // UI test 2026-12-29, AD-45: a folder of one's own is not carried over (RestoreOperation.Apply).
+                _out.WriteLine($"Backups are now kept in {location.DefaultBackupFolder}. To use another folder, choose it in Administration > Backups.");
             }
             catch (Exception ex) when (IsAccessDenied(ex)) { _err.WriteLine(ElevationText); code = 5; }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or TimeoutException or SqliteException)
-            { _err.WriteLine("Restore could not be completed. The previous Team store has been kept."); code = 6; }
+            catch (TeamStoreInUseException)
+            {
+                _err.WriteLine("The Team store could not be replaced, because something still has it open: " + location.Root);
+                _err.WriteLine("Most likely the AKML engine is still running, or a command prompt or File Explorer window is in this folder. " +
+                    "Stop the engine, close those windows, and run the command again. " + kept);
+                code = 6;
+            }
+            catch (TimeoutException)
+            { _err.WriteLine("The AKML service did not stop in time. Stop AkmlSqlWebEngine from Services on this server, and run the command again. " + kept); code = 6; }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or SqliteException)
+            { _err.WriteLine($"Restore could not be completed. {kept} Reason: {ex.Message}"); code = 6; }
             finally
             {
                 if (restart)
@@ -295,7 +358,54 @@ public sealed class TeamSupportCommand
         }
     }
 
-    private async Task<int> OnAsync(TeamServices team, Dictionary<string, string> options)
+    /// <summary>Whether <paramref name="folder"/> is <paramref name="root"/> or below it, whichever way it is written.</summary>
+    private static bool IsInside(string folder, string root)
+    {
+        try { folder = BackupService.CanonicalFolder(folder); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException) { folder = Path.GetFullPath(folder); }
+        return (Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// What is wrong with the file, before the passphrase is asked for: the exit code after saying it, or null for a file that
+    /// begins as a backup does and is all there. 1 for a name that is not a file's, 5 for no access, 6 for a file that is no
+    /// backup or is cut off.
+    /// </summary>
+    private int? CheckArchive(string file)
+    {
+        if (Directory.Exists(file))
+        {
+            _err.WriteLine("That is a folder, not a backup file: " + file);
+            return 1;
+        }
+        try
+        {
+            using var stream = File.OpenRead(file);
+            BackupArchive.CheckLayout(stream);
+            return null;
+        }
+        catch (DamagedBackupException)
+        {
+            _err.WriteLine("This backup file is incomplete or damaged, and cannot be restored: " + file);
+            _err.WriteLine("Copy it again from where it was made, or use another backup.");
+            return 6;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            _err.WriteLine("The backup file was not found: " + file);
+            _err.WriteLine("Give its full path, in quotation marks when it has spaces.");
+            return 1;
+        }
+        catch (UnauthorizedAccessException) { _err.WriteLine(ElevationText); return 5; }
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or JsonException or FormatException)
+        {
+            _err.WriteLine("This file is not a backup that this version of AKML SQL can read, or it is damaged: " + file);
+            return 6;
+        }
+        catch (IOException ex) { _err.WriteLine("The backup file could not be read. Reason: " + ex.Message); return 6; }
+    }
+
+    private async Task<int> OnAsync(TeamServices team, Verb verb, Dictionary<string, string> options)
     {
         if (team.Mode.IsOn)
         {
@@ -303,20 +413,40 @@ public sealed class TeamSupportCommand
             return 3;
         }
         var firstTime = team.Mode.State == TeamStates.Never;
-        if (firstTime && !options.ContainsKey("--owner"))
+        if (firstTime && !options.ContainsKey("--owner")) return Misused(verb, "The first time, name the owner with --owner <name>.");
+
+        // UI test 2026-12-29, AD-47: another owner was passed over without a word. The same command as the first time still works.
+        var owner = firstTime ? null : team.Accounts.Get(TeamStore.OwnerUserId);
+        if (owner != null && ((options.TryGetValue("--owner", out var name) && team.Accounts.FindByUsername(name)?.IsOwner != true) ||
+                              (options.TryGetValue("--display", out var display) && display != owner.DisplayName)))
         {
-            _err.WriteLine("The first time, name the owner with --owner <name>.");
+            _err.WriteLine($"The owner is {owner.Username}. --owner and --display are only for the first time. Leave them out.");
             return 1;
         }
 
+        // Without these the command looked frozen while it waited.
+        _out.WriteLine($"Owner password{(owner == null ? null : " for " + owner.Username)} (standard input):");
         var password = ReadSecret();
+        if (firstTime) _out.WriteLine("Backup passphrase (standard input):");
         var passphrase = firstTime ? ReadSecret() : null;
         var result = await team.Mode.EnableAsync(new TeamEnableArgs(
             options.GetValueOrDefault("--owner"), options.GetValueOrDefault("--display"), password, passphrase,
             IsOnServer: true, BySupport: true)).ConfigureAwait(false);
         if (!result.Ok)
         {
-            foreach (var problem in result.Problems) _err.WriteLine(problem);
+            // UI test 2026-12-29, SI-9: every problem at once, so each says what it is about.
+            for (var i = 0; i < result.Problems.Count; i++)
+            {
+                var about = !firstTime ? null : result.ProblemFields?[i] switch
+                {
+                    TeamEnableFields.Username => "Owner name: ",
+                    TeamEnableFields.DisplayName => "Display name: ",
+                    TeamEnableFields.Password => "Password: ",
+                    TeamEnableFields.Passphrase => "Backup passphrase: ",
+                    _ => null,
+                };
+                _err.WriteLine(about + result.Problems[i]);
+            }
             return result.Message == TeamModeTexts.AlreadyOn ? 3 : 2;
         }
 
@@ -369,7 +499,7 @@ public sealed class TeamSupportCommand
             foreach (var problem in result.Problems) _err.WriteLine(problem);
             return 2;
         }
-        team.Sessions.EndAllOf(user.Id, "password_changed");
+        team.Sessions.EndAllOf(user.Id, "password_reset");
         Audit(team, "reset-password", user.Id);
         BumpEpoch(team);
         _out.WriteLine("Temporary password: " + temporary);
@@ -383,7 +513,11 @@ public sealed class TeamSupportCommand
         team.Accounts.Unlock(user.Id, TeamModeService.SupportActor);
         Audit(team, "unlock", user.Id);
         BumpEpoch(team);
-        _out.WriteLine($"{user.Username} is unlocked.");
+        _out.WriteLine(user.IsLocked(team.Store.Now()) ? $"{user.Username} is unlocked."
+            : user.FailedCount > 0 ? $"{user.Username} was not locked. The count of failed sign-ins was cleared."
+            : $"{user.Username} was not locked.");
+        if (user.Status == UserStatuses.Disabled)
+            _out.WriteLine("The account is disabled, so it still cannot sign in. Enable it in Administration > Users.");
         return 0;
     }
 
@@ -414,31 +548,49 @@ public sealed class TeamSupportCommand
         TeamStore.Exec(conn, "UPDATE team_state SET store_epoch = store_epoch + 1 WHERE id = 1");
     }
 
-    private static string? LastBackup(TeamServices team)
+    private static DateTimeOffset? LastBackup(TeamServices team)
     {
         using var conn = team.Store.Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT last_success_utc FROM backup_status WHERE id = 1";
-        return cmd.ExecuteScalar() as string;
+        return TeamStore.ParseIso(cmd.ExecuteScalar());
     }
 
-    private int UsageError()
+    /// <summary>As the Administration pages write a moment: <c>2026-12-29 18:28 UTC</c>.</summary>
+    private static string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC";
+
+    private static string UsageLine(Verb verb) => $"  AkmlSql.Engine.exe team {verb.Name} {verb.Usage}";
+
+    /// <summary>What is wrong with the command, then how this verb is written.</summary>
+    private int Misused(Verb verb, string problem)
     {
-        _err.WriteLine(Usage);
+        _err.WriteLine(problem);
+        _err.WriteLine("Usage:");
+        _err.WriteLine(UsageLine(verb));
         return 1;
     }
 
-    private static Dictionary<string, string> ParseOptions(string[] args)
+    /// <summary>Reads what follows the verb. Returns the first thing that is not as its usage says, or null.</summary>
+    private static string? ParseOptions(Verb verb, ReadOnlySpan<string> args, out Dictionary<string, string> options)
     {
-        var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < args.Length; i++)
         {
             var key = args[i];
-            if (!key.StartsWith("--", StringComparison.Ordinal)) continue;
-            var value = i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : string.Empty;
-            options[key] = value;
+            var takesValue = verb.Values.Contains(key, StringComparer.OrdinalIgnoreCase);
+            if (!takesValue && !verb.Flags.Contains(key, StringComparer.OrdinalIgnoreCase))
+                return $"'{key}' is not an option of team {verb.Name}." +
+                       (key.StartsWith('-') ? string.Empty : " Put a value that has spaces in quotation marks.");
+            var value = string.Empty;
+            if (takesValue)
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(args[i + 1]))
+                    return key + " needs a value.";
+                value = args[++i];
+            }
+            if (!options.TryAdd(key, value)) return key + " is given twice.";
         }
-        return options;
+        return verb.Needs is { } needs && !options.ContainsKey(needs.Option) ? needs.Text : null;
     }
 
     /// <summary>
