@@ -19,8 +19,9 @@
 @inject IDialogService Dialogs
 @inject INotificationService Notifications
 @inject IJSRuntime JS
+@inject IServiceProvider Services
 
-<PageTitle>Settings — AKML SQL</PageTitle>
+<PageTitle>@(_filter.IsActive ? "Settings" : $"{_current.Title} — Settings") — AKML SQL</PageTitle>
 
 <div class="akml-page akml-settings-page" data-testid="settings-page">
     @* Spec 041 (T203, FR-085): the one page header. *@
@@ -41,7 +42,7 @@
 
     <nav aria-label="Settings sections">
         <ul class="akml-settings-nav">
-            @foreach (var s in SettingsCatalog.Sections)
+            @foreach (var s in VisibleSections)
             {
                 var id = s.Id;
                 bool current = !_filter.IsActive && id == _current.Id;
@@ -62,14 +63,19 @@
     </nav>
 
     <div class="akml-settings-main">
+        <CascadingValue Value="_holds" IsFixed="true">
         <CascadingValue Value="_filter">
+            @if (_filter.IsActive && !VisibleSections.Any(s => _filter.MatchCount(s.Id) > 0))
+            {
+                <p class="akml-settings-status" data-testid="settings-no-match">No setting matches “@_filter.Text”.</p>
+            }
             @foreach (var s in Shown)
             {
-                <section @key="@($"{s.Id}#{_mount}")" class="akml-settings-section" data-testid="@($"settings-section-{s.Id}")" aria-labelledby="@($"settings-title-{s.Id}")">
+                <section @key="@($"{s.Id}#{_mounts.GetValueOrDefault(s.Id)}")" class="akml-settings-section" data-testid="@($"settings-section-{s.Id}")" aria-labelledby="@($"settings-title-{s.Id}")">
                     <div class="akml-settings-section-header">
-                        <h2 class="akml-settings-section-title" id="@($"settings-title-{s.Id}")">@s.Title</h2>
+                        <h2 class="akml-settings-section-title" id="@($"settings-title-{s.Id}")" data-skip-target>@s.Title</h2>
                         <span class="akml-settings-section-spacer"></span>
-                        @if (s.Id != SettingsCatalog.Connections)
+                        @if (s.Id is not (SettingsCatalog.Connections or SettingsCatalog.Account or SettingsCatalog.TeamMode))
                         {
                             <button type="button" class="akml-btn akml-btn--ghost" data-testid="@($"settings-restore-{s.Id}")"
                                     @onclick="@(() => RestoreAsync(s.Id))">Restore defaults…</button>
@@ -82,17 +88,16 @@
                         case SettingsCatalog.Format: <FormatSection /> break;
                         case SettingsCatalog.Queries: <QueriesSection /> break;
                         case SettingsCatalog.CodeAnalysis: <CodeAnalysisSection /> break;
-                        case SettingsCatalog.AiAssistance: <AiAssistanceSection /> break;
+                        case SettingsCatalog.AiAssistance: <AiAssistanceSection OnTakenAway="FocusTitleAsync" /> break;
                         case SettingsCatalog.Connections: <ConnectionsSection /> break;
                         case SettingsCatalog.SchemaCache: <SchemaCacheSection @ref="_schemaCache" /> break;
                         case SettingsCatalog.Diagnostics: <DiagnosticsSection @ref="_diagnostics" /> break;
+                        case SettingsCatalog.Account: <AccountSection /> break;
+                        case SettingsCatalog.TeamMode: <TeamModeSection /> break;
                     }
                 </section>
             }
-            @if (_filter.IsActive && !Shown.Any())
-            {
-                <p class="akml-settings-status" data-testid="settings-no-match">No setting matches “@_filter.Text”.</p>
-            }
+        </CascadingValue>
         </CascadingValue>
     </div>
 </div>
@@ -103,33 +108,88 @@
 
     private SettingsSectionInfo _current = SettingsCatalog.Sections[0];
     private SettingsFilter _filter = SettingsFilter.None;
+
+    // Spec 048: optional — a page built without Team mode (tests, the desktop) lists the classic sections only.
+    private ITeamAccount? TeamAccount => Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+
+    // UI test 2026-12-29, ST-1: only changed settings go to the account; restored and imported ones all count as changed.
+    private IPreferencesSync? Sync => Services.GetService(typeof(IPreferencesSync)) as IPreferencesSync;
+
+    private IReadOnlyList<SettingsSectionInfo> VisibleSections =>
+        TeamAccount is { } team ? SettingsCatalog.Visible(team.IsTeamOn, team.IsSupported) : SettingsCatalog.Sections;
     private SchemaCacheSection? _schemaCache;
     private DiagnosticsSection? _diagnostics;
     private IJSObjectReference? _download;
-    private int _mount;
+    private readonly Dictionary<string, int> _mounts = new();
+    private readonly SettingsHolds _holds = new();
 
-    /// <summary>The open section; while filtering, every section with a match (R55).</summary>
-    private IEnumerable<SettingsSectionInfo> Shown => _filter.IsActive
-        ? SettingsCatalog.Sections.Where(s => _filter.MatchCount(s.Id) > 0)
-        : new[] { _current };
+    /// <summary>
+    /// The open section; while filtering, every section with a match (R55). In both cases also one with an open form that holds unsaved
+    /// text (UI test 2026-12-29, CA-6).
+    /// </summary>
+    private IEnumerable<SettingsSectionInfo> Shown => VisibleSections.Append(_current).Distinct()
+        .Where(s => _filter.Keeps(s.Id) || (_filter.IsActive ? _filter.MatchCount(s.Id) > 0 : s == _current));
+
+    protected override void OnInitialized()
+    {
+        if (TeamAccount is { } team) team.Changed += OnTeamChanged;
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29: which sections there are depends on the engine, and on a slow link it answers after the page is there.
+    /// The address of the Team section showed General and stayed on it.
+    /// </summary>
+    private void OnTeamChanged() => _ = InvokeAsync(() =>
+    {
+        if (Section != null && !string.Equals(Section, _current.Id, StringComparison.OrdinalIgnoreCase) && TeamAccount is not { IsTeamOn: true, Account: null })
+            OnParametersSet();
+        StateHasChanged();
+    });
 
     protected override void OnParametersSet()
     {
+        // Live QA cycle 2 (L1): once Team mode is on, its settings live in Administration › Team mode. The address used to turn
+        // it on goes there (for whoever may open that page) instead of quietly showing General.
+        if (string.Equals(Section, SettingsCatalog.TeamMode, StringComparison.OrdinalIgnoreCase)
+            && TeamAccount is { IsTeamOn: true } team && !VisibleSections.Any(s => s.Id == SettingsCatalog.TeamMode))
+        {
+            Nav.NavigateTo(Shared.Admin.AdminPages.Allows(team, "team-mode") ? "admin/team-mode" : "settings/account", replace: true);
+            return;
+        }
+        var before = _current;
         var path = Nav.ToBaseRelativePath(Nav.Uri);
         int cut = path.IndexOfAny(new[] { '?', '#' });
         if (cut >= 0) path = path.Substring(0, cut);
         _current = string.Equals(path.Trim('/'), "diagnostics", StringComparison.OrdinalIgnoreCase)
             ? SettingsCatalog.Resolve(SettingsCatalog.Diagnostics)
-            : SettingsCatalog.Resolve(Section);
+            : SettingsCatalog.Resolve(Section, VisibleSections);
+        if (_current != before) _filter = _filter with { Kept = Array.Empty<string>() };   // an open form was given up for this section
+    }
+
+    /// <summary>UI test 2026-12-29, PO-4: what a section showed is gone, and the keyboard focus with it.</summary>
+    private async Task FocusTitleAsync()
+    {
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await ui.InvokeVoidAsync("focusPageTitleIfLost");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
     }
 
     private void Go(string id)
     {
-        _filter = SettingsFilter.None;
+        if (_filter.IsActive && _filter.MatchCount(id) == 0) return;   // dimmed: nothing to go to (UI test 2026-12-29, WD-1)
+        _filter = SettingsFilter.None with { Kept = _holds.Ids };   // the form asks, and stays when the answer is no
+        if (id == _current.Id && _filter.Kept.Count > 0) return;   // the page is there already, so there is nothing to ask about
         Nav.NavigateTo($"settings/{id}");
     }
 
-    private void OnFilterInput(ChangeEventArgs e) => _filter = new SettingsFilter(e.Value?.ToString() ?? string.Empty);
+    private void OnFilterInput(ChangeEventArgs e) => _filter = new SettingsFilter(e.Value?.ToString() ?? string.Empty) { Kept = _holds.Ids };
+
+    /// <summary>What a restore or an import of <paramref name="sections"/> takes with it: they are made anew.</summary>
+    private IReadOnlyList<string> LostWith(IEnumerable<string> sections) =>
+        _holds.WhatIn(sections).Select(what => $"What you typed for {what} is not saved and is lost.").ToList();
 
     private async Task RestoreAsync(string id)
     {
@@ -149,14 +209,15 @@
         {
             Title = $"Restore {section.Title} defaults",
             Message = $"Restore the {section.Title} settings to their defaults?",
-            Details = await section.DescribeResetAsync(),
+            Details = (await section.DescribeResetAsync()).Concat(LostWith(new[] { id })).ToList(),
             ConfirmLabel = "Restore defaults",
             Destructive = true,
         });
         if (!ok) return;
         await section.ResetAsync();
+        if (Sync is { } sync) await sync.DefaultsRestoredAsync(new[] { section.ExportKey });
         Notifications.Notify($"{section.Title} settings restored to their defaults.", NotificationKind.Success);
-        await RemountAsync();
+        Remount(id);
     }
 
     private async Task RestoreAllAsync()
@@ -165,22 +226,24 @@
         {
             Title = "Restore all defaults",
             Message = "Restore every setting to its default?",
-            Details = await Portability.DescribeRestoreAllAsync(),
+            Details = (await Portability.DescribeRestoreAllAsync()).Concat(LostWith(PortableIds)).ToList(),
             ConfirmLabel = "Restore all",
             Destructive = true,
         });
         if (!ok) return;
         await Portability.RestoreAllAsync();
+        if (Sync is { } sync) await sync.DefaultsRestoredAsync(Portability.Sections.Select(s => s.ExportKey));
         Notifications.Notify("All settings restored to their defaults.", NotificationKind.Success);
-        await RemountAsync();
+        Remount(PortableIds);
     }
 
-    /// <summary>Re-create the shown sections (a new @key) so they read the stores again.</summary>
-    private Task RemountAsync()
+    private string[] PortableIds => Portability.Sections.Select(s => s.Id).ToArray();
+
+    /// <summary>Re-create these sections (a new @key) so they read the stores again.</summary>
+    private void Remount(params string[] ids)
     {
-        _mount++;
+        foreach (var id in ids) _mounts[id] = _mounts.GetValueOrDefault(id) + 1;
         StateHasChanged();
-        return Task.CompletedTask;
     }
 
     private async Task ExportAsync()
@@ -191,12 +254,14 @@
         {
             _download ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-download.js");
             await _download.InvokeVoidAsync("downloadText", Portability.ExportFileName(now), "application/json", json, false);
-            Notifications.Notify($"Settings exported to {Portability.ExportFileName(now)}. The file holds no keys, passwords or connections.", NotificationKind.Success);
+            Notifications.Notify($"Settings exported to {Portability.ExportFileName(now)}. Stored keys, passwords and connections are not in the file; the addresses of AI agents are.", NotificationKind.Success);
         }
         catch (JSException ex)
         {
             Notifications.Notify($"The export could not be saved: {ex.Message}", NotificationKind.Error);
+            return;
         }
+        await TellAsync("Settings exported", "The file is saved. Please note:", await Portability.DescribeExportAsync());
     }
 
     private const long MaxImportBytes = 1024 * 1024;
@@ -221,13 +286,39 @@
             Notifications.Notify($"The file could not be read: {ex.Message}", NotificationKind.Error);
             return;
         }
-        var result = await Portability.ImportAsync(json);
+        if (LostWith(PortableIds) is { Count: > 0 } lost && !await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Unsaved changes",
+                Message = "Import the settings and discard what you typed?",
+                Details = lost,
+                ConfirmLabel = "Discard and import",
+                CancelLabel = "Keep editing",
+                Destructive = true,
+            })) return;
+        SettingsImportResult result;
+        try { result = await Portability.ImportAsync(json); }
+        catch (JSException ex)   // UI test 2026-12-29, CN-11: the settings work without being stored, the AI agents of the file do not
+        {
+            Notifications.Notify(EditorSessionStore.FailureOf(ex) == EditorStoreFailure.StorageFull
+                ? "This browser's storage is full, so not everything in the file was imported."
+                : "This browser could not store everything in the file.", NotificationKind.Error);
+            Remount(PortableIds);
+            return;
+        }
+        if (result.Ok && Sync is { } sync) await sync.SettingsImportedAsync(json);
         Notifications.Notify(result.Summary, result.Ok ? NotificationKind.Success : NotificationKind.Error);
-        if (result.Ok) await RemountAsync();
+        if (result.Ok) Remount(PortableIds);
+        await TellAsync("Settings imported", "The import is done. Please note:", result.Notes);
     }
+
+    /// <summary>What an export or import left out or took away stays on screen until it is read (UI test 2026-12-29, AI-12, AI-15, AI-16).</summary>
+    private Task TellAsync(string title, string message, IReadOnlyList<string> notes) => notes.Count == 0
+        ? Task.CompletedTask
+        : Dialogs.AlertAsync(new DialogRequest { Title = title, Message = message, Details = notes });
 
     public async ValueTask DisposeAsync()
     {
+        if (TeamAccount is { } team) team.Changed -= OnTeamChanged;
         if (_download != null)
         {
             try { await _download.DisposeAsync(); }

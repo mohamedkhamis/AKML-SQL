@@ -24,17 +24,23 @@ namespace AkmlSql.Engine.Pairing;
 internal static class LoopbackCaller
 {
     /// <summary>The outcome: the identity (or null for the engine's account), the browser's process (0 when unknown), and why.</summary>
-    internal sealed record Resolution(WindowsIdentity? Identity, int ProcessId, string Reason);
+    /// <param name="SameUserAsEngine">Spec 048: the browser runs as the engine's own user (no token is needed to sign in as it).</param>
+    internal sealed record Resolution(WindowsIdentity? Identity, int ProcessId, string Reason, bool SameUserAsEngine = false);
 
     /// <summary>One row of the TCP table: a connection's two endpoints as one process sees them, and that process.</summary>
     internal readonly record struct TcpRow(IPEndPoint Local, IPEndPoint Remote, int ProcessId);
 
     /// <summary>Who the browser at <paramref name="client"/>, connected to the engine at <paramref name="server"/>, signs in as.</summary>
-    public static Resolution Resolve(IPEndPoint? client, IPEndPoint? server)
+    /// <param name="ownAddress">
+    /// Spec 048 (T125, research R14): the peer is one of this computer's own addresses (<c>ILocalAddresses</c>). In Team mode a
+    /// browser on the server often connects through the server's LAN address; its process is found in the same TCP table. Classic
+    /// mode passes false and keeps the loopback-only rule.
+    /// </param>
+    public static Resolution Resolve(IPEndPoint? client, IPEndPoint? server, bool ownAddress = false)
     {
         if (client == null || server == null) return new(null, 0, "the connection's endpoints are unknown");
         var clientAddress = Normalize(client.Address);
-        if (!IPAddress.IsLoopback(clientAddress)) return new(null, 0, "the browser is on another computer");
+        if (!MayLookUp(clientAddress, ownAddress)) return new(null, 0, "the browser is on another computer");
 
         List<TcpRow> rows;
         try { rows = ReadTcpTable(clientAddress.AddressFamily); }
@@ -53,9 +59,9 @@ internal static class LoopbackCaller
         {
             var error = Marshal.GetLastWin32Error();
             using var self = WindowsIdentity.GetCurrent();
-            return new(null, pid, processUser.Equals(self.User)
-                ? "the browser runs as the engine's own user"
-                : $"no signed-in user token for session {session} (error {error})");
+            return processUser.Equals(self.User)
+                ? new(null, pid, "the browser runs as the engine's own user", SameUserAsEngine: true)
+                : new(null, pid, $"no signed-in user token for session {session} (error {error})");
         }
 
         try
@@ -73,6 +79,9 @@ internal static class LoopbackCaller
             CloseHandle(token);
         }
     }
+
+    /// <summary>Whether the TCP table is consulted for a peer: a loopback one always, one of this computer's own addresses when the caller says so.</summary>
+    internal static bool MayLookUp(IPAddress clientAddress, bool ownAddress) => IPAddress.IsLoopback(clientAddress) || ownAddress;
 
     /// <summary>
     /// The process that owns the browser's end of the connection: the row whose local endpoint is the client's and whose

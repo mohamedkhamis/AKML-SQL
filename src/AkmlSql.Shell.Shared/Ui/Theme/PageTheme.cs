@@ -23,6 +23,9 @@ namespace AkmlSql.Shell.Shared.Ui.Theme
         public SolidColorBrush ButtonHover { get; }
         public SolidColorBrush Selected { get; }
         public SolidColorBrush Border { get; }
+        /// <summary>The edge of every box and list — <see cref="ThemeTokens.BorderControl"/>. The default
+        /// border of the dark theme cannot be seen around a box (UI test 2026-12-29, SS-9); a card or a
+        /// button takes <see cref="Border"/>.</summary>
         public SolidColorBrush ComboBorder { get; }
         public SolidColorBrush FgPrimary { get; }
         public SolidColorBrush FgSecondary { get; }
@@ -109,7 +112,7 @@ namespace AkmlSql.Shell.Shared.Ui.Theme
                 buttonHover:   C(ThemeTokens.SurfaceHover),
                 selected:      C(ThemeTokens.AccentPrimary),
                 border:        C(ThemeTokens.BorderDefault),
-                comboBorder:   C(ThemeTokens.BorderDefault),
+                comboBorder:   C(ThemeTokens.BorderControl),
                 fgPrimary:     C(ThemeTokens.TextPrimary),
                 fgSecondary:   C(ThemeTokens.TextSecondary),
                 fgAccent:      C(ThemeTokens.TextLink),

@@ -178,6 +178,46 @@ public sealed class QueryTabsTests
     }
 
     /// <summary>
+    /// UI test 2026-12-29: a restored tab connects before it runs, and a server that is away takes long to say so. A click on Execute
+    /// showed Running and Cancel at once; F5 showed nothing until the connection had failed.
+    /// </summary>
+    [SkippableFact]
+    public async Task F5_shows_the_run_and_Cancel_while_the_tab_still_connects()
+    {
+        await using var s = await WebAppFixture.WithSqlOrSkipAsync(_output);
+        var page = s.Page;
+        await s.SetEditorTextAsync("SELECT 1 AS a;");
+        await page.WaitForTimeoutAsync(1_200);   // the tab records' 500 ms debounce
+
+        // The server the tab comes back to takes the connection and never answers.
+        using var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        silent.Start();
+        int port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port;
+        Assert.Equal(1, await page.EvaluateAsync<int>("""
+            async server => {
+                const done = r => new Promise((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); });
+                const store = (await done(indexedDB.open('AkmlSqlWeb'))).transaction('editorTabs', 'readwrite').objectStore('editorTabs');
+                let moved = 0;
+                for (const key of await done(store.getAllKeys())) {
+                    const text = await done(store.get(key));
+                    const next = typeof text === 'string' ? text.replace('"Server":"localhost"', '"Server":"' + server + '"') : text;
+                    if (next !== text) { await done(store.put(next, key)); moved++; }
+                }
+                return moved;
+            }
+            """, $"127.0.0.1,{port}"));
+        await page.ReloadAsync(new() { WaitUntil = WaitUntilState.NetworkIdle, Timeout = 60_000 });
+        await Assertions.Expect(Editor(page)).ToContainTextAsync("SELECT 1 AS a;", new() { Timeout = 30_000 });
+
+        await Editor(page).ClickAsync();
+        await page.Keyboard.PressAsync("F5");
+
+        await Assertions.Expect(page.GetByTestId("execute-cancel")).ToBeVisibleAsync(new() { Timeout = 3_000 });
+        await page.GetByTestId("execute-cancel").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("execute-button")).ToBeVisibleAsync(new() { Timeout = 60_000 });
+    }
+
+    /// <summary>
     /// Edge case "the engine is lost while tabs are connected" (data-model §3): after an engine restart, a tab's run finds that the
     /// engine no longer has its connection and says so; its next run connects it again with nothing typed — in each tab, each
     /// to its own database.
@@ -507,8 +547,8 @@ public sealed class QueryTabsTests
         await using var s = await WebAppFixture.WithSqlOrSkipAsync(_output);
         var page = s.Page;
         await ConnectSqlLoginAsync(page, login, password, "Northwind");
-        await s.ExecuteAsync("SELECT TOP (1) CompanyName FROM dbo.Customers ORDER BY CustomerID;");
-        await Assertions.Expect(Cell(page, 0, 0)).ToHaveTextAsync("Alfreds Futterkiste");
+        await s.ExecuteAsync("SELECT TOP (1) City FROM dbo.Customers ORDER BY CustomerID;");
+        await Assertions.Expect(Cell(page, 0, 0)).ToHaveTextAsync("Berlin");
 
         await page.GetByTestId("doc-new").ClickAsync();
         await Assertions.Expect(Tabs(page)).ToHaveCountAsync(2);
@@ -583,8 +623,9 @@ public sealed class QueryTabsTests
         var page = s.Page;
         var (host, port, user, password) = PgWebSession.Configured()!.Value;
         await ConnectSqlServerAsync(page, "Northwind");
-        await s.ExecuteAsync("SELECT TOP (1) CompanyName FROM dbo.Customers ORDER BY CustomerID;");
-        await Assertions.Expect(Cell(page, 0, 0)).ToHaveTextAsync("Alfreds Futterkiste");
+        // City: the versions of Northwind that are around call the company CompanyName or CustomerName.
+        await s.ExecuteAsync("SELECT TOP (1) City FROM dbo.Customers ORDER BY CustomerID;");
+        await Assertions.Expect(Cell(page, 0, 0)).ToHaveTextAsync("Berlin");
 
         await page.GetByTestId("doc-new").ClickAsync();
         await Assertions.Expect(Tabs(page)).ToHaveCountAsync(2);
@@ -596,8 +637,8 @@ public sealed class QueryTabsTests
         await Tabs(page).First.ClickAsync();
         await Assertions.Expect(page.GetByTestId("status-kind")).ToContainTextAsync("SQL Server", new() { Timeout = 5_000 });
         await Assertions.Expect(page.GetByTestId("status-connection")).ToContainTextAsync("localhost/Northwind");
-        await s.ExecuteAsync("SELECT TOP (1) CompanyName FROM dbo.Customers ORDER BY CustomerID;");
-        await Assertions.Expect(Cell(page, 0, 0)).ToHaveTextAsync("Alfreds Futterkiste");
+        await s.ExecuteAsync("SELECT TOP (1) City FROM dbo.Customers ORDER BY CustomerID;");
+        await Assertions.Expect(Cell(page, 0, 0)).ToHaveTextAsync("Berlin");
 
         await Tabs(page).Nth(1).ClickAsync();
         await s.ExecuteAsync("SELECT current_database() AS db;");

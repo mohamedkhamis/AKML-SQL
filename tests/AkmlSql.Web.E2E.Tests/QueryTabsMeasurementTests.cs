@@ -68,8 +68,15 @@ public sealed class QueryTabsMeasurementTests
         var bytes = Encoding.UTF8.GetBytes(text.ToString());
         await page.GetByTestId("doc-open-input").SetInputFilesAsync(new FilePayload { Name = "big.sql", MimeType = "text/plain", Buffer = bytes });
         await Assertions.Expect(page.GetByTestId("doc-name")).ToHaveTextAsync("big", new() { Timeout = 60_000 });
+        // The name can render while Open is still applying the large document. Measure switching only after Open completes.
+        await Assertions.Expect(page.GetByTestId("toast").Filter(new() { HasTextString = "Opened big.sql." }))
+            .ToBeVisibleAsync(new() { Timeout = 60_000 });
+        var opened = Stopwatch.StartNew();
         await page.GetByTestId("doc-new").ClickAsync();
-        await Assertions.Expect(Tabs(page)).ToHaveCountAsync(2);
+        // New flushes pending document persistence. Allow large-file setup to finish before timing the kept-view swaps.
+        await Assertions.Expect(Tabs(page)).ToHaveCountAsync(2, new() { Timeout = 30_000 });
+        await Assertions.Expect(page.GetByTestId("doc-name")).ToHaveTextAsync("SQLQuery2", new() { Timeout = 30_000 });
+        _output.WriteLine($"New query after opening a {bytes.Length}-byte document: {opened.ElapsedMilliseconds} ms (setup, before tab-switch samples).");
 
         var samples = new List<long>();
         for (int i = 0; i < 6; i++)

@@ -33,6 +33,10 @@ choice during any temporary engine outage, so Save keeps the previous flag when 
   form must still fit 1280×720, and there is no second hint element.
 - **Busy state.** Save shows the busy state during the test. A second click is ignored, as it is for Test.
 - **PostgreSQL:** unchanged in this feature (research R4).
+- **As built after the UI test of 2026-12-29 (CN-4).** The row is written first, with the values the form had when Save was
+  pressed; then the login is tested ("Checking the login…") and only the row's `RememberPassword` is set from the result, when
+  the row still exists and names that login. The dialog stays usable during the test, so another connection picked meanwhile
+  is never written over.
 
 ## 2. Reconnect prefill (`ApplyPrefill`)
 

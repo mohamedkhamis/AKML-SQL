@@ -14,6 +14,9 @@ namespace AkmlSql.Web.Tests.Refactoring;
 /// </summary>
 public sealed class RefactorInputDialogTests : BunitContext
 {
+    /// <summary>The dialog moves the focus through akml-ui.js (UI test 2026-12-29, CX-2).</summary>
+    public RefactorInputDialogTests() => JSInterop.Mode = JSRuntimeMode.Loose;
+
     [Fact]
     public void Smart_rename_shows_identifier_and_newname_fields_only()
     {
@@ -70,6 +73,47 @@ public sealed class RefactorInputDialogTests : BunitContext
         Assert.NotNull(captured);
         Assert.Equal("OldName", captured!.OriginalIdentifier);   // trimmed
         Assert.Equal("NewName", captured.NewName);
+    }
+
+    /// <summary>UI test 2026-12-29, CX-2: the focus stayed in the editor, where what was typed replaced the SQL.</summary>
+    [Fact]
+    public void It_has_the_keyboard_Enter_is_Preview_and_a_missing_name_is_marked()
+    {
+        var ui = JSInterop.SetupModule("./js/akml-ui.js");
+        ui.Mode = JSRuntimeMode.Loose;
+        ui.Setup<bool>("stashFocus", _ => true).SetResult(true);
+        var sent = 0;
+        var closed = 0;
+        var cut = Render<RefactorInputDialog>(p => p
+            .Add(x => x.NeedsUnitName, true)
+            .Add(x => x.OnSubmit, (RefactorInputDialog.RefactorInputs _) => { sent++; })
+            .Add(x => x.OnCancel, () => { closed++; }));
+
+        ui.VerifyInvoke("stashFocus");
+        ui.VerifyInvoke("focusFirst");
+        ui.VerifyInvoke("trapTab");
+
+        cut.Find("[data-testid='rid-unitname']").KeyDown("Enter");
+        Assert.Equal(0, sent);
+        Assert.Equal("true", cut.Find("[data-testid='rid-unitname']").GetAttribute("aria-invalid"));
+        Assert.Equal(cut.Find("[role=alert]").Id, cut.Find("[data-testid='rid-unitname']").GetAttribute("aria-describedby"));
+        ui.VerifyInvoke("focusFirstInvalid");
+
+        cut.Find("[data-testid='rid-unitname']").Input("usp_x");
+        cut.Find("[data-testid='rid-unitname']").KeyDown("Enter");
+        cut.Find("[data-testid='rid-unitname']").KeyDown("Enter");
+        Assert.Equal(1, sent);
+        ui.VerifyInvoke("restoreFocus");
+        Assert.Equal(0, closed);
+    }
+
+    [Fact]
+    public void Escape_closes_it()
+    {
+        var closed = 0;
+        var cut = Render<RefactorInputDialog>(p => p.Add(x => x.NeedsUnitName, true).Add(x => x.OnCancel, () => { closed++; }));
+        cut.Find("[role=dialog]").KeyDown("Escape");
+        Assert.Equal(1, closed);
     }
 
     [Fact]

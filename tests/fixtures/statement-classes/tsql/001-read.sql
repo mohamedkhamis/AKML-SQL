@@ -1,0 +1,18 @@
+-- Reading is always allowed with run.read.
+SELECT name FROM sys.databases;
+WITH recent AS (SELECT TOP 5 * FROM sys.objects ORDER BY create_date DESC)
+SELECT * FROM recent;
+PRINT 'hello';
+DECLARE @n int = 1;
+SET @n = @n + 1;
+SET NOCOUNT ON;
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+BEGIN TRANSACTION;
+COMMIT TRANSACTION;
+RAISERROR('note', 10, 1);
+WAITFOR DELAY '00:00:00';
+DECLARE c CURSOR FOR SELECT 1;
+OPEN c;
+FETCH NEXT FROM c;
+CLOSE c;
+DEALLOCATE c;

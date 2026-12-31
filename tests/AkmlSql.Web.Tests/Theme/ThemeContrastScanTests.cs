@@ -15,7 +15,7 @@ public sealed class ThemeContrastScanTests
     /// <summary>Rules whose text is secondary or a hover state: held to 3:1, not 4.5:1.</summary>
     private static readonly HashSet<string> SecondaryText = new(StringComparer.Ordinal)
     {
-        ".akml-results-set-header",   // "Result set 2 · 21 rows": secondary text on the elevated surface, 4.0:1 in dark
+        // ".akml-results-set-header" was here at 4.0:1 in dark; it names a result set and is held to 4.5:1 now (UI review 2026-12-03, EG7).
         ".akml-nav-link:hover",       // a navigation link while the pointer is on it, 4.1:1 in dark
     };
 
@@ -78,6 +78,49 @@ public sealed class ThemeContrastScanTests
         Assert.True(checkedPairs > 20, $"only {checkedPairs} pairs were found; the scan is not reading the styles");
         Assert.True(failures.Count == 0, $"{theme}:\n" + string.Join("\n", failures));
     }
+
+    /// <summary>
+    /// UI test 2026-12-29, WD-3: high contrast's hover and selection fills are CanvasText, the colour of its text. Whatever takes that fill needs
+    /// a rule there with the other colour of the pair; the schema tree, the refactoring menu and others had none, and the row
+    /// under the pointer was a solid bar.
+    /// </summary>
+    [Fact]
+    public void Everything_with_a_hover_or_selection_fill_has_a_text_colour_for_it_in_high_contrast()
+    {
+        var rules = Sources().SelectMany(s => Regex.Matches(Regex.Replace(s.Css, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline), @"([^{}]+)\{([^{}]*)\}")
+            .SelectMany(m => Regex.Split(m.Groups[1].Value, @",(?![^()]*\))").Select(part => (s.File, Selector: Regex.Replace(part.Trim(), @"\s+", " "), Body: m.Groups[2].Value)))).ToList();
+        // The other text colour, or another fill in high contrast.
+        var inverse = rules.Where(r => Regex.IsMatch(r.Body, @"(?:^|;|\s)color\s*:\s*var\(--akml-text-onaccent\)")
+            || (r.Selector.StartsWith("[data-akml-theme=\"high-contrast\"]", StringComparison.Ordinal) && Regex.IsMatch(r.Body, @"background(?:-color)?\s*:(?![^;]*--akml-surface-(?:hover|selection))"))).Select(r => r.Selector).ToList();
+        var filled = rules.Where(r => Regex.IsMatch(r.Body, @"background(?:-color)?\s*:[^;]*--akml-surface-(?:hover|selection)") && !r.File.EndsWith("Spike.razor", StringComparison.Ordinal)).ToList();
+
+        // The element that is filled (any of its own classes), and the state it is filled in.
+        static (string Class, string State) Key(string selector)
+        {
+            var last = selector.Split(' ')[^1];
+            return (string.Join('|', Regex.Matches(last, @"\.(?:akml|cm)-[a-z-]+(?:__[a-z]+)?", RegexOptions.IgnoreCase).Select(c => Regex.Escape(c.Value))), Regex.Match(last, @":hover|:focus-visible|\.selected|\.is-active|\.is-selected|\[aria-[a-z]+").Value);
+        }
+        var bad = filled.Where(f => Key(f.Selector) is var (name, state) && !inverse.Any(i => Regex.IsMatch(i, $"(?:{name})(?![a-zA-Z_-])") && i.Contains(state, StringComparison.Ordinal)))
+            .Select(f => $"{f.File}  {f.Selector}").Distinct().ToList();
+
+        Assert.True(filled.Count > 25, $"only {filled.Count} rules were found; the scan is not reading the styles");
+        Assert.True(bad.Count == 0, string.Join("\n", bad));
+    }
+
+    /// <summary>UI test 2026-12-29, WD-3: "Takes effect when … is on" was dimmed with its option, 2.5:1.</summary>
+    [Fact]
+    public void The_help_of_an_option_that_is_off_is_not_dimmed()
+    {
+        var styles = Sources().Single(s => s.File.EndsWith("Styles.razor", StringComparison.Ordinal)).Css;
+        var dimmed = Regex.Matches(styles, @"([^{}]+)\{[^{}]*opacity:\s*0[^{}]*\}").Select(m => m.Groups[1].Value).Where(s => s.Contains(".akml-option.disabled", StringComparison.Ordinal)).ToList();
+        Assert.All(dimmed, s => Assert.Matches(@"\.akml-option\.disabled :is\(\.akml-option-label, \.akml-option-control\)\s*$", s));
+        Assert.NotEmpty(dimmed);
+    }
+
+    /// <summary>WD-4: beside a long name the mark "In the team" broke into three lines; the name is what gives way.</summary>
+    [Fact]
+    public void The_mark_of_a_style_stays_on_one_line() =>
+        Assert.Matches(@"\.akml-styles-badge \{[^}]*flex: none; white-space: nowrap;", Sources().Single(s => s.File.EndsWith("Styles.razor", StringComparison.Ordinal)).Css);
 
     private static (double R, double G, double B, double A)? Resolve(string expression, Dictionary<string, string> tokens)
     {

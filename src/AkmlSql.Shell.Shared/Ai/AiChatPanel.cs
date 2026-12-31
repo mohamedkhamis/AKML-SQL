@@ -361,7 +361,7 @@ namespace AkmlSql.Shell.Shared.Ai
             _inputBox.SetResourceReference(TextBox.BackgroundProperty, ThemeTokens.SurfaceInput);
             _inputBox.SetResourceReference(TextBox.ForegroundProperty, ThemeTokens.TextPrimary);
             _inputBox.SetResourceReference(System.Windows.Controls.Primitives.TextBoxBase.CaretBrushProperty, ThemeTokens.TextPrimary);
-            _inputBox.SetResourceReference(TextBox.BorderBrushProperty, ThemeTokens.BorderStrong);
+            _inputBox.SetResourceReference(TextBox.BorderBrushProperty, ThemeTokens.BorderControl);
             _inputBox.KeyDown += OnInputKeyDown;
 
             // Placeholder overlay (the SnippetManagerDialog idiom): visible only while the box

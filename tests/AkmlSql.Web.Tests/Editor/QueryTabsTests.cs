@@ -77,6 +77,61 @@ public sealed class QueryTabsTests
         Assert.True(second.Session.NeedsReattach);   // connected by the page: at once when no password is needed
     }
 
+    // UI test 2026-12-29, RT-7: the new tab said "The shared connection this tab used is no longer available to you."
+    [Fact]
+    public async Task New_query_does_not_take_over_a_connection_that_was_given_up()
+    {
+        var (tabs, sql) = Open();
+        await tabs.LoadAsync();
+        var first = tabs.Active!;
+        first.Session.Restore(Northwind());
+        sql.MarkConnectionRevoked(first.Session, SqlConnectionService.SharedConnectionGone);
+
+        var second = await tabs.NewAsync(first);
+
+        Assert.Null(second!.Session.Binding);
+        Assert.False(second.Session.NeedsReattach);
+        Assert.Null(second.Session.RevokedText);
+        Assert.NotNull(first.Session.Binding);   // it still says what it was on, and prefills the Connect dialog
+    }
+
+    // Review of the merged change: "Reset editor session" left them, and the new tab has the old one's name again.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_messages_of_a_tab_go_with_it(bool reset)
+    {
+        var notes = new NotificationService();
+        var tabs = new QueryTabs(new EditorSessionStore(_db), new SqlConnectionService(new FakeBridge(), new FakeDiagnosticsRingBuffer()),
+            _dialogs, notes, new NoDownloads());
+        await tabs.LoadAsync();
+        var tab = tabs.Active!;
+        tab.ShowConnectFailure(notes, "SQLQuery1 could not connect to sql01: The server was not found.");
+        ((IQueryTabs)tabs).Say(tab, "This query ran on sql01/db. Connect its tab to that server and database and it runs.");
+        Assert.Equal(2, notes.Visible.Count);
+
+        if (reset) await tabs.ResetAsync(); else await tabs.CloseAsync(tab);
+
+        Assert.DoesNotContain(tab, tabs.Tabs);
+        Assert.Empty(notes.Visible);
+    }
+
+    /// <summary>UI test 2026-12-29, CN-10: the message about an engine restart is about all the tabs. It stayed over the new, empty one.</summary>
+    [Fact]
+    public async Task A_message_about_the_tabs_outlives_one_tab_and_goes_with_a_reset()
+    {
+        var notes = new NotificationService();
+        var tabs = new QueryTabs(new EditorSessionStore(_db), new SqlConnectionService(new FakeBridge(), new FakeDiagnosticsRingBuffer()),
+            _dialogs, notes, new NoDownloads());
+        await tabs.LoadAsync();
+        tabs.SayOfTabs("The engine was restarted.");
+
+        await tabs.CloseAsync(tabs.Active!);
+        Assert.Equal("The engine was restarted.", Assert.Single(notes.Visible).Text);
+        await tabs.ResetAsync();
+        Assert.Empty(notes.Visible);
+    }
+
     [Fact]
     public async Task Names_are_never_reused_after_a_close()
     {

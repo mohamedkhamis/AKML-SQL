@@ -40,10 +40,20 @@ public sealed class QueryTabSessionTests
         /// <summary>When true, a credential request waits until it is cancelled: an engine that never answers.</summary>
         public bool HangCredentials { get; set; }
 
+        /// <summary>The run of the engine the last handshake named; null as an older engine answers.</summary>
+        public HandshakeResponse? LastHandshake { get; private set; } = new() { InstanceId = "run-1" };
+
         public void Reopen(string url)
         {
             ConnectedUrl = url;
+            State = BridgeState.Open;
             StateChanged?.Invoke(BridgeState.Open);
+        }
+
+        public void ReopenOn(string? instance)
+        {
+            LastHandshake = new HandshakeResponse { InstanceId = instance };
+            Reopen(ConnectedUrl!);
         }
 
         public void Drop()
@@ -241,6 +251,130 @@ public sealed class QueryTabSessionTests
 
         Assert.True(a.IsConnected);
         Assert.False(a.NeedsReattach);
+    }
+
+    // UI test 2026-12-29, CN-10: the engine keeps its sessions in memory, so after a restart every tab of the page is disconnected
+    // whatever the page believes.
+    [Fact]
+    public async Task The_engine_restarted_the_shown_tab_connects_again_by_itself_and_the_others_when_they_are_shown()
+    {
+        var shown = _sql.CreateSession();
+        var other = _sql.CreateSession();
+        var idle = _sql.CreateSession();
+        _sql.Activate(shown);
+        await _sql.ConnectAsync(SqlServer("tempdb"), shown, CancellationToken.None);
+        await _sql.ConnectAsync(SqlServer("master"), other, CancellationToken.None);
+        int before = ConnectionChanges.Count();
+
+        _bridge.Drop();
+        _bridge.ReopenOn("run-2");
+
+        Assert.True(shown.IsConnected);
+        Assert.Equal(("tempdb", shown.SessionId), (ConnectionChanges.Last().DatabaseName, ConnectionChanges.Last().SessionId));
+        Assert.Equal(before + 1, ConnectionChanges.Count());   // one connect, not one for every tab
+        Assert.False(other.IsConnected);
+        Assert.True(other.NeedsReattach);
+        Assert.False(idle.NeedsReattach);
+        Assert.True(shown.RestartToSay && other.RestartToSay);
+        Assert.False(idle.RestartToSay);
+        Assert.False(shown.RestartRolledBack);
+
+        _bridge.Drop();
+        _bridge.ReopenOn("run-2");   // only the link this time: the new connection stays
+        Assert.Equal(before + 1, ConnectionChanges.Count());
+    }
+
+    [Fact]
+    public async Task A_restart_under_an_open_transaction_is_remembered_until_the_page_has_said_so()
+    {
+        var a = _sql.CreateSession();
+        _sql.Activate(a);
+        await _sql.ConnectAsync(SqlServer("tempdb"), a, CancellationToken.None);
+        _sql.ReportTransactionState(a, AkmlSql.Core.TransactionState.Open);
+
+        _bridge.ReopenOn("run-2");
+
+        Assert.True(a.IsConnected && a.RestartToSay && a.RestartRolledBack);
+        Assert.Equal(AkmlSql.Core.TransactionState.None, a.TransactionState);
+    }
+
+    [Theory]
+    [InlineData("run-1")]   // the same engine: its session, with an open transaction perhaps, is still there
+    [InlineData(null)]      // an engine that does not say: as before
+    public async Task The_link_back_on_an_engine_that_was_not_restarted_disconnects_nothing(string? instance)
+    {
+        var a = _sql.CreateSession();
+        _sql.Activate(a);
+        await _sql.ConnectAsync(SqlServer("tempdb"), a, CancellationToken.None);
+        int sent = _bridge.Log.Count, generation = a.ConnectionGeneration;
+
+        _bridge.Drop();
+        _bridge.ReopenOn(instance);
+
+        Assert.True(a.IsConnected);
+        Assert.False(a.EngineRestarted || a.RestartToSay);
+        Assert.Equal(generation, a.ConnectionGeneration);
+        Assert.Equal(sent, _bridge.Log.Count);   // no SessionDisconnect, which would roll the transaction back
+    }
+
+    /// <summary>GR-7: which connection a result was read on. A USE or a database switch on SQL Server keeps the connection and its open
+    /// transaction; a restart and a connect do not.</summary>
+    [Fact]
+    public async Task A_switch_of_database_keeps_the_connection_and_a_restart_or_a_connect_is_a_new_one()
+    {
+        var a = _sql.CreateSession();
+        _sql.Activate(a);
+        await _sql.ConnectAsync(SqlServer("tempdb"), a, CancellationToken.None);
+        int first = a.ConnectionNumber;
+
+        _sql.ReportCurrentDatabase(a, "master");
+        Assert.Equal(first, a.ConnectionNumber);
+
+        _bridge.ReopenOn("run-2");
+        Assert.Equal(first + 1, a.ConnectionNumber);
+        Assert.NotEqual(first, a.RolledBackConnection);   // nobody knows of a transaction
+
+        _sql.ReportTransactionState(a, AkmlSql.Core.TransactionState.Open);
+        _sql.MarkConnectionLost(a);
+        Assert.Equal(first + 1, a.RolledBackConnection);
+        await _sql.ReattachAsync(a, null, CancellationToken.None);
+        Assert.Equal((first + 2, first + 1), (a.ConnectionNumber, a.RolledBackConnection));
+
+        _sql.ReportTransactionState(a, AkmlSql.Core.TransactionState.Open);
+        await _sql.DisconnectSessionAsync(a, release: false, CancellationToken.None);
+        Assert.Equal(first + 2, a.RolledBackConnection);
+    }
+
+    /// <summary>CN-10: a USE after the restart must not take back what the page has not said yet.</summary>
+    [Fact]
+    public async Task What_a_restart_took_is_still_to_be_said_after_another_connect_and_a_USE()
+    {
+        var a = _sql.CreateSession();
+        _sql.Activate(a);
+        await _sql.ConnectAsync(Remote(trust: true), a, CancellationToken.None);
+        _sql.ReportTransactionState(a, AkmlSql.Core.TransactionState.Open);
+        _bridge.ReopenOn("run-2");
+        Assert.True(a is { IsConnected: false, RestartToSay: true, RestartRolledBack: true });
+
+        await _sql.ConnectAsync(SqlServer("tempdb"), a, CancellationToken.None);
+        _sql.ReportCurrentDatabase(a, "master");
+
+        Assert.True(a is { IsConnected: true, EngineRestarted: false, RestartToSay: true, RestartRolledBack: true });
+    }
+
+    [Fact]
+    public async Task After_a_restart_a_tab_whose_password_the_engine_does_not_hold_waits_for_its_next_run()
+    {
+        var a = _sql.CreateSession();
+        _sql.Activate(a);
+        await _sql.ConnectAsync(Remote(trust: true), a, CancellationToken.None);
+        int sent = _bridge.Log.Count;
+
+        _bridge.ReopenOn("run-2");
+
+        Assert.False(a.IsConnected);
+        Assert.True(a.NeedsReattach);
+        Assert.Equal(sent, _bridge.Log.Count);   // nothing is tried without the password
     }
 
     [Fact]

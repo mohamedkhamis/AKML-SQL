@@ -1,7 +1,7 @@
 @*
     Spec 021 (web edition) -- M6 task T131; extended by spec 028 (M6) US2/US3/US4.
     AI panel: five actions (Explain, Fix, Optimize, Text-to-SQL, Index Analysis) that
-    stream their response (typewriter) into a result pane with Accept / Discard. Each
+    stream their response (typewriter) into a result pane: Copy and Insert per SQL block, Discard. Each
     action shows its active privacy mode. When the active provider can't be reached
     browser-direct (OpenAI / Azure -> CORS), a notice is shown instead of the actions.
 *@
@@ -13,79 +13,88 @@
 @inject IAiPreference Preference
 @inject IAiClientFactory Client
 @inject IDiagnosticsRingBuffer Diagnostics
+@inject IServiceProvider Services
 
-<div class="akml-ai-panel">
+@* tabindex: a click in the result puts the focus here, and Escape reaches the handler (UI test 2026-12-29, AI-7). *@
+<div class="akml-ai-panel" tabindex="-1" @onkeydown="OnKeyDown">
     <div class="akml-ai-header">
-        <h3>AI assistance</h3>
+        @* UI review 2026-12-03 (TH7): h2 — the panel heading follows the page's h1 (axe heading-order). *@
+        <h2>AI assistance</h2>
     </div>
 
-    @if (!_hasProvider)
+    @if (_gap != null)
     {
-        @* Spec 041 (T205, FR-088): the shared empty state, with the way to fill it. *@
-        <div class="akml-empty" data-testid="ai-empty">
-            <p class="akml-empty-title">No AI provider configured</p>
-            <p>Add a provider to explain, fix and optimise SQL. <a href="settings/ai-assistance">Add one in Settings</a>.</p>
-        </div>
+        <AiNoAgent @ref="_noAgent" TestId="ai-empty" Gap="_gap" Purpose="Add an agent to explain, fix and optimise SQL." />
     }
-
-    @if (_hasProvider && !_providerCapable)
+    else
     {
-        <p class="akml-ai-notice">
-            <strong>@_activeProvider</strong> can't be used directly from the browser (its API
-            doesn't allow cross-origin calls). Use the desktop edition, choose a browser-capable
-            provider (Claude, Gemini, Ollama, LM Studio), or point it at an OpenAI-compatible
-            endpoint. <a href="settings/ai-assistance">Open Settings</a>.
-        </p>
-    }
-    else if (_hasProvider)
-    {
+        @* UI test 2026-12-29 (AI-7): aria-disabled while an answer runs, not disabled: the pressed button keeps the focus, so Escape
+           stops the answer and Tab reaches Stop. *@
         <div class="akml-ai-buttons">
             <div class="akml-ai-action">
-                <button class="akml-btn" @onclick="RunExplainAsync" disabled="@_busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Explain</button>
+                <button type="button" class="akml-btn" @ref="_explain" @onclick="RunExplainAsync" aria-disabled="@Busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Explain</button>
                 <AiPrivacyModeBadge FeatureId="explain" />
             </div>
             <div class="akml-ai-action">
                 @* Spec 047 (AI-002): Fix needs the error the server returned; without one it is off and says why. *@
-                <button class="akml-btn" @onclick="RunFixAsync" disabled="@(_busy || !HasError)" data-testid="ai-fix"
+                <button type="button" class="akml-btn" @ref="_fix" @onclick="RunFixAsync" disabled="@(!HasError)" aria-disabled="@Busy" data-testid="ai-fix"
                         title="@(_busy ? "Waiting for the AI provider…" : HasError ? null : FixNeedsErrorText)">Fix</button>
                 <AiPrivacyModeBadge FeatureId="fix" />
             </div>
             <div class="akml-ai-action">
-                <button class="akml-btn" @onclick="RunOptimizeAsync" disabled="@_busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Optimize</button>
+                <button type="button" class="akml-btn" @ref="_optimize" @onclick="RunOptimizeAsync" aria-disabled="@Busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Optimize</button>
                 <AiPrivacyModeBadge FeatureId="optimize" />
             </div>
             <div class="akml-ai-action">
-                <button class="akml-btn" @onclick="RunTextToSqlAsync" disabled="@_busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Text to SQL</button>
+                <button type="button" class="akml-btn" @ref="_textToSql" @onclick="RunTextToSqlAsync" aria-disabled="@Busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Text to SQL</button>
                 <AiPrivacyModeBadge FeatureId="texttosql" />
             </div>
             <div class="akml-ai-action">
-                <button class="akml-btn" @onclick="RunIndexAnalysisAsync" disabled="@_busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Index Analysis</button>
+                <button type="button" class="akml-btn" @ref="_indexAnalysis" @onclick="RunIndexAnalysisAsync" aria-disabled="@Busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Index Analysis</button>
                 <AiPrivacyModeBadge FeatureId="indexanalysis" />
             </div>
         </div>
 
-        @if (_busy)
-        {
-            <p class="akml-ai-status">Calling AI provider…</p>
-        }
+        <div class="akml-ai-running">
+            <div role="status">
+                @if (_busy)
+                {
+                    <p class="akml-ai-status">Calling AI provider…</p>
+                    @if (_silence.IsLong)
+                    {
+                        <p class="akml-ai-status" data-testid="ai-silent">@AiSilence.Text</p>
+                    }
+                }
+                else if (_stopped != null)
+                {
+                    <p class="akml-ai-status" data-testid="ai-stopped">@_stopped@IncompleteText</p>
+                }
+            </div>
+            @if (_busy)
+            {
+                <button type="button" class="akml-btn" data-testid="ai-stop" title="Stop the answer (Esc)" @onclick="Stop"
+                        @onfocus="() => _stopHasFocus = true" @onblur="() => _stopHasFocus = false">Stop</button>
+            }
+        </div>
 
         @if (!string.IsNullOrEmpty(_lastError))
         {
-            <p class="akml-ai-error" role="alert" data-testid="ai-error">@_lastError</p>
+            <p class="akml-ai-error" role="alert" data-testid="ai-error">@_lastError@IncompleteText</p>
             @if (_retry != null && !_busy)
             {
-                <button type="button" class="akml-btn" data-testid="ai-retry" @onclick="_retry">Retry</button>
+                <button type="button" class="akml-btn" data-testid="ai-retry" @onclick="RetryAsync">Retry</button>
             }
         }
 
-        @if (!string.IsNullOrEmpty(_lastResult))
+        @if (HasResult)
         {
-            <div class="akml-ai-result">
-                <h4>Result</h4>
-                <pre>@_lastResult</pre>
+            <div class="akml-ai-result" data-testid="ai-result">
+                <h3>Result</h3>
+                @* UI test 2026-12-29 (AI-9): shown as in Chat, so only the SQL of a block can go into the script, and only once the
+                   answer has ended: half a statement is of no use there. *@
+                <ChatMessageView Text="@_shownResult" OnInsert="@(_busy ? default : OnAcceptResult)" TopHeading="4" />
                 <div class="akml-ai-result-buttons">
-                    <button class="akml-btn" @onclick="AcceptResult" disabled="@_busy" title="@(_busy ? "Waiting for the AI provider…" : "Insert the result at the editor's caret")">Insert at caret</button>
-                    <button class="akml-btn" @onclick="DiscardResult" disabled="@_busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Discard</button>
+                    <button type="button" class="akml-btn" data-testid="ai-discard" @onclick="DiscardResultAsync" aria-disabled="@Busy" title="@(_busy ? "Waiting for the AI provider…" : null)">Discard</button>
                 </div>
             </div>
         }
@@ -93,26 +102,23 @@
 </div>
 
 <style>
-    .akml-ai-panel { padding: var(--akml-scalar-spacing-m); }
+    .akml-ai-panel { padding: var(--akml-scalar-spacing-m); outline: none; }
     .akml-ai-header { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); margin-bottom: var(--akml-scalar-spacing-s); }
-    .akml-ai-notice { color: var(--akml-status-warning); }
+    .akml-ai-header h2 { flex: none; margin: 1em 0; font-size: 1.17em; white-space: nowrap; }
+    /* UI review 2026-12-03 (TH7): a link inside a sentence is underlined: told apart from the text by colour alone it read
+       1.46:1 (axe link-in-text-block). */
+    .akml-ai-panel .akml-empty a { text-decoration: underline; }
     .akml-ai-buttons { display: flex; gap: var(--akml-scalar-spacing-s); flex-wrap: wrap; align-items: flex-start; }
     .akml-ai-action { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
+    .akml-ai-running { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); }
     .akml-ai-status { color: var(--akml-text-secondary); font-style: italic; }
-    .akml-ai-error { color: var(--akml-status-danger); }
+    .akml-ai-error { color: var(--akml-statustext-danger); }
     .akml-ai-result {
         margin-top: var(--akml-scalar-spacing-m);
         padding: var(--akml-scalar-spacing-s);
         background-color: var(--akml-surface-panel);
         border: 1px solid var(--akml-border-default);
         border-radius: var(--akml-scalar-radius-xs);
-    }
-    .akml-ai-result pre {
-        font-family: var(--akml-editor-font-family, var(--akml-type-editor-family));
-        font-size: var(--akml-editor-font-size, var(--akml-type-editor-size));
-        line-height: var(--akml-type-editor-line-height);
-        white-space: pre-wrap;
-        margin: 0;
     }
     .akml-ai-result-buttons { display: flex; gap: var(--akml-scalar-spacing-s); margin-top: var(--akml-scalar-spacing-s); }
 </style>
@@ -124,36 +130,78 @@
     /// live editor selection (or whole document) is always current. When null, <see cref="SelectedSql"/>
     /// is used -- which is how the bUnit tests drive the panel.</summary>
     [Parameter] public Func<Task<string>>? SelectedSqlProvider { get; set; }
-    /// <summary>Raised when the user clicks Accept -- the parent inserts the text into the editor.</summary>
+    /// <summary>Raised with the SQL of one block when the user clicks its Insert at caret -- the parent puts it into the editor.</summary>
     [Parameter] public EventCallback<string> OnAcceptResult { get; set; }
     /// <summary>Spec 042 (FR-082): the error of the last run, read when Fix is clicked. A PostgreSQL error carries its SQLSTATE,
     /// detail and hint. Null (or no provider) sends what Fix always sent when no error was at hand.</summary>
     [Parameter] public Func<AiErrorInfo?>? LastErrorProvider { get; set; }
 
-    private bool _hasProvider;
-    private bool _providerCapable = true;
-    private string _activeProvider = string.Empty;
+    /// <summary>False while Chat is in front. The panel stays, with its result; back in front it reads the agent again, which Chat can change.</summary>
+    [Parameter] public bool Shown { get; set; } = true;
+
+    /// <summary>How long nothing may arrive before the panel says so. The call goes on: a slow local model may still answer.</summary>
+    [Parameter] public TimeSpan SilenceAfter { get; set; } = AiSilence.Default;
+
+    private AiSilence _silence = new();
+    private AiNoAgent? _noAgent;
+    private AiAgentGap? _gap;   // why no agent can answer; null when the active one can
     private bool _busy;
     private string? _lastResult;
+    private string _shownResult = string.Empty;   // the same as markdown, which ChatMessageView renders
     private string? _lastError;
 
     // Review WEB-18: runs the action whose answer failed or broke off again.
     private Func<Task>? _retry;
 
-    // Per-surface streaming controller: one in-flight stream, cancelled when a new action
-    // starts or the panel is disposed (FR-009/FR-010).
+    // The answer broke off or was stopped. Said only while there is a result to say it of: it stands above the result (UI test
+    // 2026-12-29, AI-20), and Discard takes the result away.
+    private bool _brokenOff;
+    private bool HasResult => !string.IsNullOrWhiteSpace(_lastResult);
+    private string? IncompleteText => _brokenOff && HasResult ? " The result below is incomplete." : null;
+
+    // UI test 2026-12-29 (AI-7): what stopping the last action did; the button that started it, which gets the focus back when the
+    // Stop or Retry that has it goes away.
+    private string? _stopped;
+    private ElementReference _explain, _fix, _optimize, _textToSql, _indexAnalysis, _startedFrom;
+    private bool _stopHasFocus;
+
+    private string? Busy => _busy ? "true" : null;
+
+    // Per-surface streaming controller: one in-flight stream, cancelled by Stop or when the panel is disposed (FR-009/FR-010).
     private CancellationTokenSource? _cts;
     private bool _disposed;
     private const int RenderThrottleMs = 60;   // cap typewriter re-renders (avoid O(n^2) render churn)
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnInitializedAsync() => await ReadAgentAsync();
+
+    private bool _wasShown = true;
+
+    protected override async Task OnParametersSetAsync()
     {
-        _hasProvider = !string.IsNullOrEmpty(await Preference.GetActiveAsync());
-        _activeProvider = await Preference.GetActiveProviderAsync();
-        _providerCapable = !_hasProvider || Client.IsBrowserDirectCapable(_activeProvider);
+        var back = Shown && !_wasShown;
+        _wasShown = Shown;
+        if (back && !_busy) await ReadAgentAsync();
     }
 
-    private Task RunExplainAsync() => RunStreamAsync((sql, ct) => Prompts.ExplainStreamAsync(sql, ct), "Explain");
+    /// <summary>Reads whether the active agent can answer; returns it when it is known.</summary>
+    private async Task<AiProviderConfig?> ReadAgentAsync()
+    {
+        var active = await Preference.GetActiveAsync();
+        var state = await AiAgentState.LoadAsync(Services, active);
+        if (state != null)
+        {
+            _gap = state.Gap;
+            return state.Active;
+        }
+        // Without the agents' records only the service is known.
+        var provider = await Preference.GetActiveProviderAsync();
+        _gap = active.Length == 0 ? AiAgentGap.NoAgent
+            : Client.IsBrowserDirectCapable(provider) ? null
+            : AiAgentGap.NotInBrowser(AiAgentState.Service(provider, null), AiAgentState.Service(provider, null));
+        return null;
+    }
+
+    private Task RunExplainAsync() => RunStreamAsync((sql, ct) => Prompts.ExplainStreamAsync(sql, ct), AiAction.Explain, "Explain", "explain", _explain);
     /// <summary>Spec 047 (AI-002): why Fix is off.</summary>
     internal const string FixNeedsErrorText = "Run the query first: Fix needs the error the server returned.";
 
@@ -164,42 +212,79 @@
     {
         // Never "(no error)": a Fix without the server's error is a guess (AI-002).
         if (LastErrorProvider?.Invoke() is not { } error) return Task.CompletedTask;
-        return RunStreamAsync((sql, ct) => Prompts.FixStreamAsync(sql, error, ct), "Fix");
+        return RunStreamAsync((sql, ct) => Prompts.FixStreamAsync(sql, error, ct), AiAction.Fix, "Fix", "fix", _fix);
     }
-    private Task RunOptimizeAsync() => RunStreamAsync((sql, ct) => Prompts.OptimizeStreamAsync(sql, ct), "Optimize");
-    private Task RunTextToSqlAsync() => RunStreamAsync((sql, ct) => Prompts.TextToSqlStreamAsync(sql, ct), "Text to SQL");
-    private Task RunIndexAnalysisAsync() => RunStreamAsync((sql, ct) => Prompts.IndexAnalysisStreamAsync(sql, ct), "Index Analysis");
+    private Task RunOptimizeAsync() => RunStreamAsync((sql, ct) => Prompts.OptimizeStreamAsync(sql, ct), AiAction.Optimize, "Optimize", "optimize", _optimize);
+    private Task RunTextToSqlAsync() => RunStreamAsync((sql, ct) => Prompts.TextToSqlStreamAsync(sql, ct), AiAction.TextToSql, "Text to SQL", "texttosql", _textToSql);
+    private Task RunIndexAnalysisAsync() => RunStreamAsync((sql, ct) => Prompts.IndexAnalysisStreamAsync(sql, ct), AiAction.IndexAnalysis, "Index Analysis", "indexanalysis", _indexAnalysis);
 
-    private async Task RunStreamAsync(Func<string, CancellationToken, IAsyncEnumerable<string>> stream, string label)
+    private void OnKeyDown(KeyboardEventArgs e)
     {
-        // Cancel any previous stream so its tokens never bleed into this one.
-        _cts?.Cancel();
+        if (e.Key == "Escape") Stop();
+    }
+
+    private void Stop()
+    {
+        if (_busy) _cts?.Cancel();
+    }
+
+    private async Task RetryAsync()
+    {
+        if (_retry is not { } retry) return;
+        await FocusStarterAsync();
+        await retry();
+    }
+
+    private Task FocusStarterAsync() => FocusAsync(_startedFrom);
+
+    private static async Task FocusAsync(ElementReference element)
+    {
+        try { await element.FocusAsync(); }
+        catch (Exception ex) when (ex is InvalidOperationException or Microsoft.JSInterop.JSException) { }   // it is gone
+    }
+
+    private async Task RunStreamAsync(Func<string, CancellationToken, IAsyncEnumerable<string>> stream, AiAction action, string label, string featureId, ElementReference startedFrom)
+    {
+        if (_busy) return;   // one answer at a time: Stop ends it
+        _startedFrom = startedFrom;
+        _busy = true;
         _cts?.Dispose();
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
-
-        _busy = true;
+        if (!await CanAskAsync(label, featureId)) return;
         _lastError = null;
         _retry = null;
-        _lastResult = string.Empty;
+        _stopped = null;
+        _brokenOff = false;
+        ShowResult(action, string.Empty);
         StateHasChanged();
         // Resolve the SQL lazily so the live editor selection is current at click time; the
         // bUnit tests leave the provider null and rely on the SelectedSql parameter.
         var sql = SelectedSqlProvider != null ? await SelectedSqlProvider() : SelectedSql;
         var sb = new System.Text.StringBuilder();
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        _silence.Dispose();
+        var silence = _silence = new AiSilence(SilenceAfter, () => InvokeAsync(() =>
+        {
+            if (_busy) ShowResult(action, sb.ToString());   // with the last words, which the throttle held back
+            StateHasChanged();
+        }));
         try
         {
             await foreach (var token in stream(sql, ct))
             {
+                silence.Heard();
                 sb.Append(token);   // O(1) amortized — avoids O(n^2) string rebuild per token
-                if (sw.ElapsedMilliseconds >= RenderThrottleMs) { sw.Restart(); _lastResult = sb.ToString(); StateHasChanged(); }   // throttled typewriter
+                if (sw.ElapsedMilliseconds >= RenderThrottleMs) { sw.Restart(); ShowResult(action, sb.ToString()); StateHasChanged(); }   // throttled typewriter
             }
             Diagnostics.Log(DiagnosticLevel.Info, "ai", $"{label} completed ({sb.Length} chars).");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Superseded by a newer action -- keep whatever partial text rendered.
+            // Stopped by the user, or the panel closed -- keep whatever partial text rendered. Any other cancellation is a time
+            // limit: a failure to tell the user about (UI test 2026-12-29, AI-6).
+            _stopped = "Stopped.";
+            _brokenOff = true;
         }
         catch (AiNotSentException ex)
         {
@@ -207,47 +292,94 @@
             _lastError = ex.Message;
             Diagnostics.Log(DiagnosticLevel.Info, "ai", "Request not sent: literals could not be removed and the user declined.");
         }
-        catch (ProviderNotBrowserDirectException ex)
+        catch (Exception ex) when (ex is ProviderNotBrowserDirectException or UnauthorizedOriginException or AiAgentNeedsKeyException or AiAgentGoneException)
         {
-            _lastError = ex.Message;
-            Diagnostics.Log(DiagnosticLevel.Error, "ai", ex.Message);
-        }
-        catch (UnauthorizedOriginException ex)
-        {
+            // Refused before anything was sent: the same call would be refused again, so there is no Retry.
             _lastError = ex.Message;
             Diagnostics.Log(DiagnosticLevel.Error, "ai", ex.Message);
         }
         catch (AiStreamException ex)
         {
             // Review WEB-18: the answer broke off. The partial text stays, marked incomplete, and the action can be run again.
-            _lastError = ex.Message + (sb.Length > 0 ? " The result above is incomplete." : string.Empty);
-            _retry = () => RunStreamAsync(stream, label);
+            _lastError = ex.Message;
+            _brokenOff = true;
+            _retry = () => RunStreamAsync(stream, action, label, featureId, startedFrom);
             Diagnostics.Log(DiagnosticLevel.Warn, "ai", $"{label} stream failed: {ex.Failure} {ex.Code}");
         }
         catch (Exception ex)
         {
             // Preserve partial text (FR-011) and surface the mapped error.
             _lastError = MapErrorToMessage(ex);
-            _retry = () => RunStreamAsync(stream, label);
+            _brokenOff = true;
+            _retry = () => RunStreamAsync(stream, action, label, featureId, startedFrom);
             Diagnostics.Log(DiagnosticLevel.Error, "ai", _lastError, new { Exception = ex.GetType().Name });
         }
         finally
         {
-            _lastResult = sb.ToString();   // flush the full / partial text (preserves FR-011 partial-on-error)
+            silence.Dispose();
+            ShowResult(action, sb.ToString());   // flush the full / partial text (preserves FR-011 partial-on-error)
             _busy = false;
-            if (!_disposed) StateHasChanged();
+            if (!_disposed)
+            {
+                if (_stopHasFocus) await FocusStarterAsync();
+                _stopHasFocus = false;
+                StateHasChanged();
+            }
         }
     }
 
-    private async Task AcceptResult()
+    /// <summary>
+    /// UI test 2026-12-29 (AI-8): the agent may have been removed, or Fully local turned on, in another tab of the browser since this panel
+    /// opened. False when nothing may be asked; the panel then says why, without a Retry that can only fail again.
+    /// </summary>
+    private async Task<bool> CanAskAsync(string label, string featureId)
     {
-        if (!string.IsNullOrEmpty(_lastResult))
+        AiProviderConfig? agent;
+        var mode = AiPrivacyMode.FullSchema;
+        try
         {
-            await OnAcceptResult.InvokeAsync(_lastResult);
+            agent = await ReadAgentAsync();
+            if (Services.GetService(typeof(IAiFeatureSettings)) is IAiFeatureSettings settings) mode = await settings.ResolveModeAsync(featureId);
         }
+        catch
+        {
+            _busy = false;
+            throw;
+        }
+        if (_disposed) return false;
+        if (_gap != null)
+        {
+            _busy = false;
+            StateHasChanged();
+            await Task.Yield();   // the render that takes the pressed button away may still be to come
+            await (_noAgent?.FocusAsync() ?? Task.CompletedTask);
+            return false;
+        }
+        if (mode == AiPrivacyMode.FullyLocal && agent != null && !AiAgentState.RunsLocally(agent))
+        {
+            _busy = false;
+            _lastError = AiAgentState.NotLocalText(label, agent);
+            _retry = null;
+            _stopped = null;
+            _brokenOff = false;
+            _lastResult = null;
+            return false;
+        }
+        return true;
     }
 
-    private void DiscardResult() { _lastResult = null; }
+    private void ShowResult(AiAction action, string answer)
+    {
+        _lastResult = answer;
+        _shownResult = AiActionAnswer.ToMarkdown(action, answer);
+    }
+
+    private async Task DiscardResultAsync()
+    {
+        if (_busy) return;
+        await FocusStarterAsync();   // the pressed Discard leaves with the result
+        _lastResult = null;
+    }
 
     /// <summary>
     /// FR-033 error mapping: surface user-readable messages for common provider failures.
@@ -258,12 +390,14 @@
         // a failure with no status never reached the provider.
         if (ex is System.Net.Http.HttpRequestException http)
             return http.StatusCode != null ? http.Message : "Provider unreachable. Check your network.";
+        if (ex is OperationCanceledException) return new AiStreamException(AiStreamFailure.TimedOut).Message;
         return $"AI call failed: {ex.Message}";
     }
 
     public void Dispose()
     {
         _disposed = true;
+        _silence.Dispose();
         _cts?.Cancel();
         _cts?.Dispose();
     }

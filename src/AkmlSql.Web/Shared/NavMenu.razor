@@ -2,14 +2,16 @@
     Spec 021 T029 — top navigation. Spec 041 (R43, R63, FR-050, FR-080): five places, the current one highlighted
     and announced as the current page. AI providers, Schema cache and Diagnostics are Settings sections now.
 *@
+@using AkmlSql.Web.Services
 @implements IDisposable
 @inject NavigationManager Nav
+@inject IServiceProvider Services
 
 <nav class="akml-nav" aria-label="Main">
     <span class="akml-brand">AKML SQL</span>
     <span class="akml-tagline">web edition</span>
     <span class="akml-spacer"></span>
-    @foreach (var place in Places)
+    @foreach (var place in ShownPlaces)
     {
         <NavLink class="@LinkClass(place)" href="@place.Href" Match="@(place.Href.Length == 0 ? NavLinkMatch.All : NavLinkMatch.Prefix)"
                  data-testid="@("nav-" + place.Id)" aria-current="@(PlaceOf(Nav.ToBaseRelativePath(Nav.Uri)) == place.Id ? "page" : null)">@place.Title</NavLink>
@@ -48,15 +50,18 @@
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
         border-radius: var(--akml-scalar-radius-xs);
     }
+    /* UI review 2026-12-03 (TH6): the link keeps readable text on the hover fill, as the Settings navigation does; the
+       link blue read 4.07:1 in dark and LinkText on CanvasText 3.77:1 in high contrast. */
     .akml-nav-link:hover {
         background-color: var(--akml-surface-hover);
-        color: var(--akml-text-link);
+        color: var(--akml-text-primary);
     }
     .akml-nav-link.active {
         color: var(--akml-text-primary);
         background-color: var(--akml-surface-selection);
         font-weight: var(--akml-type-chrometitle-weight);
     }
+    [data-akml-theme="high-contrast"] .akml-nav-link:hover,
     [data-akml-theme="high-contrast"] .akml-nav-link.active {
         color: var(--akml-text-onaccent);
     }
@@ -78,6 +83,25 @@
         new("settings", "Settings", "settings"),
     };
 
+    /// <summary>Spec 048 (web-ui.md §3): Administration, with Team mode on and an administrator permission.</summary>
+    private static readonly Place Admin = new("admin", "Administration", "admin");
+
+    /// <summary>Spec 048 (US2, web-ui.md §3): Saved queries, after the editor, when the engine serves the library (library.v1).</summary>
+    private static readonly Place Saved = new("saved", "Saved queries", "saved-queries");
+
+    private ITeamAccount? _team;
+    private ILibraryService? _library;
+    private IEngineBridge? _bridge;
+
+    private IEnumerable<Place> ShownPlaces
+    {
+        get
+        {
+            IEnumerable<Place> places = _library?.IsAvailable == true ? Places.Take(1).Append(Saved).Concat(Places.Skip(1)) : Places;
+            return _team?.IsAdministrator == true ? places.Append(Admin) : places;
+        }
+    }
+
     /// <summary>
     /// The place a base-relative address belongs to: the editor answers at <c>/</c> and <c>/editor</c>, Settings at
     /// <c>/settings…</c> and <c>/diagnostics</c>; anything else is no place.
@@ -93,6 +117,8 @@
             "styles" => "styles",
             "history" => "history",
             "settings" or "diagnostics" => "settings",
+            "admin" => "admin",
+            "saved-queries" => "saved",
             _ => null,
         };
     }
@@ -106,10 +132,29 @@
         return other ? "akml-nav-link active" : "akml-nav-link";
     }
 
-    protected override void OnInitialized() => Nav.LocationChanged += OnLocationChanged;
+    protected override void OnInitialized()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        // Spec 048: optional — without Team mode (tests, a page built without it) the five places stay.
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        if (_team != null) _team.Changed += OnTeamChanged;
+        // Spec 048 (US2): Saved queries appears once a handshake lists library.v1, and goes with the engine.
+        _library = Services.GetService(typeof(ILibraryService)) as ILibraryService;
+        _bridge = Services.GetService(typeof(IEngineBridge)) as IEngineBridge;
+        if (_bridge != null) _bridge.StateChanged += OnBridgeChanged;
+    }
+
+    private void OnBridgeChanged(BridgeState state) => _ = InvokeAsync(StateHasChanged);
 
     private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) =>
         _ = InvokeAsync(StateHasChanged);
 
-    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+    private void OnTeamChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        if (_team != null) _team.Changed -= OnTeamChanged;
+        if (_bridge != null) _bridge.StateChanged -= OnBridgeChanged;
+    }
 }

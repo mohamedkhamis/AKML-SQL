@@ -27,12 +27,15 @@ public sealed class CredentialHandler : IRpcRequestHandler<CredentialRequest, Cr
 {
     private readonly PgCredentialResolver _resolver;
     private readonly bool _postgresEnabled;
+    private readonly Team.TeamServices? _team;
 
     /// <param name="postgresEnabled"><c>postgreSql.enabled</c> when the engine started: whether PostgreSQL requests are served.</param>
-    public CredentialHandler(PgCredentialResolver resolver, bool postgresEnabled = true)
+    /// <param name="team">Spec 048: a signed-in Team user's remembered passwords are those of their personal connections.</param>
+    public CredentialHandler(PgCredentialResolver resolver, bool postgresEnabled = true, Team.TeamServices? team = null)
     {
         _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
         _postgresEnabled = postgresEnabled;
+        _team = team;
     }
 
     public int RequestMessageType => MessageTypes.CredentialRequest;
@@ -48,6 +51,12 @@ public sealed class CredentialHandler : IRpcRequestHandler<CredentialRequest, Cr
 
         if (string.IsNullOrWhiteSpace(request.Server) || string.IsNullOrWhiteSpace(request.Login))
             return Task.FromResult(new CredentialResponse { Ok = true, Has = false });
+
+        // Spec 048 (T125, authorization.md §3 row 221): in Team mode a user's remembered passwords are their personal
+        // connections' (the Team vault); the machine's store, which serves the owner's SSMS and classic browser, is never read
+        // or changed for them.
+        if (_team?.Connections is { } connections && connections.SignedInUser() is { } userId)
+            return Task.FromResult(TeamAnswer(connections, userId, request, postgres));
 
         try
         {
@@ -85,6 +94,19 @@ public sealed class CredentialHandler : IRpcRequestHandler<CredentialRequest, Cr
     }
 
     /// <summary>The answer when the store failed in any other way (reading it, or an unexpected error while writing it).</summary>
+    private static CredentialResponse TeamAnswer(Team.Connections.TeamConnections connections, string userId, CredentialRequest request, bool postgres)
+    {
+        var kind = postgres ? ConnectionKinds.PostgreSql : ConnectionKinds.SqlServer;
+        var matches = connections.Personal.List(userId).Where(c =>
+            c.Kind == kind && c.HasRememberedPassword
+            && string.Equals(c.Server, request.Server.Trim(), StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.Login, request.Login.Trim(), StringComparison.Ordinal)
+            && (!postgres || (c.Port ?? 5432) == (request.Port > 0 ? request.Port : 5432))).ToList();
+        if (request.Action == CredentialAction.Forget)
+            foreach (var c in matches) connections.Personal.ForgetPassword(userId, c.Id);
+        return new CredentialResponse { Ok = true, Has = request.Action != CredentialAction.Forget && matches.Count > 0 };
+    }
+
     internal const string StoreFailedMessage = "The credential store could not be read or written.";
 
     /// <summary>The data source a SQL Server name connects to: a client alias becomes its target, as in ConnectionChanged.</summary>

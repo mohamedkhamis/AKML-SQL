@@ -31,6 +31,14 @@ await foreach (var token in profile.SseParser.ParseAsync(reader, ct)) yield retu
 - Starting a new action / sending a new chat message / disposing the surface cancels the prior CTS, aborting the HTTP request and stopping rendering (FR-010).
 - Mid-stream provider error: preserve already-rendered partial text + show the mapped error (existing 401/429/404/content-policy/network mapping) (FR-011).
 
+- **As built after the UI test of 2026-12-29 (AI-5, AI-6).** Only a cancelled token is a cancellation. HttpClient's own time limit
+  (100 s until the reply starts), a finished answer without text and a reply that is no event stream are `AiStreamException`s
+  (`TimedOut`, `Empty`, `NotAnAnswer`), shown with Retry. A buffered reply that is not in the provider's shape is `NotAnAnswer`
+  or `ProviderError` too; its body is never used as the text. Test connection applies the same check.
+- The stream, the buffered call and Test connection accept the same replies: an event stream, and one whole JSON answer (some servers
+  ignore `stream`). `"error": null` is not an error. A stream that breaks off fails the test; one that ends at its token limit passes.
+- After 60 s without a token the panels say so. The call is not cut: only Stop, or the service, ends it.
+
 ## Buffered fallback (FR-012)
 
 `IAiPromptService` keeps its `Task<string>` methods by awaiting the async-enumerable to completion; a provider/mode that doesn't stream renders a complete answer. No feature is broken by absent streaming.

@@ -45,7 +45,6 @@ public sealed class WebHistoryKindSearchTests
 
     [Theory]
     [InlineData("kind:oracle")]
-    [InlineData("kind:")]
     [InlineData("kind")]
     [InlineData("orders")]
     [InlineData("kindness:pg")]
@@ -56,6 +55,35 @@ public sealed class WebHistoryKindSearchTests
         Assert.Null(parsed.Kind);
         Assert.Equal(search, parsed.Text);
     }
+
+    [Theory]
+    [InlineData("kind:", null)]
+    [InlineData("orders KIND:", "orders")]
+    public void A_kind_term_without_a_value_yet_filters_nothing(string search, string? text)
+    {
+        var parsed = WebHistoryLogic.ParseSearch(search);
+
+        Assert.Null(parsed.Kind);
+        Assert.Equal(text, parsed.Text);
+    }
+
+    /// <summary>UI test 2026-12-29, RT-19: the box names these terms, and they did nothing: every entry was listed.</summary>
+    [Theory]
+    [InlineData("server:prod-sql", null, "prod-sql", null, null, false)]
+    [InlineData("SERVER:pg1:5432 orders", "orders", "pg1:5432", null, null, false)]
+    [InlineData("db:Northwind", null, null, "Northwind", null, false)]
+    [InlineData("database:\"My data\" name:\"Monthly report\"", null, null, "My data", "Monthly report", false)]
+    [InlineData("starred:true sum", "sum", null, null, null, true)]
+    [InlineData("starred:yes", null, null, null, null, true)]
+    [InlineData("starred:false", null, null, null, null, false)]
+    [InlineData("db:one db:two", null, null, "two", null, false)]
+    [InlineData("server: db: name: starred:", null, null, null, null, false)]          // being typed
+    [InlineData("db:\"My da", null, null, "My da", null, false)]
+    [InlineData("starred:maybe", "starred:maybe", null, null, null, false)]
+    [InlineData("\"find db:x here\"", "\"find db:x here\"", null, null, null, false)]
+    [InlineData("rename:x", "rename:x", null, null, null, false)]
+    public void The_other_terms_the_box_names_are_filters_too(string search, string? text, string? server, string? database, string? name, bool starred) =>
+        Assert.Equal(new WebHistoryLogic.WebHistorySearch(text, null, server, database, name, starred), WebHistoryLogic.ParseSearch(search));
 
     [Fact]
     public void A_kind_term_inside_a_quoted_phrase_is_part_of_the_phrase()

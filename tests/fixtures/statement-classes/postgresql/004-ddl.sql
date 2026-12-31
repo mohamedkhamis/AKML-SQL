@@ -1,0 +1,15 @@
+-- Schema changes.
+CREATE TABLE orders2 (id int PRIMARY KEY);
+ALTER TABLE orders2 ADD COLUMN name text;
+CREATE INDEX ix_orders2_name ON orders2 (name);
+CREATE VIEW v_orders AS SELECT * FROM orders2;
+CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1';
+COMMENT ON TABLE orders2 IS 'orders';
+ALTER TABLE orders2 RENAME TO orders3;
+REFRESH MATERIALIZED VIEW mv;
+VACUUM orders3;
+REINDEX TABLE orders3;
+CREATE TABLE copy_of AS SELECT * FROM orders3;
+SELECT * INTO copy2 FROM orders3;
+DROP TABLE orders3;
+CREATE SEQUENCE s;

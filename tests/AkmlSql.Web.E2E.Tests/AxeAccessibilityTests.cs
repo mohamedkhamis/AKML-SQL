@@ -1,4 +1,5 @@
 using AkmlSql.Web.E2E.Tests.Harness;
+using AkmlSql.Core.Team;
 using Deque.AxeCore.Commons;
 using Deque.AxeCore.Playwright;
 using Microsoft.Playwright;
@@ -21,6 +22,40 @@ public sealed class AxeAccessibilityTests(ITestOutputHelper output)
 {
     private static readonly string[] Routes = { "editor", "snippets", "styles", "history", "settings", "settings/connections" };
     private static readonly string[] Themes = { "Light", "Dark", "HighContrast" };
+
+    [Fact]
+    public async Task Team_pages_and_authentication_have_no_axe_violations_in_any_theme()
+    {
+        using var bundle = new EngineServedBundle();
+        await using var engine = await SandboxEngine.StartTeamAsync("khamis", "owner violet harbor lamp", "backup passphrase long enough", webRoot: bundle.Root);
+        await using var admin = await TeamTestClient.SignInAsync(engine.Port, "khamis", "owner violet harbor lamp");
+        await admin.CreateUserAsync("accessibility", "temporary violet lantern", BuiltInRoles.Developer);
+        await using var signedOut = await EngineServedBrowser.OpenAsync(engine);
+        await Assertions.Expect(signedOut.Page.GetByTestId("signin-page")).ToBeVisibleAsync();
+        foreach (var theme in new[] { "light", "dark", "high-contrast" }) await ScanTeamAsync(signedOut.Page, theme, "sign-in");
+        await signedOut.TrySignInAsync("accessibility", "temporary violet lantern");
+        await Assertions.Expect(signedOut.Page.GetByTestId("password-change-page")).ToBeVisibleAsync(new() { Timeout = 60000 });
+        foreach (var theme in new[] { "light", "dark", "high-contrast" }) await ScanTeamAsync(signedOut.Page, theme, "change-password");
+        await using var owner = await EngineServedBrowser.OpenAsync(engine);
+        await owner.SignInAsync("khamis", "owner violet harbor lamp"); await owner.DismissFirstSignInNoticeAsync();
+        foreach (var route in new[] { "saved-queries", "admin/users", "admin/roles", "admin/connections", "admin/folders", "admin/activity", "admin/backups", "admin/security", "admin/team-mode", "settings/account", "settings/team" })
+        {
+            await owner.Page.GotoAsync(owner.Origin + "/" + route);
+            await Assertions.Expect(owner.Page.GetByTestId("status-account")).ToBeVisibleAsync(new() { Timeout = 60000 });
+            await owner.Page.WaitForTimeoutAsync(600);
+            foreach (var theme in new[] { "light", "dark", "high-contrast" }) await ScanTeamAsync(owner.Page, theme, route);
+        }
+    }
+
+    private async Task ScanTeamAsync(IPage page, string theme, string route)
+    {
+        await page.EmulateMediaAsync(new() { ReducedMotion = ReducedMotion.Reduce });
+        await page.EvaluateAsync("async mode => (await import('./js/akml-theme.js')).apply(mode)", theme);
+        await page.WaitForFunctionAsync("() => document.getElementById('akml-theme-css').sheet != null");
+        var result = await page.RunAxe(new AxeRunOptions { RunOnly = new RunOnlyOptions { Type = "tag", Values = new() { "wcag2a", "wcag2aa", "best-practice" } } });
+        output.WriteLine($"{theme} /{route}: {result.Violations.Length} axe violations.");
+        Assert.True(result.Violations.Length == 0, string.Join("\n", result.Violations.Select(v => $"{theme} /{route}: {v.Id} {v.Help} {string.Join("; ", v.Nodes.Select(n => n.Target.ToString()))}")));
+    }
 
     private static async Task<IBrowser?> TryLaunchAsync(IPlaywright pw)
     {

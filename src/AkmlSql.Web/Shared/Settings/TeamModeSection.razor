@@ -1,0 +1,298 @@
+@*
+    Spec 048 (T068, contracts/web-ui.md §4, research R23, amendment A2): Settings › Team mode, shown while the engine can run
+    Team mode and it is off. From a browser on the AKML server, the turn-on form; elsewhere, where to do it instead. The
+    first time sets up the owner and the backup passphrase; later times need only the owner's password.
+    UI test 2026-12-29, SI-9: the rules stand beside the boxes, one press names every problem with its box, and the first of
+    those boxes gets the focus.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAccount Team
+@inject ITeamAdminClient Admin
+@inject IBrowserUserData UserData
+@inject IJSRuntime JS
+@inject IServiceProvider Services
+
+<div class="akml-team-section" data-testid="team-section">
+    @* SI-9: what is asked for depends on the answer, so there is no form before it. *@
+    <ListState Loaded="_status != null" Error="@_loadError" OnRetry="LoadAsync" TestId="team-section">
+    <p data-testid="team-state">@StateText</p>
+
+    @if (!Team.CanManageTeamHere)
+    {
+        <p class="akml-hint" data-testid="team-enable-unavailable">Turn on Team mode from a browser on the AKML server itself, or with the support tool.</p>
+    }
+    else
+    {
+        @if (new[] { _username, _display, _password, _passwordConfirm, _passphrase, _passphraseConfirm }.Any(t => t.Length > 0))
+        {
+            <KeepShown Section="@AkmlSql.Web.Services.Settings.SettingsCatalog.TeamMode" What="Team mode" />
+        }
+        <form class="akml-team-form" data-testid="team-enable-form" @ref="_form" aria-busy="@(_busy ? "true" : null)" @onsubmit="EnableAsync" @onsubmit:preventDefault="true">
+            @if (FirstTime)
+            {
+                <label class="akml-field"><span class="akml-field-label">Owner username</span>
+                    <input class="akml-input" data-testid="team-owner-username" autocomplete="username" spellcheck="false" @bind="_username" @bind:event="oninput" @bind:after="() => Edited(Box.Username)"
+                           readonly="@_busy" aria-invalid="@Invalid(Box.Username)" aria-describedby="@DescribedBy(Box.Username, RuleIsProblem ? null : "team-username-rule")" /></label>
+                @Beside(Box.Username)
+                <p class="akml-hint" id="team-username-rule" data-testid="team-username-rule" hidden="@RuleIsProblem">@UserEditorDialog.UsernameRule</p>
+                <label class="akml-field"><span class="akml-field-label">Display name (optional)</span>
+                    <input class="akml-input" dir="auto" data-testid="team-owner-display" maxlength="100" @bind="_display" @bind:event="oninput" @bind:after="() => Edited(Box.DisplayName)"
+                           readonly="@_busy" aria-invalid="@Invalid(Box.DisplayName)" aria-describedby="@DescribedBy(Box.DisplayName)" /></label>
+                @Beside(Box.DisplayName)
+                <label class="akml-field"><span class="akml-field-label">Password</span>
+                    <input class="akml-input" type="password" data-testid="team-owner-password" autocomplete="new-password" @bind="_password" @bind:event="oninput" @bind:after="() => Edited(Box.Password)"
+                           readonly="@_busy" aria-invalid="@Invalid(Box.Password)" aria-describedby="@DescribedBy(Box.Password, "team-password-rules")" /></label>
+                @Beside(Box.Password)
+                <label class="akml-field"><span class="akml-field-label">Confirm password</span>
+                    <input class="akml-input" type="password" data-testid="team-owner-password-confirm" autocomplete="new-password" @bind="_passwordConfirm" @bind:event="oninput" @bind:after="() => Edited(Box.PasswordConfirm)"
+                           readonly="@_busy" aria-invalid="@Invalid(Box.PasswordConfirm)" aria-describedby="@DescribedBy(Box.PasswordConfirm)" /></label>
+                @Beside(Box.PasswordConfirm)
+                <RuleList Id="team-password-rules" Rules="PasswordRules" />
+                <label class="akml-field"><span class="akml-field-label">Backup passphrase</span>
+                    <input class="akml-input" type="password" data-testid="team-passphrase" autocomplete="off" @bind="_passphrase" @bind:event="oninput" @bind:after="() => Edited(Box.Passphrase)"
+                           readonly="@_busy" aria-invalid="@Invalid(Box.Passphrase)" aria-describedby="@DescribedBy(Box.Passphrase, "team-passphrase-rules team-passphrase-hint")" /></label>
+                @Beside(Box.Passphrase)
+                <label class="akml-field"><span class="akml-field-label">Confirm backup passphrase</span>
+                    <input class="akml-input" type="password" data-testid="team-passphrase-confirm" autocomplete="off" @bind="_passphraseConfirm" @bind:event="oninput" @bind:after="() => Edited(Box.PassphraseConfirm)"
+                           readonly="@_busy" aria-invalid="@Invalid(Box.PassphraseConfirm)" aria-describedby="@DescribedBy(Box.PassphraseConfirm)" /></label>
+                @Beside(Box.PassphraseConfirm)
+                <RuleList Id="team-passphrase-rules" Rules="PassphraseRules" />
+                <p class="akml-hint" id="team-passphrase-hint">Without the passphrase, a backup can't be read. Keep it somewhere safe.</p>
+            }
+            else
+            {
+                <label class="akml-field"><span class="akml-field-label">Owner password (@(_status?.OwnerUsername ?? "owner"))</span>
+                    <input class="akml-input" type="password" data-testid="team-owner-password" autocomplete="current-password" @bind="_password" @bind:event="oninput" @bind:after="() => Edited(Box.Password)"
+                           readonly="@_busy" aria-invalid="@Invalid(Box.Password)" aria-describedby="@DescribedBy(Box.Password)" /></label>
+                @Beside(Box.Password)
+            }
+
+            <p class="akml-team-warning" data-testid="team-enable-warning">Browsers paired with this AKML server will be disconnected and must sign in. Running statements get 30 seconds to finish.</p>
+            <p class="akml-team-warning" data-testid="team-enable-stays">@StaysText</p>
+
+            @if (_problems.Count > 0)
+            {
+                @* The whole list for a screen reader; on screen each problem stands at its box, and the list shows only when one is
+                   about no box. role="alert" on the ul itself would take its list role away (SI-20). A new element for each
+                   attempt, so that the same problem is announced again. *@
+                <div class="@(_problems.Any(p => p.Box == Box.None) ? "akml-field-error" : "akml-visually-hidden")" role="alert" data-testid="team-enable-problems" @key="_attempt">
+                    <ul>
+                        @foreach (var problem in _problems) { <li>@problem.Label@problem.Text</li> }
+                    </ul>
+                </div>
+            }
+
+            <button type="submit" class="akml-btn akml-btn--primary" data-testid="team-enable" aria-disabled="@(_busy ? "true" : null)">@(_busy ? "Turning on…" : "Turn on Team mode")</button>
+        </form>
+    }
+    </ListState>
+</div>
+
+<style>
+    .akml-team-form { display: grid; gap: var(--akml-scalar-spacing-s); max-width: 420px; }
+    .akml-team-form > .akml-field { margin: 0; }
+    .akml-team-form > * + .akml-field { margin-top: var(--akml-scalar-spacing-s); }
+    .akml-team-form .akml-hint { margin: 0; }
+    .akml-team-form > .akml-btn { justify-self: start; }
+    .akml-team-warning { color: var(--akml-text-secondary); }
+    .akml-team-form .akml-field-error ul { margin: 0; padding-left: 1.2em; }
+</style>
+
+@code {
+    private TeamStatusResponse? _status;
+    private string _username = string.Empty;
+    private string _display = string.Empty;
+    private string _password = string.Empty;
+    private string _passwordConfirm = string.Empty;
+    private string _passphrase = string.Empty;
+    private string _passphraseConfirm = string.Empty;
+    private List<Problem> _problems = new();
+    private int _attempt;
+    private bool _busy, _focusInvalid;
+    private ElementReference _form;
+
+    /// <summary>How long the state may take before the page says that it could not be read.</summary>
+    [Parameter] public TimeSpan AnswerWindow { get; set; } = TimeSpan.FromSeconds(15);
+
+    private string? _loadError;
+    private LegacyImportRecord? _import;
+
+    // UI test 2026-12-29, SI-2: the open tabs and the AI agents of this browser were gone without a word. The question about
+    // its data comes once per browser, so a later turn-on says that nothing is asked.
+    private string StaysText => (_import is { Decision: LegacyImportRecord.InProgress }
+        ? $"An import of this browser's data into an account{HalfImportOf} stopped half way. It goes on when that person signs in here again, and nobody else is asked. Save a query you need to a file first."
+        : _import != null
+        ? "This browser was asked before whether to bring its data into an account and is not asked again: its open query tabs, settings, styles, snippets and saved connections stay behind. Save a query you need to a file first."
+        : "Once Team mode is on, this browser asks whether to bring its open query tabs, settings, styles, snippets and saved connections into your account.")
+        + " AI agents are not brought along, because of the API keys stored with them. What stays behind is kept in this browser and is there again when Team mode is off.";
+
+    private string HalfImportOf => UserData.Current is { Username: { Length: > 0 } name } last && last.UserId == _import?.UserId ? $" (\u2068{name}\u2069)" : "";
+
+    private enum Box { None, Username, DisplayName, Password, PasswordConfirm, Passphrase, PassphraseConfirm }
+
+    /// <summary>A sentence, the box it stands at (<see cref="Box.None"/> for one that is about none), and what names that box in the list.</summary>
+    private sealed record Problem(Box Box, string Text, string Label = "");
+
+    /// <summary>What a password and a passphrase need at least before Team mode was ever on, when no policy can have been set
+    /// (the engine's PasswordPolicy.DefaultMinLength and BackupKeyStore.MinPassphraseLength; it checks again).</summary>
+    private const int MinLength = 12;
+
+    /// <summary>The engine's words for it too (PasswordPolicy).</summary>
+    private const string ContainsUsernameText = "Don't include your username.";
+
+    private bool ContainsUsername => _username.Trim() is { Length: > 0 } name && _password.Contains(name, StringComparison.OrdinalIgnoreCase);
+
+    private IReadOnlyList<(bool, string)> PasswordRules => new[]
+    {
+        (_password.Length >= MinLength, $"At least {MinLength} characters"),
+        (_password.Length > 0 && !ContainsUsername, "Not the username"),
+        (_password.Length > 0 && _password == _passwordConfirm, "Both passwords match"),
+    };
+
+    private IReadOnlyList<(bool, string)> PassphraseRules => new[]
+    {
+        (_passphrase.Length >= MinLength, $"At least {MinLength} characters"),
+        (_passphrase.Length > 0 && _passphrase == _passphraseConfirm, "Both passphrases match"),
+    };
+
+    private static string ProblemId(Box box) => "team-problem-" + box.ToString().ToLowerInvariant();
+
+    private IEnumerable<string> Of(Box box) => _problems.Where(p => p.Box == box).Select(p => p.Text);
+
+    // The username rule itself is what is wrong: said once, as the problem.
+    private bool RuleIsProblem => Of(Box.Username).Contains(UserEditorDialog.UsernameRule);
+
+    private RenderFragment Beside(Box box) => __builder =>
+    {
+        if (Of(box).Any())
+        {
+            <p class="akml-field-error" id="@ProblemId(box)" data-testid="@ProblemId(box)">@string.Join(" ", Of(box))</p>
+        }
+    };
+
+    private string? Invalid(Box box) => _problems.Any(p => p.Box == box) ? "true" : null;
+
+    private string? DescribedBy(Box box, string? always = null) =>
+        (Of(box).Any() ? $"{ProblemId(box)} {always}" : always)?.Trim();
+
+    /// <summary>What is typed answers the messages about the box; whether two match depends on the first of them too.</summary>
+    private void Edited(Box box) => _problems.RemoveAll(p => p.Box == box
+        || (box == Box.Username && p.Text == ContainsUsernameText)
+        || (box == Box.Password && p.Box == Box.PasswordConfirm) || (box == Box.Passphrase && p.Box == Box.PassphraseConfirm));
+
+    private bool FirstTime => _status?.State != TeamStates.Off;
+
+    private string StateText => _status?.State switch
+    {
+        TeamStates.Off => "Team mode is off. Turning it on again needs the owner's password.",
+        _ => "Team mode is off: this server has one user, its owner. Turn it on to give each person an account of their own.",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _import = await UserData.GetLegacyImportAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        TeamStatusResponse? status = null;
+        try { status = await Admin.TeamStatusAsync().WaitAsync(AnswerWindow); }
+        catch (TimeoutException) { /* no answer reads like a refused one: Try again asks anew */ }
+        _loadError = status is { Ok: true } ? null : "The state of Team mode could not be read.";
+        if (status is { Ok: true }) _status = status;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusInvalid) return;
+        _focusInvalid = false;
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (ui != null) await ui.InvokeVoidAsync("focusFirstInvalid", _form);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    private void Refuse(IEnumerable<Problem> problems)
+    {
+        _attempt++;
+        _problems = problems.ToList();
+        _focusInvalid = true;
+    }
+
+    /// <summary>What the page can tell by itself; only the engine knows the common passwords.</summary>
+    private List<Problem> Check()
+    {
+        var problems = new List<Problem>();
+        if (!FirstTime)
+        {
+            // Never sent empty: it would count as a wrong password, and those lock the owner's account.
+            if (_password.Length == 0) problems.Add(new(Box.Password, "Enter the owner's password."));
+            return problems;
+        }
+        if (!UserEditorDialog.IsUsername(_username.Trim())) problems.Add(new(Box.Username, UserEditorDialog.UsernameRule, "Owner username: "));
+        if (_password.Length < MinLength) problems.Add(new(Box.Password, $"Use at least {MinLength} characters.", "Password: "));
+        if (ContainsUsername) problems.Add(new(Box.Password, ContainsUsernameText, "Password: "));
+        if (_password != _passwordConfirm) problems.Add(new(Box.PasswordConfirm, "The passwords don't match."));
+        if (_passphrase.Length < MinLength) problems.Add(new(Box.Passphrase, $"Use a passphrase of at least {MinLength} characters.", "Backup passphrase: "));
+        if (_passphrase != _passphraseConfirm) problems.Add(new(Box.PassphraseConfirm, "The passphrases don't match."));
+        return problems;
+    }
+
+    private async Task EnableAsync()
+    {
+        if (_busy) return;
+        var found = Check();
+        // Without a mismatch, which only the page sees, the engine is asked: its answer names everything, a common password too.
+        // Never with an empty password: when Team mode was on before, that counts as a wrong one (SI-9).
+        if (_password.Length == 0 || found.Any(p => !FirstTime || p.Box is Box.PasswordConfirm or Box.PassphraseConfirm))
+        {
+            Refuse(found);
+            return;
+        }
+
+        _problems = new();
+        _busy = true;
+        var turnedOn = false;
+        try
+        {
+            if (!await LeaveQuestion.MayLeaveAsync(Services, "Turn on without saving?", "Turn on Team mode")) return;
+            var reply = await Team.EnableTeamModeAsync(new TeamEnableRequest
+            {
+                OwnerUsername = FirstTime ? _username : null,
+                OwnerDisplayName = FirstTime ? _display : null,
+                OwnerPassword = _password,
+                BackupPassphrase = FirstTime ? _passphrase : null,
+            });
+            turnedOn = reply.Ok;
+            if (!reply.Ok) Refuse(ProblemsOf(reply));
+            // A wrong password is typed again, not sent again by one more Enter.
+            if (!reply.Ok && !FirstTime) _password = string.Empty;
+        }
+        finally
+        {
+            _busy = turnedOn;   // the page reloads as the owner's: nothing more to press
+        }
+    }
+
+    private IEnumerable<Problem> ProblemsOf(TeamEnableResponse reply)
+    {
+        var texts = reply.Problems.Length > 0 ? reply.Problems : new[] { reply.Message ?? "Team mode was not turned on." };
+        return texts.Select((text, i) =>
+        {
+            var (box, label) = reply.ProblemFields?.ElementAtOrDefault(i) switch
+            {
+                TeamEnableFields.Username => (Box.Username, "Owner username: "),
+                TeamEnableFields.DisplayName => (Box.DisplayName, "Display name: "),
+                TeamEnableFields.Password => (Box.Password, FirstTime ? "Password: " : string.Empty),
+                TeamEnableFields.Passphrase => (Box.Passphrase, "Backup passphrase: "),
+                _ => (Box.None, string.Empty),
+            };
+            return new Problem(box, text, label);
+        });
+    }
+}

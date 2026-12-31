@@ -7,7 +7,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell -> Engine as MessageType 67 (ScriptAs).
     /// </summary>
     [MessagePackObject]
-    public class ScriptAsRequest
+    public class ScriptAsRequest : ISessionScoped
     {
         /// <summary>Session identifier for the active connection.</summary>
         [Key(0)]

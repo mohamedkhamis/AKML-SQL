@@ -1,0 +1,99 @@
+{
+  "statements": [
+    {
+      "line": 3,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 4,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 5,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 6,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 7,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 8,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 9,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 10,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 11,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 12,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 14,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 15,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 16,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 17,
+      "classes": [
+        "read"
+      ]
+    }
+  ],
+  "parseable": true
+}

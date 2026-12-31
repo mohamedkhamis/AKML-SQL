@@ -1,0 +1,78 @@
+@*
+    UI test 2026-12-29, AD-54: the layout of the Administration pages — the list of the pages the user may open on the left, the
+    page on the right. The list is here and not in each page, so it stays when the page changes and the link that was pressed
+    keeps the focus, as in Settings. Pages/Admin/_Imports.razor gives it to every page of the folder.
+    A link on the page itself ("Open Connections" on a refused page) goes with it: then the new page's title takes the focus.
+*@
+@using AkmlSql.Web.Services
+@inherits LayoutComponentBase
+@layout MainLayout
+@implements IDisposable
+@inject IServiceProvider Services
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+@{ var pages = AdminPages.AllowedFor(_team).ToList(); }
+<div @ref="_frame" class="akml-page akml-admin @(pages.Count == 0 ? "akml-admin--alone" : null)">
+    @if (pages.Count > 0)
+    {
+        <AdminNav Pages="pages" Current="@CurrentId" />
+    }
+    @Body
+</div>
+
+<style>
+    .akml-admin { display: grid; grid-template-columns: minmax(160px, 200px) minmax(0, 1fr); gap: var(--akml-scalar-spacing-l); }
+    .akml-admin.akml-admin--alone { grid-template-columns: minmax(0, 1fr); }
+    @@media (max-width: 640px) { .akml-admin { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+@code {
+    private ITeamAccount? _team;
+    private ElementReference _frame;
+    private string? _shown;
+    private bool _opened;
+
+    /// <summary>The page the address names.</summary>
+    private string? CurrentId
+    {
+        get
+        {
+            var path = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].TrimEnd('/');
+            return AdminPages.All.FirstOrDefault(p => string.Equals(p.Href, path, StringComparison.OrdinalIgnoreCase))?.Id;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        if (_team != null) _team.Changed += OnChanged;
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>Another page opened inside the layout; not the first one, which a reload shows from its beginning.</summary>
+    protected override void OnParametersSet()
+    {
+        var page = CurrentId ?? string.Empty;
+        _opened |= _shown != null && _shown != page;
+        _shown = page;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_opened) return;
+        _opened = false;
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await ui.InvokeVoidAsync("focusIfLost", _frame, "#admin-title");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    public void Dispose()
+    {
+        if (_team != null) _team.Changed -= OnChanged;
+    }
+}

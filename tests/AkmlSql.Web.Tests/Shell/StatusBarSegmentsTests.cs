@@ -135,6 +135,75 @@ public sealed class StatusBarSegmentsTests : BunitContext
         Assert.Equal("1 row · 1,250 ms", cut.Find("[data-testid=status-rows]").TextContent.Trim());
     }
 
+    // UI test 2026-12-29, ER-2: the header of the set said "more exist", the status bar gave the limit as if it were the count.
+    [Fact]
+    public async Task A_result_cut_at_the_row_limit_says_that_more_rows_exist()
+    {
+        var cut = Render<StatusBar>();
+        var one = Result(ExecuteStatus.Ok, 1_000, 87);
+        (one.ResultSets[0].Truncated, one.ResultSets[0].RowsOmitted) = (true, 500);
+
+        await cut.InvokeAsync(() => _status.Show(RunSnapshot.Of(one)));
+
+        var rows = cut.Find("[data-testid=status-rows]");
+        Assert.Equal("1,000 rows, more exist · 87 ms", rows.TextContent.Trim());
+        Assert.Equal("500 more rows were not fetched: raise rows in the toolbar to fetch more.", rows.GetAttribute("title"));
+
+        // Another query tab's run, with every row; then back.
+        await cut.InvokeAsync(() => _status.Show(RunSnapshot.Of(Result(ExecuteStatus.Ok, 16, 5))));
+        Assert.Equal("16 rows · 5 ms", cut.Find("[data-testid=status-rows]").TextContent.Trim());
+        Assert.Null(cut.Find("[data-testid=status-rows]").GetAttribute("title"));
+        await cut.InvokeAsync(() => _status.Show(RunSnapshot.Of(one)));
+        Assert.Contains("more exist", cut.Find("[data-testid=status-rows]").TextContent);
+
+        await cut.InvokeAsync(() => _status.Show(RunSnapshot.Running(_now)));
+        Assert.Null(cut.Find("[data-testid=status-rows]").GetAttribute("title"));
+    }
+
+    [Theory]
+    [InlineData("0,1,0", "Result 2 of 3 is cut at the row limit: raise rows in the toolbar to fetch more.")]
+    [InlineData("1,1,0", "2 of 3 results are cut at the row limit: raise rows in the toolbar to fetch more.")]
+    [InlineData("1,1", "Both results are cut at the row limit: raise rows in the toolbar to fetch more.")]
+    [InlineData("1,1,1", "All 3 results are cut at the row limit: raise rows in the toolbar to fetch more.")]
+    public void With_several_results_the_tooltip_says_which_is_cut(string cut, string expected)
+    {
+        var sets = cut.Split(',').Select(c => new ExecuteResultSet { Rows = new[] { new string?[] { "1" } }, Truncated = c == "1", RowsOmitted = 3 }).ToArray();
+
+        Assert.Equal(expected, RunSnapshot.Of(new ExecuteQueryResult { Status = ExecuteStatus.Ok, ResultSets = sets }).MoreRows);
+    }
+
+    // ER-2: s = cut by its size, r = by the row limit, m = by the highest row limit there is.
+    [Theory]
+    [InlineData("s", "3 more rows were not fetched: the result is too large to fetch whole, so select fewer or shorter columns.")]
+    [InlineData("0,s", "Result 2 of 2 is cut because the results of this run are together too large to fetch whole: select fewer or shorter columns, or run fewer statements at once.")]
+    [InlineData("s,s", "Both results are cut because the results of this run are together too large to fetch whole: select fewer or shorter columns, or run fewer statements at once.")]
+    [InlineData("m", "3 more rows were not fetched: 100,000 is the most one result can have, so select fewer rows.")]
+    [InlineData("0,m", "Result 2 of 2 is cut at 100,000 rows, the most one result can have: select fewer rows.")]
+    [InlineData("r,s", "Both results are cut: under each result it says why.")]
+    [InlineData("r,0,m", "2 of 3 results are cut: under each result it says why.")]
+    public void The_tooltip_gives_advice_that_helps(string cut, string expected)
+    {
+        var sets = cut.Split(',').Select(c => new ExecuteResultSet
+        {
+            Rows = Enumerable.Repeat(new string?[] { "1" }, c == "m" ? ExecuteLimits.MaxRowsCeiling : 1).ToArray(), Truncated = c != "0", CutBySize = c == "s", RowsOmitted = 3,
+        }).ToArray();
+
+        Assert.Equal(expected, RunSnapshot.Of(new ExecuteQueryResult { Status = ExecuteStatus.Ok, ResultSets = sets }).MoreRows);
+    }
+
+    // UI test 2026-12-29, CN-5: with the results pane closed, the connection button still says why it reads Connect.
+    [Fact]
+    public async Task The_connection_button_says_why_the_connection_is_gone()
+    {
+        var cut = Render<StatusBar>();
+        var sql = Services.GetRequiredService<ISqlConnectionService>();
+
+        await cut.InvokeAsync(() => sql.MarkConnectionRevoked(sql.ActiveSession!, "Your access to Sales (prod) was removed."));
+
+        Assert.Equal("Not connected. Your access to Sales (prod) was removed. Click to connect to a database.",
+            cut.Find("[data-testid=status-connection]").GetAttribute("title"));
+    }
+
     // UI scan 2026-11-03 (W2): a run the user cancelled is reported as cancelled, in SSMS's words, not as "completed with errors".
     [Fact]
     public void A_cancelled_run_says_it_was_cancelled_by_the_user()
@@ -277,6 +346,32 @@ public sealed class StatusBarSegmentsTests : BunitContext
         cut.Render();
 
         Assert.Equal(string.Empty, cut.Find("[data-testid=status-notice]").TextContent.Trim());
+    }
+
+    // UI review 2026-12-03 (IT7, EG11): "Format failed: …" and a rejected Apply were drawn exactly like "Formatted." — the same grey
+    // words with no mark — so a click that changed nothing looked like one that worked. A failure carries the danger mark.
+    [Fact]
+    public void A_failed_action_is_marked_as_a_failure_and_a_later_success_is_not()
+    {
+        var cut = Render<StatusBar>();
+
+        cut.InvokeAsync(() => _status.SetNotice("Format failed: line 1: Incorrect syntax near 'FROM'.", isError: true));
+        cut.WaitForAssertion(() =>
+        {
+            var notice = cut.Find("[data-testid=status-notice]");
+            Assert.Contains("akml-status-notice--error", notice.ClassList);
+            Assert.NotNull(notice.QuerySelector("svg"));
+        });
+        Assert.True(_status.NoticeIsError);
+
+        cut.InvokeAsync(() => _status.SetNotice("Formatted."));
+        cut.WaitForAssertion(() =>
+        {
+            var notice = cut.Find("[data-testid=status-notice]");
+            Assert.Equal("Formatted.", notice.TextContent.Trim());
+            Assert.DoesNotContain("akml-status-notice--error", notice.ClassList);
+        });
+        Assert.False(_status.NoticeIsError);
     }
 
     [Fact]

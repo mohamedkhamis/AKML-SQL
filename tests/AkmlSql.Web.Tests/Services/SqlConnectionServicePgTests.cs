@@ -19,6 +19,7 @@ public sealed class SqlConnectionServicePgTests
         public BridgeState State { get; set; } = BridgeState.Open;
         public string[] EngineCapabilities { get; set; } = { SqlConnectionService.CapabilityPostgreSql };
         public string? EngineVersion => null;
+        public string? TeamMode { get; set; }
         public event Action<BridgeState>? StateChanged { add { } remove { } }
         public event Action<DateTimeOffset?>? RetryScheduled { add { } remove { } }
         public event Action<TlsFingerprintMismatch>? FingerprintMismatchDetected { add { } remove { } }
@@ -179,6 +180,24 @@ public sealed class SqlConnectionServicePgTests
         Assert.Contains("TLS mode", badMode.Error);
         Assert.Contains("full local path", relative.Error);
         Assert.Contains("full local path", unc.Error);
+        Assert.Empty(bridge.Sent);
+    }
+
+    /// <summary>UI test 2026-12-29 (CN-16): with Team mode on, the path is on the AKML server; nobody there knows an engine.</summary>
+    [Theory]
+    [InlineData(null, "engine machine")]
+    [InlineData(TeamStates.On, "AKML server")]
+    public async Task A_refused_certificate_path_names_the_computer_it_is_on(string? teamMode, string computer)
+    {
+        var (sql, bridge) = Create();
+        bridge.TeamMode = teamMode;
+        var target = Target(sslMode: "verify-ca", rootCertificate: @"..\root.crt");
+
+        var test = await sql.TestAsync(target, default);
+        var list = await sql.ListDatabasesAsync(target, default);
+
+        Assert.Contains($"on the {computer}", test.Error);
+        Assert.Contains($"on the {computer}", list.Error);
         Assert.Empty(bridge.Sent);
     }
 

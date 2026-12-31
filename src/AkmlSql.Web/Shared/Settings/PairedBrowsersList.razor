@@ -36,7 +36,7 @@
                             <span class="akml-badge" data-testid="paired-browser-expired">Expired</span>
                         }
                         <span class="akml-paired-browser-dates">
-                            Paired @e.MintedAt.ToLocalTime().ToString("d") · Last used @e.LastUsedAt.ToLocalTime().ToString("g")
+                            Paired @LocalTime.Day(e.MintedAt) · Last used @LocalTime.Stamp(e.LastUsedAt)
                         </span>
                         <button type="button" class="akml-btn akml-btn--danger" disabled="@_busy"
                                 data-testid="@($"paired-browser-revoke-{id8}")" @onclick="() => RevokeAsync(e)">Revoke…</button>

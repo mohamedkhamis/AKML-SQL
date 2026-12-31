@@ -18,7 +18,16 @@ public sealed class IconTests : BunitContext
 
         cut.MarkupMatches(
             "<svg class=\"akml-icon\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\">" +
-            "<use href=\"lib/icons/akml-icons.svg#akml-icon-play\"></use></svg>");
+            "<use href=\"#akml-icon-play\"></use></svg>");
+    }
+
+    // UI test 2026-12-29, CN-21: the reference stays within the document, so the page has to bring the sprite.
+    [Fact]
+    public void The_page_loads_the_script_that_puts_the_sprite_into_it()
+    {
+        var index = File.ReadAllText(Path.Combine(IconSpriteCoverageTests.RepoRoot(), "src", "AkmlSql.Web", "wwwroot", "index.html"));
+
+        Assert.Contains("<script src=\"js/akml-icons.js\"></script>", index);
     }
 
     [Fact]

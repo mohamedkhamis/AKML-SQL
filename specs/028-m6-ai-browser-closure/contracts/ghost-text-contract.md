@@ -31,6 +31,11 @@ New `IAiGhostTextService.CompleteAsync(string schemaText, string precedingText, 
 - `precedingText` = last ~500 chars before the cursor; `schemaText` from `IAiSchemaContextProvider.GetSchemaTextAsync("ghosttext", ct)` (minimal slice — FR-029).
 - **Cache** keyed by prompt+prefix (FR-025); identical request reuses cache (≥30 % hit, SC-006).
 - **Cancellation**: a new keystroke cancels the in-flight request (FR-026).
+- **As built after the UI test of 2026-12-29 (CA-1).** The settings and the active agent are read from the browser's database again
+  right before a request leaves, because another window may have changed them. Nothing is sent when ghost text is off, the privacy mode
+  is another one than the text was built under, or another agent is active; the client refuses an agent that is turned off. An answer
+  from the cache reads nothing. One read of the settings per request. A choice that this window could not store does not hide what
+  another window stored since (`SettingsStorage`, see `specs/043-web-query-tabs-polish/data-model.md`).
 - **Rate limit**: ≤ `GhostTextMaxRequestsPer3s` (default 1/3 s, configurable — FR-027).
 - **Token counter**: per-session usage counter incremented per request, surfaced in the UI (FR-028).
 

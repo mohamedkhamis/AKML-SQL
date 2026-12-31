@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using AkmlSql.Core.Text;
 using Microsoft.JSInterop;
 
 namespace AkmlSql.Web.Services;
@@ -107,6 +108,12 @@ public sealed class EditorDocumentFlow
     /// <summary>The history session key of the current document.</summary>
     public string? SessionKey { get; private set; }
 
+    /// <summary>
+    /// Spec 048 (US2, web-ui.md §6): the saved query this document was opened from or saved to; null for a document that is
+    /// not in the library. Save writes back to it (<see cref="LibraryEditorFlow"/>); a new document is never linked.
+    /// </summary>
+    public LibraryLink? Library { get; private set; }
+
     /// <summary>Raised when the name or the modified state changes.</summary>
     public event Action? Changed;
 
@@ -133,6 +140,7 @@ public sealed class EditorDocumentFlow
         IsModified = restored?.IsModified ?? false;
         _baseline = IsModified ? null : restored?.DocumentText ?? string.Empty;
         SessionKey = restored?.SessionKey;
+        Library = LibraryLink.FromRecord(restored);
         if (_scope != null) SessionKey ??= Guid.NewGuid().ToString("N");   // every tab groups its own runs in History
         return Task.CompletedTask;
     }
@@ -150,11 +158,15 @@ public sealed class EditorDocumentFlow
     /// <summary>The page reports every text change (typing or a programmatic set).</summary>
     public void OnTextChanged(string text)
     {
-        bool modified = _baseline == null || !string.Equals(text, _baseline, StringComparison.Ordinal);
+        bool modified = !IsSavedText(text);
         if (modified == IsModified) return;
         IsModified = modified;
         if (!_quiet) Changed?.Invoke();
     }
+
+    /// <summary>UI test 2026-12-29 (LQ-10): whether <paramref name="text"/> is what the document was last opened, started or
+    /// saved with, line ends aside; never true while that is not known (a modified document brought back by a reload).</summary>
+    public bool IsSavedText(string text) => _baseline != null && SavedQueryText.SameText(text, _baseline);
 
     /// <summary>Replace the text without marking the document modified (History's "Open in editor", a style
     /// change's re-format).</summary>
@@ -167,6 +179,44 @@ public sealed class EditorDocumentFlow
 
     /// <summary>The session key may be minted by the page before the flow knows it (first run).</summary>
     public void AdoptSessionKey(string key) => SessionKey ??= key;
+
+    /// <summary>The text as it stands: the editor's while the document is shown, else the last one saved or opened.</summary>
+    public Task<string> CurrentTextAsync() =>
+        _text != null ? _text.GetTextAsync() : Task.FromResult(_baseline ?? string.Empty);
+
+    /// <summary>
+    /// Spec 048 (US2): the document is in the library now — opened from it, saved to it, or saved back to a newer version.
+    /// <paramref name="savedText"/> is what the library holds, so the document is modified only when its text differs.
+    /// </summary>
+    public async Task LinkAsync(LibraryLink link, string name, string savedText)
+    {
+        Library = link ?? throw new ArgumentNullException(nameof(link));
+        if (!string.IsNullOrWhiteSpace(name)) Name = name;
+        _baseline = savedText ?? string.Empty;
+        var current = _text != null ? await _text.GetTextAsync().ConfigureAwait(false) : _baseline;
+        IsModified = !IsSavedText(current);
+        Changed?.Invoke();
+        if (_scope != null) await _scope.Persist().ConfigureAwait(false);
+    }
+
+    /// <summary>UI test 2026-12-29 (LQ-1): the saved query was renamed or moved, which makes no version: the document takes its name and
+    /// folder, and keeps its version, its text and whether it is modified.</summary>
+    public async Task TakeLibraryPlaceAsync(string name, string? folderId)
+    {
+        if (Library is not { } link || (name == Name && folderId == link.FolderId)) return;
+        Library = link with { FolderId = folderId };
+        if (!string.IsNullOrWhiteSpace(name)) Name = name;
+        Changed?.Invoke();
+        if (_scope != null) await _scope.Persist().ConfigureAwait(false);
+    }
+
+    /// <summary>UI test 2026-12-29, CX-3: this window's text goes on as a document of its own, with its own entries in History unless it
+    /// has them already. What it is compared with, and the saved query it is linked to, stay.</summary>
+    internal void BecomeOwn(string name, bool newHistoryKey)
+    {
+        Name = name;
+        if (newHistoryKey) SessionKey = Guid.NewGuid().ToString("N");
+    }
 
     // ── New, Open ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -237,6 +287,7 @@ public sealed class EditorDocumentFlow
         Name = documentName;
         NextDefaultNumber = number + 1;
         _baseline = text ?? string.Empty;
+        Library = null;
         IsModified = false;
         Changed?.Invoke();
         return true;
@@ -268,6 +319,7 @@ public sealed class EditorDocumentFlow
             : await EditorSessionKeys.StartDocumentAsync(_store, name, text, NextDefaultNumber).ConfigureAwait(false);
         Name = name;
         _baseline = text;
+        Library = null;   // spec 048: a new document is not the saved query the old one was
         _quiet = true;
         try
         {
@@ -288,7 +340,7 @@ public sealed class EditorDocumentFlow
     {
         if (EditorDocument.IsDefaultName(Name))
             return await SaveUnderNewNameAsync("Save query").ConfigureAwait(false);
-        await WriteFileAsync().ConfigureAwait(false);
+        await WriteFileAsync(Name).ConfigureAwait(false);
         return true;
     }
 
@@ -306,18 +358,23 @@ public sealed class EditorDocumentFlow
             Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter a name." : null,
         }).ConfigureAwait(false);
         if (answer == null) return false;
-        Name = EditorDocument.SanitizeFileName(answer, NextDefaultNumber);
-        await WriteFileAsync().ConfigureAwait(false);
+        await WriteFileAsync(EditorDocument.SanitizeFileName(answer, NextDefaultNumber)).ConfigureAwait(false);
         return true;
     }
 
-    private async Task WriteFileAsync()
+    private async Task WriteFileAsync(string name)
     {
         var text = _text != null ? await _text.GetTextAsync().ConfigureAwait(false) : _baseline ?? string.Empty;
-        var fileName = Name + ".sql";
+        var fileName = name + ".sql";
         await _downloader.DownloadTextAsync(fileName, "application/sql", text, withBom: true).ConfigureAwait(false);
-        _baseline = text;
-        IsModified = false;
+        // UI test 2026-12-29 (LQ-10): the file is a copy of a saved query. The tab keeps the query's name, and what differs from
+        // the query is still to be saved to it: Ctrl+S must not find "no changes" because a copy was downloaded.
+        if (Library == null)
+        {
+            Name = name;
+            _baseline = text;
+            IsModified = false;
+        }
         await PersistAsync(text).ConfigureAwait(false);
         Changed?.Invoke();
         _notifications.Notify($"Saved {fileName} to your downloads.", NotificationKind.Success);

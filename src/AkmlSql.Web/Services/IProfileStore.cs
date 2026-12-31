@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Team;
 using AkmlSql.Formatting.Profiles;
 using AkmlSql.Formatting.SqlPrompt;
 
@@ -67,6 +68,12 @@ public interface IProfileStore
     string? EngineStylesError { get; }
 
     /// <summary>
+    /// UI test 2026-12-29, SI-4: the last listing got no answer (a timeout, a lost link, an ended session), so asking again may
+    /// help. False when the engine answered, also when it refused.
+    /// </summary>
+    bool EngineStylesUnanswered => false;
+
+    /// <summary>
     /// Spec 041 (R29, FR-063): what the engine's styles are called — "Shared with SSMS" only when SSMS started the
     /// engine (it runs as the signed-in user and reads their styles folder), otherwise "On this engine".
     /// </summary>
@@ -74,6 +81,13 @@ public interface IProfileStore
 
     /// <summary>Raised when styles were added, changed, renamed or deleted, or the engine came or went.</summary>
     event Action? StylesChanged;
+
+    /// <summary>
+    /// Spec 048 (review R15): raised when the active style was chosen or reset, the one Format value that follows the
+    /// account (R18). Unlike <see cref="StylesChanged"/> it is never raised because the engine came or went, so the
+    /// settings synchronization can tell the user's change from a reconnect.
+    /// </summary>
+    event Action? ActiveStyleChanged { add { } remove { } }
 
     /// <summary>
     /// The style as a SQL Prompt document — what the style editor edits. A style written in
@@ -105,6 +119,8 @@ public interface IProfileStore
 /// interface (can user delete? edit? export?).</summary>
 public sealed record ProfileRecord(string Id, string Name, ProfileOrigin Origin, FormattingProfile Profile)
 {
+    public string? Source { get; init; }
+    public bool IsReadOnly { get; init; }
     /// <summary>Where the style is kept: this browser, or the paired engine (shared with SSMS).</summary>
     public ProfileLocation Location { get; init; } = ProfileLocation.Browser;
 
@@ -137,20 +153,30 @@ internal sealed class ProfileStore : IProfileStore
     internal const string DefaultActiveId = "builtin.khamis";
 
     private readonly IIndexedDbAdapter _store;
+
+    // UI test 2026-12-29, CA-4: which style is active is a setting. The styles themselves are stored or refused.
+    private readonly IIndexedDbAdapter _settings;
     private readonly IEngineBridge? _bridge;
+    private readonly INotificationService? _notifications;
+    private bool IsTeam => _bridge?.TeamMode == TeamStates.On;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> _teamIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ProfileRecord> _builtIns;
 
     public ProfileStore(IIndexedDbAdapter store) : this(store, null) { }
 
-    public ProfileStore(IIndexedDbAdapter store, IEngineBridge? bridge)
+    /// <param name="notifications">Where the person is told that the style they format with is gone (SN-6); null tells nobody.</param>
+    public ProfileStore(IIndexedDbAdapter store, IEngineBridge? bridge, INotificationService? notifications = null, IIndexedDbAdapter? settings = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _settings = settings ?? _store;
         _bridge = bridge;
+        _notifications = notifications;
         _builtIns = BuildBuiltInProfiles();
         if (_bridge != null) _bridge.StateChanged += _ => StylesChanged?.Invoke();
     }
 
     public event Action? StylesChanged;
+    public event Action? ActiveStyleChanged;
 
     public string EngineStylesGroupName => EngineStylesGroupNameFor(_bridge?.EngineHostKind);
 
@@ -164,11 +190,13 @@ internal sealed class ProfileStore : IProfileStore
         Array.IndexOf(_bridge.EngineCapabilities, CapabilityStyles) >= 0;
 
     public string? EngineStylesError { get; private set; }
+    public bool EngineStylesUnanswered { get; private set; }
 
     // The engine's styles as last listed. A transient listing failure keeps showing them: an
     // empty list made the active engine style vanish from the editor's picker, which then
     // switched Format to another style the user never chose.
     private IReadOnlyList<ProfileRecord> _lastEngineStyles = Array.Empty<ProfileRecord>();
+    private bool _engineListed;   // the last listing was answered: a style not in it does not exist
 
     public async Task<IReadOnlyList<ProfileRecord>> ListAsync()
     {
@@ -196,16 +224,32 @@ internal sealed class ProfileStore : IProfileStore
                 : builtIn);
         }
         output.AddRange(user.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase));
-        output.AddRange(await ListEngineAsync().ConfigureAwait(false));
+        var engine = await ListEngineAsync().ConfigureAwait(false);
+        if (IsTeam)
+        {
+            for (var i = 0; i < output.Count; i++)
+                if (output[i].Origin == ProfileOrigin.BuiltIn && engine.FirstOrDefault(e => e.Name == output[i].Name && e.IsCustomizedBuiltIn) is { } custom)
+                    output[i] = custom with { Id = output[i].Id };
+            output.AddRange(engine.Where(e => !(e.Origin == ProfileOrigin.BuiltIn && output.Any(b => b.Origin == ProfileOrigin.BuiltIn && b.Name == e.Name))).ToArray());
+        }
+        else output.AddRange(engine);
         return output;
     }
 
     public async Task<ProfileRecord?> GetAsync(string id)
     {
         if (string.IsNullOrEmpty(id)) return null;
-        if (id.StartsWith(EnginePrefix, StringComparison.Ordinal)) return await GetEngineAsync(id).ConfigureAwait(false);
+        if (IsTeam && _teamIds.TryGetValue(id, out var engineId)) id = engineId;
+        if (id.StartsWith(EnginePrefix, StringComparison.Ordinal))
+        {
+            var shared = await GetEngineAsync(id).ConfigureAwait(false);
+            if (shared == null) await TellMissingStyleAsync(id).ConfigureAwait(false);
+            return shared;
+        }
         if (_builtIns.TryGetValue(id, out var builtIn))
         {
+            if (IsTeam && await GetEngineAsync(EnginePrefix + builtIn.Name).ConfigureAwait(false) is { IsCustomizedBuiltIn: true } custom)
+                return custom with { Id = id };
             var edited = SafeDeserialize(await _store.GetAsync(StoreNames.Profiles, OverridePrefix + id).ConfigureAwait(false));
             return edited == null
                 ? builtIn
@@ -215,25 +259,35 @@ internal sealed class ProfileStore : IProfileStore
         return record == null ? null : ToRecord(id, record);
     }
 
-    public Task SaveAsync(string id, FormattingProfile profile)
+    public async Task SaveAsync(string id, FormattingProfile profile)
     {
         if (string.IsNullOrEmpty(id)) throw new ArgumentException("id is required.", nameof(id));
         if (id.StartsWith("builtin.", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Built-in profile ids are read-only.");
         }
-        return PutBrowserAsync(id, profile, ProfileOrigin.User);
+        if (IsTeam)
+        {
+            if (string.IsNullOrWhiteSpace(profile.Metadata.Name)) profile.Metadata.Name = id.StartsWith(EnginePrefix, StringComparison.Ordinal) ? EngineName(id) : id;
+            var response = await ChangeAsync<ProfileSaveRequest,ProfileSaveResponse>(LostAnswer.OfStyleSave, MessageTypes.ProfileSave,
+                new() { Name = profile.Metadata.Name, ProfileJson = ProfileSerializer.Serialize(profile) }).ConfigureAwait(false);
+            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The style could not be saved.");
+            _teamIds[id] = EnginePrefix + profile.Metadata.Name;
+            StylesChanged?.Invoke(); return;
+        }
+        await PutBrowserAsync(id, profile, ProfileOrigin.User).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(string id)
     {
+        if (IsTeam && _teamIds.TryGetValue(id, out var engineId)) id = engineId;
         if (id.StartsWith("builtin.", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Built-in profile ids cannot be deleted.");
         }
         if (id.StartsWith(EnginePrefix, StringComparison.Ordinal))
         {
-            var response = await SendAsync<ProfileDeleteRequest, ProfileDeleteResponse>(
+            var response = await ChangeAsync<ProfileDeleteRequest, ProfileDeleteResponse>(LostAnswer.OfStyleDelete,
                 MessageTypes.ProfileDelete, new ProfileDeleteRequest { Name = EngineName(id) }).ConfigureAwait(false);
             if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The engine could not delete the style.");
         }
@@ -246,30 +300,106 @@ internal sealed class ProfileStore : IProfileStore
 
     public async Task<string> GetActiveIdAsync()
     {
-        var v = await _store.GetAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false);
+        var v = await _settings.GetAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false);
         if (string.IsNullOrEmpty(v)) return DefaultActiveId;
 
         // Spec 032 J3: a persisted active id that no longer resolves (deleted user
         // profile, renamed built-in, engine away) falls back to the product default. The
         // stored choice is kept, so an engine style is active again once the engine is back.
         if (_builtIns.ContainsKey(v!)) return v!;
+        if (v!.StartsWith(EnginePrefix, StringComparison.Ordinal) && await FollowLostRenameAsync(v).ConfigureAwait(false) is { } renamed) return renamed;
         if (v!.StartsWith(EnginePrefix, StringComparison.Ordinal))
-            return EngineStylesAvailable ? v : DefaultActiveId;
+            return EngineStylesAvailable && !await LeaveGoneStyleAsync(v).ConfigureAwait(false) ? v : DefaultActiveId;
         var stored = await _store.GetAsync(StoreNames.Profiles, v!).ConfigureAwait(false);
         return string.IsNullOrEmpty(stored) ? DefaultActiveId : v!;
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, LN-1: the rename of the active style got no answer. When the engine lists it under its new name, the choice goes
+    /// with it, as after an answer; "it was removed from the team or deleted" would be untrue.
+    /// </summary>
+    private (string Old, string New)? _lostRename;
+
+    private async Task<string?> FollowLostRenameAsync(string id)
+    {
+        if (_lostRename is not { } rename || rename.Old != id || !EngineStylesAvailable) return null;
+        var listed = await ListEngineAsync().ConfigureAwait(false);
+        if (!_engineListed) return null;
+        _lostRename = null;
+        if (listed.Any(s => s.Id == rename.Old) || listed.FirstOrDefault(s => string.Equals(s.Id, rename.New, StringComparison.OrdinalIgnoreCase)) is not { } now) return null;
+        await SetActiveIdAsync(now.Id).ConfigureAwait(false);
+        return now.Id;
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _gone = new(StringComparer.Ordinal);   // told already
+
+    /// <summary>
+    /// UI test 2026-12-29, SN-6: in Team mode a style can be taken away by somebody else. When the engine lists its styles
+    /// and the active one is not there, the account goes back to the default style and the person is told, once. A list the
+    /// engine could not give proves nothing, and outside Team mode the choice is kept: another engine may have the style.
+    /// </summary>
+    private async Task<bool> LeaveGoneStyleAsync(string id)
+    {
+        if (!IsTeam || _lastEngineStyles.Any(s => s.Id == id)) return false;
+        if (_gone.ContainsKey(id)) return true;
+        if (!await IsMissingAsync(id).ConfigureAwait(false)) return false;
+        if (!_gone.TryAdd(id, true)) return true;   // another reader found it meanwhile
+        if (await _settings.GetAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false) != id) return true;
+        _notifications?.Notify($"The style “{EngineName(id)}” is gone: it was removed from the team or deleted. Format now uses “{_builtIns[DefaultActiveId].Name}”.",
+            NotificationKind.Warning, TimeSpan.FromSeconds(20));
+        await ResetActiveAsync().ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// SN-6 too: the account's settings can name a style that this browser never used, so losing it is not a change here.
+    /// The person is told why Format is not what their settings say, and the account hears which style is used instead.
+    /// </summary>
+    private async Task TellMissingStyleAsync(string id)
+    {
+        if (!IsTeam || !EngineStylesAvailable) return;
+        if (_gone.ContainsKey(id))
+        {
+            // Told while the page loaded, before its settings were read. Only the account has not heard, and the next page told again.
+            ActiveStyleChanged?.Invoke();
+            return;
+        }
+        if (!await IsMissingAsync(id).ConfigureAwait(false)) return;
+        if (await _settings.GetAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false) == id)
+        {
+            await LeaveGoneStyleAsync(id).ConfigureAwait(false);
+            return;
+        }
+        if (!_gone.TryAdd(id, true)) return;
+        var active = await GetActiveIdAsync().ConfigureAwait(false);
+        var used = active.StartsWith(EnginePrefix, StringComparison.Ordinal) ? EngineName(active) : (await GetAsync(active).ConfigureAwait(false))?.Name ?? active;
+        _notifications?.Notify($"Your settings name the style “{EngineName(id)}”, but this AKML server does not have it. It may have been removed from the team or deleted. Format uses “{used}”.",
+            NotificationKind.Warning, TimeSpan.FromSeconds(20));
+        ActiveStyleChanged?.Invoke();
+    }
+
+    /// <summary>True when the engine listed its styles just now and this one is not among them.</summary>
+    private async Task<bool> IsMissingAsync(string id)
+    {
+        var listed = await ListEngineAsync().ConfigureAwait(false);
+        return _engineListed && !listed.Any(s => s.Id == id);
     }
 
     // Spec 041 (FR-054): a change of the active style raises StylesChanged, so the editor's picker and Settings ›
     // Format always show the same style.
     public async Task SetActiveIdAsync(string id)
     {
-        await _store.SetAsync(StoreNames.Profiles, ActiveIdKey, id ?? DefaultActiveId).ConfigureAwait(false);
+        if (IsTeam && id != null && _teamIds.TryGetValue(id, out var engineId)) id = engineId;
+        _gone.Clear();
+        await _settings.SetAsync(StoreNames.Profiles, ActiveIdKey, id ?? DefaultActiveId).ConfigureAwait(false);
+        ActiveStyleChanged?.Invoke();
         StylesChanged?.Invoke();
     }
 
     public async Task ResetActiveAsync()
     {
-        await _store.DeleteAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false);
+        await _settings.DeleteAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false);
+        ActiveStyleChanged?.Invoke();
         StylesChanged?.Invoke();
     }
 
@@ -339,8 +469,9 @@ internal sealed class ProfileStore : IProfileStore
         {
             // An edited copy shadows the built-in, exactly as SSMS does it.
             document.Name = builtIn.Name;
-            saved = await SaveBrowserAsync(OverridePrefix + id, document, builtIn.Profile, ProfileOrigin.BuiltIn).ConfigureAwait(false)
-                with { Id = id, IsCustomizedBuiltIn = true };
+            saved = IsTeam
+                ? (await SaveEngineAsync(document, builtIn.Profile).ConfigureAwait(false)) with { Id = id, IsCustomizedBuiltIn = true }
+                : (await SaveBrowserAsync(OverridePrefix + id, document, builtIn.Profile, ProfileOrigin.BuiltIn).ConfigureAwait(false)) with { Id = id, IsCustomizedBuiltIn = true };
         }
         else
         {
@@ -365,12 +496,20 @@ internal sealed class ProfileStore : IProfileStore
         ProfileRecord renamed;
         if (id.StartsWith(EnginePrefix, StringComparison.Ordinal))
         {
-            var response = await SendAsync<ProfileRenameRequest, ProfileRenameResponse>(
-                MessageTypes.ProfileRename, new ProfileRenameRequest { OldName = EngineName(id), NewName = newName }).ConfigureAwait(false);
-            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The engine could not rename the style.");
-            renamed = await GetEngineAsync(EnginePrefix + (response.NewName ?? newName)).ConfigureAwait(false)
-                ?? throw new InvalidOperationException("The renamed style could not be read back.");
-            if (await _store.GetAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false) == id)
+            try
+            {
+                var response = await SendAsync<ProfileRenameRequest, ProfileRenameResponse>(
+                    MessageTypes.ProfileRename, new ProfileRenameRequest { OldName = EngineName(id), NewName = newName }).ConfigureAwait(false);
+                if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The engine could not rename the style.");
+                renamed = await GetEngineAsync(EnginePrefix + (response.NewName ?? newName)).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("The renamed style could not be read back.");
+            }
+            catch (Exception ex) when (LostAnswer.Unanswered(ex))
+            {
+                _lostRename = (id, EnginePrefix + newName);
+                throw LostAnswer.Of(LostAnswer.OfStyleRename, ex);
+            }
+            if (await _settings.GetAsync(StoreNames.Profiles, ActiveIdKey).ConfigureAwait(false) == id)
                 await SetActiveIdAsync(renamed.Id).ConfigureAwait(false);
         }
         else
@@ -394,8 +533,13 @@ internal sealed class ProfileStore : IProfileStore
     {
         if (id.StartsWith(EnginePrefix, StringComparison.Ordinal))
         {
-            var response = await SendAsync<ProfileResetRequest, ProfileResetResponse>(
+            var response = await ChangeAsync<ProfileResetRequest, ProfileResetResponse>(LostAnswer.OfStyleReset,
                 MessageTypes.ProfileReset, new ProfileResetRequest { Name = EngineName(id) }).ConfigureAwait(false);
+            if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The engine could not reset the style.");
+        }
+        else if (IsTeam && _builtIns.TryGetValue(id, out var builtIn))
+        {
+            var response = await ChangeAsync<ProfileResetRequest,ProfileResetResponse>(LostAnswer.OfStyleReset, MessageTypes.ProfileReset, new() { Name = builtIn.Name }).ConfigureAwait(false);
             if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The engine could not reset the style.");
         }
         else if (_builtIns.ContainsKey(id))
@@ -458,7 +602,9 @@ internal sealed class ProfileStore : IProfileStore
     /// </summary>
     private async Task<IReadOnlyList<ProfileRecord>> ListEngineAsync()
     {
+        _engineListed = false;
         EngineStylesError = null;
+        EngineStylesUnanswered = false;
         if (!EngineStylesAvailable) return _lastEngineStyles = Array.Empty<ProfileRecord>();
         try
         {
@@ -468,6 +614,7 @@ internal sealed class ProfileStore : IProfileStore
                 EngineStylesError = "The engine did not return its styles.";
                 return _lastEngineStyles;
             }
+            _engineListed = true;
             return _lastEngineStyles = response.Profiles
                 .OrderBy(p => p.IsBuiltIn || p.IsCustomizedBuiltIn ? 0 : 1)
                 .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
@@ -483,6 +630,8 @@ internal sealed class ProfileStore : IProfileStore
                         IsCustomizedBuiltIn = p.IsCustomizedBuiltIn,
                         IsSqlPromptStyle = p.IsSqlPromptStyle,
                         IsSummary = true,
+                        Source = p.Source,
+                        IsReadOnly = p.IsReadOnly,
                     };
                 })
                 .ToList();
@@ -490,6 +639,7 @@ internal sealed class ProfileStore : IProfileStore
         catch (Exception ex)
         {
             // A bridge that closed mid-request is not an error worth showing: the engine is gone.
+            EngineStylesUnanswered = _bridge?.State != BridgeState.Open || ex is OperationCanceledException or EngineLinkLostException || ex.Message == TeamAccessTexts.SessionEnded;
             if (_bridge?.State != BridgeState.Open) return _lastEngineStyles = Array.Empty<ProfileRecord>();
             EngineStylesError = ex is OperationCanceledException
                 ? "The engine did not answer in time."
@@ -517,13 +667,15 @@ internal sealed class ProfileStore : IProfileStore
             Location = ProfileLocation.Engine,
             IsCustomizedBuiltIn = response.IsCustomizedBuiltIn,
             IsSqlPromptStyle = response.IsSqlPromptStyle,
+            Source = response.Source,
+            IsReadOnly = response.IsReadOnly,
         };
     }
 
     private async Task<ProfileRecord> SaveEngineAsync(SqlPromptStyleDocument document, FormattingProfile? previous, bool createOnly = false)
     {
         var profile = SqlPromptStyles.ToProfile(document, previous);
-        var response = await SendAsync<ProfileSaveRequest, ProfileSaveResponse>(MessageTypes.ProfileSave, new ProfileSaveRequest
+        var response = await ChangeAsync<ProfileSaveRequest, ProfileSaveResponse>(createOnly ? LostAnswer.OfStyleNew : LostAnswer.OfStyleSave, MessageTypes.ProfileSave, new ProfileSaveRequest
         {
             Name = profile.Metadata.Name,
             ProfileJson = ProfileSerializer.Serialize(profile),
@@ -533,17 +685,28 @@ internal sealed class ProfileStore : IProfileStore
             CreateOnly = createOnly,
         }).ConfigureAwait(false);
         if (!response.Success) throw new InvalidOperationException(response.ErrorMessage ?? "The engine could not save the style.");
-        return await GetEngineAsync(EnginePrefix + profile.Metadata.Name).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("The saved style could not be read back from the engine.");
+        try
+        {
+            return await GetEngineAsync(EnginePrefix + profile.Metadata.Name).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("The saved style could not be read back from the engine.");
+        }
+        catch (Exception ex) when (LostAnswer.Unanswered(ex)) { throw LostAnswer.Of(createOnly ? LostAnswer.OfStyleNew : LostAnswer.OfStyleSave, ex); }
+    }
+
+    /// <summary>LN-1: a change; when its answer is lost, <paramref name="lost"/> says what may have happened.</summary>
+    private async Task<TResponse> ChangeAsync<TRequest, TResponse>(string lost, int type, TRequest request)
+        where TRequest : class where TResponse : class
+    {
+        try { return await SendAsync<TRequest, TResponse>(type, request).ConfigureAwait(false); }
+        catch (Exception ex) when (LostAnswer.Unanswered(ex)) { throw LostAnswer.Of(lost, ex); }
     }
 
     private async Task<TResponse> SendAsync<TRequest, TResponse>(int type, TRequest request)
         where TRequest : class where TResponse : class
     {
         if (_bridge == null || _bridge.State != BridgeState.Open)
-            throw new InvalidOperationException("No engine is connected.");
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        return await _bridge.SendAsync<TRequest, TResponse>(type, request, cts.Token).ConfigureAwait(false);
+            throw new InvalidOperationException(IsTeam ? "Can't reach the AKML server." : "No engine is connected.");
+        return await _bridge.SendAsync<TRequest, TResponse>(type, request, TimeSpan.FromSeconds(15), CancellationToken.None).ConfigureAwait(false);
     }
 
     // ── Built-in profiles ────────────────────────────────────────────────────

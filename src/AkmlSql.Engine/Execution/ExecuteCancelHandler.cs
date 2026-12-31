@@ -20,10 +20,14 @@ namespace AkmlSql.Engine.Execution
     public sealed class ExecuteCancelHandler
     {
         private readonly SessionConnectionRegistry _registry;
+        private readonly Func<string, bool> _mayUse;
 
-        public ExecuteCancelHandler(SessionConnectionRegistry registry)
+        /// <param name="mayUse">Spec 048 (authorization.md §5): whether the caller may use a session; another user's query is
+        /// never cancelled. Null allows every session.</param>
+        public ExecuteCancelHandler(SessionConnectionRegistry registry, Func<string, bool>? mayUse = null)
         {
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+            _mayUse = mayUse ?? (_ => true);
         }
 
         public void Handle(RpcMessage request)
@@ -32,6 +36,11 @@ namespace AkmlSql.Engine.Execution
             {
                 if (request.Payload == null) return;
                 var req = MessagePackSerializer.Deserialize<ExecuteCancelRequest>(request.Payload);
+                if (!_mayUse(req.SessionId))
+                {
+                    Log.Information("ExecuteCancel: ignored: session {Session} is not the caller's", req.SessionId);
+                    return;
+                }
                 var conn = _registry.TryGet(req.SessionId);
                 bool found = conn != null && conn.TryCancel(req.QueryId);
                 Log.Debug("ExecuteCancel: session={Session} queryId={QueryId} found={Found}",

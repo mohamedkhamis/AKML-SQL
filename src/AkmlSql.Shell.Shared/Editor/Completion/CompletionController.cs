@@ -28,8 +28,9 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         private Timer _quickInfoTimer;
         private ICompletionBroker _broker;
         private string _filterText = string.Empty;
-        private bool _fetchPending;
-        private bool _expectsObjects; // true when auto-triggered after FROM/JOIN — skip keyword-only results
+        private readonly CompletionRequests _requests = new CompletionRequests();
+        private string _objectsAfter; // the keyword (FROM, JOIN …) whose list is asked for next; null: any other list
+        private bool _typing; // a typed character or Backspace moves the caret
         private bool _wildcardPending;
         private int _quickInfoVersion;
         private System.Windows.Threading.DispatcherTimer _suppressTimer;
@@ -73,6 +74,16 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
             // Auto-close type-over lifecycle: disarm pairs the caret leaves (same lifetime as the
             // view, matching the other ctor subscriptions).
             _textView.Caret.PositionChanged += OnCaretPositionChangedAutoClose;
+
+            // The box closes with the focus (see CompletionPopupAdornment); an answer that is still on its way must not
+            // open it unseen, where the next Tab would commit from it.
+            _textView.LostAggregateFocus += (s, e) =>
+            {
+                CancelPendingTrigger();
+                _requests.Stop();
+            };
+
+            _textView.Caret.PositionChanged += (s, e) => CloseWhenNotForTheCaret(moved: true);
 
             // Wildcard popup: double-click commits (same as Tab/Enter) — SQL Prompt parity.
             _adornment.WildcardPopup.CommitRequested += CommitWildcardExpansion;
@@ -215,13 +226,11 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                         // it instead of doubling it (') → move past the existing )').
                         if (TryTypeOverAutoClosed(typedChar))
                         {
-                            // Mirror HandleTypedChar's ')' arm — the keystroke is swallowed and the
-                            // buffer never changes, so nothing else dismisses the popups.
-                            if (typedChar == ')')
-                            {
-                                DismissPopup();
-                                DismissSignatureHelp();
-                            }
+                            // As in HandleTypedChar: a closer ends the name (Enter after "[Customers]" must not write a
+                            // second one), and ')' ends the call too. The keystroke is swallowed and the buffer never
+                            // changes, so nothing else dismisses the popups.
+                            DismissPopup();
+                            if (typedChar == ')') DismissSignatureHelp();
                             UpdatePopupCtrlTransparency();
                             return VSConstants.S_OK;
                         }
@@ -232,16 +241,24 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                         bool akmlCompletionOn = CompletionEnabled();
                         if (akmlCompletionOn) SuppressNativeIntelliSense();
 
-                        // Let VS insert the character
-                        var result = NextTarget.Exec(ref pguidCmdGroup, nCmdId, nCmdexecopt, pvaIn, pvaOut);
+                        _typing = true;
+                        try
+                        {
+                            // Let VS insert the character
+                            var result = NextTarget.Exec(ref pguidCmdGroup, nCmdId, nCmdexecopt, pvaIn, pvaOut);
 
-                        // Suppress again after VS processes (it may trigger native IntelliSense)
-                        if (akmlCompletionOn) SuppressNativeIntelliSense();
+                            // Suppress again after VS processes (it may trigger native IntelliSense)
+                            if (akmlCompletionOn) SuppressNativeIntelliSense();
 
-                        HandleTypedChar(typedChar);
-                        HandleAutoClose(typedChar);
-                        UpdatePopupCtrlTransparency();
-                        return result;
+                            HandleTypedChar(typedChar);
+                            HandleAutoClose(typedChar);
+                            UpdatePopupCtrlTransparency();
+                            return result;
+                        }
+                        finally
+                        {
+                            _typing = false;
+                        }
                     }
 
                     case VSConstants.VSStd2KCmdID.RETURN:
@@ -263,6 +280,8 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                                 return VSConstants.S_OK; // Swallow the key
                             }
                         }
+                        // Still loading, or nothing in it fits: the word is done, and the box with it.
+                        if (_adornment.IsShown) DismissPopup();
                         // Tab only: check for wildcard at cursor, then snippet abbreviation
                         if (cmdId == VSConstants.VSStd2KCmdID.TAB)
                         {
@@ -294,7 +313,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                             DismissWildcardPopup();
                             return VSConstants.S_OK;
                         }
-                        if (_adornment.Popup.IsOpen)
+                        if (_adornment.IsShown)
                         {
                             DismissPopup();
                             return VSConstants.S_OK;
@@ -374,11 +393,19 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
 
                     case VSConstants.VSStd2KCmdID.BACKSPACE:
                     {
-                        var result = NextTarget.Exec(ref pguidCmdGroup, nCmdId, nCmdexecopt, pvaIn, pvaOut);
-                        SuppressNativeIntelliSense();
-                        HandleBackspace();
-                        UpdatePopupCtrlTransparency();
-                        return result;
+                        _typing = true;
+                        try
+                        {
+                            var result = NextTarget.Exec(ref pguidCmdGroup, nCmdId, nCmdexecopt, pvaIn, pvaOut);
+                            SuppressNativeIntelliSense();
+                            HandleBackspace();
+                            UpdatePopupCtrlTransparency();
+                            return result;
+                        }
+                        finally
+                        {
+                            _typing = false;
+                        }
                     }
 
                     case VSConstants.VSStd2KCmdID.COMPLETEWORD:
@@ -410,6 +437,9 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
             var finalResult = NextTarget?.Exec(ref pguidCmdGroup, nCmdId, nCmdexecopt, pvaIn, pvaOut)
                              ?? VSConstants.S_OK;
 
+            // Paste and undo move the caret with the text, and then its event does not come.
+            CloseWhenNotForTheCaret(moved: false);
+
             // Nuclear option: after EVERY command, dismiss any native IntelliSense that appeared
             SuppressNativeIntelliSense();
 
@@ -428,7 +458,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                 // so behaviour is unchanged out of the box). When the user turns "Dot commits" off,
                 // typing "." still re-triggers completion (e.g. the column list after "table.") but no
                 // longer accepts the highlighted item — matching SQL Prompt. Cached accessor (2s TTL),
-                // so no per-keystroke disk read.
+                // so no per-keystroke disk read. What a dot accepts is DotCommit's decision.
                 if (_adornment.Popup.IsOpen && IntelliSenseSettings().DotCommits)
                 {
                     var item = _adornment.Popup.GetSelectedItem();
@@ -438,7 +468,9 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                         CommitItemBeforeDot(item);
                     }
                 }
-                _filterText = string.Empty;
+                // The word before the dot is done: its list, and an answer for it that is still on its way, must not
+                // show up as the list of what follows the dot.
+                DismissPopup();
                 AutoTriggerCompletion('.');
             }
             else if (char.IsLetter(c) || c == '_' || c == '@' || c == '#')
@@ -486,9 +518,9 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
 
                 DismissPopup();
 
-                if (IsObjectExpectingKeywordBeforeCaret())
+                if (KeywordBeforeCaret() is var keyword && IsObjectExpectingKeyword(keyword))
                 {
-                    _expectsObjects = true;
+                    ExpectObjectsAfter(keyword);
                     AutoTriggerCompletion(' ', contextTrigger: true);
                 }
                 else if (byContext)
@@ -510,16 +542,16 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
 
                 // After space, check if the preceding word is a keyword that expects
                 // object names (table/view). If so, auto-trigger a fresh completion.
-                if (c == ' ' && IsObjectExpectingKeywordBeforeCaret())
+                if (c == ' ' && KeywordBeforeCaret() is var keyword && IsObjectExpectingKeyword(keyword))
                 {
-                    _expectsObjects = true;
+                    ExpectObjectsAfter(keyword);
                     AutoTriggerCompletion(' ', contextTrigger: true);
                 }
                 // SQL-Prompt-style smart GROUP BY: auto-trigger after "GROUP BY " (and
                 // "ORDER BY ") so the engine's "▶ Add columns from SELECT" action and column
                 // suggestions appear without a manual Ctrl+Space. Mirrors the web editor's
                 // POST_KEYWORD_TRIGGER, which fires after a bare "by". We deliberately do NOT
-                // set _expectsObjects — GROUP BY wants columns + the smart item, not tables.
+                // call ExpectObjectsAfter — GROUP BY wants columns + the smart item, not tables.
                 else if (c == ' ' && IsByKeywordBeforeCaret())
                 {
                     AutoTriggerCompletion(' ', contextTrigger: true);
@@ -527,35 +559,29 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
             }
             else if (char.IsDigit(c))
             {
-                if (_adornment.Popup.IsOpen)
+                // Also while the box is loading or nothing in it fits: the filter is what stands in the text.
+                if (_adornment.IsShown)
                 {
                     _filterText += c;
                     _adornment.Popup.SetFilter(_filterText);
                 }
             }
+            else if (CompletionTriggerPolicy.EndsName(c, _filterText))
+            {
+                DismissPopup();
+            }
         }
 
         private void HandleBackspace()
         {
-            if (_filterText.Length > 0)
-            {
-                _filterText = _filterText.Substring(0, _filterText.Length - 1);
-                if (_adornment.Popup.IsOpen)
-                {
-                    if (_filterText.Length == 0)
-                    {
-                        DismissPopup();
-                    }
-                    else
-                    {
-                        _adornment.Popup.SetFilter(_filterText);
-                    }
-                }
-            }
-            else
-            {
+            // The editor has already taken the character out. With nothing typed it was the dot of "o." or the space after
+            // FROM: another word. A list that still waits for its trigger delay is to come when a typed letter goes.
+            var nothingTyped = _filterText.Length == 0;
+            _filterText = GetWordAtCaret();
+            if (nothingTyped || (_adornment.IsShown && (_filterText.Length == 0 || PlaceAtCaret() != _requests.Place)))
                 DismissPopup();
-            }
+            else if (_adornment.IsShown)
+                _adornment.Popup.SetFilter(_filterText);
         }
 
         /// <summary>Public entry point for Ctrl+Space from WPF PreviewKeyDown. Respects FR-012.</summary>
@@ -734,6 +760,9 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         /// </summary>
         private void AutoTriggerCompletion(char typed, bool contextTrigger = false)
         {
+            var caret = _textView.Caret.Position.BufferPosition;
+            if (!contextTrigger && CompletionTriggerPolicy.IsInNumber(i => caret.Snapshot[i], caret.Position)) return;
+
             var decision = CompletionTriggerPolicy.Decide(typed, ctrlSpace: false, IntelliSenseSettings(), contextTrigger);
             switch (decision.Kind)
             {
@@ -826,10 +855,12 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
 
                 var caretPos = _textView.Caret.Position.BufferPosition.Position;
                 var docText = _textView.TextBuffer.CurrentSnapshot.GetText();
+                var request = _requests.Start(PlaceAtCaret(), caretPos, _objectsAfter);
+                _objectsAfter = null;
 
                 // Check if we already have cached results (instant show)
                 var cached = CompletionRpcHelper.GetCached(_sessionId);
-                if (cached.Length > 0)
+                if (cached.Length > 0 && _requests.WasShownFor(request))
                 {
                     _adornment.Popup.SetItems(cached);
                     _adornment.Popup.SetFilter(_filterText);
@@ -848,8 +879,6 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                 if (!_suppressTimer.IsEnabled)
                     _suppressTimer.Start();
 
-                _fetchPending = true;
-
                 // Fetch fresh results from Engine (background)
                 // Use callback pattern instead of polling
                 System.Threading.Tasks.Task.Run(async () =>
@@ -857,7 +886,11 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                     try
                     {
                         var client = Ipc.EngineLifecycle.Manager?.Client;
-                        if (client == null || !client.IsConnected) return;
+                        if (client == null || !client.IsConnected)
+                        {
+                            _textView.VisualElement.Dispatcher.Invoke(() => UseNoAnswer(request));
+                            return;
+                        }
 
                         // Send document text and wait for Engine to process it.
                         // 150ms is needed because the Engine must parse the document
@@ -900,12 +933,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                             }
                             catch { }
 
-                            // Capture flag on background thread before switching to UI
-                            var expectsObj = _expectsObjects;
-                            _expectsObjects = false;
-
                             var modelList = new System.Collections.Generic.List<CompletionItemModel>(response.Items.Length);
-                            bool hasObjects = false;
                             for (int i = 0; i < response.Items.Length; i++)
                             {
                                 var item = response.Items[i];
@@ -915,9 +943,6 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                                 // ObjectType 10 = Alias suggestion — skip if disabled
                                 if (item.ObjectType == 10 && !showAlias)
                                     continue;
-                                // Track if we have any non-keyword items (tables, views, etc.)
-                                if (item.ObjectType != 3 && item.ObjectType != 4) // not keyword, not snippet
-                                    hasObjects = true;
                                 modelList.Add(new CompletionItemModel
                                 {
                                     DisplayText = item.DisplayText ?? string.Empty,
@@ -930,36 +955,14 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                                 });
                             }
 
-                            // When auto-triggered after FROM/JOIN and we have schema objects,
-                            // filter out keywords to prevent accidental keyword insertion via Tab
-                            if (expectsObj && hasObjects)
-                            {
-                                modelList.RemoveAll(m => m.ObjectType == 3); // Remove keywords
-                            }
-
                             var models = modelList.ToArray();
 
-                            // Populate cache for instant show on next trigger (#10)
-                            CompletionRpcHelper.UpdateCache(_sessionId, models);
-
                             // Update UI on dispatcher thread
-                            _textView.VisualElement.Dispatcher.Invoke(() =>
-                            {
-                                if (!_fetchPending) return;
-                                _fetchPending = false;
-                                _adornment.Popup.SetItems(models);
-                                _adornment.Popup.SetFilter(_filterText);
-                                _adornment.Reposition();
-                                Log.Debug("Completion: {Count} items shown", models.Length);
-                            });
+                            _textView.VisualElement.Dispatcher.Invoke(() => UseAnswer(request, models));
                         }
                         else
                         {
-                            _textView.VisualElement.Dispatcher.Invoke(() =>
-                            {
-                                _fetchPending = false;
-                                _adornment.Hide();
-                            });
+                            _textView.VisualElement.Dispatcher.Invoke(() => UseNoAnswer(request));
                         }
                     }
                     catch (Exception ex)
@@ -967,11 +970,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                         Log.Debug(ex, "Completion RPC failed");
                         try
                         {
-                            _textView.VisualElement.Dispatcher.Invoke(() =>
-                            {
-                                _fetchPending = false;
-                                _adornment.Hide();
-                            });
+                            _textView.VisualElement.Dispatcher.Invoke(() => UseNoAnswer(request));
                         }
                         catch { }
                     }
@@ -980,8 +979,45 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
             catch (Exception ex)
             {
                 Log.Debug(ex, "Failed to fetch completions");
-                _fetchPending = false;
+                _requests.Stop();
             }
+        }
+
+        /// <summary>Shows an answer of the engine if the caret is still in the word it was asked for (UI thread).</summary>
+        private void UseAnswer(CompletionRequests.Request request, CompletionItemModel[] models)
+        {
+            var word = GetWordAtCaret();
+            var prefixOnly = _adornment.Popup.PrefixOnly;
+            if (request.ObjectsAfter != null) models = CompletionRequests.ObjectsOnly(models, request.ObjectsAfter, word, prefixOnly);
+            var matches = Array.Exists(models, m => m.MatchesFilter(word, prefixOnly));
+            var caret = _textView.Caret.Position.BufferPosition.Position;
+
+            switch (_requests.Answered(request, PlaceAtCaret(), caret, matches))
+            {
+                case AnswerUse.Show:
+                    // Populate cache for instant show on next trigger (#10)
+                    CompletionRpcHelper.UpdateCache(_sessionId, models);
+                    _filterText = word;
+                    _adornment.Popup.SetItems(models);
+                    _adornment.Popup.SetFilter(_filterText);
+                    _adornment.Reposition();
+                    Log.Debug("Completion: {Count} items shown", models.Length);
+                    break;
+
+                case AnswerUse.AskAgain:
+                    TriggerCompletion();
+                    break;
+
+                case AnswerUse.Close:
+                    _adornment.Hide();
+                    break;
+            }
+        }
+
+        /// <summary>The engine had no suggestions or did not answer: closes the box unless a newer request is on its way (UI thread).</summary>
+        private void UseNoAnswer(CompletionRequests.Request request)
+        {
+            if (_requests.BroughtNothing(request) == AnswerUse.Close) _adornment.Hide();
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1017,6 +1053,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                         // Auto-trigger for keywords that expect objects (FROM, JOIN, etc.)
                         if (IsObjectExpectingKeyword(item.InsertText))
                         {
+                            ExpectObjectsAfter(item.InsertText);
                             TriggerCompletion();
                         }
                         return;
@@ -1122,31 +1159,12 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                 while (start > 0 && IsIdentifierChar(snapshot[start - 1]))
                     start--;
 
-                // T039 — a snippet committed before a dot must expand via the engine, not insert its raw
-                // body (rare interaction, but keep all commit paths consistent).
-                if (item.ObjectType == 4)
-                {
-                    _adornment.Hide();
-                    TryExpandSnippetAtPosition(item.DisplayText, start, dotPos - start);
-                    return;
-                }
+                // "dbo." with dbo.Orders highlighted, or "o." with OrderID highlighted: the user is qualifying, not
+                // choosing, and the word stays as typed. The "." re-trigger that follows lists what it owns.
+                if (!DotCommit.Accepts(item, snapshot.GetText(), start, dotPos)) return;
 
                 // Replace word before dot with the selected item
-                var span = new Span(start, dotPos - start);
-
-                // UI scan 2026-11-03 (S1): when the word before the dot is the highlighted item's OWNER
-                // ("dbo" with dbo.Orders highlighted — e.g. no schema item in the list), the user is
-                // qualifying, not choosing: leave "dbo." as typed instead of making it "dbo.Orders.".
-                // The "." re-trigger that follows lists the schema's objects as usual.
-                if (!item.ShouldCommitBeforeDot(snapshot.GetText(span)))
-                {
-                    _adornment.Hide();
-                    return;
-                }
-
-                _textView.TextBuffer.Replace(span, item.InsertText);
-
-                _adornment.Hide();
+                _textView.TextBuffer.Replace(new Span(start, dotPos - start), item.InsertText);
             }
             catch (Exception ex)
             {
@@ -1374,7 +1392,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                 // "]" is taken in too and the typed space put back after the name, or "[Total Sales] ]"
                 // would be left behind.
                 var (from, _) = BracketedRange(i => snapshot[i], snapshot.Length, item.InsertText, start, beforeSpace);
-                var closeAfterSpace = item.InsertText.EndsWith("]", StringComparison.Ordinal)
+                var closeAfterSpace = (from < start || item.InsertText.EndsWith("]", StringComparison.Ordinal))
                     && caretPos < snapshot.Length && snapshot[caretPos] == ']';
                 var end = closeAfterSpace ? caretPos + 1 : beforeSpace;   // otherwise exclude the space itself
                 var span = new Span(from, end - from);
@@ -1387,7 +1405,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                 // Auto-trigger for keywords that expect objects (FROM, JOIN, etc.)
                 if (item.ObjectType == 3 && IsObjectExpectingKeyword(item.InsertText))
                 {
-                    _expectsObjects = true;
+                    ExpectObjectsAfter(item.InsertText);
                     AutoTriggerCompletion(' ', contextTrigger: true);
                 }
             }
@@ -1404,7 +1422,8 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
             _adornment.PopupOpacity = 1.0;
             _adornment.Hide();
             _filterText = string.Empty;
-            _fetchPending = false;
+            _objectsAfter = null;
+            _requests.Stop();
             // Clear stale cached items so the next trigger fetches fresh results
             // from the engine with the correct context (e.g., keywords after table name,
             // not table names after FROM).
@@ -1413,6 +1432,30 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
             // keeps the within-session re-selection benefit while picking up mid-session DDL changes
             // on the next open (and bounds its growth).
             _definitionCache.Clear();
+        }
+
+        /// <summary>
+        /// After a click, an arrow key, Home, a paste or an undo the box may show the list of another word than the one at the
+        /// caret, and Enter would write the highlighted suggestion over it. While somebody types, HandleTypedChar and
+        /// HandleBackspace decide.
+        /// </summary>
+        /// <param name="moved">The caret was moved. With several of them <see cref="PlaceAtCaret"/> does not show it.</param>
+        private void CloseWhenNotForTheCaret(bool moved)
+        {
+            if (_typing || !_adornment.IsShown) return;
+            if ((moved && HasSeveralCarets) || !_requests.FitsCaret(PlaceAtCaret(), GetWordAtCaret(), _filterText)) DismissPopup();
+        }
+
+        private bool HasSeveralCarets => _textView is ITextView2 view && view.MultiSelectionBroker?.HasMultipleSelections == true;
+
+        /// <summary>Where the name at the caret starts: the place that a list belongs to, see <see cref="CompletionRequests"/>.</summary>
+        private int PlaceAtCaret()
+        {
+            // With several carets every key also writes above this one, so the offset of its name says nothing.
+            if (HasSeveralCarets) return 0;
+
+            var caret = _textView.Caret.Position.BufferPosition;
+            return CompletionRequests.PlaceOf(i => caret.Snapshot[i], caret.Position);
         }
 
         private string GetWordAtCaret()
@@ -1432,11 +1475,10 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         }
 
         /// <summary>
-        /// Checks if the word immediately before the caret (before the just-typed space)
-        /// is a SQL keyword that expects an object name (table, view, etc.).
-        /// Used to auto-trigger table/view completions after "FROM ", "JOIN ", etc.
+        /// The word immediately before the caret and the just-typed space; empty when there is none. A keyword that expects an
+        /// object name (<see cref="IsObjectExpectingKeyword"/>) opens the list after "FROM ", "JOIN " and so on.
         /// </summary>
-        private bool IsObjectExpectingKeywordBeforeCaret()
+        private string KeywordBeforeCaret()
         {
             try
             {
@@ -1453,15 +1495,11 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                 while (start > 0 && char.IsLetter(snapshot[start - 1]))
                     start--;
 
-                if (start >= end)
-                    return false;
-
-                var word = snapshot.GetText(start, end - start);
-                return IsObjectExpectingKeyword(word);
+                return start >= end ? string.Empty : snapshot.GetText(start, end - start);
             }
             catch
             {
-                return false;
+                return string.Empty;
             }
         }
 
@@ -1547,6 +1585,15 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
             }
         }
 
+        /// <summary>
+        /// Whether the list after such a keyword goes without its keywords (<see cref="CompletionRequests.ObjectsOnly"/>). After
+        /// ALTER, DROP and TRUNCATE one has to follow, TABLE or VIEW, and no name.
+        /// </summary>
+        internal static bool LeavesKeywordsOut(string word) =>
+            IsObjectExpectingKeyword(word) && word.ToUpperInvariant() is not ("ALTER" or "DROP" or "TRUNCATE");
+
+        private void ExpectObjectsAfter(string keyword) => _objectsAfter = LeavesKeywordsOut(keyword) ? keyword : null;
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void SuppressNativeIntelliSense()
         {
@@ -1601,14 +1648,17 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         /// takes in the "[" that opens the name being typed — only when everything between it and
         /// the partial is what a bracketed name is made of (letters, digits, spaces, _ - # @ $),
         /// within <see cref="MaxBracketedNameScan"/> characters, so a "[" in a string, a comment or
-        /// another name is never swallowed — and a "]" right after the caret. The same rule as the
+        /// another name is never swallowed — and a "]" right after the caret. A name that comes with its
+        /// schema takes the place of the typed brackets too (UI test 2026-12-29, CX-6): "dbo.Customers" for
+        /// "[Cust|]" gave "[dbo.Customers]", which is one name with a dot in it. The same rule as the
         /// web editor's bracketedRange (akml-editor.js).
         /// </summary>
         internal static (int Start, int End) BracketedRange(Func<int, char> charAt, int length, string insertText, int start, int end)
         {
             if (string.IsNullOrEmpty(insertText)) return (start, end);
 
-            if (insertText[0] == '[')
+            int typed = start;
+            if (insertText[0] == '[' || insertText.IndexOf('.') >= 0)
             {
                 for (int k = start - 1; k >= 0 && start - k <= MaxBracketedNameScan; k--)
                 {
@@ -1618,7 +1668,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
                 }
             }
 
-            if (insertText[insertText.Length - 1] == ']' && end < length && charAt(end) == ']')
+            if ((insertText[insertText.Length - 1] == ']' || start < typed) && end < length && charAt(end) == ']')
                 end++;
 
             return (start, end);
@@ -1626,10 +1676,10 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
 
         private const int MaxBracketedNameScan = 128;
 
-        private static bool IsBracketedNameChar(char c) =>
+        internal static bool IsBracketedNameChar(char c) =>
             char.IsLetterOrDigit(c) || c == ' ' || c == '_' || c == '-' || c == '#' || c == '@' || c == '$';
 
-        private static bool IsIdentifierChar(char c)
+        internal static bool IsIdentifierChar(char c)
         {
             return char.IsLetterOrDigit(c) || c == '_' || c == '#' || c == '@';
         }

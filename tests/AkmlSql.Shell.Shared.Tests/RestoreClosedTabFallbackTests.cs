@@ -88,6 +88,22 @@ namespace AkmlSql.Shell.Shared.Tests
             Assert.Equal(System.Diagnostics.Process.GetCurrentProcess().Id, open.OwnerPid);
         }
 
+        /// <summary>UI test 2026-12-29, HS-2: a PostgreSQL server's name would be taken for a SQL Server.</summary>
+        [Theory]
+        [InlineData(0, "db.example", "sales")]
+        [InlineData(1, null, null)]
+        public async Task Only_a_sql_server_query_brings_its_server_and_database(int kind, string? server, string? database)
+        {
+            var run = Build(new ClosedTabStack(),
+                new HistoryEntryDto { Id = 9, TabTitle = "totals", SqlText = "SELECT …", Server = "db.example", Database = "sales", Kind = kind });
+
+            Assert.True(await run.Restorer.RestoreAsync());
+
+            Assert.Equal("FULL 9", run.OpenedFromHistory?.SqlText);
+            Assert.Equal(server, run.OpenedFromHistory?.Server);
+            Assert.Equal(database, run.OpenedFromHistory?.Database);
+        }
+
         [Fact]
         public async Task With_nothing_closed_anywhere_nothing_opens()
         {

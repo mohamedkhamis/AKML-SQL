@@ -182,7 +182,7 @@ namespace AkmlSql.Shell.Shared.History
                 Margin = new Thickness(0, 0, 0, 6)
             };
             searchBorder.SetResourceReference(Border.BackgroundProperty, ThemeTokens.SurfaceInput);
-            searchBorder.SetResourceReference(Border.BorderBrushProperty, ThemeTokens.BorderDefault);
+            searchBorder.SetResourceReference(Border.BorderBrushProperty, ThemeTokens.BorderControl);
 
             var searchDock = new DockPanel();
 
@@ -1690,7 +1690,7 @@ namespace AkmlSql.Shell.Shared.History
                 var index = item == null ? -1 : _versionListBox.Items.IndexOf(item);
                 if (index <= 0 || item?.Tag is not HistoryVersionDto version)
                 {
-                    e.Handled = true; // none, or the current text itself
+                    e.Handled = true; // none, or the newest version itself
                     return;
                 }
                 compareItem.CommandParameter = version;
@@ -2073,22 +2073,10 @@ namespace AkmlSql.Shell.Shared.History
                 return;
             }
 
-            // Header — filename (left) + ISO timestamp (right).
+            // Header — filename (left); the time (right) is set with the metadata bar.
             if (_codePreviewHeaderFilename != null)
             {
                 _codePreviewHeaderFilename.Text = QueryDisplayName(entry);
-            }
-            if (_codePreviewHeaderTimestamp != null)
-            {
-                if (DateTime.TryParse(entry.ExecutedAt, CultureInfo.InvariantCulture,
-                    DateTimeStyles.RoundtripKind, out var dt))
-                {
-                    _codePreviewHeaderTimestamp.Text = HistoryTimeFormat.Absolute(dt.ToLocalTime());
-                }
-                else
-                {
-                    _codePreviewHeaderTimestamp.Text = string.Empty;
-                }
             }
 
             // The row's first 500 characters at once, then the full text when it arrives —
@@ -2097,8 +2085,8 @@ namespace AkmlSql.Shell.Shared.History
             try
             {
                 var full = await _viewModel.GetPreviewTextAsync(entry);
-                if (full != null && ReferenceEquals(_viewModel.SelectedEntry, entry)
-                    && _versionListBox?.SelectedItem == null)
+                // A marked version shows its own text (HS-1).
+                if (full != null && ReferenceEquals(_viewModel.SelectedEntry, entry) && _viewModel.SelectedVersion == null)
                     RenderPreview(full);
             }
             catch (Exception ex)
@@ -2130,34 +2118,42 @@ namespace AkmlSql.Shell.Shared.History
                 : AkmlSql.Core.Text.HistorySearchTerms.Extract(searchText).ToList();
         }
 
+        /// <summary>Test seam: what the preview says about the text it shows: server, database, version and time.</summary>
+        internal string[] ShownPlaceText => new[]
+        {
+            (_metadataServerLabel?.Text ?? string.Empty).TrimStart('\u25CF', ' '), _metadataDatabaseLabel?.Text ?? string.Empty,
+            _metadataVersionLabel?.Text ?? string.Empty, _codePreviewHeaderTimestamp?.Text ?? string.Empty,
+        };
+
         /// <summary>
-        /// Updates the bottom metadata bar in the code preview panel.
+        /// The time in the preview's header and the line under it: server and database of the run on the screen, and
+        /// <paramref name="version"/> ("v1 of 2"; empty until the versions are loaded).
         /// </summary>
-        private void UpdateMetadataBar()
+        private void UpdateMetadataBar(string version = "")
         {
             var entry = _viewModel.SelectedEntry;
+            var run = _viewModel.ShownRun;
+
+            if (_codePreviewHeaderTimestamp != null) _codePreviewHeaderTimestamp.Text = TimeText(run.Time);
 
             if (_metadataServerLabel != null)
             {
                 _metadataServerLabel.Text = entry != null
-                    ? "\u25CF " + (entry.Server ?? "")
+                    ? "\u25CF " + (run.Server ?? "")
                     : "";
                 // Spec 040 (HIS-02): green only while the query is open in a tab.
                 _metadataServerLabel.SetResourceReference(TextBlock.ForegroundProperty,
                     entry?.IsOpen == true ? ThemeTokens.StatusSuccess : ThemeTokens.TextSecondary);
             }
 
-            if (_metadataDatabaseLabel != null)
-            {
-                _metadataDatabaseLabel.Text = entry?.Database ?? "";
-            }
-
-            if (_metadataVersionLabel != null)
-            {
-                // Will be updated when versions load
-                _metadataVersionLabel.Text = "";
-            }
+            if (_metadataDatabaseLabel != null) _metadataDatabaseLabel.Text = run.Database ?? "";
+            if (_metadataVersionLabel != null) _metadataVersionLabel.Text = version;
         }
+
+        private static string TimeText(string? time) =>
+            DateTime.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at)
+                ? HistoryTimeFormat.Absolute(at.ToLocalTime())
+                : string.Empty;
 
         /// <summary>
         /// Loads version history for the currently selected entry.
@@ -2183,44 +2179,26 @@ namespace AkmlSql.Shell.Shared.History
             var token = _versionGuard.Begin();
             try
             {
-                var client = EngineLifecycle.Manager?.Client;
-                if (client == null || !client.IsConnected) return;
-
-                // Spec 040 (HIS-04): the whole grouped query's runs and snapshots — the same set the
-                // row's "M versions" counts.
-                var actionRequest = new HistoryActionRequest
-                {
-                    Action = HistoryActions.GetVersions,
-                    EntryIds = new[] { entry.Id },
-                    GroupScope = true
-                };
-
-                var response = await client.SendRequestAsync<HistoryActionResponse, HistoryActionRequest>(
-                    MessageTypes.HistoryAction, actionRequest, timeoutMs: 5000);
+                var loaded = await _viewModel.LoadVersionsAsync(entry);
 
                 // A later selection has started its own load: this answer is for another entry.
                 if (!_versionGuard.IsCurrent(token)) return;
                 _versionListBox.Items.Clear();
 
-                if (response.Success && response.Versions != null)
+                if (loaded is { } history)
                 {
-                    int total = response.Versions.Length;
+                    int total = history.Versions.Length;
                     int versionNumber = total;
 
-                    foreach (var version in response.Versions)
+                    foreach (var version in history.Versions)
                     {
-                        bool isCurrent = versionNumber == total;
+                        bool isCurrent = versionNumber == total; // the newest, whether it is the entry's own or not
                         var label = isCurrent
                             ? $"v{versionNumber} (current)"
                             : $"v{versionNumber}";
 
                         // Parse timestamp for display
-                        var timestampText = "";
-                        if (DateTime.TryParse(version.SavedAt, CultureInfo.InvariantCulture,
-                            DateTimeStyles.RoundtripKind, out var savedDt))
-                        {
-                            timestampText = HistoryTimeFormat.Absolute(savedDt.ToLocalTime());
-                        }
+                        var timestampText = TimeText(version.SavedAt);
 
                         // Spec 040 (HIS-12): a page glyph, and "server · environment" under the time.
                         var itemPanel = new StackPanel();
@@ -2252,7 +2230,7 @@ namespace AkmlSql.Shell.Shared.History
                             itemPanel.Children.Add(timeLabel);
                         }
 
-                        var where = VersionConnectionLabel(version.Server ?? entry.Server, version.Database ?? entry.Database);
+                        var where = VersionConnectionLabel(version.Server, version.Database);
                         if (where.Length > 0)
                         {
                             var whereLabel = new TextBlock
@@ -2277,15 +2255,17 @@ namespace AkmlSql.Shell.Shared.History
                         versionNumber--;
                     }
 
-                    // Update version count in metadata bar
-                    if (_metadataVersionLabel != null && total > 0)
-                    {
-                        _metadataVersionLabel.Text = $"v{total} of {total}";
-                    }
-                    if (_versionsEmptyText != null && total <= 1)
+                    if (total <= 1)
                     {
                         _versionListBox.Items.Clear();
-                        _versionsEmptyText.Visibility = Visibility.Visible;
+                        if (_versionsEmptyText != null) _versionsEmptyText.Visibility = Visibility.Visible;
+                        if (total == 1) UpdateMetadataBar("v1 of 1");
+                    }
+                    else
+                    {
+                        // HS-1: marks the version the row is; the rest follows from the selection.
+                        _versionListBox.SelectedIndex = history.Shown;
+                        if (_versionListBox.SelectedItem != null) _versionListBox.ScrollIntoView(_versionListBox.SelectedItem);
                     }
                 }
             }
@@ -2307,18 +2287,10 @@ namespace AkmlSql.Shell.Shared.History
                 // Same merged syntax + search highlighting pass as the entry-selection preview.
                 RenderPreview(version.SqlText);
 
-                // Spec 040 (HIS-10): Open, Copy SQL and Re-execute now use this version — unless it
-                // is the current text (the first row).
-                _viewModel.SelectedVersion = _versionListBox.SelectedIndex > 0 ? version : null;
-
-                // Update version label in metadata bar
-                if (_metadataVersionLabel != null)
-                {
-                    int selectedIndex = _versionListBox.SelectedIndex;
-                    int total = _versionListBox.Items.Count;
-                    int versionNum = total - selectedIndex;
-                    _metadataVersionLabel.Text = $"v{versionNum} of {total}";
-                }
+                // Spec 040 (HIS-10), HS-1: the place under the text and every action are this version's too.
+                _viewModel.SelectedVersion = version;
+                var total = _versionListBox.Items.Count;
+                UpdateMetadataBar($"v{total - _versionListBox.SelectedIndex} of {total}");
             }
         }
 
@@ -2359,7 +2331,7 @@ namespace AkmlSql.Shell.Shared.History
             };
             textBox.SetResourceReference(TextBox.BackgroundProperty, ThemeTokens.SurfaceInput);
             textBox.SetResourceReference(TextBox.ForegroundProperty, ThemeTokens.TextPrimary);
-            textBox.SetResourceReference(TextBox.BorderBrushProperty, ThemeTokens.BorderDefault);
+            textBox.SetResourceReference(TextBox.BorderBrushProperty, ThemeTokens.BorderControl);
             textBox.SelectAll();
             panel.Children.Add(textBox);
 

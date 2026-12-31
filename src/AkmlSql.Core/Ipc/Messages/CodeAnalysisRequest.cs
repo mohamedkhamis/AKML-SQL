@@ -3,7 +3,7 @@ using MessagePack;
 namespace AkmlSql.Core.Ipc.Messages
 {
     [MessagePackObject]
-    public class CodeAnalysisRequest
+    public class CodeAnalysisRequest : ISessionScoped
     {
         [Key(0)] public string SessionId { get; set; } = string.Empty;
         [Key(1)] public string RequestId { get; set; } = string.Empty;

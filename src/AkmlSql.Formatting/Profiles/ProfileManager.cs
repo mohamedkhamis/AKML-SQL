@@ -49,14 +49,16 @@ public partial class ProfileManager
     /// Spec 040 (STY-10) — returns the shared team style folder (empty or null = none). Read on
     /// every use, so a changed setting applies without a restart.
     /// </param>
-    public ProfileManager(string builtInProfilesPath, string customProfilesPath, Func<string?>? teamFolderProvider = null)
+    public ProfileManager(string builtInProfilesPath, string customProfilesPath, Func<string?>? teamFolderProvider = null, bool teamReadOnly = false)
     {
         _builtInProfilesPath = builtInProfilesPath ?? throw new ArgumentNullException(nameof(builtInProfilesPath));
         _customProfilesPath = customProfilesPath ?? throw new ArgumentNullException(nameof(customProfilesPath));
         _teamFolderProvider = teamFolderProvider;
+        _teamReadOnly = teamReadOnly;
     }
 
     private readonly Func<string?>? _teamFolderProvider;
+    private readonly bool _teamReadOnly;
 
     /// <summary>
     /// Creates a <see cref="ProfileManager"/> using the default paths.
@@ -687,6 +689,8 @@ public partial class ProfileManager
     private static readonly System.Text.Json.JsonSerializerOptions IndentedJson =
         new() { WriteIndented = true };
 
+    private const int MaxFileNameChars = 255;   // NTFS
+
     /// <summary>
     /// The corruption-prevention idiom this class advertises as a design decision, in ONE
     /// place: write to a sibling temp file, then atomically move over the destination.
@@ -702,6 +706,9 @@ public partial class ProfileManager
     private void WriteAtomic(string path, string text)
     {
         var tempPath = path + ".tmp";
+        // UI test 2026-12-29, SI-4: Windows' own words for a file name that is too long name the whole path.
+        if (path.EndsWith(ProfileExtension, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(tempPath).Length > MaxFileNameChars)
+            throw new ArgumentException($"A style name can have up to {MaxFileNameChars - ProfileExtension.Length - ".tmp".Length} characters.");
         File.WriteAllText(tempPath, text);
         File.Move(tempPath, path, overwrite: true);
         _nameResolutionCache.Clear();

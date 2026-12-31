@@ -1,0 +1,34 @@
+@*
+    UI test 2026-12-29, LQ-25: a menu item's words. A path ("My queries / 2026 / Sales") is shortened in the middle, so the last
+    folder stays readable; it was cut at the end, and six targets of Move to read the same. Text that can be cut is its own tooltip.
+    The parts stay one text for a screen reader and a test. Styles: .akml-menu-label* in components/shell.css.
+*@
+@if (_cut > 0)
+{
+    <span class="akml-menu-label akml-menu-label--path @(_cut <= ShortHead ? "is-short" : null)" title="@Tip" style="--akml-menu-head: @_cut"><span class="akml-menu-label-head" dir="auto">@Text[.._cut]</span><span class="akml-menu-label-sep">@Separator</span><span class="akml-menu-label-tail" dir="auto">@Text[(_cut + Separator.Length)..]</span></span>
+}
+else
+{
+    <span class="akml-menu-label" dir="auto" title="@Tip">@Text</span>
+}
+
+@code {
+    private const string Separator = " / ";
+
+    /// <summary>A menu shows about 45 characters: from here on a label may be cut.</summary>
+    private const int MayBeCut = 40;
+
+    /// <summary>"My queries", "Team reports": a first part this short is not cut at all.</summary>
+    private const int ShortHead = 12;
+
+    [Parameter, EditorRequired] public string Text { get; set; } = string.Empty;
+
+    /// <summary>The item has a tooltip of its own (why it is disabled), which this one would cover.</summary>
+    [Parameter] public bool NoTip { get; set; }
+
+    private int _cut;
+
+    private string? Tip => !NoTip && (_cut > 0 || Text.Length > MayBeCut) ? Text : null;
+
+    protected override void OnParametersSet() => _cut = Text.LastIndexOf(Separator, StringComparison.Ordinal);
+}

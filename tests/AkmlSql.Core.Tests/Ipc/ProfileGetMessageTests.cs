@@ -85,10 +85,12 @@ namespace AkmlSql.Core.Tests.Ipc
                 IsCustomizedBuiltIn = true,
                 SqlPromptJson = "{\"sqlPrompt\":{}}",
                 IsSqlPromptStyle = true,
+                Source = "team",
+                IsReadOnly = true,
             };
             var dynamicModel = MessagePackSerializer.Deserialize<object[]>(MessagePackSerializer.Serialize(m));
             // Spec 039 appended SQL Prompt's document and its source flag at keys 7 and 8.
-            Assert.Equal(9, dynamicModel.Length);
+            Assert.Equal(11, dynamicModel.Length);
             Assert.Equal(true, dynamicModel[0]);
             Assert.Equal("e", dynamicModel[1]);
             Assert.Equal("n", dynamicModel[2]);
@@ -98,6 +100,8 @@ namespace AkmlSql.Core.Tests.Ipc
             Assert.Equal(true, dynamicModel[6]);
             Assert.Equal(m.SqlPromptJson, dynamicModel[7]);
             Assert.Equal(true, dynamicModel[8]);
+            Assert.Equal("team", dynamicModel[9]);
+            Assert.Equal(true, dynamicModel[10]);
         }
 
         [Fact]
@@ -110,6 +114,8 @@ namespace AkmlSql.Core.Tests.Ipc
             Assert.True(back.IsCustomizedBuiltIn);
             Assert.Null(back.SqlPromptJson);
             Assert.False(back.IsSqlPromptStyle);
+            Assert.Null(back.Source);
+            Assert.False(back.IsReadOnly);
         }
     }
 }

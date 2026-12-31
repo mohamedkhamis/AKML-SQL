@@ -1,0 +1,323 @@
+@page "/admin/roles"
+@*
+    Spec 048 (T109, contracts/web-ui.md §10, FR-019–FR-021, FR-024): Administration › Roles. The built-in roles are listed
+    first, read-only, with Copy; custom roles can be edited, copied and deleted. A change applies to the holders' next action.
+    The note says the statement check is a safeguard and the real data permissions belong to each connection's SQL login.
+    UI review 2026-12-03: a role in use says so instead of asking and then refusing (TA12); the name and its pill are apart
+    (TA12); the row buttons sit in a box inside the cell (TA4) and Delete is the quiet destructive style (TV15 item 4).
+    UI test 2026-12-29: colleagues change the same roles while the page is open, so every refusal reads the list again (AD-9). A
+    row keeps its element, and the focus stays with its role or goes to the list, never to the next role's button (AD-12). One
+    press is one action (AD-33), and a deletion is confirmed (AD-32).
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAdminClient Admin
+@inject IDialogService Dialogs
+@inject INotificationService Notifications
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<AdminPage PageId="roles" Title="Roles" OnAvailable="LoadAsync">
+    <p class="akml-hint akml-roles-note" role="note" data-testid="admin-roles-note">
+        <Icon Name="info" Size="14" />
+        <span>The statement check is a safeguard, not a security boundary. Real data permissions belong to the SQL login of each connection: pair a read-only role with read-only SQL logins on its connections.</span>
+    </p>
+
+    <div class="akml-page-actions">
+        <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-role-add" @onclick="() => Open(null)">
+            <Icon Name="plus" /><span>Add role</span>
+        </button>
+    </div>
+
+    <div @ref="_list" @onkeydown="_press.KeyDown">
+    <ListState Loaded="_loaded" Error="@_loadError" OnRetry="LoadAsync" TestId="admin-roles">
+    @* The list itself can take the focus, for when the row that had it is gone: Enter does nothing there. *@
+    <table class="akml-table akml-table--stack" data-testid="admin-roles" tabindex="-1" aria-labelledby="admin-title">
+        <thead>
+            <tr><th scope="col">Role</th><th scope="col">Permissions</th><th scope="col">Users</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
+        </thead>
+        <tbody>
+            @foreach (var role in _roles)
+            {
+                var r = role;
+                var running = _running.Contains(r.Id) ? "true" : null;
+                <tr @key="r.Id" data-testid="@($"admin-role-{r.Id}")">
+                    <td data-label="Role">
+                        <span class="akml-admin-name" dir="auto">@r.Name</span>@if (r.IsBuiltIn) { @(" ")<span class="akml-pill akml-pill--neutral" data-testid="admin-role-builtin">Built-in</span>}
+                    </td>
+                    <td data-label="Permissions" class="akml-roles-permissions">@PermissionsText(r)</td>
+                    <td data-label="Users">@r.MemberCount</td>
+                    <td class="akml-table-actions"><div class="akml-admin-row-actions">
+                        @{ var above = Reach?.RoleRefusal(r); var copyRefusal = Reach == null ? null : CopyRefusal(r); }
+                        @if (r.IsBuiltIn)
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-view" @onclick="() => Open(r)"
+                                    aria-label="@($"View {r.Name}")">View</button>
+                        }
+                        else if (above == null)
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-edit" @onclick="() => Open(r)"
+                                    aria-label="@($"Edit {r.Name}")">Edit…</button>
+                        }
+                        @if (copyRefusal == null)
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact" data-testid="admin-role-copy" @onclick="e => CopyAsync(r, e)" aria-disabled="@running"
+                                    aria-label="@($"Copy {r.Name}")">Copy</button>
+                        }
+                        @if (!r.IsBuiltIn && above == null)
+                        {
+                            <button type="button" class="akml-btn akml-btn--compact akml-btn--destructive" data-testid="admin-role-delete"
+                                    @onclick="e => DeleteAsync(r, e)" aria-disabled="@running" aria-label="@($"Delete {r.Name}")">Delete…</button>
+                        }
+                        @if (above != null || (r.IsBuiltIn && copyRefusal != null))
+                        {
+                            @* Live QA cycle 2 (C3): a role above this administrator offers nothing that would be refused. *@
+                            <span class="akml-hint" title="@(above ?? copyRefusal)" data-testid="admin-role-above">Has permissions you don't have.</span>
+                        }
+                    </div></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    </ListState>
+    </div>
+
+    @* Below the list: above it, the rows moved when the message came or went, and the second click of a double click hit another
+       role (AD-33). No alert role: the same words are a notification, which is seen from every row and announced (AD-12). *@
+    @if (_message != null)
+    {
+        <p class="akml-field-error akml-roles-message" data-testid="admin-roles-message">@_message</p>
+    }
+</AdminPage>
+
+@if (_editing)
+{
+    <RoleEditor Role="_editRole" OnSaved="OnSavedAsync" OnRefused="LoadAsync" OnCancel="CloseEditor" />
+}
+
+<style>
+    .akml-roles-note { display: flex; gap: var(--akml-scalar-spacing-xs); align-items: flex-start; max-width: 72ch; }
+    .akml-roles-message { overflow-wrap: anywhere; }
+    .akml-roles-permissions { color: var(--akml-text-secondary); max-width: 48ch; }
+</style>
+
+@code {
+    private RoleDto[] _roles = Array.Empty<RoleDto>();
+    private string? _message;
+    private bool _loaded;
+    private string? _loadError;
+    private bool _editing;
+    private RoleDto? _editRole;
+    private AdminReach? _reach;
+    private int _load;
+    /// <summary>The roles with a copy or a deletion on its way: a second press on one does nothing (AD-33).</summary>
+    private readonly HashSet<string> _running = new(StringComparer.Ordinal);
+    private readonly OnePress _press = new();
+    /// <summary>The role the keyboard was on; after the next render the focus returns to it if the change took it away.</summary>
+    private string? _refocus;
+    private ElementReference _list;
+    private IJSObjectReference? _ui;
+    private DialogRequest? _question;
+    private ITeamAccount? _team;
+    private AccountDto? _account;
+    private bool _left;
+
+    /// <summary>The page was left, or its refusal is shown in its place: a late answer opens nothing any more.</summary>
+    private bool Gone => _left || _team?.HasPermission(TeamPermissions.RolesManage) != true;
+
+    /// <summary>What the signed-in administrator may do with each role (live QA cycle 2, C3); null outside Team mode.</summary>
+    private AdminReach? Reach => _reach ??= Services.GetService(typeof(ITeamAccount)) is ITeamAccount team ? new AdminReach(team, _roles) : null;
+
+    private string? CopyRefusal(RoleDto role) =>
+        Reach is { } reach && role.Permissions.Any(p => !reach.CanGivePermission(p)) ? reach.GrantRefusal(role) : null;
+
+    protected override void OnInitialized()
+    {
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        _account = _team?.Account;
+        if (_team != null) _team.Changed += OnAccountChanged;
+    }
+
+    private void OnAccountChanged() => _ = InvokeAsync(async () =>
+    {
+        _reach = null;   // what the rows offer follows the person's permissions
+        if (Gone)
+        {
+            // The refusal takes the place of the list (AdminPage); a dialog about its roles does not stay over it.
+            CloseQuestion();
+            _editing = false;
+        }
+        StateHasChanged();
+        if (Gone || ReferenceEquals(_account, _team!.Account)) return;
+        // The account was read again: someone changed this person's roles, or the server is back after a while (AD-30).
+        _account = _team.Account;
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    private async Task LoadAsync()
+    {
+        var load = ++_load;
+        var reply = await Admin.RolesAsync();
+        if (load != _load) return;   // a later read is on its way
+        if (!reply.Ok) { _loadError = reply.Message ?? "The roles could not be read."; return; }
+        _roles = reply.Roles;
+        _reach = null;
+        _loadError = null;
+        _loaded = true;
+    }
+
+    /// <summary>"All 15 permissions", or the labels of the ones held.</summary>
+    internal static string PermissionsText(RoleDto role) =>
+        role.Permissions.Length == TeamPermissions.All.Count ? $"All {TeamPermissions.All.Count} permissions"
+        : role.Permissions.Length == 0 ? "No permissions"
+        : string.Join(", ", role.Permissions.Select(TeamPermissions.Label));
+
+    private void Open(RoleDto? role)
+    {
+        if (_editing) return;   // a held Enter presses the button again before the dialog has the focus
+        _message = null;
+        _editRole = role;
+        _editing = true;
+    }
+
+    private void CloseEditor()
+    {
+        _editing = false;
+        _refocus = _editRole?.Id;   // a colleague may have deleted the role meanwhile, and its row is gone
+    }
+
+    private async Task OnSavedAsync(RoleDto saved)
+    {
+        _editing = false;
+        Notifications.Notify($"Saved the role {saved.Name}. It applies to its users' next action.", NotificationKind.Success);
+        await LoadAsync();
+        _refocus = saved.Id;   // a new name can move the row
+    }
+
+    /// <summary>The role as the list has it now; null when it is gone.</summary>
+    private RoleDto? Current(RoleDto role) => _roles.FirstOrDefault(r => r.Id == role.Id);
+
+    /// <summary>Below the list, where it stays, and as a notification, which is seen from every row (AD-12). The same words again
+    /// take the place of the first ones (AD-33).</summary>
+    private void Refuse(string message)
+    {
+        _message = message;
+        Notifications.NotifyUntilDismissed(message, NotificationKind.Error);
+    }
+
+    /// <summary>AD-9: reads the list again, so it shows what the refusal is about, then says why.</summary>
+    private async Task RefuseAsync(RoleDto role, RoleAdminResponse reply, bool deleting = false)
+    {
+        await LoadAsync();
+        Refuse(Current(role) switch
+        {
+            null => GoneText(role),
+            { MemberCount: > 0 } held when deleting => HeldText(held),
+            _ => reply.Message ?? reply.Problems.FirstOrDefault() ?? $"{role.Name} was not changed.",
+        });
+    }
+
+    private static string GoneText(RoleDto role) => $"{role.Name} no longer exists: it was deleted meanwhile.";
+
+    private static string HeldText(RoleDto role) =>
+        $"{role.Name} is held by {role.MemberCount} {(role.MemberCount == 1 ? "user" : "users")}. Take it away from them on the Users page, then delete it.";
+
+    private async Task CopyAsync(RoleDto role, MouseEventArgs click)
+    {
+        if (_press.IsRest(click) || _editing || !_running.Add(role.Id)) return;
+        _message = null;
+        try
+        {
+            var reply = await Admin.RoleActionAsync(new RoleAdminRequest { Action = RoleAdminActions.Copy, CopyFromRoleId = role.Id });
+            if (!reply.Ok) { await RefuseAsync(role, reply); return; }
+            await LoadAsync();
+            if (reply.Roles.FirstOrDefault() is not { } made) return;
+            var copy = Current(made) ?? made;
+            // Another role or page was opened, or a question asked, while the copy was made: it does not take that one's place (AD-33).
+            if (Gone || _editing || Dialogs.Current != null) Notifications.Notify($"Made the role {copy.Name}.", NotificationKind.Success);
+            else Open(copy);
+        }
+        finally
+        {
+            _running.Remove(role.Id);
+            _refocus = role.Id;
+        }
+    }
+
+    private async Task DeleteAsync(RoleDto role, MouseEventArgs click)
+    {
+        if (_press.IsRest(click) || _editing || !_running.Add(role.Id)) return;
+        _message = null;
+        try
+        {
+            // The row knows who holds the role: say so now rather than ask and then pass on the engine's refusal (TA12). The
+            // count is as old as the list, so it is read again first (AD-9).
+            if (role.MemberCount > 0)
+            {
+                await LoadAsync();
+                if (Current(role) is not { } now) { Refuse(GoneText(role)); return; }
+                if (now.MemberCount > 0) { Refuse(HeldText(now)); return; }
+                if (Gone) return;
+            }
+            var sure = await Dialogs.ConfirmAsync(_question = new DialogRequest
+            {
+                Title = $"Delete the role {role.Name}?",
+                Message = "No account holds it. Deleting it can't be undone, and connection and folder grants to it are removed.",
+                ConfirmLabel = "Delete role",
+                Destructive = true,
+                DialogId = "admin-role-delete",
+            });
+            _question = null;
+            if (!sure) return;
+            var reply = await Admin.RoleActionAsync(new RoleAdminRequest { Action = RoleAdminActions.Delete, RoleId = role.Id });
+            if (!reply.Ok) { await RefuseAsync(role, reply, deleting: true); return; }
+            _roles = _roles.Where(r => r.Id != role.Id).ToArray();
+            Notifications.Notify($"Deleted the role {role.Name}.", NotificationKind.Success);
+            await LoadAsync();
+        }
+        finally
+        {
+            _running.Remove(role.Id);
+            _refocus = role.Id;
+        }
+    }
+
+    /// <summary>
+    /// The row that had the focus is gone or has moved: back to the same role's first button, else to the list itself, never to the
+    /// row that took its place (AD-12), nor to Add role: the rest of a held Enter, or the next one, opened it. Focus that is
+    /// somewhere stays there.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_refocus is not { } id || _editing) return;
+        _refocus = null;
+        var row = _roles.FirstOrDefault(r => r.Id == id) is { } role && Reach?.RoleRefusal(role) == null;
+        try
+        {
+            _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (_ui != null)
+                await _ui.InvokeVoidAsync("focusIfLost", _list, row ? $"[data-testid='admin-role-{id}'] button" : "[data-testid='admin-roles']");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is closing */ }
+    }
+
+    private void CloseQuestion()
+    {
+        if (_question != null && Dialogs.Current is { } open && ReferenceEquals(open.Confirm, _question)) Dialogs.Complete(open, false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _left = true;
+        if (_team != null) _team.Changed -= OnAccountChanged;
+        // The dialogs are outside the sign-in gate: when the session ends, the question does not stay over the sign-in page.
+        CloseQuestion();
+        if (_ui == null) return;
+        try { await _ui.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+}

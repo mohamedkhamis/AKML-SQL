@@ -21,6 +21,9 @@ public sealed record PageEngineResult(PageEngineKind Kind, PageEngineInfo? Engin
 {
     /// <summary>Spec 047: where <see cref="Engine"/> came from; <see cref="PageEngineSource.ServedPage"/> unless a manifest named it.</summary>
     public PageEngineSource Source { get; init; } = PageEngineSource.ServedPage;
+
+    /// <summary>Spec 048 (ipc-team.md §2.4): the install's page manifest says Team mode is on (only an IIS or "Don't host" page has one).</summary>
+    public bool TeamMode { get; init; }
 }
 
 /// <summary>
@@ -32,6 +35,9 @@ public sealed class PageEngineManifest
     public int ManifestVersion { get; set; }
     public int BridgePort { get; set; }
     public string? Scheme { get; set; }
+
+    /// <summary>Spec 048: absent in a manifest written before Team mode, which reads as false.</summary>
+    public bool TeamMode { get; set; }
 }
 
 public interface IPageEngine
@@ -117,6 +123,7 @@ internal sealed class PageEngine : IPageEngine
         return new(PageEngineKind.Engine, new PageEngineInfo(_pageBase.Host, manifest.BridgePort, manifest.Scheme))
         {
             Source = PageEngineSource.InstallManifest,
+            TeamMode = manifest.TeamMode,
         };
     }
 }

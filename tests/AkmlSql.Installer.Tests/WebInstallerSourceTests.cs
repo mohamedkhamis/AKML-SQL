@@ -60,7 +60,7 @@ public sealed class WebInstallerSourceTests
         Assert.DoesNotContain("[UninstallRun]", Web);
         Assert.Contains("Check: WebHostHasHost", Web);
         Assert.Contains("Type: filesandordirs; Name: \"{app}\\Web\"", Web);
-        Assert.Contains("if UninstallSilent then", Web);
+        Assert.Contains("if not UninstallSilent then", Web);
         Assert.Contains("if UninstallSilent then", Setup);
         Assert.Contains("RetireUnsafeUninstallLog", Setup);
         Assert.Contains("FinishUnsafeUninstallLog", Setup);

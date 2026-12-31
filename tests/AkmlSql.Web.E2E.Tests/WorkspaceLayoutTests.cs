@@ -322,17 +322,20 @@ public sealed class WorkspaceLayoutTests
     }
 
     [SkippableFact]
-    public async Task At_800_px_the_page_scrolls_as_a_whole_and_Execute_stays_visible()
+    public async Task At_768_px_the_editor_gives_way_and_Execute_and_the_results_stay_in_the_window()
     {
         await using var s = await WebAppFixture.WithSqlOrSkipAsync(_output,
-            contextOptions: new() { ViewportSize = new() { Width = 800, Height = 700 } });
+            contextOptions: new() { ViewportSize = new() { Width = 768, Height = 900 } });
         var page = s.Page;
 
         await Assertions.Expect(Id(page, "execute-button")).ToBeInViewportAsync();
         var mainScroll = await page.EvaluateAsync<int>("() => { const m = document.querySelector('main'); return m.scrollWidth - m.clientWidth; }");
-        Assert.True(mainScroll > 0, "At 800 px the editor's minimum should make the main area scroll.");
+        // UI test 2026-12-29 (GR-14): the editor kept 920 px here, so Apply and Discard stood outside the window.
+        Assert.Equal(0, mainScroll);
         await s.ExecuteAsync("SELECT 1 AS a;");
         await Assertions.Expect(Id(page, "results-tab-results")).ToHaveAttributeAsync("aria-selected", "true");
+        Assert.True(await page.EvaluateAsync<bool>("() => document.querySelector(\"[data-testid='results-pane']\").getBoundingClientRect().right <= innerWidth"));
+        Assert.True(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth <= innerWidth"));
     }
 
     [SkippableFact]

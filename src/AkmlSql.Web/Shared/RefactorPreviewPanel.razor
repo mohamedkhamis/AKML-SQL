@@ -8,7 +8,7 @@
 
     Spec 047 (WEB-012): a keyboard dialog — focus moves to Apply (Cancel when there is nothing to apply), Tab stays inside,
     Escape cancels, and every way out gives focus back to where it was (the Refactor button). The operation's warnings are
-    listed even when it changes nothing ("Could not resolve columns for: dbo.Regio").
+    listed even when it changes nothing ("Could not resolve columns for: dbo.Regio"). The code panes scroll, so Tab reaches them too.
 *@
 @using AkmlSql.Web.Services
 @using AkmlSql.Core.Ipc.Messages
@@ -45,7 +45,7 @@
             }
             else
             {
-                <div class="akml-rpv-changes" data-testid="refactor-changes">
+                <div class="akml-rpv-changes" data-testid="refactor-changes" tabindex="0" role="group" aria-label="Changes">
                     @foreach (var c in Heavy.Changes)
                     {
                         <div class="akml-rpv-change">
@@ -64,7 +64,7 @@
                         <div class="akml-rpv-pane-head">Generated</div>
                         @foreach (var g in Heavy.GeneratedObjectTexts)
                         {
-                            <pre class="akml-rpv-code akml-rpv-after">@g</pre>
+                            <pre class="akml-rpv-code akml-rpv-after" tabindex="0" role="group" aria-label="Generated">@g</pre>
                         }
                     </div>
                 }
@@ -103,11 +103,11 @@
             <div class="akml-rpv-diff">
                 <div class="akml-rpv-pane">
                     <div class="akml-rpv-pane-head">Before</div>
-                    <pre class="akml-rpv-code akml-rpv-before">@Preview.Before</pre>
+                    <pre class="akml-rpv-code akml-rpv-before" tabindex="0" role="group" aria-label="Before">@Preview.Before</pre>
                 </div>
                 <div class="akml-rpv-pane">
                     <div class="akml-rpv-pane-head">After</div>
-                    <pre class="akml-rpv-code akml-rpv-after" data-testid="refactor-after">@Preview.After</pre>
+                    <pre class="akml-rpv-code akml-rpv-after" data-testid="refactor-after" tabindex="0" role="group" aria-label="After">@Preview.After</pre>
                 </div>
             </div>
 
@@ -148,8 +148,10 @@
         padding: 0 var(--akml-scalar-spacing-xs); white-space: nowrap;
     }
     .akml-rpv-empty { padding: var(--akml-scalar-spacing-m); color: var(--akml-text-secondary); font-style: italic; }
-    .akml-rpv-diff { flex: 1 1 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; min-height: 0; overflow: hidden; }
-    .akml-rpv-pane { display: flex; flex-direction: column; min-height: 0; }
+    /* UI review 2026-12-03 (IT2): minmax(0, 1fr), not 1fr: a 1fr track grows to the min-content of its white-space: pre
+       code, so one long line pushed After out of the dialog. Each pane now scrolls sideways on its own. */
+    .akml-rpv-diff { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1px; min-height: 0; overflow: hidden; }
+    .akml-rpv-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
     .akml-rpv-pane-head {
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
         color: var(--akml-text-secondary);
@@ -162,8 +164,9 @@
         line-height: var(--akml-type-editor-line-height);
         background-color: var(--akml-surface-editor, var(--akml-surface-panel));
     }
+    .akml-rpv-code:focus-visible, .akml-rpv-changes:focus-visible { outline-offset: -2px; }   /* inside: the panes clip */
     .akml-rpv-before { border-right: 1px solid var(--akml-border-default); }
-    .akml-rpv-warnings { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-l, var(--akml-scalar-spacing-m)); list-style: none; color: var(--akml-status-warning); }
+    .akml-rpv-warnings { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-l, var(--akml-scalar-spacing-m)); list-style: none; color: var(--akml-statustext-warning); }   /* UI review 2026-12-03 (TH4) */
     .akml-rpv-footer {
         display: flex; justify-content: flex-end; gap: var(--akml-scalar-spacing-s);
         padding: var(--akml-scalar-spacing-s);
@@ -178,9 +181,9 @@
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s);
         color: var(--akml-text-secondary); font-size: 11px;
     }
-    .akml-rpv-del { color: var(--akml-status-danger); }
-    .akml-rpv-add { color: var(--akml-status-success); }
-    .akml-rpv-errors { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); list-style: none; color: var(--akml-status-danger); }
+    .akml-rpv-del { color: var(--akml-statustext-danger); }   /* UI review 2026-12-03 (TH4) */
+    .akml-rpv-add { color: var(--akml-statustext-success); }
+    .akml-rpv-errors { margin: 0; padding: var(--akml-scalar-spacing-s) var(--akml-scalar-spacing-m); list-style: none; color: var(--akml-statustext-danger); }
 </style>
 
 @code {

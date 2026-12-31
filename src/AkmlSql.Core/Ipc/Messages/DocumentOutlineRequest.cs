@@ -7,7 +7,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell -> Engine as MessageType 64 (DocumentOutline).
     /// </summary>
     [MessagePackObject]
-    public class DocumentOutlineRequest
+    public class DocumentOutlineRequest : ISessionScoped
     {
         /// <summary>Session identifier for the active editor.</summary>
         [Key(0)]

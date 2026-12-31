@@ -282,7 +282,7 @@ public class ExecuteOutcomeTests
     {
         var o = new ExecuteOutcome();
         o.BeginBatch(Span(0), 1);
-        o.AddEngineError(ExecuteOutcome.ScriptTimeLimitText(System.TimeSpan.FromHours(1)));
+        o.AddEngineError(ExecuteOutcome.ScriptTimeLimitText(System.TimeSpan.FromHours(1), 30, 500));
         o.Stop(ExecuteStatus.TimedOut);
 
         var r = o.Build(0);
@@ -291,6 +291,25 @@ public class ExecuteOutcomeTests
         Assert.Contains("60 minutes", r.ErrorMessage);
         Assert.Equal(ExecuteStatus.TimedOut, r.Batches.Single().Status);
     }
+
+    /// <summary>UI test 2026-12-29, ER-2: what happened in one sentence, what to do in the next.</summary>
+    [Theory]
+    [InlineData(30, 30, 1, "The script was stopped after 30 seconds, its time limit. Raise the timeout in the toolbar to give it more time.")]
+    [InlineData(60, 30, 2, "The script was stopped after 60 seconds, its time limit: 30 seconds for each of its 2 commands. Raise the timeout in the toolbar to give it more time.")]
+    [InlineData(3000, 1, 3000, "The script was stopped after 50 minutes, its time limit: 1 second for each of its 3,000 commands. Raise the timeout in the toolbar to give it more time.")]
+    [InlineData(600, 600, 1, "The script was stopped after 10 minutes, the longest a command may run. Split the work into smaller steps.")]
+    [InlineData(1200, 600, 2, "The script was stopped after 20 minutes, its time limit: 10 minutes for each of its 2 commands, the longest a command may run. Split the work into smaller steps.")]
+    [InlineData(3600, 30, 500, "The script was stopped after 60 minutes, the longest any script may run. Split it into shorter scripts.")]
+    [InlineData(5, 30, 2, "The script was stopped after 5 seconds, its time limit. Raise the timeout in the toolbar to give it more time.")]
+    public void The_time_limit_of_a_script_says_what_it_was_made_of_and_what_to_do(int limit, int command, long runs, string expected) =>
+        Assert.Equal(expected, ExecuteOutcome.ScriptTimeLimitText(System.TimeSpan.FromSeconds(limit), command, runs));
+
+    [Theory]
+    [InlineData(1, "command", "The command was stopped after 1 second, its time limit. Raise the timeout in the toolbar to give it more time.")]
+    [InlineData(30, "statement", "The statement was stopped after 30 seconds, its time limit. Raise the timeout in the toolbar to give it more time.")]
+    [InlineData(600, "command", "The command was stopped after 10 minutes, the longest a command may run. Split the work into smaller steps.")]
+    public void The_timeout_of_a_command_reads_like_the_one_of_a_script(int seconds, string what, string expected) =>
+        Assert.Equal(expected, ExecuteOutcome.CommandTimeoutText(seconds, what));
 
     [Fact]
     public void A_repeat_count_over_the_limit_is_clamped_with_a_system_line()

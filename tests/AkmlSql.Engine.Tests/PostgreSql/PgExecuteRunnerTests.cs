@@ -388,7 +388,7 @@ public class PgExecuteRunnerTests
 
         Assert.Equal(ExecuteStatus.TimedOut, r.Status);
         Assert.Equal(new[] { ExecuteStatus.TimedOut, ExecuteStatus.Skipped }, r.Batches.Select(b => b.Status).ToArray());
-        Assert.Contains(Errors(r), e => e.Text.Contains("timed out"));
+        Assert.Contains(Errors(r), e => e.Text == "The statement was stopped after 1 second, its time limit. Raise the timeout in the toolbar to give it more time. The session is still connected.");
 
         Assert.Equal(ExecuteStatus.Ok, (await s.RunAsync("SELECT 1")).Status);
         // Spike S4: the driver cancelled the statement on the server and kept the physical connection.
@@ -475,7 +475,20 @@ public class PgExecuteRunnerTests
         Assert.Equal(10, set.Rows.Length);
         Assert.True(set.Truncated);
         Assert.Equal(40, set.RowsOmitted);
+        Assert.False(set.CutBySize);
         Assert.Equal("SELECT 50", Assert.Single(Tags(r)).Text);
+    }
+
+    [SkippableFact]
+    public async Task A_set_cut_by_the_size_of_the_reply_says_so()
+    {
+        await using var s = await Session.OpenAsync();
+
+        var set = Assert.Single((await s.RunAsync("SELECT repeat('x', 30000) AS t FROM generate_series(1, 900)", maxRows: 1000)).ResultSets);
+
+        Assert.True(set.Truncated);
+        Assert.InRange(set.Rows.Length, 1, 899);
+        Assert.True(set.CutBySize);
     }
 
     // ── TLS (FR-101) ────────────────────────────────────────────────────────────────────────────

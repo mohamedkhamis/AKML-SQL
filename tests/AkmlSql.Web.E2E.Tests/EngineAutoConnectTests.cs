@@ -399,12 +399,12 @@ public sealed class EngineAutoConnectTests(ITestOutputHelper output) : IAsyncLif
         await page.Locator("button", new() { HasTextString = "Add" }).First.ClickAsync();
         await page.WaitForTimeoutAsync(600);
 
-        // The form works out "needs a PIN" from the address: a machine name is not loopback, so the
-        // PIN field appears on its own (there is no Localhost checkbox any more).
+        // Follow the installed exposure: a loopback service has no LAN TLS listener or PIN requirement.
+        var network = Harness.InstalledEngine.IsNetworkMode;
         await page.FillAsync("[data-testid='engine-add-name']", "Local engine");
-        await page.FillAsync("[data-testid='engine-add-host']", Environment.MachineName);
+        await page.FillAsync("[data-testid='engine-add-host']", network ? Environment.MachineName : "127.0.0.1");
         await page.FillAsync("[data-testid='engine-add-port']", BridgePort.ToString());
-        await page.FillAsync("[data-testid='engine-add-pin']", ReadPairingPin());
+        if (network) await page.FillAsync("[data-testid='engine-add-pin']", ReadPairingPin());
 
         await page.ClickAsync("[data-testid='engine-add-pair']");
     }

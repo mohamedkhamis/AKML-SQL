@@ -21,17 +21,16 @@
     </select>
 </SettingRow>
 <SettingRow Id="editor-font-size" Kind="number">
-    <input id="setting-editor-font-size-control" type="number" class="akml-input" min="@EditorSettings.MinFontSize" max="@EditorSettings.MaxFontSize"
-           value="@_settings.FontSize" aria-describedby="setting-editor-font-size-help" @onchange="OnFontSizeAsync" />
-    <span class="akml-settings-status">px</span>
+    <SettingNumber InputId="setting-editor-font-size-control" Name="Font size" Unit="px" DescribedBy="setting-editor-font-size-help"
+                   Min="EditorSettings.MinFontSize" Max="EditorSettings.MaxFontSize" Value="_settings.FontSize" OnSave="OnFontSizeAsync" />
 </SettingRow>
 <SettingRow Id="editor-word-wrap" Kind="switch">
     <input id="setting-editor-word-wrap-control" type="checkbox" checked="@_settings.WordWrap"
            aria-describedby="setting-editor-word-wrap-help" @onchange="OnWordWrapAsync" />
 </SettingRow>
 <SettingRow Id="editor-tab-size" Kind="number">
-    <input id="setting-editor-tab-size-control" type="number" class="akml-input" min="@EditorSettings.MinTabSize" max="@EditorSettings.MaxTabSize"
-           value="@_settings.TabSize" aria-describedby="setting-editor-tab-size-help" @onchange="OnTabSizeAsync" />
+    <SettingNumber InputId="setting-editor-tab-size-control" Name="Tab size" DescribedBy="setting-editor-tab-size-help"
+                   Min="EditorSettings.MinTabSize" Max="EditorSettings.MaxTabSize" Value="_settings.TabSize" OnSave="OnTabSizeAsync" />
 </SettingRow>
 @* Spec 043 (FR-036, FR-038): nothing to set; says what the SQL surfaces ask of browser writing assistants. *@
 <SettingRow Id="editor-writing-assistants" Kind="block">
@@ -58,41 +57,28 @@
 
     private void OnChanged() => _ = InvokeAsync(async () => { _settings = await Store.GetAsync(); StateHasChanged(); });
 
-    private async Task SaveAsync(EditorSettings next, string message)
+    private async Task SaveAsync(Action<EditorSettings> change, Func<EditorSettings, string> message)
     {
-        await Store.SetAsync(next);
+        await Store.UpdateAsync(change);   // what the page shows may be older than what another window or the account has (CA-2)
         _settings = await Store.GetAsync();
-        Notifications.Notify(message, NotificationKind.Success);
+        Notifications.Notify(message(_settings), NotificationKind.Success);
     }
 
-    private Task OnFontSizeAsync(ChangeEventArgs e)
-    {
-        if (!int.TryParse(e.Value?.ToString(), out var v)) return Task.CompletedTask;
-        var next = Copy(); next.FontSize = v;
-        return SaveAsync(next, $"Editor font size: {next.Clamped().FontSize} px.");
-    }
+    private Task OnFontSizeAsync(int size) => SaveAsync(s => s.FontSize = size, s => $"Editor font size: {s.FontSize} px.");
 
     private Task OnFontFamilyAsync(ChangeEventArgs e)
     {
         if (!Enum.TryParse<EditorFontFamily>(e.Value?.ToString(), out var font) || !Enum.IsDefined(font)) return Task.CompletedTask;
-        var next = Copy(); next.FontFamily = font;
-        return SaveAsync(next, $"Editor font: {EditorSettings.FontLabel(font)}.");
+        return SaveAsync(s => s.FontFamily = font, _ => $"Editor font: {EditorSettings.FontLabel(font)}.");
     }
 
     private Task OnWordWrapAsync(ChangeEventArgs e)
     {
-        var next = Copy(); next.WordWrap = e.Value is bool b && b;
-        return SaveAsync(next, next.WordWrap ? "Word wrap is on." : "Word wrap is off.");
+        bool on = e.Value is bool b && b;
+        return SaveAsync(s => s.WordWrap = on, _ => on ? "Word wrap is on." : "Word wrap is off.");
     }
 
-    private Task OnTabSizeAsync(ChangeEventArgs e)
-    {
-        if (!int.TryParse(e.Value?.ToString(), out var v)) return Task.CompletedTask;
-        var next = Copy(); next.TabSize = v;
-        return SaveAsync(next, $"Tab size: {next.Clamped().TabSize}.");
-    }
-
-    private EditorSettings Copy() => new() { FontSize = _settings.FontSize, WordWrap = _settings.WordWrap, TabSize = _settings.TabSize, FontFamily = _settings.FontFamily };
+    private Task OnTabSizeAsync(int size) => SaveAsync(s => s.TabSize = size, s => $"Tab size: {s.TabSize}.");
 
     private async Task ResetSessionAsync()
     {
@@ -110,6 +96,7 @@
             Details = new[]
             {
                 "The documents kept between visits, their caret positions, names and connections.",
+                "This includes the query tabs open in other windows of this browser.",
                 "Their history grouping: the next run starts a new history session.",
                 "Styles, snippets, history and saved connections are kept.",
             },

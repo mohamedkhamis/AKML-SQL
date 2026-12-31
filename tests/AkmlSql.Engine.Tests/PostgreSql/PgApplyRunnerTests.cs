@@ -419,6 +419,43 @@ public class PgApplyRunnerTests
         Assert.Equal(before, await db.ChecksumAsync("items"));
     }
 
+    // ---- a change somebody else made in the meantime ----------------------------------------------------------------
+
+    /// <summary>UI test 2026-12-29, GR-5: types without an equality operator were not compared, so the change of somebody else was
+    /// overwritten. The value read back as the grid reads it is no change; another one is.</summary>
+    [SkippableTheory]
+    [InlineData("json", "'{ \"a\":1,  \"b\":[1,2] }'", "'{\"a\":2}'", "{\"mine\":1}")]
+    [InlineData("json", "'{\"a\":1}'", "'{\"a\": 1}'", null)]
+    [InlineData("json[]", "ARRAY['{\"a\":1}', NULL]::json[]", "ARRAY['{\"a\":2}']::json[]", "{}")]
+    [InlineData("xml", "XMLPARSE(DOCUMENT '<?xml version=\"1.0\" encoding=\"UTF-8\"?><a> <b/></a>')", "'<a/>'::xml", "<c/>")]
+    [InlineData("xml", "''::xml", "'<a/>'::xml", "<c/>")]
+    [InlineData("point", "'(1.1,0.30000000000000004)'", "'(1.1,0.3)'", "(5,5)")]
+    [InlineData("box", "'(2,2),(0,0)'", "'(4,1),(0,0)'", "(5,5),(1,1)")]
+    [InlineData("polygon", "'((0,0),(1,1),(2,0))'", "'((0,0),(1,1),(3,0))'", "((0,0),(1,2),(2,0))")]
+    [InlineData("jsonpath", "'$.a'", "'$.b'", "$.c")]
+    public async Task A_change_by_somebody_else_is_noticed_for_a_type_without_an_equality(string type, string fetched, string theirs, string? mine)
+    {
+        await using var db = await Db.OpenAsync();
+        await db.ExecAsync($"CREATE TABLE odd (id int PRIMARY KEY, v {type}); INSERT INTO odd VALUES (1, {fetched}), (2, {fetched})");
+        string shown;
+        await using (var command = new NpgsqlCommand("SELECT v FROM odd WHERE id = 1", db.Connection) { AllResultTypesAreUnknown = true })
+            shown = (string)(await command.ExecuteScalarAsync())!;
+        await db.ExecAsync($"UPDATE odd SET v = {theirs} WHERE id = 2");
+        CrudEditDto Edit(int id)
+        {
+            var edit = Update(new[] { C("v", mine, type) }, Id(id));
+            edit.OriginalCells = new[] { C("v", shown, type) };
+            return edit;
+        }
+
+        var unchanged = await db.ApplyAsync(Request("odd", null, Edit(1)));
+        var changed = await db.ApplyAsync(Request("odd", null, Edit(2)));
+
+        Assert.Equal((ExecuteStatus.Ok, null), (unchanged.Status, unchanged.ErrorMessage));
+        Assert.Equal(CrudTexts.RowChanged, Assert.Single(changed.Results).Error);
+        Assert.Equal("true", await db.ScalarAsync($"SELECT (format('%s', v) = format('%s', {(theirs.Contains("::") ? theirs : theirs + "::" + type)}))::text FROM odd WHERE id = 2"));
+    }
+
     // ---- a type the server would fold if the cast did not quote it -------------------------------------------------
 
     [SkippableFact]

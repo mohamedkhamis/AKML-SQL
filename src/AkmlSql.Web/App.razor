@@ -2,9 +2,20 @@
     Root component for AkmlSql.Web. Spec 021 T028 / T029 — wired with MainLayout
     as the default layout. Editor and Settings pages fill in at T033 onwards in M2.
 *@
+@using AkmlSql.Web.Services
+@inject IIndexedDbAdapter Storage
+
+@if (Storage.Problem is { } problem)
+{
+    @* UI test 2026-12-29, CN-20: without site data nothing works, so nothing starts. *@
+    <AkmlSql.Web.Shared.StorageBlocked Problem="@problem" />
+}
+else
+{
 <Router AppAssembly="@typeof(App).Assembly">
     <Found Context="routeData">
         <RouteView RouteData="@routeData" DefaultLayout="@typeof(Shared.MainLayout)" />
+        <AkmlSql.Web.Shared.FocusAfterNavigation Page="@routeData.PageType" />
     </Found>
     <NotFound>
         <LayoutView Layout="@typeof(Shared.MainLayout)">
@@ -12,3 +23,4 @@
         </LayoutView>
     </NotFound>
 </Router>
+}

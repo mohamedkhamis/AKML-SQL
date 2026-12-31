@@ -8,7 +8,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell → Engine as <see cref="MessageTypes.FindUnusedVariables"/> (91).
     /// </summary>
     [MessagePackObject]
-    public class FindUnusedVariablesRequest
+    public class FindUnusedVariablesRequest : ISessionScoped
     {
         /// <summary>Session id of the active editor (used for logging only).</summary>
         [Key(0)]

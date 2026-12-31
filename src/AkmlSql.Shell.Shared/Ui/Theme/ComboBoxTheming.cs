@@ -292,6 +292,16 @@ namespace AkmlSql.Shell.Shared.Ui.Theme
         }
 
         /// <summary>
+        /// True when a key event's source is an open drop-down list — the box itself or a row in it. A
+        /// window that closes on Escape leaves that key to the list (UI test 2026-12-29, SS-1).
+        /// </summary>
+        internal static bool IsInOpenList(object? source)
+        {
+            var combo = source as ComboBox ?? ItemsControl.ItemsControlFromItemContainer(source as DependencyObject) as ComboBox;
+            return combo is { IsDropDownOpen: true };
+        }
+
+        /// <summary>
         /// Non-editable ComboBox template: full-size ToggleButton face (own template — flat themed
         /// Border + arrow glyph), read-only ContentPresenter for the selection box, and a popup
         /// whose dropdown Border carries the theme brushes directly (no reliance on system-brush

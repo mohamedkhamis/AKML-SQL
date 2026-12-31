@@ -105,6 +105,9 @@ namespace AkmlSql.Shell.Shared.Tests
         [InlineData("SELECT [Total Sa|] FROM t", "[Total Sales]", "SELECT [Total Sales] FROM t")] // spaces inside the name
         [InlineData("SELECT [Übersicht-Ja|]", "[Übersicht-Jahr]", "SELECT [Übersicht-Jahr]")]
         [InlineData("SELECT Tot| FROM t", "[Total Sales]", "SELECT [Total Sales] FROM t")]     // nothing typed
+        [InlineData("SELECT * FROM [Cust|]", "dbo.Customers", "SELECT * FROM dbo.Customers")]  // UI test 2026-12-29, CX-6: a name with its schema
+        [InlineData("SELECT * FROM [Cust|", "dbo.Customers", "SELECT * FROM dbo.Customers")]
+        [InlineData("SELECT * FROM [Order D|]", "dbo.[Order Details]", "SELECT * FROM dbo.[Order Details]")]
         public void A_bracketed_insert_takes_in_the_brackets_already_typed(string before, string insert, string expected)
         {
             Assert.Equal(expected, Commit(before, insert).Text);
@@ -114,6 +117,8 @@ namespace AkmlSql.Shell.Shared.Tests
         [InlineData("SELECT [a].Tot|", "[Total]", "SELECT [a].[Total]")]           // an earlier, closed name
         [InlineData("SELECT '[x' + Tot|", "[Total]", "SELECT '[x' + [Total]")]      // a "[" inside a string
         [InlineData("SELECT [Ord|", "Orders", "SELECT [Orders")]                    // plain insert: untouched
+        [InlineData("SELECT * FROM dbo.[Ord|]", "Orders", "SELECT * FROM dbo.[Orders]")]
+        [InlineData("SELECT [Order ID, Cust|]", "dbo.Customers", "SELECT [Order ID, dbo.Customers]")]
         [InlineData("SELECT \"a[b\" + Tot|", "[Total]", "SELECT \"a[b\" + [Total]")]  // a "[" in a quoted name
         [InlineData("/* see [x */ SELECT Tot|", "[Total]", "/* see [x */ SELECT [Total]")] // a "[" in a comment
         [InlineData("SELECT [Order ID, Tot|", "[Total]", "SELECT [Order ID, [Total]")]      // an unclosed earlier name

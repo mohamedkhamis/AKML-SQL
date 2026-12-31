@@ -175,7 +175,7 @@ help topic.
 | History row menu | `Open query` · `Copy SQL` · `Re-execute` · `Rename query` · `Compare…` · `Remove query and its history` · `Remove queries older than this…` |
 | History toolbar overflow | `Export…` · `Clear history…` |
 | History Delete confirmation | `Remove '‹name›' and its history?` |
-| History Remove older | `Remove all queries older than ‹d MMM yyyy HH:mm›? Starred queries are kept. This can't be undone.` |
+| History Remove older | `Remove the ‹n› queries that last ran before ‹d MMM yyyy HH:mm›, with all their runs and versions? Starred queries are kept. This can't be undone.` Without grouping: `Remove the ‹n› runs before …`. An older engine: `Remove what is older than …`, with what it does (UI test 2026-12-29, HS-2) |
 | History date groups | `Today` · `Yesterday` · `This week` · `Last week` · `This month` · `Older`, each followed by ` (n)` |
 | History draft row | `Not executed` |
 | History disconnected overlay | `History is unavailable — the AKML engine isn't connected.` [`Retry`] |

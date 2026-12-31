@@ -19,6 +19,8 @@
     <Compile Include="$(MSBuildThisFileDirectory)Editor\Completion\ShortcutRouter.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Editor\Completion\CompletionItemModel.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Editor\Completion\CompletionTriggerPolicy.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Editor\Completion\CompletionRequests.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Editor\Completion\DotCommit.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Editor\Completion\CompletionPopupAdornment.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Editor\Completion\CompletionPopupProvider.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Editor\CompletionRpcHelper.cs" />

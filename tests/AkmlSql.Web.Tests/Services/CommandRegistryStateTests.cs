@@ -1,5 +1,6 @@
 using AkmlSql.Web.Services;
 using AkmlSql.Web.Shared;
+using AkmlSql.Web.Tests.Bridge;
 using Bunit;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,7 +28,14 @@ public sealed class CommandRegistryStateTests : BunitContext
         Services.AddSingleton<ISchemaCacheStore>(_schemaCache);
         Services.AddSingleton<IConnectionManagerController>(new ConnectionManagerController());
         Services.AddSingleton<IDialogService>(_dialogs);
+        Services.AddSingleton<IEngineBridge>(_bridge);
+        Services.AddSingleton<IWorkspaceStatus>(_status);
+        Services.AddSingleton<INotificationService>(_notes);
     }
+
+    private readonly FakeEngineBridge _bridge = new();
+    private readonly WorkspaceStatus _status = new();
+    private readonly FakeNotificationService _notes = new();
 
     private readonly FakeDialogService _dialogs = new();
     private readonly SchemaCacheStore _schemaCache;
@@ -78,6 +86,85 @@ public sealed class CommandRegistryStateTests : BunitContext
 
         Assert.Equal(0, runs);
         Assert.NotEmpty(cut.FindAll("[data-testid=command-palette]"));   // still open
+    }
+
+    // UI test 2026-12-29, GR-17: the reason was only a tooltip under the mouse, and Enter did nothing without a word.
+    [Fact]
+    public void A_disabled_command_says_why_in_its_row_and_Enter_says_it_again()
+    {
+        _registry.Register(new[]
+        {
+            new CommandAction
+            {
+                Id = "view:toggle-ai", Title = "AI panel", Group = CommandGroup.View, Run = () => Task.CompletedTask,
+                IsEnabled = () => false, DisabledReason = () => AiPermission.NotPermittedText,
+            },
+            new CommandAction { Id = "x", Title = "Schema panel", Group = CommandGroup.View, Run = () => Task.CompletedTask, IsEnabled = () => false },
+            new CommandAction { Id = "y", Title = "Results panel", Group = CommandGroup.View, Run = () => Task.CompletedTask },
+        });
+
+        var cut = OpenPalette("panel");
+
+        cut.WaitForElement("[data-testid=command-palette-reason]");
+        string? Reason(string id) => cut.Find($"[data-action-id='{id}']").QuerySelector("[data-testid=command-palette-reason]")?.TextContent;
+        Assert.Equal(AiPermission.NotPermittedText, Reason("view:toggle-ai"));
+        Assert.Equal("Not available right now.", Reason("x"));
+        Assert.Null(Reason("y"));
+
+        cut.Find("[data-testid=command-palette-input]").Input("AI panel");
+        cut.Find("[data-testid=command-palette-input]").KeyDown(new KeyboardEventArgs { Key = "Enter" });
+        Assert.Equal(AiPermission.NotPermittedText, cut.Find("[data-testid=command-palette] [role=status]").TextContent);
+        cut.Find("[data-testid=command-palette-input]").Input("panel");
+        Assert.Equal("", cut.Find("[data-testid=command-palette] [role=status]").TextContent);
+    }
+
+    // UI test 2026-12-29, VA-9: aria-label is not allowed on a kbd; the arrows are named by hidden text.
+    [Fact]
+    public void The_arrow_keys_in_the_footer_are_named_by_text()
+    {
+        var cut = OpenPalette("");
+
+        var keys = cut.FindAll(".akml-cmd-footer kbd");
+        Assert.All(keys, k => Assert.False(k.HasAttribute("aria-label")));
+        Assert.Equal(new[] { "Up", "Down", "Enter", "Esc" }, keys.Select(k => k.TextContent.Trim()));
+    }
+
+    // UI test 2026-12-29: the palette stayed over the sign-in page when the session ended.
+    [Fact]
+    public void The_end_of_the_session_closes_the_palette_and_it_does_not_open_over_the_sign_in_page()
+    {
+        _bridge.SetState(BridgeState.Open);
+        var cut = OpenPalette("");
+
+        _bridge.SetState(BridgeState.Disconnected);   // a link that is only down closes nothing
+        Assert.NotEmpty(cut.FindAll("[data-testid=command-palette]"));
+        cut.InvokeAsync(() => _bridge.SetState(BridgeState.SignInRequired));
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=command-palette]")));
+
+        cut.InvokeAsync(() => cut.Instance.Open(commandMode: false));
+        Assert.Empty(cut.FindAll("[data-testid=command-palette]"));
+        cut.InvokeAsync(() => _bridge.SetState(BridgeState.Open));
+        cut.InvokeAsync(() => cut.Instance.Open(commandMode: false));
+        cut.WaitForElement("[data-testid=command-palette]");
+    }
+
+    // UI test 2026-12-29, VA-1: a contrast theme of Windows hides the choice, and the command said nothing.
+    [Theory]
+    [InlineData("Theme: Dark", false, "Theme: Dark.")]
+    [InlineData("Theme: Dark", true, "Theme: Dark. While a Windows contrast theme is on, high contrast is shown; your choice applies when it is off.")]
+    [InlineData("Theme: High contrast", true, "Theme: High contrast.")]
+    public void A_theme_command_says_what_was_chosen_and_when_it_applies(string command, bool contrastTheme, string said)
+    {
+        var module = JSInterop.SetupModule("./js/akml-command-palette.js");
+        module.Mode = JSRuntimeMode.Loose;
+        module.Setup<bool>("contrastThemeOn").SetResult(contrastTheme);
+        var cut = OpenPalette(command);
+
+        cut.WaitForElement("[data-testid=command-palette-row]").Click();
+
+        // The long one is a message: a narrow status bar cut it off.
+        cut.WaitForAssertion(() => Assert.Equal(said, _notes.Sent.Count > 0 ? _notes.Sent[0].Text : _status.Notice));
+        Assert.Equal(said.Contains("contrast theme is on"), _notes.Sent.Count > 0);
     }
 
     [Fact]

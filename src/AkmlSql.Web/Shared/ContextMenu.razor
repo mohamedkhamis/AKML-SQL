@@ -4,7 +4,8 @@
 
     Keys (ARIA menu pattern): Up/Down move a roving focus (separators skipped, wrapping), Home/End jump,
     Right or Enter on a parent opens its submenu, Left or Escape closes the submenu, Escape at the top
-    closes the menu, Enter/Space run the focused item, a letter moves to the next item starting with it.
+    closes the menu as Tab does, Enter/Space run the focused item, typing marks the item that starts with what was typed
+    (the same letter again: the next one).
     A disabled item stays focusable and says why. Placement (kept inside the window) and the focus
     lifecycle come from akml-ui.js. Styles: .akml-menu* in components/shell.css.
 *@
@@ -39,7 +40,7 @@
                     @ref="_itemRefs[index]"
                     @onclick="@(() => ClickAsync(index))">
                 <span class="akml-menu-check">@if (item.IsChecked == true) { <Icon Name="check" Size="14" /> }</span>
-                <span class="akml-menu-label">@item.Label</span>
+                <MenuLabel Text="@item.Label" NoTip="@item.Disabled" />
                 @if (!string.IsNullOrEmpty(item.Shortcut))
                 {
                     <span class="akml-menu-shortcut">@item.Shortcut</span>
@@ -70,7 +71,7 @@
                                     @ref="_subRefs[subIndex]"
                                     @onclick="@(() => RunAsync(sub))">
                                 <span class="akml-menu-check"></span>
-                                <span class="akml-menu-label">@sub.Label</span>
+                                <MenuLabel Text="@sub.Label" NoTip="@sub.Disabled" />
                                 @if (!string.IsNullOrEmpty(sub.Shortcut))
                                 {
                                     <span class="akml-menu-shortcut">@sub.Shortcut</span>
@@ -105,8 +106,14 @@
     private int _openSub = -1;
     private int _subFocused;
     private bool _focusPending = true;
+    private bool _ready;   // the opener is remembered and the menu is placed: an item may take the focus
     private bool _closed;
     private IJSObjectReference? _ui;
+    private string _typed = "";
+    private DateTime _typedAt;
+
+    /// <summary>Letters typed closer together than this belong to one name.</summary>
+    internal TimeSpan TypingPause { get; set; } = TimeSpan.FromSeconds(1);
 
     protected override void OnParametersSet()
     {
@@ -134,6 +141,7 @@
         var inSub = _openSub >= 0 && Items[_openSub].Children is { Count: > 0 };
         var list = inSub ? Items[_openSub].Children! : Items;
         int at = inSub ? _subFocused : _focused;
+        if (e.Key.Length == 1 && !e.CtrlKey && !e.AltKey && !e.MetaKey && TypeAhead(inSub, list, at, e.Key)) return;
 
         switch (e.Key)
         {
@@ -151,14 +159,14 @@
                 if (inSub) CloseSub();
                 else await CloseAsync();
                 break;
-            case "Enter":
-            case " ":
+            case "Tab":
+                await CloseAsync();
+                break;
+            // Not the repeats of the key that opened the menu, still held down (UI test 2026-12-29, LQ-4).
+            case "Enter" when !e.Repeat:
+            case " " when !e.Repeat:
                 if (inSub) await RunAsync(list[at]);
                 else await ClickAsync(_focused);
-                break;
-            default:
-                if (e.Key.Length == 1 && char.IsLetterOrDigit(e.Key[0]) && !e.CtrlKey && !e.AltKey && !e.MetaKey)
-                    TypeAhead(inSub, list, at, e.Key);
                 break;
         }
     }
@@ -169,24 +177,45 @@
         _focusPending = true;
     }
 
-    private void TypeAhead(bool inSub, IReadOnlyList<MenuItem> list, int at, string key)
+    /// <summary>
+    /// UI test 2026-12-29, RT-15: each letter was looked up alone, so typing the name of a database marked another one, and Enter went
+    /// there. False for a Space that is no part of a name: it runs the marked item.
+    /// </summary>
+    private bool TypeAhead(bool inSub, IReadOnlyList<MenuItem> list, int at, string key)
     {
-        for (int n = 1; n <= list.Count; n++)
+        var typed = DateTime.UtcNow - _typedAt < TypingPause ? _typed + key : key;
+        if (typed == " ") return false;
+        var found = Find(list, typed.Length == 1 ? at + 1 : at, typed);   // more letters may still mean the marked one
+        if (found < 0 && typed.Length == 2 && string.Equals(_typed, key, StringComparison.OrdinalIgnoreCase))
         {
-            int i = (at + n) % list.Count;
-            var item = list[i];
-            if (!item.IsSeparator && item.Label.StartsWith(key, StringComparison.OrdinalIgnoreCase))
-            {
-                Move(inSub, i);
-                return;
-            }
+            found = Find(list, at + 1, key);
+            typed = "";
         }
+        if (found < 0 && key == " ") return false;
+        (_typed, _typedAt) = (typed, DateTime.UtcNow);
+        if (found >= 0) Move(inSub, found);
+        return true;
+    }
+
+    /// <summary>The item with exactly this name (more than one letter), else the next from <paramref name="from"/> on that starts with it.</summary>
+    private static int Find(IReadOnlyList<MenuItem> list, int from, string start)
+    {
+        int found = -1;
+        for (int n = 0; n < list.Count; n++)
+        {
+            int i = (from + n) % list.Count;
+            if (list[i].IsSeparator || !list[i].Label.StartsWith(start, StringComparison.OrdinalIgnoreCase)) continue;
+            if (start.Length > 1 && list[i].Label.Length == start.Length) return i;
+            if (found < 0) found = i;
+        }
+        return found;
     }
 
     private void OpenSub(int index)
     {
         _openSub = index;
         _focused = index;
+        _typed = "";
         var children = Items[index].Children!;
         if (_subRefs.Length != children.Count) _subRefs = new ElementReference[children.Count];
         _subFocused = NextIndex(children, -1, +1);
@@ -196,6 +225,7 @@
     private void CloseSub()
     {
         _openSub = -1;
+        _typed = "";
         _focusPending = true;
     }
 
@@ -215,7 +245,7 @@
 
     private async Task RunAsync(MenuItem item)
     {
-        if (item.Disabled || item.IsSeparator || item.HasChildren) return;
+        if (_closed || item.Disabled || item.IsSeparator || item.HasChildren) return;
         // Hand focus back to the opener BEFORE the command runs, so a dialog the command opens stashes
         // the right return target (the focus stash is a stack shared with the dialog host).
         await CloseAsync();
@@ -243,14 +273,21 @@
         {
             if (firstRender)
             {
-                _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
-                if (_ui != null)
+                try
                 {
-                    await _ui.InvokeVoidAsync("stashFocus", ".akml-menu");
-                    await _ui.InvokeVoidAsync("placeMenu", _panel, X, Y);
+                    _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                    if (_ui != null && !_closed)
+                    {
+                        await _ui.InvokeVoidAsync("stashFocus", ".akml-menu");
+                        await _ui.InvokeVoidAsync("trapMenuKeys", _panel);
+                        await _ui.InvokeVoidAsync("placeMenu", _panel, X, Y);
+                    }
                 }
+                finally { _ready = true; }
             }
-            if (_focusPending && !_closed)
+            // The menu may be drawn again while the above runs. An item that took the focus then was in the way of remembering the
+            // opener, and closing the menu left the keyboard on the page body (UI test 2026-12-29, the database selector).
+            if (_focusPending && _ready && !_closed)
             {
                 _focusPending = false;
                 if (_openSub >= 0 && _subFocused < _subRefs.Length) await _subRefs[_subFocused].FocusAsync();

@@ -236,7 +236,9 @@ internal sealed class FakeEditorSessionStore : IEditorSessionStore
         return Task.CompletedTask;
     }
 
-    public Task FlushAsync() => Task.CompletedTask;
+    public bool FlushFails { get; set; }
+
+    public Task FlushAsync() => FlushFails ? throw new Microsoft.JSInterop.JSException("not written") : Task.CompletedTask;
 
     public Task<EditorSessionRecord?> RestoreAsync() => Task.FromResult(_record);
 

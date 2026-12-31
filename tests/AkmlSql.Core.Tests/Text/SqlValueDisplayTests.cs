@@ -338,4 +338,23 @@ public class SqlValueDisplayTests
     {
         Assert.Equal(wire, ToWire(typed, "boolean", ClrTypeHint.ServerText));
     }
+
+    /// <summary>UI test 2026-12-29, PO-1: hierarchyid, geography, geometry and a CLR type of the database arrive as bytes, which only the
+    /// hint says; PostGIS has types of the same names whose values are the server's own text.</summary>
+    [Theory]
+    [InlineData("hierarchyid")]
+    [InlineData("geography")]
+    [InlineData("Shop.dbo.Point")]
+    public void A_value_of_a_CLR_type_reads_and_is_typed_as_hex(string declared)
+    {
+        var type = SqlTypeName.Parse(declared);
+        Assert.Equal("0x5B40", Show("W0A=", declared, ClrTypeHint.Binary));
+        Assert.Equal("0x", Show("", declared, ClrTypeHint.Binary));
+        Assert.Equal("0x5B40", SqlValueDisplay.EditText("W0A=", type, ClrTypeHint.Binary));
+        Assert.Equal("W0A=", SqlValueDisplay.ToWire("0x5b40", type, ClrTypeHint.Binary));
+        Assert.NotNull(SqlValueDisplay.InvalidReason("/1/2/", type, ClrTypeHint.Binary));
+
+        Assert.Equal("0101000020E6", Show("0101000020E6", declared, ClrTypeHint.ServerText));
+        Assert.Null(SqlValueDisplay.InvalidReason("POINT(1 2)", type, ClrTypeHint.ServerText));
+    }
 }

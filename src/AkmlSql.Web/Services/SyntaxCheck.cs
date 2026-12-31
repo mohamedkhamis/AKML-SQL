@@ -68,18 +68,27 @@ public static class SyntaxCheck
         };
     }
 
-    /// <summary>The status words for a Parse reply, from the server or the browser.</summary>
+    /// <summary>The status words for a Parse reply, from the server or the browser. Only a syntax error is counted as one: a script
+    /// the engine did not check (it sets PARSEONLY), a timeout or a lost link has its reason in Messages (UI test 2026-12-29, ER-7).</summary>
     public static string Outcome(ExecuteQueryResult result)
     {
-        var errors = result?.MessageDetails?.Count(m => m.Kind == ExecuteMessageKind.Error) ?? 0;
-        if (errors == 0 && result?.Status is not (null or ExecuteStatus.Ok)) errors = 1;   // an error with no message of its own
+        var errors = result?.MessageDetails?.Count(IsSyntaxError) ?? 0;
         return errors switch
         {
+            0 when result?.Status == ExecuteStatus.Cancelled =>
+                string.IsNullOrEmpty(result.StoppedReason) ? WorkspaceStatus.ParseCancelled : WorkspaceStatus.ParseStopped,
+            0 when result?.Status is not (null or ExecuteStatus.Ok) => WorkspaceStatus.NotParsed,
             0 => WorkspaceStatus.ParseSucceeded,
             1 => WorkspaceStatus.ParseFailedOne,
             _ => string.Format(System.Globalization.CultureInfo.InvariantCulture, WorkspaceStatus.ParseFailedMany, errors),
         };
     }
+
+    /// <summary>A parser's error has the server's number (T-SQL; from severity 17 it is about the server) or SQLSTATE (PostgreSQL). The
+    /// engine's own errors have neither, but for the one about a GO line.</summary>
+    private static bool IsSyntaxError(ExecuteMessageDto message) => message.Kind == ExecuteMessageKind.Error
+        && ((message.Number > 0 && message.Severity < 17) || !string.IsNullOrEmpty(message.SqlState)
+            || message.Text?.EndsWith(TsqlParserService.GoSeparatorError, StringComparison.Ordinal) == true);
 
     /// <summary>
     /// The first error that has a document line (the same mapping as a click in Messages), with the text the red mark shows,

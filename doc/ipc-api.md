@@ -186,7 +186,8 @@ Version      int      Monotonically increasing document version
 
 ### `Ping` → `Pong`
 
-Health check. Shell sends periodically to detect engine crashes.
+Health check. Shell sends periodically to detect engine crashes. In Team mode the web page sends it for keys, clicks and the
+wheel, at most every 30 seconds, so that the session is not idle (see AccountNotice, 277).
 
 **Request**: empty payload (send `EngineStatusInfo` with all zeros).
 
@@ -594,6 +595,8 @@ NewName       string?  Key(2)  Final (sanitized/trimmed) name actually persisted
 
 **Behavior fixes shipped with spec 033**: `ProfileDelete` (16) now returns `Success=false` when the named profile does not exist (it previously discarded the delete result and always reported success), and `ProfileSave` (15) rejects `ProfileJson` payloads over 1 MB (mirroring the import cap).
 
+**Style and snippet errors (UI test 2026-12-29)**: `ErrorMessage` never holds a folder of the engine's computer; a file error names the file only. A style name longer than its file name can be is refused with "A style name can have up to 241 characters."
+
 ### `SessionSuppression` (36) → `SessionSuppressionResult` (136)
 
 Adds, removes, clears or lists the rules suppressed for the current session — the "Disable RULE for this session" quick fix, and the Restore button on the Manage Code Analysis Rules dialog. Backed by `SessionSuppressionStore`, which lives only in engine memory; because the engine runs one process per shell instance, the scope is exactly the IDE session, and nothing is written to the script or to `config.json`.
@@ -737,7 +740,12 @@ SessionId      string
 Shortcode      string    e.g. "ssf", "cte"
 ClipboardText  string?   Passed to $CLIPBOARD$ variable
 SelectedText   string?   Passed to $SELECTION$ variable
+SnippetId      string    (key 7) The snippet to expand, when the caller chose it from a list; empty = by Shortcode
 ```
+
+Two snippets can share a shortcode. A request by `Shortcode` gives a personal one before a team or built-in one, and of
+several personal ones the one whose file is named after the shortcode alone. A `SnippetId` that no longer exists is an
+error, never another snippet. An engine from before key 7 ignores it and answers by `Shortcode`.
 
 **Response** (`SnippetExpandResponse`):
 ```
@@ -765,6 +773,7 @@ HasSelection    bool      True when editor has selected text (shows surround-wit
 SourceFilter    int       0=All, 1=Personal, 2=Team, 3=BuiltIn
 CategoryFilter  string?   Filter by snippet category
 Kind            int       Spec 042 (key 5): DatabaseKind of the snippets wanted, 0=SQL Server (default), 1=PostgreSQL
+IncludeContent  bool      (key 6) Also send each snippet as JSON; the snippet managers edit that text, as it was written
 ```
 
 A snippet file carries `metadata.dialect` (`sqlserver`, the default when absent, or `postgresql`). The list is cut to the requested
@@ -782,6 +791,7 @@ Snippets  SnippetInfo[]
     SurroundsWith bool
     UsageCount   int
     Tags         string[]
+    SnippetJson  string?  (key 10) The snippet itself, only with IncludeContent
 ```
 
 ---
@@ -793,6 +803,12 @@ Snippets  SnippetInfo[]
 SnippetJson  string   JSON of the Snippet model (max 1 MB)
 IsNew        bool     If true, sets Created timestamp; otherwise only sets Modified
 ```
+
+The snippet id in the JSON says which snippet is saved (an empty id gets a new one). The file is
+`{shortcode}.akmlsnippet`; when another snippet has that file, `{shortcode}.{id}.akmlsnippet`, so two snippets with one
+shortcode are both kept. A file keeps its name while the shortcode stays; when the shortcode changes, the new file is
+written and the old one deleted. `SnippetImport` never replaces another snippet; the same file imported twice stays one
+snippet.
 
 **Response** (`SnippetSaveResponse`):
 ```
@@ -985,6 +1001,9 @@ ApiKey     string   The key as the field holds it (dpapi:-wrapped or plaintext �
                     runs it through the KeyDecryptor hook, which passes plaintext through)
 Endpoint   string?  Optional; required for azure, defaulted for kimi/ollama
 Model      string   Required
+ServiceName string? The name to call the service in the answer ("Groq"). Without it (an older
+                    shell) a custom agent is named from its endpoint, and any other provider
+                    by its id
 ```
 
 **Response** (`AiProviderTestResponse`):
@@ -1061,7 +1080,8 @@ HandshakeRequest (Shell→Engine, type 200)
                                     session. A socket keeps the first id it adopted; one that sends none (an older client) or an id
                                     of another shape is its own page, as before. An engine that advertises session.copy.v1 but not
                                     session.copy.v2 (1.26.1022.0927, 1.26.1022.1042) ignores the key: there the copy origin is the
-                                    socket, so a copy does not survive a reconnect.
+                                    socket, so a copy does not survive a reconnect. In Team mode the id also tells a page that
+                                    connects again by itself, which does not keep an idle session (see AccountNotice, 277).
 
 HandshakeResponse (Engine→Shell, type 201)
     Status                     string    One of: "ok" | "pin_invalid" | "pin_required" | "protocol_mismatch" | "server_busy".
@@ -1076,6 +1096,9 @@ HandshakeResponse (Engine→Shell, type 201)
                                          "service" (the Windows service) or "console" (an interactive --web); null from older
                                          engines. The web calls the engine's styles "Shared with SSMS" only for "ide".
     RunsAs                     string?   (key 9, spec 041) the account the engine runs as; shown on hover and in Diagnostics.
+    InstanceId                 string?   (key 13) on an accepted handshake: a value the engine takes when it starts. Another value on a
+                                         reconnect means that the engine was restarted and forgot the page's sessions (the page
+                                         connects them again); the same one that only the link was down. Null from older engines.
 ```
 
 #### Capabilities (current advertised list)
@@ -1144,7 +1167,7 @@ ExecuteQueryRequest (type 212; also the payload of 219)
 ExecuteQueryResult (type 213; also the payload of 220)
     0  QueryId                string
     1  Status                 int       ExecuteStatus: 0 Ok · 1 Error · 2 Cancelled · 3 TimedOut · 4 NoConnection ·
-                                        5 Skipped · 6 Disconnected (client-only) · 7 NoReply (client-only).
+                                        5 Skipped · 6 Disconnected (client-only, but see ApplyChanges) · 7 NoReply (client-only).
                                         Ok when no batch reported an error; Error when any did (the script still ran
                                         on); TimedOut / Cancelled when the script stopped for that reason.
     2  ErrorMessage           string?   The first error's text.
@@ -1165,19 +1188,24 @@ ExecuteQueryResult (type 213; also the payload of 220)
     14 SchemaChanged          bool      dialect.postgresql.v1 — the engine started reloading its catalog after this run (a
                                         statement changed it, and the change is visible: outside a transaction, or the
                                         transaction has ended). A client that shows the schema refetches it when true.
-    15 ConnectionStamp        string?   The session's connection after the run (server, login, database, kind, engine
-                                        process) as an opaque HMAC under a per-process key; sent back with edits
+    15 ConnectionStamp        string?   The session's connection after the run (server, login, database, kind, engine)
+                                        as an opaque HMAC under the engine's own key; sent back with edits
                                         (ApplyChangesRequest key 6). Null from older engines.
+    16 StoppedReason          string?   With Status Cancelled: why the engine stopped the run itself (its connection was taken
+                                        away, changed or closed), for example "Your access to Sales was removed.". Null
+                                        when the user cancelled it, and from older engines.
 
 ExecuteResultSet
     0  ColumnNames            string[]
     1  ColumnSqlTypes         string[]  The DECLARED type: nvarchar(50), nvarchar(max), decimal(10,2), datetime2(3),
-                                        time(0); bare for int, date, money, uniqueidentifier, UDTs. Older engines
+                                        time(0); bare for int, date, money, uniqueidentifier, hierarchyid, geography
+                                        and geometry; database.schema.type for a CLR type of a database. Older engines
                                         send bare names; SqlTypeName.Parse reads both.
     2  ClrTypeHints           int[]     ClrTypeHint per column (how to parse the text back).
     3  Rows                   string?[][]  Round-trip text (ISO-8601 "o" dates, TimeSpan "c", Base64 binary,
                                         invariant numbers); null = SQL NULL; very large values are sent as
-                                        "[text N chars]" / "[binary N bytes]".
+                                        "[text N chars]" / "[binary N bytes]". A CLR type (hierarchyid, geography,
+                                        geometry, one of the database) is its bytes, Base64 with the Binary hint.
     4  Truncated              bool      The row cap or the reply budget stopped the set.
     5  RowsOmitted            int
     6  Provenance             ColumnProvenanceDto[]  Base column, key, identity, read-only, nullability,
@@ -1191,6 +1219,9 @@ ExecuteResultSet
     12 ReadOnlyReason         string?   Spec 042 (PostgreSQL) — why IsEditable is false when provenance was asked for: not a
                                         table, more than one table, a view, no primary key, a column twice, part of
                                         the key missing. Null for SQL Server and for an editable set.
+    13 DefaultsKnown          bool      Every column's HasDefault is known (see Apply below).
+    14 CutBySize              bool      With Truncated: the reply budget stopped the set, so a higher MaxRows brings no
+                                        more rows. False for a set cut at MaxRows and from an older engine.
 
 ExecuteMessageDto (execute.v2)
     0 Kind (0 Info · 1 RowCount · 2 Error · 3 System) · 1 Text · 2 BatchIndex · 3 Number (0 for PRINT) ·
@@ -1215,8 +1246,10 @@ How a script runs (execute.v2):
 - **Script time limit** — the whole script, start to last row, may run the command timeout once for each
   command it runs (each batch × its `GO n`), at most one hour (`ExecuteLimits.ScriptTimeLimit`, shared with
   the web, which waits for the reply that long plus 15 s). Reaching it stops the script as `TimedOut` with an
-  error saying so: the engine connection serves one request at a time, so an endless script would hold up
-  completion, schema refresh and Cancel.
+  error saying so ("The script was stopped after 60 seconds, its time limit: 30 seconds for each of its 2 commands. Raise
+  the timeout in the toolbar to give it more time."); one command that reaches its timeout is told alike. The limit is
+  there because the engine connection serves one request at a time, so an endless script would hold up completion,
+  schema refresh and Cancel.
 - **Errors** — severity ≤ 16 arrive as info messages for the duration of the execute
   (`FireInfoMessageEventOnUserErrors`, restored afterwards) and the reader carries on, so the sets before and
   after an error are kept; a failing batch does not stop the script. A closed connection (severity ≥ 20)
@@ -1242,13 +1275,48 @@ while that browser's requests run (R3), and the execute registers its cancel han
 Writes a result set's pending edits (parameterized UPDATE / INSERT / DELETE, each keyed by the fetched key
 values) in one transaction on the same persistent connection. Any failed edit rolls the whole batch back; the
 failed edit carries the error and every other edit the note "Rolled back — edit N failed.". `Status`,
-`ErrorMessage`, `Results` (`CrudEditResult { Index, Ok, Error, RowsAffected, NewIdentity, Row, Column }`) and
-`ConnectionWasReset`.
+`ErrorMessage`, `Results` (`CrudEditResult { Index, Ok, Error, RowsAffected, NewIdentity, Row, Column }`),
+`ConnectionWasReset` and `OtherConnection` (key 4; UI test 2026-12-29, GR-7): the batch was refused because the rows came from another
+connection than the session has now, so a retry cannot succeed and the page locks the result until the query runs again.
 
 Spec 042 adds, append-only, for a PostgreSQL session: `ApplyChangesRequest.ReturnColumns` (key 5, the set's
 base columns in result order) and `CrudCellDto.TypeName` (key 6, the column's type as the server prints it, which the write casts
 to), and `CrudEditResult.Row` (key 5, the written row as the server stored it, in `ReturnColumns` order, from `RETURNING`; null for
 a delete).
+
+`CrudEditDto.OriginalCells` (key 3; spec 048 live QA cycle 2, H3) carries, for an UPDATE, the values the grid fetched for the
+columns in `SetCells`. The engine adds them to the WHERE (SQL Server `[c] = @oN` or `IS NULL`; text of every type is
+compared by its UTF-16 bytes, so a change of letter case or of a space at the end counts; image as `varbinary(max)`, datetime
+against a datetime parameter; a value sent only as its size, `[text N chars]` or `[binary N bytes]`, compares that size. A
+non-NULL xml, json, vector, sql_variant or CLR value cannot stand in a WHERE: the engine reads it again in the same transaction, under an update lock, and compares the text the grid shows. The declared type in `CrudCellDto.TypeName` decides
+this, because `ProviderType` is read off the CLR type: UI test 2026-12-29, GR-3, GR-5, GR-11. PostgreSQL
+`c IS NOT DISTINCT FROM $n::type`; json, xml, jsonpath and the geometric types, which have no equality, compare the text the
+server prints: `c IS NOT NULL AND pg_catalog.format('%s', c) = $n::text`). An UPDATE that then finds another value or touches no
+row fails with `CrudTexts.RowChanged` ("This row was changed or deleted by someone else since you loaded it…")
+instead of overwriting another user's change. Null (an older web bundle) checks the key only.
+
+A SQL Server `sql_variant` cell keeps the type of its value (UI test 2026-12-29, FS-6; `VariantTypes`). In the same transaction the engine
+reads `SQL_VARIANT_PROPERTY` of the row, under an update lock, takes the text as the grid takes one for a column of that type,
+and writes `CONVERT(numeric(5,2), @pN)`, for a text in its collation. Length, precision and scale belong to the
+value there and not to the column (the literal `1.5` is a `numeric(2,1)`): they stay, and grow when the new value needs more, up to the
+8,000 bytes and 38 digits a `sql_variant` holds. A text that is no value of the type or out of its range, or that has characters
+the `varchar` or `char` cannot store in its collation (they would be written as question marks or as other letters), is refused for that cell
+(`CrudEditResult.Column`) and names the type. A cell that was NULL and a new row have no type to keep and are written as text.
+
+A text with letters outside ASCII for a `varchar`, `char` or `text` column is checked before an UPDATE and an INSERT (RT-25;
+`VarcharLetters`): the collation of the column comes from `sys.columns`, and a text that it would not store letter for letter is
+refused for that cell. SQL Server itself writes question marks or other letters and reports a success.
+
+A new value that still holds the size text of the cell it replaces (`[text 70000 chars]!`) is refused for that cell with
+`CrudTexts.OnlyTheSize`, because the grid never had the value itself (GR-11). A whole new value, an empty text and NULL are saved.
+The size text is one only in a column that can hold a value that long (`EngineCutIndicator.IsOnlyTheSize`, 65,536 and more): in an
+`nvarchar(50)` the words `[text 70000 chars]` are the stored value and are edited as such. In a `(max)` column they cannot be told apart
+and count as a size.
+
+A cell of a CLR type (`ProviderType` 29, Udt; UI test 2026-12-29, PO-1) is written from its bytes. SQL Server stores any bytes in a
+hierarchyid column, so those pass through the type's text form, which refuses bytes that are no value; bytes SQL Server cannot read
+(error 6522) come back as `CrudTexts.InvalidClrValue` with the column. For a CLR type of the database only NULL is written
+(`CrudTexts.TypeOfTheDatabase`).
 
 `CrudEditResult.Column` (key 6; UI scan 2026-11-03, W3) names the base column of the cell the failed edit stumbled on, when the
 engine knows it: on SQL Server the cell whose text could not be converted to its column's type (`SqlScalarEncoder.Decode` threw a
@@ -1260,9 +1328,22 @@ name it says "Row 3: message". Values the browser can judge itself (numbers, bit
 uuid, binary) never reach the engine: the grid marks them invalid on commit (`SqlValueDisplay.InvalidReason`) and blocks Apply.
 
 `ApplyChangesRequest.ConnectionStamp` (key 6) is the `ExecuteQueryResult.ConnectionStamp` of the run the rows came from. When it is
-set and is not the stamp of the session's current connection — another server, login, database or kind, or another engine process —
-the engine refuses the whole batch (`Status` Error, nothing written), so rows read on one connection are never written through the
-next one with the same table and key names. An empty stamp (an older web bundle) is not checked.
+set and is not the stamp of the session's current connection — another server, login, database or kind, or another engine —
+the engine refuses the whole batch (`Status` Error, `OtherConnection` true, nothing written), so rows read on one connection are never written through the
+next one with the same table and key names. An empty stamp (an older web bundle) is not checked. The key is kept in
+`connection-stamp.key` of the engine's data folder, protected for its Windows account, so a stamp still matches after the engine
+restarted and the tab is back on the same connection (UI test 2026-12-29, GR-7); before that every restart refused the pending edits.
+The connection string is compared by what it means, not by how it is written: a change of database rewrites it (other names for the same
+keywords, another order), and coming back to the first database gives the first stamp again.
+
+An Apply that comes back `NoConnection` was not run: the web page opens the tab's connection again and sends the same edits once more.
+Before edits go to another connection than the rows were read on, the page asks (SQL Server: the engine does not say whether a transaction
+was open, and one that was open is rolled back with the values the grid shows); rows known to be read in a PostgreSQL transaction that was
+rolled back are locked. An Apply the browser could not send is `NoConnection` too, with its own words, and the tab's connection is left
+alone: the engine may still hold it.
+When the link drops after the edits were sent there is no reply: the page says that they may have been saved, and the result takes no
+more edits until the query is run again (GR-6). The engine answers `Status` 6 (Disconnected) for the same case one step further on:
+the database connection dropped during the commit. The audit log records that run of `grid.applied` as `unknown`, not as failed.
 
 `ColumnProvenanceDto.HasDefault` (key 12) says the column has a default. The grid leaves an unset cell of a new row out of the INSERT
 (an explicit NULL is still sent), so the default applies; a new row with no cell set is written as `INSERT ... DEFAULT VALUES`.
@@ -1477,3 +1558,195 @@ quoting the text: the client must not send the original without the user's say-s
 - **Appended keys** (all append-only; an older peer ignores them): see `specs/042-postgresql-support/contracts/ipc.md` for the full list. In this file they appear
   where the message is described: `Dialect` on `FormatPreviewRequest` (3), `ProfileJson` on the three format requests (6), `Kind` on `SnippetListRequest` (5),
   `IncludePostgreSql` on `ListAnalysisRulesRequest` (1), `Kind` (9) and `ReferenceUrl` (10) on `AnalysisRuleInfoDto`.
+
+
+## Team accounts and saved queries (231–278) — spec 048
+
+`team.v1` is advertised by web-mode engines. `library.v1` is advertised by every engine with a bridge;
+Library (261) and LibraryAction (263) also work in the desktop composition, using the owner's library.
+The actions of 261 are `tree`, `search`, `get`, `versions`, `getVersion`, `deleted` and `getDeleted` (the text of a query that the
+caller's `deleted` list shows; an older engine answers it with a failure).
+The other requests below are web-only. All payloads use the existing MessagePack `RpcMessage` envelope.
+Keys are append-only. Missing appended keys retain their defaults, so older clients keep their existing wire shape.
+
+### Authentication, transitions and notices
+
+HandshakeRequest appends key 7 `string? SessionToken`. HandshakeResponse appends key 10 `string? TeamMode`
+(`never`, `on`, `off`), key 11 `AccountDto? Account`, and key 12 `bool CanManageTeamHere`.
+`sign_in_required` means the Team token is absent, ended or expired; `ErrorMessage` supplies display text.
+While Team mode is on, every browser, including loopback, must authenticate. Until then the read loop accepts
+only HandshakeRequest (200) and SignInRequest (231), and refuses other frames before routing them.
+An accepted handshake or sign-in opens the gate. The access guard then checks current permissions and session ownership.
+The forced password-change gate permits only the account/session actions needed to finish or end that sign-in.
+
+The engine closes the WebSocket with code **1008** and one of these reasons:
+
+| Reason | Meaning |
+| --- | --- |
+| `team mode turned on` | Team mode was enabled; the enabling connection is retained until its reload |
+| `team mode turned off` | Team mode was disabled |
+| `session ended: {end_reason}` | Sign-out, expiry, password change, disable, delete, restore or administrative session end |
+| `pairing revoked` | Existing pairing was revoked |
+
+AccountNotice (277) has request id 0 and no reply. Its keys are listed below. `permissionsChanged` refreshes
+AccountGet and visible actions; `connectionRevoked` disconnects the engine sessions in `SessionIds`;
+`sessionEnding` shows `Text` before the close, when delivery is possible; `idleWarning` shows `Text` about a
+minute before the idle time ends the session, and `idleCleared` takes it away when the session is used again.
+SchemaChecksum, SchemaPhaseA, SchemaPhaseB, Preferences, AccountGet and ConnectionsList do not count as use, because the
+page sends them by itself; it sends `Ping` for keys, clicks and the wheel. Nor do the handshake of a page that connects again
+(the same `ClientInstanceId`) and its requests in the 15 seconds after it, `Ping` excepted. The same 15 seconds follow a
+`permissionsChanged` or `connectionRevoked`: the page reads anew what it shows, whichever requests that takes. Tokens and password fields must never be logged,
+audited, exported or persisted in the browser's IndexedDB databases.
+
+AnswerComing (278) has request id 0 and no reply. With and without Team mode the engine sends it to a browser just before a frame of more
+than 256 KB, with the size of that frame. A page that waits for an answer and gets no frame at all for 10 seconds asks for a sign of life,
+with AccountGet (235) in Team mode and `Ping` (7) otherwise. When nothing comes for 10 more seconds, it closes the socket and connects
+again. It waits longer for a frame that was announced.
+
+For IIS and Don't host, the additive boolean `teamMode` in `Web/akml-engine.json` tells an unreachable page to
+show its sign-in gate. The manifest remains version 1. The engine atomically updates the existing sibling file at
+startup and transitions; setup preserves an existing boolean during repair. The page fetches it without cache.
+The manifest contains no host, user, token, PIN or server path.
+
+### Message keys
+
+Requests are odd, responses are the following even number; 277 and 278 are the notifications.
+`Action` values select operations within the same request. Authorization is checked for each operation:
+account/role/connection administration require `users.manage`, `roles.manage`, `connections.manage` respectively;
+policy writes, backups and turning Team mode off require `team.manage`. Enable/disable also require a browser
+on the server. Audit/review requires `activity.review`; publishing requires `team.publish` (listing is open to
+signed-in accounts). Shared-folder management is allowed to an owner or **any administration permission**;
+other accounts follow view/edit grants. Private library, connections and preferences remain scoped to the caller.
+
+While Team mode is not on (`never` or `off`) only 231 (a typed `failed`, "Team mode is not on."), 243, 245, 261 and 263 of
+this table are served. Every other request in it is refused by the access guard with the error envelope "Team mode is
+off.", whoever asks. SharedConnectionAdmin `test` uses the stored password only while the form names the kind, server,
+port, login and encryption settings it was stored for; otherwise it answers "Type the password again to test a changed server, port, login or encryption setting."
+and opens nothing. Such a test of a form older than the stored definition is refused with `Conflict`, like an `update`,
+and one of a connection that was deleted says so.
+
+The grant lists (SharedConnectionAdmin `getGrants` / `setGrants`, FolderGrants `get` / `set`) carry a `GrantsVersion`: a
+fingerprint of the list. A `set` that sends the version it started from is refused with `Conflict`, and changes nothing,
+when the stored list has changed since. Without a version the list is replaced unchecked, as before.
+
+| Type | Payload | Keys |
+| --- | --- | --- |
+| 231 | `SignInRequest` | 0 `string Username`; 1 `string Password`; 2 `string? BrowserLabel` |
+| 232 | `SignInResponse` | 0 `string Status`; 1 `string? SessionToken`; 2 `AccountDto? Account`; 3 `string? Message` |
+| 233 | `SignOutRequest` | 0 `bool Everywhere` |
+| 234 | `SignOutResponse` | 0 `bool Ok`; 1 `int SessionsEnded` |
+| 235 | `AccountGetRequest` | (empty) |
+| 236 | `AccountGetResponse` | 0 `bool Ok`; 1 `AccountDto? Account`; 2 `string? TeamMode` |
+| 237 | `PasswordChangeRequest` | 0 `string CurrentPassword`; 1 `string NewPassword` |
+| 238 | `PasswordChangeResponse` | 0 `bool Ok`; 1 `string[] Problems`; 2 `string? Message`; 3 `bool CurrentPasswordRefused` (the refusal is about the current password: missing, wrong, or too many wrong ones) |
+| 239 | `SessionListRequest` | 0 `string? UserId` |
+| 240 | `SessionListResponse` | 0 `bool Ok`; 1 `SessionDto[] Sessions`; 2 `string? Message` |
+| 241 | `SessionEndRequest` | 0 `string[] SessionIds`; 1 `string? UserId` |
+| 242 | `SessionEndResponse` | 0 `bool Ok`; 1 `int Ended`; 2 `string? Message` |
+| 243 | `TeamStatusRequest` | (empty) |
+| 244 | `TeamStatusResponse` | 0 `bool Ok`; 1 `string State`; 2 `bool CanManageHere`; 3 `bool Supported`; 4 `string? OwnerUsername` |
+| 245 | `TeamEnableRequest` | 0 `string? OwnerUsername`; 1 `string? OwnerDisplayName`; 2 `string OwnerPassword`; 3 `string? BackupPassphrase`; 4 `string? BrowserLabel` |
+| 246 | `TeamEnableResponse` | 0 `bool Ok`; 1 `string[] Problems`; 2 `string? SessionToken`; 3 `AccountDto? Account`; 4 `string? Message`; 5 `string[]? ProblemFields` (same order as `Problems`: `username`, `display_name`, `password`, `passphrase`, or empty for none) |
+| 247 | `TeamDisableRequest` | 0 `string Confirm` |
+| 248 | `TeamDisableResponse` | 0 `bool Ok`; 1 `string? Message` |
+| 249 | `UserAdminRequest` | 0 `string Action`; 1 `string? UserId`; 2 `UserEditDto? User`; 3 `string? TemporaryPassword`; 4 `string? TransferQueriesToUserId`; 5 `bool DeletePrivateQueries` |
+| 250 | `UserAdminResponse` | 0 `bool Ok`; 1 `UserDto[] Users`; 2 `string[] Problems`; 3 `string? Message`; 4 `bool Conflict` |
+| 251 | `RoleAdminRequest` | 0 `string Action`; 1 `string? RoleId`; 2 `RoleDto? Role`; 3 `string? CopyFromRoleId` |
+| 252 | `RoleAdminResponse` | 0 `bool Ok`; 1 `RoleDto[] Roles`; 2 `string[] Problems`; 3 `string? Message`; 4 `bool Conflict` |
+| 253 | `SharedConnectionAdminRequest` | 0 `string Action`; 1 `string? ConnectionId`; 2 `SharedConnectionDto? Connection`; 3 `string? NewPassword`; 4 `ConnectionGrantDto[] Grants`; 5 `string? GrantsVersion` |
+| 254 | `SharedConnectionAdminResponse` | 0 `bool Ok`; 1 `SharedConnectionDto[] Connections`; 2 `ConnectionGrantDto[] Grants`; 3 `string[] Problems`; 4 `ConnectionTestDto? Test`; 5 `bool Conflict`; 6 `string? Message`; 7 `string? GrantsVersion` |
+| 255 | `TeamPolicyRequest` | 0 `string Action`; 1 `TeamPolicyDto? Policy` |
+| 256 | `TeamPolicyResponse` | 0 `bool Ok`; 1 `TeamPolicyDto? Policy`; 2 `string[] Problems`; 3 `bool Conflict` |
+| 257 | `BackupRequest` | 0 `string Action`; 1 `string? Passphrase`; 2 `string? Folder`; 3 `string? BackupName`; 4 `long Offset`; 5 `int Length` |
+| 258 | `BackupResponse` | 0 `bool Ok`; 1 `BackupStatusDto? Status`; 2 `BackupFileDto[] Backups`; 3 `byte[]? Chunk`; 4 `long TotalLength`; 5 `string? Message` |
+| 259 | `AuditSearchRequest` | 0 `string? UserId`; 1 `string[] Events`; 2 `string? ConnectionName`; 3 `DateTimeOffset? FromUtc`; 4 `DateTimeOffset? ToUtc`; 5 `string? Text`; 6 `int Offset`; 7 `int Limit`; 8 `bool ForExport`; 9 `long? SnapshotId`; 10 `bool FailedOnly` |
+| 260 | `AuditSearchResponse` | 0 `AuditEntryDto[] Entries`; 1 `int Total`; 2 `long SnapshotId`; 3 `string? Message`; 4 `bool FailedOnly` |
+| 261 | `LibraryRequest` | 0 `string Action`; 1 `string? ForUserId`; 2 `string? FolderId`; 3 `string? QueryId`; 4 `string? Text`; 5 `int Version`; 6 `int Offset`; 7 `int Limit` |
+| 262 | `LibraryResponse` | 0 `bool Ok`; 1 `FolderDto[] Folders`; 2 `QueryHeaderDto[] Queries`; 3 `QueryDto? Query`; 4 `VersionDto[] Versions`; 5 `string? Message`; 6 `int Total` |
+| 263 | `LibraryActionRequest` | 0 `string Action`; 1 `string? FolderId`; 2 `string? QueryId`; 3 `string? Name`; 4 `string? Description`; 5 `string? SqlText`; 6 `string? ConnectionRef`; 7 `string? Database`; 8 `string? Kind`; 9 `int BaseVersion`; 10 `bool Force`; 11 `string? TargetFolderId`; 12 `ImportFileDto[] Files`; 13 `bool Shared`; 14 `int Version` |
+| 264 | `LibraryActionResponse` | 0 `bool Ok`; 1 `string Status`; 2 `QueryHeaderDto? Query`; 3 `FolderDto? Folder`; 4 `int CurrentVersion`; 5 `string? Message`; 6 `int Imported`; 7 `string[] Skipped` |
+| 265 | `FolderGrantsRequest` | 0 `string Action`; 1 `string FolderId`; 2 `FolderGrantDto[] Grants`; 3 `string? GrantsVersion` |
+| 266 | `FolderGrantsResponse` | 0 `bool Ok`; 1 `FolderGrantDto[] Grants`; 2 `string? Message`; 3 `string? GrantsVersion`; 4 `bool Conflict` |
+| 267 | `ConnectionsListRequest` | (empty) |
+| 268 | `ConnectionsListResponse` | 0 `SharedConnectionSummaryDto[] Shared`; 1 `PersonalConnectionDto[] Personal`; 2 `bool CanAddPersonal` |
+| 269 | `PersonalConnectionRequest` | 0 `string Action`; 1 `PersonalConnectionDto? Connection`; 2 `string? Password`; 3 `bool Remember` |
+| 270 | `PersonalConnectionResponse` | 0 `bool Ok`; 1 `PersonalConnectionDto? Connection`; 2 `string[] Problems` |
+| 271 | `PreferencesRequest` | 0 `string Action`; 1 `string Key`; 2 `string? Json`; 3 `DateTimeOffset? BaseUpdatedUtc`; 4 `string? Patch` |
+| 272 | `PreferencesResponse` | 0 `bool Ok`; 1 `string? Json`; 2 `DateTimeOffset? UpdatedUtc` |
+| 273 | `TeamContentRequest` | 0 `string Action`; 1 `string? Name`; 2 `bool? Replace` |
+| 274 | `TeamContentResponse` | 0 `bool Ok`; 1 `string? Message`; 2 `string[] Styles`; 3 `string[] Snippets`; 4 `bool Exists` |
+| 275 | `DirectoryRequest` | 0 `bool IncludeDeleted` |
+| 276 | `DirectoryResponse` | 0 `DirectoryUserDto[] Users`; 1 `RoleDto[] Roles` |
+| 277 | `AccountNoticeMessage` | 0 `string Kind`; 1 `string? Text`; 2 `string[] SessionIds` |
+| 278 | `AnswerComingMessage` | 0 `int Bytes` |
+
+### Shared payload types
+
+| DTO | Keys |
+| --- | --- |
+| `AccountDto` | 0 `string UserId`; 1 `string Username`; 2 `string DisplayName`; 3 `string[] RoleIds`; 4 `string[] Permissions`; 5 `bool MustChangePassword`; 6 `bool IsOwner`; 7 `string SignInSessionId`; 8 `bool IsFirstSignIn`; 9 `int PasswordMinLength` |
+| `SessionDto` | 0 `string Id`; 1 `string BrowserLabel`; 2 `string SourceAddress`; 3 `DateTimeOffset SignedInUtc`; 4 `DateTimeOffset LastActiveUtc`; 5 `DateTimeOffset ExpiresUtc`; 6 `bool IsCurrent` |
+| `UserEditDto` | 0 `string Username`; 1 `string DisplayName`; 2 `string? Email`; 3 `string[] RoleIds`; 4 `int RowVersion` |
+| `UserDto` | 0 `string Id`; 1 `string Username`; 2 `string DisplayName`; 3 `string? Email`; 4 `string[] RoleIds`; 5 `string Status`; 6 `bool MustChangePassword`; 7 `DateTimeOffset CreatedUtc`; 8 `DateTimeOffset? LastSignInUtc`; 9 `bool IsOwner`; 10 `int RowVersion`; 11 `DateTimeOffset? LockedUntilUtc`; 12 `int ActiveSessions` |
+| `RoleDto` | 0 `string Id`; 1 `string Name`; 2 `string[] Permissions`; 3 `bool IsBuiltIn`; 4 `int RowVersion`; 5 `int MemberCount` |
+| `SharedConnectionDto` | 0 `string Id`; 1 `string Name`; 2 `string Kind`; 3 `string Server`; 4 `int? Port`; 5 `string DefaultDatabase`; 6 `string[] AllowedDatabases`; 7 `string AuthMode`; 8 `string? Login`; 9 `bool HasPassword`; 10 `string? Options`; 11 `int RowVersion`; 12 `bool OnEngineComputer` |
+| `ConnectionGrantDto` | 0 `string PrincipalType`; 1 `string PrincipalId`; 2 `string Level` |
+| `ConnectionTestDto` | 0 `bool Ok`; 1 `string? Message`; 2 `bool? LoginCanWrite`; 3 `string? LoginWriteScope` (`database` or `objects`) |
+| `TeamPolicyDto` | 0 `int PasswordMinLength`; 1 `int LockoutThreshold`; 2 `int LockoutMinutes`; 3 `int IdleMinutes`; 4 `int MaxSessionHours`; 5 `int AuditRetentionDays`; 6 `int RowVersion` |
+| `BackupStatusDto` | 0 `string Folder`; 1 `bool HasPassphrase`; 2 `DateTimeOffset? LastSuccessUtc`; 3 `DateTimeOffset? LastFailureUtc`; 4 `string? LastError`; 5 `DateTimeOffset? NextDueUtc` |
+| `BackupFileDto` | 0 `string Name`; 1 `DateTimeOffset CreatedUtc`; 2 `long SizeBytes`; 3 `string Kind`; 4 `string AkmlVersion` |
+| `AuditEntryDto` | 0 `long Id`; 1 `DateTimeOffset AtUtc`; 2 `string Event`; 3 `string? UserId`; 4 `string? Username`; 5 `string? SourceAddress`; 6 `string Outcome`; 7 `string? Target`; 8 `string? Details`; 9 `string? ConnectionName`; 10 `string? Server`; 11 `string? Database`; 12 `string? StatementText`; 13 `bool Shortened`; 14 `long? RowsAffected`; 15 `long? DurationMs` |
+| `DirectoryUserDto` | 0 `string Id`; 1 `string Username`; 2 `string DisplayName`; 3 `bool IsDeleted` |
+| `SharedConnectionSummaryDto` | 0 `string Id`; 1 `string Name`; 2 `string Kind`; 3 `string Server`; 4 `string DefaultDatabase`; 5 `string[] AllowedDatabases`; 6 `string Level`; 7 `bool UsesEngineWindowsAccount` |
+| `PersonalConnectionDto` | 0 `string Id`; 1 `string Name`; 2 `string Kind`; 3 `string Server`; 4 `int? Port`; 5 `string Database`; 6 `bool WindowsAuth`; 7 `string? Login`; 8 `bool HasRememberedPassword`; 9 `string? Options`; 10 `int RowVersion` |
+| `FolderDto` | 0 `string Id`; 1 `string? ParentId`; 2 `string Name`; 3 `string Kind`; 4 `string OwnerUserId`; 5 `string Access`; 6 `DateTimeOffset? DeletedUtc`; `deleted` only: 7 `int? QueryCount`; 8 `int? SubfolderCount`; 9 `int? DeletedEarlierCount` |
+| `QueryHeaderDto` | 0 `string Id`; 1 `string FolderId`; 2 `string Name`; 3 `string? Description`; 4 `string? ConnectionRef`; 5 `string? Database`; 6 `string Kind`; 7 `DateTimeOffset ModifiedUtc`; 8 `string? ModifiedBy`; 9 `int Version`; 10 `string? Excerpt`; 11 `bool ConnectionUsable`; 13 `DateTimeOffset? DeletedUtc` |
+| `QueryDto` | 0 `string Id`; 1 `string FolderId`; 2 `string Name`; 3 `string? Description`; 4 `string? ConnectionRef`; 5 `string? Database`; 6 `string Kind`; 7 `DateTimeOffset ModifiedUtc`; 8 `string? ModifiedBy`; 9 `int Version`; 10 `string? Excerpt`; 11 `bool ConnectionUsable`; 12 `string SqlText`; 13 `DateTimeOffset? DeletedUtc` |
+| `VersionDto` | 0 `int Version`; 1 `DateTimeOffset SavedUtc`; 2 `string? SavedBy`; 3 `string Name`; 4 `int Length`; 5 `string? SqlText` |
+| `ImportFileDto` | 0 `string Name`; 1 `string Content` |
+| `FolderGrantDto` | 0 `string PrincipalType`; 1 `string PrincipalId`; 2 `string Access` |
+
+### Existing payload additions and operational bounds
+
+| Payload | Appended keys |
+| --- | --- |
+| `ConnectionInfo` | 8 `string? SharedConnectionId`; 9 `string? PersonalConnectionId` |
+| `HistorySearchRequest` | 16 `string? ForUserId` (another account requires `activity.review`, read-only) |
+| `SnippetListRequest` | 6 `bool IncludeContent` (default false) |
+| `SnippetInfo` | 10 `string? SnippetJson` |
+| `ProfileGetResponse` | 9 `string? Source`; 10 `bool IsReadOnly` |
+
+Snippet source is requested only by the manager; completion summaries stay compact. Team style/snippet responses
+carry logical identifiers, never filesystem paths. Preferences (271) accepts only the `settings` key and a JSON object
+of at most 1,048,576 UTF-8 bytes. It assigns a monotonic timestamp and returns the stored document. A write with
+`Patch`, a JSON merge patch (RFC 7386) over the document's `sections`, is merged into the stored document, so the last
+writer wins per setting; `Json` is then stored only when the account has no document yet. Without `Patch` (an older
+page) `Json` replaces the document. The browser synchronizes only General, Editor, Format, Queries and Code analysis.
+Published snippet ids receive the `team.` prefix; unpublish uses ids returned by TeamContent.
+
+Backup downloads use names from the backup list, never request-supplied paths. Each response is at most 4 MiB;
+advance Offset by the bytes received, verify TotalLength stays fixed, and reject an empty premature chunk.
+An offset-zero request records one `backup.downloaded`; continuation chunks add no event. Setting the passphrase records
+`backup.passphrase_changed` and changing the folder `backup.folder_changed`; the passphrase itself is never recorded. Restore is an offline CLI
+operation. A retention failure retains the completed archive and records one failed outcome with safe diagnostics.
+
+Audit export sends `ForExport` on the first page and reuses the returned SnapshotId on every later page. The snapshot
+excludes subsequent inserts; retention still applies. Results are ordered by time then id descending, capped at 1,000
+rows and a conservative 12 MiB text budget per page. Advance by the number actually returned. The first export search
+precedes its `audit.exported` event. A response Message aborts the download. SQL text is capped at 65,536 UTF-8 bytes
+without splitting a code point; details remove secrets recursively.
+
+`ConnectionName` and `Text` match a part of the value, without case. `FailedOnly` keeps the outcomes `failed` and
+`refused`, and the response repeats it. A server from before the key ignores it and answers with every outcome and
+`FailedOnly = false`, so a client must check the answer. An entry's `Details` also hold the names of what `Target` and the
+ids in it point at, as they were when the entry was written (`targetName`, `targetOwner`, `name`, `roleNames`); entries
+written by earlier versions have the ids only. Core `AuditNames` reads both. A long list of grants is stored without its names,
+then without the grants that did not change (`unchanged` is their number), then not at all (`omitted: true`).
+
+Execute/Apply retain their existing keys. A refused whole script runs no statement and returns an Error message for
+each refused statement with its original batch/line (on PostgreSQL also SQLSTATE `42501`, or `42601` and the column for a
+script that does not parse). Apply returns its existing failure shape. Every engine-session
+payload implements `ISessionScoped`; the principal must own that engine session before a handler runs.
+
+The source of truth for payloads is `src/AkmlSql.Core/Ipc/Messages`; detailed action semantics and the permission
+matrix are in `specs/048-web-user-management/contracts/ipc-team.md` and `authorization.md`.

@@ -21,6 +21,9 @@ public static class EngineIdentity
     /// <summary>The account the engine runs as (<c>DOMAIN\user</c>); shown on hover and in Diagnostics.</summary>
     public static string? RunsAs { get; internal set; }
 
+    /// <summary>UI test 2026-12-29, CN-10: this run of the engine; another one after every restart.</summary>
+    public static string InstanceId { get; } = Guid.NewGuid().ToString("N");
+
     /// <summary>Record how the engine was started, and as whom.</summary>
     internal static void Set(string hostKind)
     {

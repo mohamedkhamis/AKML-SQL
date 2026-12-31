@@ -102,4 +102,42 @@ public class HistoryExportNameFilterTests : IAsyncLifetime
         }
         finally { TryDelete(outputPath); }
     }
+
+    /// <summary>
+    /// UI test 2026-12-29: Export had a search of its own, without "open" and with the words taken as one phrase, so SSMS wrote other queries
+    /// than its list showed. Every run of a listed query goes out, with its whole text.
+    /// </summary>
+    [Fact]
+    public async Task Export_writes_the_runs_of_what_the_list_shows()
+    {
+        async Task<long> Run(string sql, string session) => await _db.InsertEntryAsync(sql, false, "localhost", "Northwind", null, 5, 1,
+            (int)ExecutionStatus.Success, null, source: null, tabTitle: null, sessionKey: session);
+        var longText = "SELECT Region, City FROM Customers -- " + new string('x', 600) + " end";
+        await Run(longText, "tab-A");
+        await Run("SELECT City, Region FROM Suppliers", "tab-A");
+        await Run("SELECT City, Region FROM Closed", "tab-B");
+        await _db.SetOpenStatusBySessionAsync("tab-A", true, 1);
+
+        var filter = new HistoryFilter { SearchText = "Region City", IsOpen = true, Deduplicate = true };
+        Assert.Single(await ListAsync(filter));
+        var json = await ExportJsonAsync(filter);
+
+        Assert.Contains(longText, json);
+        Assert.Contains("Suppliers", json);
+        Assert.DoesNotContain("Closed", json);
+    }
+
+    private async Task<System.Collections.Generic.List<Core.Ipc.Messages.HistoryEntryDto>> ListAsync(HistoryFilter filter) =>
+        (await _db.SearchPageAsync(filter)).Entries;
+
+    private async Task<string> ExportJsonAsync(HistoryFilter filter)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"akml-export-{Guid.NewGuid():N}.json");
+        try
+        {
+            await _db.ExportAsync(filter, ExportFormat.Json, path);
+            return await File.ReadAllTextAsync(path);
+        }
+        finally { TryDelete(path); }
+    }
 }

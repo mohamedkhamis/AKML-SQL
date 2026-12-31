@@ -67,6 +67,19 @@ namespace AkmlSql.Engine.Transports
         /// </summary>
         public bool WindowsSignInAsBrowserUser { get; init; } = true;
 
+        /// <summary>
+        /// Spec 048 (contracts/ipc-team.md §2.2): true while Team mode is on. Read when a connection opens: such a connection,
+        /// loopback included, may send only <c>HandshakeRequest</c> and <c>SignInRequest</c> until a handler marks it
+        /// authenticated (<c>BridgeConnection.IsAuthenticated</c>). Null or false keeps the classic gate unchanged.
+        /// </summary>
+        public Func<bool>? RequireSignIn { get; init; }
+
+        /// <summary>
+        /// Spec 048 (research R23): tells whether a connection's peer runs on this computer (<c>BridgeConnection.IsOnServer</c>).
+        /// Null: no browser counts as on the server.
+        /// </summary>
+        public Team.Access.ILocalAddresses? LocalAddresses { get; init; }
+
         /// <summary>True if the bind address is a loopback IP.</summary>
         public bool IsLoopback =>
             BindAddress == "127.0.0.1" || BindAddress == "::1" || BindAddress == "localhost";

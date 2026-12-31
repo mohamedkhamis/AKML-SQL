@@ -36,7 +36,8 @@ public sealed class HistoryKindTests : IAsyncLifetime
     [Fact]
     public async Task A_fresh_database_is_schema_v4_with_kind_columns_defaulting_to_sqlserver()
     {
-        Assert.Equal("4", (await _db.ScalarAsync("SELECT value FROM metadata WHERE key = 'schema_version'"))?.ToString());
+        // v5 since spec 048 (user_id); the kind columns of v4 are unchanged.
+        Assert.Equal("5", (await _db.ScalarAsync("SELECT value FROM metadata WHERE key = 'schema_version'"))?.ToString());
         Assert.Equal(1, await _db.CountAsync("SELECT COUNT(*) FROM pragma_table_info('history') WHERE name = 'kind'"));
         Assert.Equal(1, await _db.CountAsync("SELECT COUNT(*) FROM pragma_table_info('query_sessions') WHERE name = 'kind'"));
 
@@ -62,7 +63,7 @@ public sealed class HistoryKindTests : IAsyncLifetime
         await _db.Database.InitializeAsync();
         await _db.Database.InitializeAsync(); // idempotent
 
-        Assert.Equal("4", (await _db.ScalarAsync("SELECT value FROM metadata WHERE key = 'schema_version'"))?.ToString());
+        Assert.Equal("5", (await _db.ScalarAsync("SELECT value FROM metadata WHERE key = 'schema_version'"))?.ToString());   // the current version
         Assert.Equal("sqlserver", (await _db.ScalarAsync("SELECT kind FROM history LIMIT 1"))?.ToString());
         var entry = Assert.Single(await SearchAsync());
         Assert.Equal((int)DatabaseKind.SqlServer, entry.Kind);

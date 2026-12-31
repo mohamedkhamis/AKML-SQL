@@ -1,0 +1,48 @@
+@*
+    The pages of a long Administration list: Activity (UI test 2026-12-29, AD-39) and Users (ER-5). Drawn above and below the table;
+    the page that shows it turns the page (OnTurn: first, previous, next, last) and says what is on it. A button that cannot do
+    anything is aria-disabled, so it keeps the focus.
+*@
+<div class="akml-admin-pager" role="group" aria-label="@Label" @onkeydown="_keys">
+    <button type="button" class="akml-btn" data-testid="@(TestId + "first")" aria-disabled="@Off(AtStart)" @onclick="e => TurnAsync(First, AtStart, e)">First</button>
+    <button type="button" class="akml-btn" data-testid="@(TestId + "previous")" aria-disabled="@Off(AtStart)" @onclick="e => TurnAsync(Previous, AtStart, e)">Previous</button>
+    <span role="@(Announced ? "status" : null)" data-testid="@(TestId + "range")">@(Total == 0 ? 0 : Offset + 1)–@(Offset + Count) of @Total</span>
+    <button type="button" class="akml-btn" data-testid="@(TestId + "next")" aria-disabled="@Off(AtEnd)" @onclick="e => TurnAsync(Next, AtEnd, e)">Next</button>
+    <button type="button" class="akml-btn" data-testid="@(TestId + "last")" aria-disabled="@Off(AtEnd)" @onclick="e => TurnAsync(Last, AtEnd, e)">Last</button>
+    @ChildContent
+</div>
+
+@code {
+    public const string First = "first", Previous = "previous", Next = "next", Last = "last";
+
+    /// <summary>What the test ids of the buttons start with, e.g. <c>audit-top-</c>.</summary>
+    [Parameter, EditorRequired] public string TestId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+    /// <summary>The entries before this page, on it, and in all.</summary>
+    [Parameter] public int Offset { get; set; }
+    [Parameter] public int Count { get; set; }
+    [Parameter] public int Total { get; set; }
+    /// <summary>A page is on its way.</summary>
+    [Parameter] public bool Busy { get; set; }
+    /// <summary>This one tells a screen reader what is shown; only one of the two on a page.</summary>
+    [Parameter] public bool Announced { get; set; }
+    [Parameter] public EventCallback<string> OnTurn { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private readonly EventCallback<KeyboardEventArgs> _keys;
+    private bool _held;
+
+    // Without a receiver: a key pressed here draws nothing. Enter that stays down turns one page, not all of them.
+    public AdminPager() => _keys = new(null, (Action<KeyboardEventArgs>)(e => _held = e is { Key: "Enter", Repeat: true }));
+
+    private bool AtStart => Offset == 0;
+    private bool AtEnd => Offset + Count >= Total;
+    private string? Off(bool nothingToDo) => Busy || nothingToDo ? "true" : null;
+
+    private Task TurnAsync(string to, bool nothingToDo, MouseEventArgs e)
+    {
+        var rest = _held && e.Detail == 0;
+        _held = false;
+        return rest || nothingToDo ? Task.CompletedTask : OnTurn.InvokeAsync(to);
+    }
+}

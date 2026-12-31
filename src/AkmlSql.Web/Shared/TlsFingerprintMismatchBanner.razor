@@ -16,7 +16,7 @@
     <div class="akml-tls-banner" data-testid="tls-fingerprint-banner" role="alert">
         <div class="akml-tls-banner-content">
             <strong>TLS fingerprint changed</strong> for connection
-            "<span class="akml-tls-banner-conn">@_current.ConnectionName</span>" —
+            "<span class="akml-tls-banner-conn" dir="auto">@_current.ConnectionName</span>" —
             new fingerprint <code data-testid="tls-banner-new">@Last12(_current.NewThumbprint)</code>
             (was <code data-testid="tls-banner-old">@Last12(_current.OldThumbprint)</code>).
             Expected after a deliberate cert regeneration on the engine host; otherwise

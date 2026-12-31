@@ -5,14 +5,12 @@ namespace AkmlSql.Engine.Refactoring.Operations.Lightweight;
 
 /// <summary>
 /// Converts old-style comma-separated joins in the FROM clause to explicit INNER JOIN ... ON syntax.
-/// Non-equi-join predicates are left in the WHERE clause with a warning.
+/// Any other condition is left in the WHERE clause with a warning. The tables keep their order (SELECT * keeps its columns):
+/// an equality goes to the first join at which both of its tables are there, and is written once; a table for which none was
+/// recognised becomes a CROSS JOIN (UI test 2026-12-29, GR-9).
 /// </summary>
 public class ConvertOldStyleJoinsOperation : ILightweightOperation
 {
-    private static readonly HashSet<string> AggregateNames =
-        new(StringComparer.OrdinalIgnoreCase)
-        { "COUNT", "SUM", "AVG", "MIN", "MAX", "COUNT_BIG" };
-
     public (string modifiedText, string[] warnings) Apply(RefactoringContext context)
     {
         try
@@ -31,30 +29,18 @@ public class ConvertOldStyleJoinsOperation : ILightweightOperation
                 return (context.DocumentText, []);
 
             var warnings = new List<string>();
-            // Sort descending to splice from end to start
             var oldStyleSpecs = collector.Specs
                 .Where(IsOldStyleJoin)
-                .OrderByDescending(s => s.StartOffset)
+                .Where(spec => !context.HasSelection ||
+                    (spec.StartOffset >= context.SelectionStart &&
+                     spec.StartOffset < context.SelectionStart + context.SelectionLength))
+                .OrderBy(spec => spec.FromClause!.StartOffset)
                 .ToList();
 
             if (oldStyleSpecs.Count == 0)
                 return (context.DocumentText, []);
 
-            var text = context.DocumentText;
-
-            foreach (var spec in oldStyleSpecs)
-            {
-                if (context.HasSelection)
-                {
-                    if (spec.StartOffset < context.SelectionStart ||
-                        spec.StartOffset >= context.SelectionStart + context.SelectionLength)
-                        continue;
-                }
-
-                var result = RewriteQuery(spec, text, warnings);
-                if (result != null)
-                    text = result;
-            }
+            var text = Render(0, context.DocumentText.Length, context.DocumentText, oldStyleSpecs, warnings);
 
             return (text, [.. warnings]);
         }
@@ -75,82 +61,73 @@ public class ConvertOldStyleJoinsOperation : ILightweightOperation
                !refs.Any(r => r is JoinTableReference);
     }
 
-    private string? RewriteQuery(
+    /// <summary>A range of the original text with the queries in it rewritten. A query can hold another one (in its WHERE or
+    /// its SELECT list), so every offset is one of the original text and nothing is spliced into text already changed.</summary>
+    private static string Render(int start, int end, string text, List<QuerySpecification> specs, List<string> warnings)
+    {
+        var sb = new StringBuilder();
+        var position = start;
+        foreach (var spec in specs)
+        {
+            var from = spec.FromClause!.StartOffset;
+            var until = EndOf((TSqlFragment?)spec.WhereClause ?? spec.FromClause);
+            if (from < position || until > end) continue; // outside the range, or inside a query already written
+            sb.Append(text, position, from - position);
+            sb.Append(RewriteJoins(spec, text, specs, warnings));
+            position = until;
+        }
+        return sb.Append(text, position, end - position).ToString();
+    }
+
+    private static int EndOf(TSqlFragment fragment) => fragment.StartOffset + fragment.FragmentLength;
+
+    /// <summary>The FROM and WHERE clauses of one query with explicit joins.</summary>
+    private static string RewriteJoins(
         QuerySpecification spec,
         string originalText,
+        List<QuerySpecification> specs,
         List<string> warnings)
     {
-        var fromClause = spec.FromClause!;
-        var tableRefs = fromClause.TableReferences.Cast<NamedTableReference>().ToList();
+        var tableRefs = spec.FromClause!.TableReferences.Cast<NamedTableReference>().ToList();
 
-        // Build alias → table-name map
-        var aliasMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var tr in tableRefs)
+        // Each condition of WHERE goes to the join at which its last table arrives, or stays.
+        var on = tableRefs.Select(_ => new List<string>()).ToList();
+        var left = new List<string>();
+        foreach (var (predicate, start, end) in Conditions(spec.WhereClause))
         {
-            var alias = tr.Alias?.Value ?? tr.SchemaObject?.BaseIdentifier?.Value ?? string.Empty;
-            var tblName = tr.SchemaObject?.BaseIdentifier?.Value ?? string.Empty;
-            if (!string.IsNullOrEmpty(alias))
-                aliasMap[alias] = tblName;
+            if (JoinPlace(predicate, tableRefs) is { } place)
+            {
+                on[place].Add(originalText[start..end]);
+                continue;
+            }
+            warnings.Add($"Condition left in WHERE: {originalText[start..end]}" + (NeedsTableNames(predicate)
+                ? ". Write the table's name or alias before both columns to get an INNER JOIN." : string.Empty));
+            left.Add(Render(start, end, originalText, specs, warnings));
         }
 
-        // Partition WHERE predicates
-        var equiPredicates = new List<BooleanComparisonExpression>();
-        var nonEquiPredicates = new List<BooleanExpression>();
-
-        if (spec.WhereClause?.SearchCondition != null)
-            PartitionPredicates(spec.WhereClause.SearchCondition, aliasMap, equiPredicates, nonEquiPredicates);
-
-        // Emit warnings for non-equi predicates
-        foreach (var ne in nonEquiPredicates)
-        {
-            var condText = originalText.Substring(ne.StartOffset, ne.FragmentLength);
-            warnings.Add($"Non-equi join condition left in WHERE: {condText}");
-        }
-
-        // Build FROM with INNER JOINs
-        var sb = new StringBuilder();
-        sb.Append("FROM ");
-        sb.Append(GetTableRefText(tableRefs[0], originalText));
-
+        var sb = new StringBuilder("FROM ").Append(GetTableRefText(tableRefs[0], originalText));
         for (int i = 1; i < tableRefs.Count; i++)
         {
-            sb.Append("\r\nINNER JOIN ");
-            sb.Append(GetTableRefText(tableRefs[i], originalText));
-
-            // Find equi predicates that reference this table
-            var alias = tableRefs[i].Alias?.Value ?? tableRefs[i].SchemaObject?.BaseIdentifier?.Value ?? string.Empty;
-            var onPredicates = equiPredicates
-                .Where(p => PredicateInvolvesAlias(p, alias, originalText))
-                .ToList();
-
-            if (onPredicates.Count > 0)
+            var table = GetTableRefText(tableRefs[i], originalText);
+            if (on[i].Count > 0)
             {
-                sb.Append(" ON ");
-                sb.Append(string.Join(" AND ", onPredicates.Select(p =>
-                    originalText.Substring(p.StartOffset, p.FragmentLength))));
+                sb.Append("\r\nINNER JOIN ").Append(table).Append(" ON ").Append(string.Join(" AND ", on[i]));
+                continue;
             }
+            sb.Append("\r\nCROSS JOIN ").Append(table);
+            warnings.Add($"No join condition was recognised between {table} and the tables before it: written as CROSS JOIN, which returns the same rows.");
         }
 
-        // Build WHERE with remaining non-equi predicates
-        string? newWhere = null;
-        if (nonEquiPredicates.Count > 0)
-        {
-            newWhere = "WHERE " + string.Join(" AND ", nonEquiPredicates.Select(p =>
-                originalText.Substring(p.StartOffset, p.FragmentLength)));
-        }
+        if (left.Count > 0) sb.Append("\r\nWHERE ").Append(string.Join(" AND ", left));
 
-        // Determine the region to replace: from FROM clause start to end of WHERE clause
-        int regionStart = fromClause.StartOffset;
-        int regionEnd = fromClause.StartOffset + fromClause.FragmentLength;
-
-        if (spec.WhereClause != null)
-            regionEnd = spec.WhereClause.StartOffset + spec.WhereClause.FragmentLength;
-
-        var replacement = sb.ToString();
-        if (newWhere != null)
-            replacement += "\r\n" + newWhere;
-
-        return originalText[..regionStart] + replacement + originalText[regionEnd..];
+        // The clauses are written anew: a comment between two tables or two conditions has no place in them.
+        var rewritten = sb.ToString();
+        var last = ((TSqlFragment?)spec.WhereClause ?? spec.FromClause).LastTokenIndex;
+        for (int i = spec.FromClause.FirstTokenIndex; i <= last; i++)
+            if (spec.ScriptTokenStream[i] is { TokenType: TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment } comment
+                && !rewritten.Contains(comment.Text, StringComparison.Ordinal))
+                warnings.Add($"Comment not kept: {comment.Text.Trim()}");
+        return rewritten;
     }
 
     private static string GetTableRefText(NamedTableReference tr, string text)
@@ -158,58 +135,90 @@ public class ConvertOldStyleJoinsOperation : ILightweightOperation
         return text.Substring(tr.StartOffset, tr.FragmentLength);
     }
 
-    private static void PartitionPredicates(
-        BooleanExpression expr,
-        Dictionary<string, string> aliasMap,
-        List<BooleanComparisonExpression> equi,
-        List<BooleanExpression> nonEqui)
+    /// <summary>
+    /// The conditions AND connects in a WHERE clause, also those in parentheses (UI test 2026-12-29, GR-9), each with its range in
+    /// the text: from the token after WHERE or AND to the token before the next AND. A fragment's own range is not enough:
+    /// ScriptDom's EXISTS predicate starts at its parenthesis.
+    /// </summary>
+    private static List<(BooleanExpression Predicate, int Start, int End)> Conditions(WhereClause? where)
     {
-        if (expr is BooleanBinaryExpression binary &&
-            binary.BinaryExpressionType == BooleanBinaryExpressionType.And)
-        {
-            PartitionPredicates(binary.FirstExpression, aliasMap, equi, nonEqui);
-            PartitionPredicates(binary.SecondExpression, aliasMap, equi, nonEqui);
-            return;
-        }
+        var found = new List<(BooleanExpression, int, int)>();
+        if (where?.SearchCondition == null) return found;
+        var tokens = where.ScriptTokenStream;
+        Split(where.SearchCondition, where.FirstTokenIndex + 1, where.LastTokenIndex); // after WHERE
+        return found;
 
-        if (expr is BooleanComparisonExpression cmp &&
-            cmp.ComparisonType == BooleanComparisonType.Equals)
+        void Split(BooleanExpression expression, int first, int last)
         {
-            var leftAlias = GetColumnAlias(cmp.FirstExpression);
-            var rightAlias = GetColumnAlias(cmp.SecondExpression);
-
-            if (leftAlias != null && rightAlias != null &&
-                aliasMap.ContainsKey(leftAlias) && aliasMap.ContainsKey(rightAlias) &&
-                !leftAlias.Equals(rightAlias, StringComparison.OrdinalIgnoreCase))
+            while (IsTrivia(tokens[first])) first++;
+            while (IsTrivia(tokens[last])) last--;
+            if (IsAnd(expression))
             {
-                equi.Add(cmp);
-                return;
+                var both = (BooleanBinaryExpression)expression;
+                var and = both.FirstExpression.LastTokenIndex + 1;
+                while (tokens[and].TokenType != TSqlTokenType.And) and++;
+                Split(both.FirstExpression, first, and - 1);
+                Split(both.SecondExpression, and + 1, last);
             }
+            else if (expression is BooleanParenthesisExpression parenthesis && IsAnd(WithoutParentheses(parenthesis)))
+                Split(parenthesis.Expression, first + 1, last - 1);
+            else
+                found.Add((expression, tokens[first].Offset, tokens[last].Offset + tokens[last].Text.Length));
         }
 
-        nonEqui.Add(expr);
+        static bool IsAnd(BooleanExpression expression) =>
+            expression is BooleanBinaryExpression { BinaryExpressionType: BooleanBinaryExpressionType.And };
+
+        static bool IsTrivia(TSqlParserToken token) =>
+            token.TokenType is TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment;
     }
 
-    private static string? GetColumnAlias(ScalarExpression expr)
+    private static BooleanExpression WithoutParentheses(BooleanExpression expression)
     {
-        if (expr is ColumnReferenceExpression col)
+        while (expression is BooleanParenthesisExpression parenthesis) expression = parenthesis.Expression;
+        return expression;
+    }
+
+    /// <summary>The columns of <c>column = column</c>; null for any other condition.</summary>
+    private static (IList<Identifier> First, IList<Identifier> Second)? ColumnEquality(BooleanExpression predicate) =>
+        WithoutParentheses(predicate) is BooleanComparisonExpression
         {
-            var ids = col.MultiPartIdentifier?.Identifiers;
-            if (ids != null && ids.Count >= 2)
-                return ids[0].Value;
-        }
-        return null;
+            ComparisonType: BooleanComparisonType.Equals,
+            FirstExpression: ColumnReferenceExpression { MultiPartIdentifier.Identifiers: { } first },
+            SecondExpression: ColumnReferenceExpression { MultiPartIdentifier.Identifiers: { } second },
+        } ? (first, second) : null;
+
+    /// <summary>For an equality between columns of two tables of FROM: the place of the later one. Null for anything else.</summary>
+    private static int? JoinPlace(BooleanExpression predicate, List<NamedTableReference> tables) =>
+        ColumnEquality(predicate) is { } columns && TableOf(columns.First, tables) is { } one && TableOf(columns.Second, tables) is { } other
+        && one != other ? Math.Max(one, other) : null;
+
+    private static bool NeedsTableNames(BooleanExpression predicate) =>
+        ColumnEquality(predicate) is { } columns && (columns.First.Count == 1 || columns.Second.Count == 1);
+
+    /// <summary>The place in FROM of the table a column is written with: <c>alias.Column</c>, <c>Table.Column</c>, or
+    /// <c>dbo.Table.Column</c> (a table with an alias has no other name). Null when none, or more than one, has that name.</summary>
+    private static int? TableOf(IList<Identifier> column, List<NamedTableReference> tables)
+    {
+        if (column.Count < 2) return null;
+        var found = Enumerable.Range(0, tables.Count).Where(i => IsCalled(tables[i], column)).ToList();
+        return found.Count == 1 ? found[0] : null;
     }
 
-    private static bool PredicateInvolvesAlias(
-        BooleanComparisonExpression predicate,
-        string alias,
-        string text)
+    private static bool IsCalled(NamedTableReference table, IList<Identifier> column)
     {
-        var leftAlias = GetColumnAlias(predicate.FirstExpression);
-        var rightAlias = GetColumnAlias(predicate.SecondExpression);
-        return string.Equals(leftAlias, alias, StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(rightAlias, alias, StringComparison.OrdinalIgnoreCase);
+        var name = column[^2].Value;
+        if (table.Alias != null) return column.Count == 2 && Same(table.Alias.Value, name);
+        var own = table.SchemaObject;
+        return Same(own?.BaseIdentifier?.Value, name)
+            && (column.Count < 3 || Fits(own!.SchemaIdentifier, column[^3]))
+            && (column.Count < 4 || Fits(own!.DatabaseIdentifier, column[^4]));
+
+        static bool Same(string? one, string? other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
+
+        // FROM may leave the schema out, and the column may (Db..Table.Column).
+        static bool Fits(Identifier? inFrom, Identifier? written) =>
+            string.IsNullOrEmpty(inFrom?.Value) || string.IsNullOrEmpty(written?.Value) || Same(inFrom.Value, written.Value);
     }
 
     private sealed class QuerySpecCollector : TSqlFragmentVisitor

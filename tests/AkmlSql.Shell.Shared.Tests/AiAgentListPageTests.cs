@@ -2,6 +2,7 @@
 using System;
 using System.Linq;
 using System.Windows;
+using System.Windows.Controls;
 using AkmlSql.Core.Config;
 using AkmlSql.Shell.Shared.Dialogs.Pages;
 using Xunit;
@@ -605,6 +606,110 @@ namespace AkmlSql.Shell.Shared.Tests
 
             Assert.Equal("Name is required.", editor.TryAccept());
             Assert.Equal(Visibility.Visible, editor.ErrorLine.Visibility);
+        }
+
+        // ── UI test 2026-12-29, SS-4 ──────────────────────────────────────────────
+
+        /// <summary>
+        /// A long name ends in "…" and has a tooltip, and what tells two agents apart — "(copy)", a
+        /// number — stays in sight. 502 px is a row at the window's default size, 342 px at its minimum.
+        /// </summary>
+        [StaTheory]
+        [InlineData(502)]
+        [InlineData(342)]
+        public void A_long_name_is_trimmed_before_the_part_that_tells_agents_apart(double rowWidth)
+        {
+            var off = MakeAgent("Local server (vLLM, llama.cpp) 2", provider: "custom", endpoint: "http://localhost:8000/v1");
+            off.Enabled = false;
+            var (_, controls) = BuildPage(SettingsWith(
+                MakeAgent("Qwen (Alibaba Cloud)"), off, MakeAgent("Fine")));
+            AiPageTestKit.Select(controls, 0);
+            Assert.Null(controls.TryDuplicateSelectedAgent());
+
+            var copy = NameCell(controls, 1, rowWidth);
+            Assert.Equal("Qwen (Alibaba Cloud) (copy)", string.Concat(copy.Parts.Select(p => p.Text)));
+            Assert.Equal("Qwen (Alibaba Cloud) (copy)", copy.ToolTip);
+            Assert.Equal(TextTrimming.CharacterEllipsis, copy.Parts[0].TextTrimming);
+            Assert.True(copy.Parts[0].ActualWidth > 30, $"only {copy.Parts[0].ActualWidth:0} px of the name itself");
+            Assert.Equal(" (copy)", copy.Parts[1].Text);
+            AssertInFull(copy.Parts[1], copy.Right);
+
+            var numbered = NameCell(controls, 2, rowWidth);
+            Assert.Equal(" 2", numbered.Parts[1].Text);
+            AssertInFull(numbered.Parts[1], numbered.Right);
+            Assert.Equal("Off", numbered.Parts[2].Text);
+            AssertInFull(numbered.Parts[2], numbered.Right);
+
+            // A short name is one text, with "Off" and the like right behind it.
+            var shortName = NameCell(controls, 3, rowWidth);
+            Assert.Equal("Fine", Assert.Single(shortName.Parts).Text);
+            AssertInFull(shortName.Parts[0], shortName.Right);
+        }
+
+        [StaFact]
+        public void The_name_column_is_wider_than_the_status_column()
+        {
+            var (_, controls) = BuildPage(SettingsWith(MakeAgent("Claude")));
+            var row = Row(controls, 0, 502);
+            Assert.True(row.ColumnDefinitions[1].ActualWidth > row.ColumnDefinitions[4].ActualWidth);
+        }
+
+        /// <summary>The Options window at its smallest leaves the list 378 px: the actions wrap, none is cut off.</summary>
+        [StaTheory]
+        [InlineData(538, false)]
+        [InlineData(378, true)]
+        public void The_actions_above_the_list_stay_in_reach_at_every_width(double width, bool wraps)
+        {
+            var (_, controls) = BuildPage(SettingsWith(MakeAgent("Claude")));
+            var view = controls.ListView;
+            var row = view.ButtonRow;
+            row.Margin = new Thickness(0);
+            row.Width = width;
+            row.Measure(new Size(width, double.PositiveInfinity));
+            row.Arrange(new Rect(0, 0, width, row.DesiredSize.Height));
+            row.UpdateLayout();
+
+            Rect BoundsOf(FrameworkElement e) => new Rect(e.TranslatePoint(new Point(0, 0), row), new Size(e.ActualWidth, e.ActualHeight));
+            var all = new FrameworkElement[]
+                { view.AddButton, view.EditButton, view.DuplicateButton, view.DeleteButton, view.SetActiveButton, view.TestButton, view.CountText };
+            foreach (var element in all)
+            {
+                var bounds = BoundsOf(element);
+                Assert.True(bounds.Width > 0 && bounds.Left >= 0 && bounds.Right <= width + 0.5 && bounds.Bottom <= row.ActualHeight + 0.5,
+                    $"{element} is at {bounds} of {width} x {row.ActualHeight}");
+                foreach (var other in all.Where(o => o != element))
+                    Assert.False(BoundsOf(other).Contains(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2), $"{element} covers {other}");
+            }
+            Assert.Equal(wraps, BoundsOf(view.TestButton).Top > BoundsOf(view.AddButton).Top + 5);
+        }
+
+        private static Grid Row(AiAssistanceControls controls, int index, double width)
+        {
+            var row = (Grid)((ListBoxItem)controls.ListView.List.Items[index]).Content;
+            row.Width = width;
+            row.Measure(new Size(width, 40));
+            row.Arrange(new Rect(0, 0, width, 24));
+            row.UpdateLayout();
+            return row;
+        }
+
+        private static (System.Collections.Generic.List<TextBlock> Parts, object? ToolTip, double Right) NameCell(
+            AiAssistanceControls controls, int index, double width)
+        {
+            var row = Row(controls, index, width);
+            var cell = row.Children.OfType<FrameworkElement>().First(c => Grid.GetColumn(c) == 1);
+            var parts = LogicalTree.Descendants<TextBlock>(cell).ToList();
+            return (parts, cell.ToolTip, row.ColumnDefinitions[0].ActualWidth + row.ColumnDefinitions[1].ActualWidth);
+        }
+
+        private static void AssertInFull(TextBlock text, double right)
+        {
+            var row = (UIElement)((FrameworkElement)text.Parent).Parent;
+            var end = text.TranslatePoint(new Point(text.ActualWidth, 0), row).X;
+            Assert.True(end <= right + 0.5, $"\"{text.Text}\" ends at {end:0}, past the column's edge at {right:0}");
+            var needed = new TextBlock { Text = text.Text, FontSize = text.FontSize, FontWeight = text.FontWeight, FontFamily = text.FontFamily };
+            needed.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Assert.True(text.ActualWidth >= needed.DesiredSize.Width - 0.5, $"\"{text.Text}\" is cut");
         }
     }
 }

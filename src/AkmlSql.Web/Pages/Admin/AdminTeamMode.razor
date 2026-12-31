@@ -1,0 +1,135 @@
+@page "/admin/team-mode"
+@*
+    Spec 048 (T071, contracts/web-ui.md §10, research R23, amendment A2): Administration › Team mode — its state and owner,
+    and turning it off. Only from a browser on the AKML server, and only after typing TURN OFF. Turning off signs everyone
+    out, this browser included.
+    UI review 2026-12-03 (TA8, TV15 item 1, R50): the facts and the section heading use the Administration classes
+    (css/components/admin.css); the Settings › Account classes they borrowed have no rule on this page.
+    UI test 2026-12-29, SI-11: the page opens right after the turn-on, and offered nothing but turning it off again. While the
+    owner is alone, or no connection is shared, it says what comes next.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject ITeamAdminClient Admin
+@inject ITeamAccount Team
+@inject IServiceProvider Services
+
+<AdminPage PageId="team-mode" Title="Team mode" OnAvailable="OpenAsync">
+    <ListState Loaded="_status != null" Error="@_loadError" Stale="_unanswered" OnRetry="LoadAsync" TestId="admin-team">
+    <dl class="akml-admin-facts" data-testid="admin-team-facts">
+        <dt>State</dt>
+        <dd data-testid="admin-team-state">@(_status?.State == TeamStates.On ? "On" : _status?.State)</dd>
+        <dt>Owner</dt>
+        <dd data-testid="admin-team-owner">@_status?.OwnerUsername</dd>
+    </dl>
+    </ListState>
+
+    @if (_status?.State == TeamStates.On && (_alone || _nothingShared))
+    {
+        <h2 class="akml-admin-heading" data-testid="admin-team-next-heading">Next steps</h2>
+        <p data-testid="admin-team-next-text">@(_alone ? "Team mode is on, and nobody else can sign in yet." : "Team mode is on, and no database connection is shared yet.")</p>
+        <ul class="akml-team-next" data-testid="admin-team-next">
+            @if (_alone) { <li><a href="admin/users" data-testid="admin-team-next-users">Add users</a>: each person gets an account with a temporary password.</li> }
+            @if (_nothingShared) { <li><a href="admin/connections" data-testid="admin-team-next-connections">Share a connection</a>: people then run queries on it without a password for the database server.</li> }
+        </ul>
+    }
+
+    <h2 class="akml-admin-heading" data-testid="admin-team-disable-heading">Turn off Team mode</h2>
+    <ul class="akml-team-consequences" data-testid="admin-team-consequences">
+        <li>Everyone is signed out, you included. The server goes back to one user, its owner.</li>
+        <li>Browsers pair with the PIN again.</li>
+        <li>Running statements get 30 seconds to finish.</li>
+        <li>Accounts, saved queries, snippets and history are kept for when Team mode is turned on again.</li>
+        <li>Open query tabs and AI agents stay in each person's browser, out of reach until Team mode is on again and they sign in there.</li>
+    </ul>
+
+    @if (!Team.CanManageTeamHere)
+    {
+        <p class="akml-hint" data-testid="admin-team-disable-unavailable">Turn off Team mode from a browser on the AKML server itself, or with the support tool.</p>
+    }
+
+    <label class="akml-field akml-admin-narrow">
+        <span class="akml-field-label">Type TURN OFF to confirm</span>
+        <input class="akml-input" data-testid="admin-team-disable-confirm" autocomplete="off" spellcheck="false"
+               @bind="_confirm" @bind:event="oninput" disabled="@(!Team.CanManageTeamHere)" readonly="@_busy" />
+    </label>
+
+    @if (_message != null)
+    {
+        <p class="akml-field-error" role="alert" data-testid="admin-team-disable-message">@_message</p>
+    }
+
+    <button type="button" class="akml-btn akml-btn--danger" data-testid="admin-team-disable"
+            disabled="@(!Team.CanManageTeamHere || _confirm != TeamDisableRequest.ConfirmText)" aria-disabled="@(_busy ? "true" : null)" @onclick="DisableAsync">Turn off Team mode</button>
+</AdminPage>
+
+<style>
+    .akml-team-next { margin: 0 0 var(--akml-scalar-spacing-m); }
+    .akml-team-next a { text-decoration: underline; }   /* inside a sentence the colour alone is not enough (axe, dark) */
+    .akml-team-consequences { margin: 0 0 var(--akml-scalar-spacing-m); }
+</style>
+
+@code {
+    private TeamStatusResponse? _status;
+    private string _confirm = string.Empty;
+    private string? _message;
+    private string? _loadError;
+    private bool _busy;
+    private bool _unanswered;   // turning it off got no answer, so it may be off (CC-2)
+    private bool _alone, _nothingShared;   // only when the engine said so: no permission, no hint
+
+    /// <summary>The page was opened, or a permission taken meanwhile is back: the confirmation is typed again (UI test 2026-12-29, LE-2).</summary>
+    private Task OpenAsync()
+    {
+        _confirm = string.Empty;
+        _message = null;
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var status = await Admin.TeamStatusAsync();
+        _loadError = status.Ok ? null : "The state of Team mode could not be read.";
+        if (!status.Ok) return;
+        _status = status;
+        if (_unanswered && status.State == TeamStates.On) _message = "Team mode is still on. Turn it off again if you want to.";
+        _unanswered = false;
+        StateHasChanged();
+        if (Team.HasPermission(TeamPermissions.UsersManage))
+        {
+            var users = await Admin.UsersAsync(new UserAdminRequest { Action = UserAdminActions.List });
+            _alone = users.Ok && users.Users.All(u => u.IsOwner || u.Status == UserStatuses.Deleted);
+        }
+        if (Team.HasPermission(TeamPermissions.ConnectionsManage))
+        {
+            var shared = await Admin.ConnectionsAsync(new SharedConnectionAdminRequest { Action = SharedConnectionAdminActions.List });
+            _nothingShared = shared.Ok && shared.Connections.Length == 0;
+        }
+    }
+
+    private async Task DisableAsync()
+    {
+        if (_busy || _confirm != TeamDisableRequest.ConfirmText) return;
+        _busy = true;
+        _message = null;
+        try
+        {
+            if (!await LeaveQuestion.MayLeaveAsync(Services, "Turn off without saving?", "Turn off Team mode")) return;
+            var reply = await Admin.DisableTeamAsync(_confirm);
+            if (!reply.Ok)
+            {
+                _message = reply.Message;
+                _unanswered = LostAnswer.Is(reply.Message);
+                return;
+            }
+            // Every session has ended: forget this browser's and reload into the owner's single-user page.
+            await Team.SignOutAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

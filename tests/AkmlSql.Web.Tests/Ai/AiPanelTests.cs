@@ -33,12 +33,28 @@ public sealed class AiPanelTests
     {
         using var ctx = NewCtx(provider: "", capable: true);
         var cut = ctx.Render<AiPanel>();
-        Assert.Contains("No AI provider configured", cut.Markup);
+        Assert.Contains("No AI agent configured", cut.Markup);   // UI review 2026-12-03 (IT8): Settings calls them agents
         Assert.DoesNotContain("Explain</button>", cut.Markup);
         // Spec 041 (T205, FR-088): the shared empty state, with the way to add one.
         var empty = cut.Find("[data-testid=ai-empty]");
         Assert.Contains("akml-empty", empty.ClassList);
         Assert.Equal("settings/ai-assistance", empty.QuerySelector("a")!.GetAttribute("href"));
+    }
+
+    /// <summary>UI test 2026-12-29: the panel stays behind Chat, where another agent can be chosen or the last one be gone.</summary>
+    [Fact]
+    public void Back_in_front_of_Chat_it_reads_the_agent_again()
+    {
+        var preference = new FakeAiPreference("");
+        using var ctx = NewCtx(provider: "", capable: true);
+        ctx.Services.AddSingleton<IAiPreference>(preference);
+        var cut = ctx.Render<AiPanel>(p => p.Add(x => x.Shown, false));
+        Assert.Single(cut.FindAll("[data-testid=ai-empty]"));
+
+        preference.SetActiveAsync("ollama");
+        cut.Render(p => p.Add(x => x.Shown, true));
+
+        cut.WaitForAssertion(() => Assert.Contains("Explain", cut.Find(".akml-ai-buttons").TextContent));
     }
 
     [Fact]

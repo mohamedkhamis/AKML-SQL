@@ -20,8 +20,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class BulkFormatHandler : IRpcRequestHandler<BulkFormatRequest, BulkFormatReportResponse>
     {
-        private readonly FormatRequestHandler _inner;
-        public BulkFormatHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public BulkFormatHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public BulkFormatHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.BulkFormat;
         public int ResponseMessageType => MessageTypes.BulkFormatResult;
         public Task<BulkFormatReportResponse> HandleAsync(BulkFormatRequest request, RpcContext ctx, CancellationToken ct)
@@ -30,8 +32,10 @@ namespace AkmlSql.Engine.Handlers.Formatting
 
     public sealed class BulkFormatCancelHandler : IRpcRequestHandler<BulkFormatCancelRequest, BulkFormatCancelRequest>
     {
-        private readonly FormatRequestHandler _inner;
-        public BulkFormatCancelHandler(FormatRequestHandler inner) => _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        private readonly Func<FormatRequestHandler> _provider;
+        private FormatRequestHandler _inner => _provider();
+        public BulkFormatCancelHandler(FormatRequestHandler inner) : this(inner != null ? () => inner : throw new ArgumentNullException(nameof(inner))) { }
+        public BulkFormatCancelHandler(Func<FormatRequestHandler> provider) => _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         public int RequestMessageType => MessageTypes.BulkFormatCancel;
         public int ResponseMessageType => 0;    // notification, no reply
         public Task<BulkFormatCancelRequest> HandleAsync(BulkFormatCancelRequest request, RpcContext ctx, CancellationToken ct)

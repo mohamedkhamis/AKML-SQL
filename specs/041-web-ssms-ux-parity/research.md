@@ -686,7 +686,9 @@ consumed by then) and carried on **every** reply, including error and timeout en
 still be reported); when it differs from the session's database the handler applies the same
 re-key as R26 (`SetDatabase` + a claimed cache populate). Web: `QueryExecutionService` forwards
 it to `ISqlConnectionService.ReportCurrentDatabase`, which updates and raises `StateChanged`
-only on change; History records `result.CurrentDatabase ?? SqlConn.Database`. Apply safety
+only on change; History records `result.CurrentDatabase ?? SqlConn.Database` (*as built after the UI test of 2026-12-29, GR-1:*
+the database the script **started** in, because Re-execute starts it there; an entry of an earlier release holds the database it
+ended in, so a script with a `USE` after another statement is re-executed only after a question). Apply safety
 **[corrected]**: `CrudWriteGenerator` emits a three-part name only when `BaseCatalog` is set,
 so the web fills `ApplyChangesRequest.BaseCatalog` from the set's `BaseCatalog` or, when that
 is null, from the reply's `CurrentDatabase` at the time the set was produced — an Apply after a

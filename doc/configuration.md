@@ -1,5 +1,25 @@
 # AKML SQL — Configuration Guide
 
+## Team mode policy and storage
+
+[Team mode](topics/team-mode.md) adds no `config.json` keys. The web-mode engine derives its Team store from the
+config's directory, normally `%ProgramData%\AKML SQL Web\team`. Policy is stored in `team.db` and edited in
+Administration → Security. Team state (`never`, `on`, `off`) is also stored there; setup keeps that machine data.
+
+| Policy | Default | Range |
+| --- | --- | --- |
+| Minimum password length | 12 | 8–128 |
+| Failed sign-ins before lockout | 5 | 3–20 |
+| Lockout minutes | 15 | 1–1440 |
+| Idle session minutes | 120 | 5–1440 |
+| Maximum session hours | 12 | 1–168 |
+| Audit retention days | 365 | 30–3650 |
+
+Changes apply at subsequent checks; shortening session timeouts can end idle sessions. Backup folder/status is
+kept in the same store, while the derived backup key and master key are protected in `team/keys`. Restore resets
+the operational backup settings to the destination's default. The public `akml-engine.json` uses its additive
+boolean `teamMode` field so an unreachable Team server still leaves the browser behind the sign-in gate.
+
 Every `config.json` setting of AKML SQL and the per-project `.casettings` file, with defaults and examples.
 
 The file is stored at:
@@ -444,6 +464,10 @@ Spec 020 (SQL Prompt visual parity) introduced two state files alongside `config
 |---|---|
 | `%AppData%/AKML SQL/themeMigration.v1.json` | First-launch marker written by `ThemeMigrationManager` (FR-030). Records `migratedAt` timestamp, whether `legacyColorOverrides` were detected in `config.json`, and the migration schema version. Idempotent — presence of the file short-circuits future runs. |
 | `%AppData%/AKML SQL/editor/preview-sample.sql` | User-pasted custom sample SQL for the Format Styles editor's live preview pane (T069). Atomic temp-file + rename writes. If absent, the editor falls back to its built-in `DefaultSampleSql` constant. |
+
+The engine keeps `connection-stamp.key` in the same folder (its own account's `%AppData%\AKML SQL`): the key of the stamps
+that tie a web result to the connection it was read through, DPAPI-protected. Deleting it only means that results already on screen
+must be read again before they can be edited.
 
 Both files are written defensively — failures are caught and logged at Debug level; they never block extension startup or editor interaction.
 

@@ -38,7 +38,7 @@ class FakeWebSocket {
 }
 globalThis.WebSocket = FakeWebSocket;
 
-const { connect } = await import('../../../src/AkmlSql.Web/wwwroot/js/akml-bridge.js');
+const { connect, unsentBytes } = await import('../../../src/AkmlSql.Web/wwwroot/js/akml-bridge.js');
 
 const url = 'wss://203.0.113.10:59417/akmlsql';
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms));
@@ -54,6 +54,17 @@ test('an open socket resolves with its id', async () => {
     const pending = connect(url);
     lastSocket.onopen();
     assert.match(await pending, /^\d+$/);
+});
+
+// UI test 2026-12-29, LN-2: a big request on a slow line is on its way as long as this shrinks.
+test('the bytes that have not left the browser yet are those of that socket', async () => {
+    const pending = connect(url);
+    lastSocket.onopen();
+    const id = await pending;
+    assert.equal(unsentBytes(id), 0);
+    lastSocket.bufferedAmount = 4096;
+    assert.equal(unsentBytes(id), 4096);
+    assert.equal(unsentBytes('no such socket'), 0);
 });
 
 test('a plain failure is reported as a failed connect', async () => {

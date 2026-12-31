@@ -11,6 +11,7 @@ using System.Windows;
 using System.Windows.Input;
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Core.Models.History;
 using AkmlSql.Shell.Shared.Ipc;
 using Serilog;
 
@@ -43,6 +44,7 @@ namespace AkmlSql.Shell.Shared.History
         // rows than the total — the old rule added the offset to the already-accumulated list,
         // so it counted every earlier page twice and stopped after page two.
         private int _lastPageCount;
+        private int _lastLimit = PageSize;
         private bool? _hasMore;
 
         // Spec 040 (HIS-01): full text per entry for the preview, cleared on every refresh.
@@ -254,23 +256,27 @@ namespace AkmlSql.Shell.Shared.History
         /// <summary>Re-queries the first page, keeping the selected queries (by id, else by their session).</summary>
         internal Task HandleHistoryRecordedAsync() => RefreshKeepingSelectionAsync();
 
-        private IReadOnlyList<HistoryEntryDto>? _keepSelection;
+        /// <summary>The rows that a refresh reads after the last one it keeps: that many new queries can arrive before it leaves the list.</summary>
+        private const int RowsAfterSelection = 20;
 
         internal async Task RefreshKeepingSelectionAsync()
         {
             // Every selected row, not just the first: a run in another tab, a draft or a closed tab
             // refreshes History, and the rows picked for Delete or Compare must stay picked.
-            _keepSelection = SelectedEntries.Count > 1 ? SelectedEntries.ToList()
-                : SelectedEntry != null ? new[] { SelectedEntry }
-                : null;
-            try { await SearchInternalAsync(resetOffset: true); }
-            finally { _keepSelection = null; }
+            var keep = SelectedEntries.Count > 1 ? SelectedEntries.ToArray()
+                : SelectedEntry != null ? new[] { SelectedEntry } : Array.Empty<HistoryEntryDto>();
+            // The version being read stays too, or Re-execute would run another one than the user chose.
+            _versionToKeep = _selectedEntry != null && _selectedVersion != null
+                ? (_selectedEntry, HistoryEntryVersions.HashOf(_selectedVersion.SqlText)) : null;
+            // As many rows as were loaded: with the first page alone, a row further down lost the selection to the first row. So did the
+            // last of them when a new query pushed it off the list.
+            var last = keep.Length == 0 ? -1 : keep.Max(e => Entries.IndexOf(e));
+            await SearchInternalAsync(resetOffset: true, Math.Max(_currentOffset + PageSize, last + 1 + RowsAfterSelection), keep);
         }
 
-        /// <summary>The refreshed row for <paramref name="kept"/>: the same id, else the same session.</summary>
+        /// <summary>The refreshed row for <paramref name="kept"/>: the same id, else the row its run belongs to.</summary>
         private HistoryEntryDto? Refreshed(HistoryEntryDto kept) =>
-            Entries.FirstOrDefault(e => e.Id == kept.Id)
-            ?? (string.IsNullOrEmpty(kept.SessionKey) ? null : Entries.FirstOrDefault(e => e.SessionKey == kept.SessionKey));
+            Entries.FirstOrDefault(e => e.Id == kept.Id) ?? Entries.FirstOrDefault(e => HistoryRow.IsSame(e, kept));
 
         /// <summary>The Advanced search filters, applied: they become the search's filters, then it runs.</summary>
         internal async Task ApplyAdvancedSearchAsync()
@@ -383,16 +389,60 @@ namespace AkmlSql.Shell.Shared.History
         #region Spec 040 — version-aware row actions and their seams (HIS-10/HIS-11/HIS-12)
 
         private HistoryVersionDto? _selectedVersion;
+        private HistoryVersionDto[] _versions = Array.Empty<HistoryVersionDto>();
+        private (HistoryEntryDto Entry, string Hash)? _versionToKeep;
 
         /// <summary>
-        /// The earlier version picked in the versions pane, for <see cref="SelectedEntry"/>; null when
-        /// the current text is meant. Open, Copy SQL and Re-execute use it.
+        /// The version of <see cref="SelectedEntry"/> marked in the versions pane; null while none is (they are being loaded, or there
+        /// is only one): then the entry's own run is meant. The preview, the place under it and every action use it (UI test
+        /// 2026-12-29, HS-1).
         /// </summary>
         public HistoryVersionDto? SelectedVersion
         {
             get => _selectedVersion;
             set => SetField(ref _selectedVersion, value);
         }
+
+        /// <summary>
+        /// Reads the versions of <paramref name="entry"/>, newest first, and which of them is the entry itself (-1: unknown). With a
+        /// search or a filter that is often not the newest (HS-1). Null when the engine did not answer.
+        /// </summary>
+        private async Task<(HistoryVersionDto[] Versions, int Own)?> ReadVersionsAsync(HistoryEntryDto entry)
+        {
+            if (!_rpc.IsConnected) return null;
+            // Spec 040 (HIS-04): the whole row's runs and snapshots, the same set the row's "M versions" counts.
+            var response = await _rpc.SendRequestAsync<HistoryActionResponse, HistoryActionRequest>(
+                MessageTypes.HistoryAction,
+                new HistoryActionRequest { Action = HistoryActions.GetVersions, EntryIds = new[] { entry.Id }, GroupScope = true },
+                timeoutMs: 10000);
+            if (response?.Success != true || response.Versions == null) return null;
+
+            // An older engine does not say which version the entry is: that takes the entry's whole text.
+            var fullSql = response.Versions.Any(v => v.IsEntry != null) ? null : await GetPreviewTextAsync(entry);
+            return HistoryEntryVersions.For(entry, fullSql, response.Versions);
+        }
+
+        /// <summary>
+        /// The versions of the selected <paramref name="entry"/> for the versions pane, and the index of the one to mark: the entry's
+        /// own, or after a refresh the one that was being read. Null when there is no answer or another entry was chosen meanwhile.
+        /// </summary>
+        internal async Task<(HistoryVersionDto[] Versions, int Shown)?> LoadVersionsAsync(HistoryEntryDto entry)
+        {
+            var read = await ReadVersionsAsync(entry);
+            if (read is not { } found || !ReferenceEquals(entry, _selectedEntry)) return null;
+            var kept = _versionToKeep is { } keep && ReferenceEquals(Refreshed(keep.Entry), entry)
+                ? Array.FindIndex(found.Versions, v => HistoryEntryVersions.HashOf(v.SqlText) == keep.Hash) : -1;
+            _versionToKeep = null;
+            _versions = found.Versions;
+            return (found.Versions, kept >= 0 ? kept : found.Own);
+        }
+
+        /// <summary>When and where the text on the screen ran: the marked version's run, else the entry's own.</summary>
+        internal (string? Time, string? Server, string? Database) ShownRun =>
+            _selectedEntry == null ? default : RunOf(_selectedEntry, VersionFor(_selectedEntry));
+
+        private static (string? Time, string? Server, string? Database) RunOf(HistoryEntryDto entry, HistoryVersionDto? version) =>
+            version == null ? (entry.ExecutedAt, entry.Server, entry.Database) : (version.SavedAt, version.Server, version.Database);
 
         /// <summary>Opens text in a new query tab: SQL, server, database, session key.</summary>
         internal Action<string, string?, string?, string?> OpenDocument { get; set; }
@@ -425,31 +475,42 @@ namespace AkmlSql.Shell.Shared.History
         /// <summary>"Compare with current" on a version row (the parameter).</summary>
         public ICommand CompareWithCurrentCommand { get; }
 
-        /// <summary>The selected earlier version when <paramref name="entry"/> is the selected row.</summary>
+        /// <summary>The marked version when <paramref name="entry"/> is the selected row.</summary>
         private HistoryVersionDto? VersionFor(HistoryEntryDto entry) =>
             _selectedVersion != null && ReferenceEquals(entry, _selectedEntry) ? _selectedVersion : null;
 
-        /// <summary>The text an action uses: the selected version's, else the entry's full text.</summary>
+        /// <summary>
+        /// The text an action uses and where it ran: the marked version's, else the entry's own. A PostgreSQL run has no place SSMS
+        /// can connect to.
+        /// </summary>
         private async Task<(string? Text, string? Server, string? Database)> ActionTextAsync(HistoryEntryDto entry)
         {
             var version = VersionFor(entry);
-            if (version != null)
-                return (version.SqlText, version.Server ?? entry.Server, version.Database ?? entry.Database);
-            return (await GetFullSqlAsync(entry.Id), entry.Server, entry.Database);
+            var text = version != null ? version.SqlText : await GetFullSqlAsync(entry.Id);
+            if (HistoryQueryOpener.IsPostgreSql(entry)) return (text, null, null);
+            var run = RunOf(entry, version);
+            return (text, run.Server, run.Database);
+        }
+
+        /// <summary>Whether the text of <paramref name="entry"/> on the screen is its query's newest version, the one its open tab holds.</summary>
+        private async Task<bool> IsNewestVersionAsync(HistoryEntryDto entry)
+        {
+            if (VersionFor(entry) is { } shown) return ReferenceEquals(shown, _versions.FirstOrDefault());
+            if (entry.VersionCount <= 1 || !_rpc.IsConnected) return true;
+            return await ReadVersionsAsync(entry) is { Own: 0 };
         }
 
         /// <summary>
-        /// Open query (row menu, Open button, Enter). A query open in a tab here, with no earlier
-        /// version picked, switches to that tab; anything else opens in a new tab.
+        /// Open query (row menu, Open button, Enter). A query open in a tab here switches to that tab when
+        /// its newest version is shown; anything else opens in a new tab.
         /// </summary>
         internal async Task OpenEntryAsync(HistoryEntryDto entry)
         {
             if (entry == null) return;
-            if (VersionFor(entry) == null && !string.IsNullOrEmpty(entry.SessionKey))
-            {
-                var document = FindOpenDocument(entry.SessionKey!);
-                if (document != null && ActivateDocument(document)) return;
-            }
+            if (!string.IsNullOrEmpty(entry.SessionKey)
+                && FindOpenDocument(entry.SessionKey!) is { } document
+                && await IsNewestVersionAsync(entry)
+                && ActivateDocument(document)) return;
 
             var (text, server, database) = await ActionTextAsync(entry);
             if (text != null) OpenDocument(text, server, database, entry.SessionKey);
@@ -467,19 +528,28 @@ namespace AkmlSql.Shell.Shared.History
         internal async Task ReExecuteEntryAsync(HistoryEntryDto entry)
         {
             if (entry == null) return;
+            if (HistoryQueryOpener.IsPostgreSql(entry))
+            {
+                Notify("This query ran on PostgreSQL, so SSMS can't run it again. Open or copy it instead.");
+                return;
+            }
             var (text, server, database) = await ActionTextAsync(entry);
             if (text != null) Execute(text, server, database);
         }
 
-        /// <summary>"Compare with current": an earlier version against the query's current text.</summary>
+        /// <summary>
+        /// "Compare with current": an earlier version against the query's newest one. The entry's own text is not always that: with a
+        /// search or a filter the entry is the newest run that matches (HS-1).
+        /// </summary>
         internal async Task CompareWithCurrentAsync(HistoryEntryDto? entry, HistoryVersionDto? version)
         {
             if (entry == null || version == null) return;
-            var current = await GetFullSqlAsync(entry.Id);
+            var newest = ReferenceEquals(entry, _selectedEntry) ? _versions.FirstOrDefault() : null;
+            var current = newest?.SqlText ?? await GetFullSqlAsync(entry.Id);
             if (current == null) return;
             var name = HistoryRowDisplay.DisplayNameFor(entry);
             ShowCompare(new HistoryCompareSide(name, version.SavedAt, version.SqlText),
-                        new HistoryCompareSide(name + " (current)", entry.ExecutedAt, current));
+                        new HistoryCompareSide(name + " (current)", newest?.SavedAt ?? entry.ExecutedAt, current));
         }
 
         /// <summary>True when the query is open in a tab (here or in another SSMS).</summary>
@@ -522,6 +592,7 @@ namespace AkmlSql.Shell.Shared.History
                 if (response?.Success != true)
                 {
                     Log.Warning("HistoryViewModel: rename failed: {Error}", response?.Error);
+                    Notify("The query could not be renamed. Try again.");
                     return false;
                 }
                 entry.TabTitle = newName;
@@ -531,6 +602,7 @@ namespace AkmlSql.Shell.Shared.History
             catch (Exception ex)
             {
                 Log.Error(ex, "HistoryViewModel: rename failed");
+                Notify("The query could not be renamed. Try again.");
                 return false;
             }
         }
@@ -660,7 +732,7 @@ namespace AkmlSql.Shell.Shared.History
         /// The engine says (<see cref="HistorySearchResponse.HasMore"/>): a CamelCase search is
         /// filtered in memory, so its pages come back short while more matches follow.
         /// </remarks>
-        public bool HasMoreEntries => _hasMore ?? (_lastPageCount == PageSize && Entries.Count < TotalCount);
+        public bool HasMoreEntries => _hasMore ?? (_lastPageCount == _lastLimit && Entries.Count < TotalCount);
 
         /// <summary>Spec 040 test seam: where settings come from (grouping on/off). Production reads config.</summary>
         internal Func<Core.Config.AppSettings> SettingsProvider { get; set; } = Core.Config.ConfigManager.Load;
@@ -685,9 +757,14 @@ namespace AkmlSql.Shell.Shared.History
             get => _selectedEntry;
             set
             {
+                if (!ReferenceEquals(value, _selectedEntry))
+                {
+                    // A version belongs to the row it was picked on. Before the change is announced: that loads the new row's versions.
+                    SelectedVersion = null;
+                    _versions = Array.Empty<HistoryVersionDto>();
+                }
                 if (SetField(ref _selectedEntry, value))
                 {
-                    SelectedVersion = null; // a version belongs to the row it was picked on
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
@@ -864,7 +941,11 @@ namespace AkmlSql.Shell.Shared.History
         /// <summary>Runs a search now (first page, or the next page) and completes when it has.</summary>
         internal Task RunSearchAsync(bool resetOffset) => SearchInternalAsync(resetOffset);
 
-        private async Task SearchInternalAsync(bool resetOffset)
+        private int _search;   // the newest search; the answer to one before it is not shown
+
+        /// <param name="rows">How many rows a search from the start reads.</param>
+        /// <param name="keep">The rows to select again, when the list has them.</param>
+        private async Task SearchInternalAsync(bool resetOffset, int rows = PageSize, IReadOnlyList<HistoryEntryDto>? keep = null)
         {
             if (!_rpc.IsConnected)
             {
@@ -877,90 +958,17 @@ namespace AkmlSql.Shell.Shared.History
             StopProbe();
             IsDisconnected = false;
             IsLoading = true;
+            // A recorded run refreshes the list by itself, also while the next page is being read. Both answers used to move the offset, and
+            // a page was missing in the middle of the list from then on.
+            var search = ++_search;
+            var offset = resetOffset ? 0 : _currentOffset + PageSize;
 
             try
             {
-                if (resetOffset)
-                {
-                    _currentOffset = 0;
-                    _previewCache.Clear();
-                }
-                else
-                {
-                    _currentOffset += PageSize;
-                }
-
-                // Read deduplication preference from config
-                var settings = SettingsProvider();
-                var deduplicate = settings.History.Deduplication;
-
-                // Parse advanced search syntax (prefix filters, wildcards, etc.)
-                var parsed = HistorySearchParser.Parse(SearchText);
-
-                // If the search text contains prefix filters, apply them to override the UI filter fields
-                var effectiveServer = SelectedServer;
-                var effectiveDatabase = SelectedDatabase;
-                var effectiveFavoritesOnly = FavoritesOnly;
-                var effectiveSearchText = string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim();
-
-                if (parsed.HasPrefixes)
-                {
-                    if (parsed.ServerFilter != null) effectiveServer = parsed.ServerFilter;
-                    if (parsed.DatabaseFilter != null) effectiveDatabase = parsed.DatabaseFilter;
-                    if (parsed.StarredFilter.HasValue) effectiveFavoritesOnly = parsed.StarredFilter.Value;
-                    // Use the SQL filter as FTS5 query if specified, otherwise use the plain text query
-                    effectiveSearchText = !string.IsNullOrWhiteSpace(parsed.SqlFilter)
-                        ? parsed.SqlFilter
-                        : (!string.IsNullOrWhiteSpace(parsed.PlainTextQuery) ? parsed.PlainTextQuery : null);
-                }
-                else if (parsed.CamelCaseTokens?.Count > 0)
-                {
-                    // CamelCase tokens (e.g. "PC") were extracted and will be applied as an in-memory
-                    // post-filter. Do NOT pass them to FTS5 as a literal query — FTS5 would return no
-                    // results for "PC" when the actual matches are "ProductCategory", "price_calc", etc.
-                    // Use PlainTextQuery (the non-CamelCase remainder) for FTS5 so that broad results
-                    // are returned and the post-filter narrows them down correctly.
-                    effectiveSearchText = string.IsNullOrWhiteSpace(parsed.PlainTextQuery)
-                        ? null
-                        : parsed.PlainTextQuery.Trim();
-                }
-
-                // Determine effective open/closed filter from tab or search prefix
-                bool? effectiveIsOpen = IsOpenFilter;
-                if (parsed.HasPrefixes && parsed.OpenFilter.HasValue)
-                    effectiveIsOpen = parsed.OpenFilter.Value;
-
-                // Extract name filter from parsed search prefixes
-                string? effectiveNameFilter = null;
-                if (parsed.HasPrefixes && parsed.NameFilter != null)
-                    effectiveNameFilter = parsed.NameFilter;
-
-                // Spec 040 (HIS-07): path: and date:[… TO …] from the search box.
-                var effectiveDateFrom = parsed.DateFrom ?? DateFrom;
-                var effectiveDateTo = parsed.DateTo ?? DateTo;
-
-                var request = new HistorySearchRequest
-                {
-                    SearchText = effectiveSearchText,
-                    Server = effectiveServer,
-                    Database = effectiveDatabase,
-                    Status = SelectedStatus,
-                    DateFrom = effectiveDateFrom?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
-                    DateTo = effectiveDateTo?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
-                    FavoritesOnly = effectiveFavoritesOnly,
-                    Deduplicate = deduplicate,
-                    Offset = _currentOffset,
-                    Limit = PageSize,
-                    IsOpen = effectiveIsOpen,
-                    NameFilter = effectiveNameFilter,
-                    CamelCaseTokens = parsed.CamelCaseTokens?.ToArray(),
-                    PathFilter = parsed.PathFilter,
-                    // sql: means the SQL text only, as its help says.
-                    SqlOnly = parsed.HasPrefixes && !string.IsNullOrWhiteSpace(parsed.SqlFilter),
-                };
-
+                if (resetOffset) _previewCache.Clear();
                 var response = await _rpc.SendRequestAsync<HistorySearchResponse, HistorySearchRequest>(
-                    MessageTypes.HistorySearch, request, timeoutMs: 10000);
+                    MessageTypes.HistorySearch, BuildSearchRequest(offset, rows), timeoutMs: 10000);
+                if (search != _search) return;
 
                 if (response.Success)
                 {
@@ -976,6 +984,8 @@ namespace AkmlSql.Shell.Shared.History
                     }
 
                     _lastPageCount = page.Length;
+                    _lastLimit = rows;
+                    _currentOffset = offset + rows - PageSize;   // the next page follows the last row read
                     _hasMore = response.HasMore;
                     TotalCount = response.TotalCount;
                     OnPropertyChanged(nameof(HasMoreEntries));
@@ -985,7 +995,7 @@ namespace AkmlSql.Shell.Shared.History
                     // selected queries (by id, or by their session when a new run replaced a row).
                     if (resetOffset)
                     {
-                        var kept = (_keepSelection ?? Array.Empty<HistoryEntryDto>())
+                        var kept = (keep ?? Array.Empty<HistoryEntryDto>())
                             .Select(Refreshed).Where(e => e != null).Select(e => e!).Distinct().ToList();
                         SelectedEntry = kept.FirstOrDefault() ?? Entries.FirstOrDefault();
                         if (kept.Count > 1)
@@ -1003,9 +1013,89 @@ namespace AkmlSql.Shell.Shared.History
             }
             finally
             {
-                IsLoading = false;
+                if (search == _search) IsLoading = false;
             }
         }
+
+        /// <summary>The search box, the filters and the grouping setting as one request: the list's, and Export's.</summary>
+        private HistorySearchRequest BuildSearchRequest(int offset, int limit)
+        {
+            // Read deduplication preference from config
+            var settings = SettingsProvider();
+            var deduplicate = settings.History.Deduplication;
+
+            // Parse advanced search syntax (prefix filters, wildcards, etc.)
+            var parsed = HistorySearchParser.Parse(SearchText);
+
+            // If the search text contains prefix filters, apply them to override the UI filter fields
+            var effectiveServer = SelectedServer;
+            var effectiveDatabase = SelectedDatabase;
+            var effectiveFavoritesOnly = FavoritesOnly;
+            var effectiveSearchText = string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim();
+
+            if (parsed.HasPrefixes)
+            {
+                if (parsed.ServerFilter != null) effectiveServer = parsed.ServerFilter;
+                if (parsed.DatabaseFilter != null) effectiveDatabase = parsed.DatabaseFilter;
+                if (parsed.StarredFilter.HasValue) effectiveFavoritesOnly = parsed.StarredFilter.Value;
+                // Use the SQL filter as FTS5 query if specified, otherwise use the plain text query
+                effectiveSearchText = !string.IsNullOrWhiteSpace(parsed.SqlFilter)
+                    ? parsed.SqlFilter
+                    : (!string.IsNullOrWhiteSpace(parsed.PlainTextQuery) ? parsed.PlainTextQuery : null);
+            }
+            else if (parsed.CamelCaseTokens?.Count > 0)
+            {
+                // CamelCase tokens (e.g. "PC") were extracted and will be applied as an in-memory
+                // post-filter. Do NOT pass them to FTS5 as a literal query — FTS5 would return no
+                // results for "PC" when the actual matches are "ProductCategory", "price_calc", etc.
+                // Use PlainTextQuery (the non-CamelCase remainder) for FTS5 so that broad results
+                // are returned and the post-filter narrows them down correctly.
+                effectiveSearchText = string.IsNullOrWhiteSpace(parsed.PlainTextQuery)
+                    ? null
+                    : parsed.PlainTextQuery.Trim();
+            }
+
+            // Determine effective open/closed filter from tab or search prefix
+            bool? effectiveIsOpen = IsOpenFilter;
+            if (parsed.HasPrefixes && parsed.OpenFilter.HasValue)
+                effectiveIsOpen = parsed.OpenFilter.Value;
+
+            // Extract name filter from parsed search prefixes
+            string? effectiveNameFilter = null;
+            if (parsed.HasPrefixes && parsed.NameFilter != null)
+                effectiveNameFilter = parsed.NameFilter;
+
+            // Spec 040 (HIS-07): path: and date:[… TO …] from the search box.
+            var effectiveDateFrom = parsed.DateFrom ?? DateFrom;
+            var effectiveDateTo = parsed.DateTo ?? DateTo;
+
+            return new HistorySearchRequest
+            {
+                SearchText = effectiveSearchText,
+                Server = effectiveServer,
+                Database = effectiveDatabase,
+                Status = SelectedStatus,
+                DateFrom = effectiveDateFrom?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
+                DateTo = effectiveDateTo?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
+                FavoritesOnly = effectiveFavoritesOnly,
+                Deduplicate = deduplicate,
+                Offset = offset,
+                Limit = limit,
+                IsOpen = effectiveIsOpen,
+                NameFilter = effectiveNameFilter,
+                CamelCaseTokens = parsed.CamelCaseTokens?.ToArray(),
+                PathFilter = parsed.PathFilter,
+                // sql: means the SQL text only, as its help says.
+                SqlOnly = parsed.HasPrefixes && !string.IsNullOrWhiteSpace(parsed.SqlFilter),
+            };
+        }
+
+        private bool HasSearchOrFilter =>
+            !string.IsNullOrWhiteSpace(SearchText) || !string.IsNullOrEmpty(SelectedServer) || !string.IsNullOrEmpty(SelectedDatabase)
+            || SelectedStatus != null || DateFrom != null || DateTo != null || FavoritesOnly || IsOpenFilter != null;
+
+        /// <summary>What Export writes: every run of what the list shows, with the filters typed into the search box as well.</summary>
+        internal HistorySearchRequest ExportFilter() => BuildSearchRequest(0, int.MaxValue);
 
         private async Task LoadFilterDropdownsAsync()
         {
@@ -1134,12 +1224,14 @@ namespace AkmlSql.Shell.Shared.History
 
                     if (response.Success && response.DiffLeftSql != null && response.DiffRightSql != null)
                     {
-                        ShowCompare(new HistoryCompareSide(HistoryRowDisplay.DisplayNameFor(first), first.ExecutedAt, response.DiffLeftSql),
-                                    new HistoryCompareSide(HistoryRowDisplay.DisplayNameFor(second), second.ExecutedAt, response.DiffRightSql));
+                        ShowCompare(SideOf(first, response.DiffLeftSql), SideOf(second, response.DiffRightSql));
                     }
                     else
                     {
                         Log.Warning("HistoryViewModel: compare returned error: {Error}", response.Error);
+                        var gone = response.Error?.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0;
+                        Notify(gone ? "One of the queries is no longer in History." : CompareFailed);
+                        if (gone) await RefreshKeepingSelectionAsync();
                     }
                 }
                 finally
@@ -1150,25 +1242,37 @@ namespace AkmlSql.Shell.Shared.History
             catch (Exception ex)
             {
                 Log.Error(ex, "HistoryViewModel: compare failed");
+                Notify(CompareFailed);
             }
         }
 
-        /// <summary>Compares a query's newest earlier version with its current text.</summary>
+        private const string CompareFailed = "The queries could not be compared. Try again.";
+
+        /// <summary>One side of a comparison: the version of <paramref name="entry"/> on the screen, else its own text.</summary>
+        private HistoryCompareSide SideOf(HistoryEntryDto entry, string ownText)
+        {
+            var version = VersionFor(entry);
+            return new HistoryCompareSide(HistoryRowDisplay.DisplayNameFor(entry), RunOf(entry, version).Time, version?.SqlText ?? ownText);
+        }
+
+        /// <summary>
+        /// Compares the version of a query on the screen with its newest one; when that is the newest, the version before it with it.
+        /// </summary>
         private async Task ComparePreviousVersionAsync(HistoryEntryDto? entry)
         {
             if (entry == null) return;
-            var response = await _rpc.SendRequestAsync<HistoryActionResponse, HistoryActionRequest>(
-                MessageTypes.HistoryAction,
-                new HistoryActionRequest { Action = HistoryActions.GetVersions, EntryIds = new[] { entry.Id }, GroupScope = true },
-                timeoutMs: 10000);
-            var versions = response?.Versions ?? Array.Empty<HistoryVersionDto>();
-            if (response?.Success != true || versions.Length < 2)
+            var (versions, own) = await ReadVersionsAsync(entry) ?? (Array.Empty<HistoryVersionDto>(), -1);
+            if (versions.Length < 2)
             {
                 Notify("This query has no earlier versions to compare.");
                 return;
             }
+            var shown = VersionFor(entry) is { } version
+                ? Array.FindIndex(versions, v => HistoryEntryVersions.HashOf(v.SqlText) == HistoryEntryVersions.HashOf(version.SqlText))
+                : own;
+            var left = versions[shown > 0 ? shown : 1];
             var name = HistoryRowDisplay.DisplayNameFor(entry);
-            ShowCompare(new HistoryCompareSide(name, versions[1].SavedAt, versions[1].SqlText),
+            ShowCompare(new HistoryCompareSide(name, left.SavedAt, left.SqlText),
                         new HistoryCompareSide(name + " (current)", versions[0].SavedAt, versions[0].SqlText));
         }
 
@@ -1323,18 +1427,40 @@ namespace AkmlSql.Shell.Shared.History
         internal Task DeleteEntryAsync(HistoryEntryDto entry) =>
             entry == null ? Task.CompletedTask : DeleteEntriesAsync(new[] { entry });
 
+        private void NotifyGone(int count) =>
+            Notify(count == 1 ? "This query is no longer in History." : "These queries are no longer in History.");
+
+        private bool _deleting;
+
         /// <summary>Removes <paramref name="entries"/> (each with its group's runs) after asking once.</summary>
         internal async Task DeleteEntriesAsync(IReadOnlyList<HistoryEntryDto> entries)
         {
-            if (entries == null || entries.Count == 0 || !_rpc.IsConnected) return;
-            var question = entries.Count == 1
-                ? $"Remove '{HistoryRowDisplay.DisplayNameFor(entries[0])}' and its history?"
-                : $"Remove {entries.Count} queries and their history?";
-            if (!ConfirmPrompt(question)) return;
-
-            IsLoading = true;
+            if (entries == null || entries.Count == 0 || !_rpc.IsConnected || _deleting) return;
+            _deleting = true;
             try
             {
+                var question = entries.Count == 1
+                    ? $"Remove '{HistoryRowDisplay.DisplayNameFor(entries[0])}' and its history?"
+                    : $"Remove {entries.Count} queries and their history?";
+                var goes = await CountDeletionAsync(entries);
+                if (goes?.VersionCount == 0)
+                {
+                    NotifyGone(entries.Count);
+                    await RefreshKeepingSelectionAsync();
+                    return;
+                }
+                var again = string.Empty;
+                while (true)
+                {
+                    if (!ConfirmPrompt(again + question + " " + HistoryDeletionText.For(entries.Count, goes?.RunCount, goes?.VersionCount, "removed"))) return;
+                    // A run recorded while the question was open goes too. More than the question named is asked about again.
+                    var now = goes == null ? null : await CountDeletionAsync(entries);
+                    if (now == null || !(now.RunCount > goes!.RunCount || now.VersionCount > goes.VersionCount)) break;
+                    goes = now;
+                    again = entries.Count == 1 ? "This query ran again meanwhile. " : "Some of these queries ran again meanwhile. ";
+                }
+
+                IsLoading = true;
                 var response = await _rpc.SendRequestAsync<HistoryActionResponse, HistoryActionRequest>(
                     MessageTypes.HistoryAction,
                     new HistoryActionRequest
@@ -1348,16 +1474,44 @@ namespace AkmlSql.Shell.Shared.History
                 if (response.Success)
                 {
                     Log.Information("HistoryViewModel: deleted {Count} entries", response.DeletedCount);
+                    if (response.DeletedCount == 0) NotifyGone(entries.Count);   // deleted elsewhere while the question was open
                     await RefreshKeepingSelectionAsync();
                 }
                 else
                 {
                     Log.Warning("HistoryViewModel: Delete returned error: {Error}", response.Error);
+                    Notify(entries.Count == 1 ? "The query could not be removed. Try again." : "The queries could not be removed. Try again.");
                 }
             }
             finally
             {
                 IsLoading = false;
+                _deleting = false;
+            }
+        }
+
+        /// <summary>
+        /// How much a deletion of <paramref name="entries"/> takes (UI test 2026-12-29, HS-3). The engine counts now: an entry's own number is the
+        /// runs that match the search, and it may have run again since the list was read. Null when it cannot say (an older one).
+        /// </summary>
+        private async Task<HistoryActionResponse?> CountDeletionAsync(IReadOnlyList<HistoryEntryDto> entries)
+        {
+            try
+            {
+                return await _rpc.SendRequestAsync<HistoryActionResponse, HistoryActionRequest>(
+                    MessageTypes.HistoryAction,
+                    new HistoryActionRequest
+                    {
+                        Action = HistoryActions.CountDeletion,
+                        EntryIds = entries.Select(e => e.Id).ToArray(),
+                        GroupScope = GroupingOn() ? true : (bool?)null,
+                    },
+                    timeoutMs: 3000);
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "HistoryViewModel: could not count what a deletion takes");
+                return null;
             }
         }
 
@@ -1390,40 +1544,73 @@ namespace AkmlSql.Shell.Shared.History
         /// </summary>
         internal async Task RemoveOlderThanAsync(HistoryEntryDto entry)
         {
-            if (!_rpc.IsConnected) return;
-
-            var when = DateTime.TryParse(entry.ExecutedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at)
-                ? HistoryTimeFormat.Absolute(at.ToLocalTime())
-                : entry.ExecutedAt;
-            if (!ConfirmPrompt($"Remove all queries older than {when}? Starred queries are kept. This can't be undone.")) return;
-
-            IsLoading = true;
+            if (!_rpc.IsConnected || _removingOlder) return;
+            _removingOlder = true;
             try
             {
-                var actionRequest = new HistoryActionRequest
+                // UI test 2026-12-29, HS-2: with grouping whole queries go, those that last ran before this one; it and newer ones keep all
+                // their versions. Without it a row is a run, and runs go.
+                var grouping = GroupingOn();
+                var counted = await OlderAsync(HistoryActions.CountOlder, entry, grouping, timeoutMs: 3000);
+                if (counted?.Error == HistoryActions.NotFound)
                 {
-                    Action = HistoryActions.RemoveOlderThan,
-                    EntryIds = new[] { entry.Id },
-                    KeepFavorites = true
-                };
-
-                var response = await _rpc.SendRequestAsync<HistoryActionResponse, HistoryActionRequest>(
-                    MessageTypes.HistoryAction, actionRequest, timeoutMs: 10000);
-
-                if (response.Success)
-                {
-                    Log.Information("HistoryViewModel: RemoveOlderThan removed {Count} entries", response.DeletedCount);
+                    NotifyGone(1);
                     await RefreshKeepingSelectionAsync();
-                    Notify($"Removed {response.DeletedCount} older {(response.DeletedCount == 1 ? "query" : "queries")}.");
+                    return;
                 }
-                else
+                var older = counted?.Success == true ? counted.EntryCount : null;
+                if (older == 0)
                 {
-                    Log.Warning("HistoryViewModel: RemoveOlderThan returned error: {Error}", response.Error);
+                    Notify($"There are no older {(grouping ? "queries" : "runs")} to remove. Starred queries are kept.");
+                    return;
                 }
+
+                var when = DateTime.TryParse(entry.ExecutedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at)
+                    ? HistoryTimeFormat.Absolute(at.ToLocalTime())
+                    : entry.ExecutedAt;
+                var what = !grouping ? older is { } runs ? $"Remove the {Count(runs, "run", "runs")} before {when}?" : $"Remove all runs before {when}?"
+                    : older is { } n ? $"Remove the {Count(n, "query", "queries")} that last ran before {when}, with all {(n == 1 ? "its" : "their")} runs and versions?"
+                    : $"Remove what is older than {when}?";
+                var hidden = HasSearchOrFilter ? " Queries that the search or the filters hide are removed too." : string.Empty;
+                // An older engine removes single runs in any case.
+                var unknown = grouping && older == null ? " How many queries go is not known, and this one and newer ones can lose earlier runs and versions." : string.Empty;
+                if (!ConfirmPrompt($"{what} Starred queries are kept.{hidden}{unknown} This can't be undone.")) return;
+
+                IsLoading = true;
+                var removed = await OlderAsync(HistoryActions.RemoveOlderThan, entry, grouping, timeoutMs: 10000);
+                if (removed?.Success == true)
+                {
+                    Log.Information("HistoryViewModel: RemoveOlderThan removed {Count} runs", removed.DeletedCount);
+                    Notify(removed.EntryCount is { } entries ? $"Removed {Count(entries, "older query", "older queries")}." : $"Removed {Count(removed.DeletedCount, "older run", "older runs")}.");
+                }
+                else if (removed?.Error == HistoryActions.NotFound) NotifyGone(1);
+                else Notify("The engine did not confirm the removal. Check the list and try again.");
+                await RefreshKeepingSelectionAsync();
             }
             finally
             {
                 IsLoading = false;
+                _removingOlder = false;
+            }
+        }
+
+        private bool _removingOlder;
+
+        private static string Count(int n, string one, string many) => $"{n:N0} {(n == 1 ? one : many)}";
+
+        /// <summary>Counts or removes what is older than <paramref name="entry"/>; null when the engine did not answer.</summary>
+        private async Task<HistoryActionResponse?> OlderAsync(int action, HistoryEntryDto entry, bool grouping, int timeoutMs)
+        {
+            try
+            {
+                return await _rpc.SendRequestAsync<HistoryActionResponse, HistoryActionRequest>(MessageTypes.HistoryAction,
+                    new HistoryActionRequest { Action = action, EntryIds = new[] { entry.Id }, KeepFavorites = true, GroupScope = grouping ? true : (bool?)null },
+                    timeoutMs: timeoutMs);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "HistoryViewModel: history action {Action} had no answer", action);
+                return null;
             }
         }
 
@@ -1458,22 +1645,6 @@ namespace AkmlSql.Shell.Shared.History
                     default: exportFormat = 0; break; // CSV
                 }
 
-                // Build filter matching current search criteria
-                var settings = Core.Config.ConfigManager.Load();
-                var filterRequest = new HistorySearchRequest
-                {
-                    SearchText = string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim(),
-                    Server = SelectedServer,
-                    Database = SelectedDatabase,
-                    Status = SelectedStatus,
-                    DateFrom = DateFrom?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
-                    DateTo = DateTo?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
-                    FavoritesOnly = FavoritesOnly,
-                    Deduplicate = false, // Export all matching entries, not deduplicated
-                    Offset = 0,
-                    Limit = int.MaxValue
-                };
-
                 IsLoading = true;
                 try
                 {
@@ -1482,7 +1653,7 @@ namespace AkmlSql.Shell.Shared.History
                         Action = HistoryActions.Export,
                         ExportFormat = exportFormat,
                         ExportPath = dialog.FileName,
-                        Filter = filterRequest
+                        Filter = ExportFilter()
                     };
 
                     var response = await _rpc.SendRequestAsync<HistoryActionResponse, HistoryActionRequest>(

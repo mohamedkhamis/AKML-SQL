@@ -3,7 +3,7 @@ using MessagePack;
 namespace AkmlSql.Core.Ipc.Messages
 {
     [MessagePackObject]
-    public class ConnectionInfo
+    public class ConnectionInfo : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;
@@ -38,5 +38,19 @@ namespace AkmlSql.Core.Ipc.Messages
         /// </summary>
         [Key(7)]
         public string? CopyPasswordFromSessionId { get; set; }
+
+        /// <summary>
+        /// Spec 048: connect to this administrator-defined shared connection. The engine checks the grant and the allowed databases
+        /// and builds the connection string itself; <see cref="ConnectionString"/> is ignored. Engines without <c>team.v1</c> ignore it.
+        /// </summary>
+        [Key(8)]
+        public string? SharedConnectionId { get; set; }
+
+        /// <summary>Spec 048: connect to this personal connection of the signed-in account; the engine supplies its remembered password.</summary>
+        [Key(9)]
+        public string? PersonalConnectionId { get; set; }
+
+        [Key(10)]
+        public long? PersonalRowVersion { get; set; }
     }
 }

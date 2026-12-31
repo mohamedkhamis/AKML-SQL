@@ -12,6 +12,9 @@ namespace AkmlSql.Web.Services.Settings;
 /// <summary>What an import did: the sections applied and the settings in the file this build did not understand.</summary>
 public sealed record SettingsImportResult(bool Ok, string? Error, int SectionsApplied, int Skipped)
 {
+    /// <summary>What the import did not take over, or took away, one line each (UI test 2026-12-29, AI-12, AI-15).</summary>
+    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
+
     /// <summary>The notification text: "Imported 5 sections." / "… 3 settings skipped."</summary>
     public string Summary
     {
@@ -46,10 +49,18 @@ public interface ISettingsPortability
     /// <summary>The export file's text.</summary>
     Task<string> ExportAsync(DateTimeOffset now);
 
+    /// <summary>What the export leaves out and the user has to enter again, one line each; usually nothing.</summary>
+    Task<IReadOnlyList<string>> DescribeExportAsync() => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+
     /// <summary><c>akmlsql-web-settings-yyyyMMdd.json</c>.</summary>
     string ExportFileName(DateTimeOffset now);
 
     Task<SettingsImportResult> ImportAsync(string json);
+
+    async Task<string> ExportSubsetAsync(DateTimeOffset now, IReadOnlyCollection<string> keys) =>
+        SettingsPortabilityService.SelectSections(await ExportAsync(now).ConfigureAwait(false), keys);
+    Task<SettingsImportResult> ImportSubsetAsync(string json, IReadOnlyCollection<string> keys) =>
+        ImportAsync(SettingsPortabilityService.SelectSections(json, keys));
 }
 
 internal sealed class SettingsPortabilityService : ISettingsPortability
@@ -81,13 +92,32 @@ internal sealed class SettingsPortabilityService : ISettingsPortability
         foreach (var s in _sections) await s.ResetAsync().ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<string>> DescribeExportAsync()
+    {
+        var lines = new List<string>();
+        foreach (var s in _sections) lines.AddRange(await s.DescribeExportAsync().ConfigureAwait(false));
+        return lines;
+    }
+
     public string ExportFileName(DateTimeOffset now) =>
         $"akmlsql-web-settings-{now.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.json";
 
     public async Task<string> ExportAsync(DateTimeOffset now)
     {
+        await ReloadAsync().ConfigureAwait(false);
+        return await ExportSubsetAsync(now, _sections.Select(s => s.ExportKey).ToArray()).ConfigureAwait(false);
+    }
+
+    // CA-2: not in the subset methods. PreferencesSync calls those and needs the stores to answer from memory.
+    private async Task ReloadAsync()
+    {
+        foreach (var s in _sections) await s.ReloadAsync().ConfigureAwait(false);
+    }
+
+    public async Task<string> ExportSubsetAsync(DateTimeOffset now, IReadOnlyCollection<string> keys)
+    {
         var sections = new JsonObject();
-        foreach (var s in _sections)
+        foreach (var s in _sections.Where(s => keys.Contains(s.ExportKey)))
         {
             var dto = await s.ExportAsync().ConfigureAwait(false);
             sections[s.ExportKey] = JsonSerializer.SerializeToNode(dto, dto.GetType(), SettingsJson.Options);
@@ -103,7 +133,26 @@ internal sealed class SettingsPortabilityService : ISettingsPortability
         return envelope.ToJsonString(SettingsJson.Options);
     }
 
+    public Task<SettingsImportResult> ImportSubsetAsync(string json, IReadOnlyCollection<string> keys)
+    {
+        try { return ApplyAsync(SelectSections(json, keys)); }
+        catch (JsonException) { return Task.FromResult(new SettingsImportResult(false, "That file is not a settings export (it is not JSON).", 0, 0)); }
+    }
+    internal static string SelectSections(string json, IReadOnlyCollection<string> keys)
+    {
+        var root = JsonNode.Parse(json);
+        if (root is JsonObject obj && obj["sections"] is JsonObject sections)
+            foreach (var key in sections.Select(s => s.Key).Where(k => !keys.Contains(k)).ToArray()) sections.Remove(key);
+        return root?.ToJsonString() ?? "null";
+    }
+
     public async Task<SettingsImportResult> ImportAsync(string json)
+    {
+        await ReloadAsync().ConfigureAwait(false);
+        return await ApplyAsync(json).ConfigureAwait(false);
+    }
+
+    private async Task<SettingsImportResult> ApplyAsync(string json)
     {
         JsonDocument doc;
         try { doc = JsonDocument.Parse(json ?? string.Empty); }
@@ -124,6 +173,7 @@ internal sealed class SettingsPortabilityService : ISettingsPortability
                 return new SettingsImportResult(true, null, 0, 0);
 
             int applied = 0, skipped = 0;
+            var notes = new List<string>();
             foreach (var prop in sections.EnumerateObject())
             {
                 var section = _sections.FirstOrDefault(s => string.Equals(s.ExportKey, prop.Name, StringComparison.Ordinal));
@@ -132,10 +182,10 @@ internal sealed class SettingsPortabilityService : ISettingsPortability
                     skipped += prop.Value.ValueKind == JsonValueKind.Object ? Math.Max(1, prop.Value.EnumerateObject().Count()) : 1;
                     continue;
                 }
-                skipped += await section.ImportAsync(prop.Value).ConfigureAwait(false);
+                skipped += await section.ImportAsync(prop.Value, notes).ConfigureAwait(false);
                 applied++;
             }
-            return new SettingsImportResult(true, null, applied, skipped);
+            return new SettingsImportResult(true, null, applied, skipped) { Notes = notes };
         }
     }
 

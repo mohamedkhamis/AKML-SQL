@@ -130,9 +130,7 @@ public sealed class InstalledRunFixesTests(ITestOutputHelper output)
         await page.GetByRole(AriaRole.Textbox, new() { Name = "Endpoint" }).FillAsync(mock.ChatCompletionsUrl);
         await page.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
         await Assertions.Expect(page.GetByTestId("ai-agent-form")).ToHaveCountAsync(0);
-        var setActive = page.GetByTestId("ai-agent-set-active");
-        if (await setActive.IsEnabledAsync()) await setActive.ClickAsync();
-        await page.WaitForTimeoutAsync(750);
+        await Assertions.Expect(page.GetByTestId("ai-agent-set-active")).ToBeDisabledAsync();
         await page.ClickAsync("nav >> text=Editor");
         await page.WaitForSelectorAsync("[data-testid='sql-editor'] .cm-content", new() { Timeout = 30_000 });
 
@@ -146,7 +144,7 @@ public sealed class InstalledRunFixesTests(ITestOutputHelper output)
 
         mock.ResetCaptures();
         await fix.ClickAsync();
-        await Assertions.Expect(page.Locator(".akml-ai-result pre")).ToContainTextAsync("MOCK-STREAM", new() { Timeout = 30_000 });
+        await Assertions.Expect(page.Locator(".akml-ai-result")).ToContainTextAsync("MOCK-STREAM", new() { Timeout = 30_000 });
         var sent = string.Join("\n", mock.Captures.SelectMany(c => c.GetProperty("messages").EnumerateArray())
             .Select(m => m.GetProperty("content").GetString()));
         output.WriteLine("Fix request: " + sent.Replace("\n", " ⏎ "));

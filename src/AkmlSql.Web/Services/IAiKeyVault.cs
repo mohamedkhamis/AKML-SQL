@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.JSInterop;
 
 namespace AkmlSql.Web.Services;
 
@@ -21,8 +22,9 @@ namespace AkmlSql.Web.Services;
 ///
 /// <para>
 /// Plaintext keys are returned ONLY by <see cref="UnwrapForCallAsync"/> and MUST be used inside a
-/// short-lived scope. Per the contract: never persist the unwrapped value, never put it in a
-/// long-lived field, never log it.
+/// short-lived scope. Per the contract: never persist the unwrapped value, never log it. The one
+/// place that holds it longer is Settings › AI assistance when the user clicks Show (2026-12): the
+/// key stays on screen until Hide, another agent is selected or the page is left.
 /// </para>
 /// </summary>
 public interface IAiKeyVault
@@ -55,16 +57,17 @@ public interface IAiKeyVault
     /// <summary>
     /// Spec 041 (R49) — Settings › Import, and the record of a connection test: write an agent's
     /// non-secret fields (keyed by <see cref="AiProviderConfig.Id"/>, else its provider id). An
-    /// existing wrapped key is kept; a new agent is created without one (<c>HasKey = false</c>,
-    /// whatever the import says) — an exported file never carries a key.
+    /// existing wrapped key is kept while it still belongs to the agent (<see cref="AiProviders.KeyFollows"/>:
+    /// the same provider, and for a custom endpoint the same server); a new agent is created without one
+    /// (<c>HasKey = false</c>, whatever the import says) — an exported file never carries a key.
     /// </summary>
     Task UpsertConfigAsync(AiProviderConfig config);
 
     /// <summary>
     /// The agent editor's Save: <paramref name="config"/>'s <see cref="AiProviderConfig.Id"/> names
     /// the record. A non-empty <paramref name="apiKeyPlain"/> is wrapped and stored; an empty one
-    /// keeps the stored key while the provider is unchanged — a key belongs to its provider, so a
-    /// provider switch without a new key leaves the agent with none.
+    /// keeps the stored key while the provider is unchanged — a key belongs to its provider (and a
+    /// custom endpoint's key to its server), so a switch without a new key leaves the agent with none.
     /// </summary>
     Task SaveAgentAsync(AiProviderConfig config, string? apiKeyPlain);
 
@@ -89,13 +92,13 @@ public sealed class AiProviderConfig
     /// </summary>
     public string Id { get; set; } = string.Empty;
 
-    public string ProviderId { get; set; } = string.Empty;   // "openai", "anthropic", "gemini", "azure", "ollama", "lmstudio"
+    public string ProviderId { get; set; } = string.Empty;   // "openai", "anthropic", "gemini", "azure", "ollama", "lmstudio", "custom"
 
     /// <summary>The agent's name, unique among agents.</summary>
     public string DisplayName { get; set; } = string.Empty;
 
     public string Model { get; set; } = string.Empty;
-    public string? Endpoint { get; set; }    // required for Azure, Ollama, LM Studio
+    public string? Endpoint { get; set; }    // required for Azure, Ollama, LM Studio and custom (a base URL such as https://api.groq.com/openai/v1)
     public bool HasKey { get; set; }         // true iff a wrapped key is stored
 
     /// <summary>A turned-off agent stays in the list but cannot be the active one.</summary>
@@ -197,7 +200,7 @@ internal sealed class AiKeyVault : IAiKeyVault
 
         var existing = await ReadAsync(config.Id).ConfigureAwait(false);
         var keepKey = existing != null && existing.Config.HasKey && !string.IsNullOrEmpty(existing.Ciphertext)
-                      && string.Equals(existing.Config.ProviderId, config.ProviderId, StringComparison.Ordinal);
+                      && AiProviders.KeyFollows(existing.Config.ProviderId, existing.Config.Endpoint, config.ProviderId, config.Endpoint);
         config.HasKey = keepKey;
         await WriteAsync(config.Id, new PersistedConfig
         {
@@ -295,7 +298,8 @@ internal sealed class AiKeyVault : IAiKeyVault
         if (!string.IsNullOrEmpty(raw))
         {
             var zeroed = new PersistedConfig { Config = new AiProviderConfig { Id = agentId } };
-            await WriteAsync(agentId, zeroed).ConfigureAwait(false);
+            try { await WriteAsync(agentId, zeroed).ConfigureAwait(false); }
+            catch (JSException) { }   // UI test 2026-12-29, CA-4: a full browser stores nothing, but it still deletes
         }
         await _store.DeleteAsync(StoreNames.AiKeys, agentId).ConfigureAwait(false);
     }
@@ -307,7 +311,10 @@ internal sealed class AiKeyVault : IAiKeyVault
 
         var id = string.IsNullOrEmpty(config.Id) ? config.ProviderId : config.Id;
         var existing = await ReadAsync(id).ConfigureAwait(false);
-        bool hasKey = existing != null && existing.Config.HasKey && !string.IsNullOrEmpty(existing.Ciphertext);
+        // A key never follows an import (or anything else) to another provider or, for a custom endpoint, another server.
+        // UI test 2026-12-29, AI-12: asked for every provider; an import that made a Groq agent a Gemini one kept the Groq key.
+        bool hasKey = existing != null && existing.Config.HasKey && !string.IsNullOrEmpty(existing.Ciphertext)
+                      && AiProviders.KeyFollows(existing.Config.ProviderId, existing.Config.Endpoint, config.ProviderId, config.Endpoint);
         var record = new PersistedConfig
         {
             Config = new AiProviderConfig
@@ -338,6 +345,10 @@ internal sealed class AiKeyVault : IAiKeyVault
         var provider = SafeDeserialize(recordJson)?.Config?.ProviderId;
         return string.IsNullOrEmpty(provider) ? null : provider;
     }
+
+    /// <summary>The agent in a stored record, or null (no key: that stays wrapped).</summary>
+    internal static AiProviderConfig? ConfigOf(string? recordJson) =>
+        string.IsNullOrEmpty(recordJson) ? null : SafeDeserialize(recordJson)?.Config;
 
     private async Task<PersistedConfig> WrapAsync(AiProviderConfig config, string apiKeyPlain)
     {

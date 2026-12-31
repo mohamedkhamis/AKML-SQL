@@ -9,6 +9,7 @@ using AkmlSql.Core.Ipc.Messages;
 using AkmlSql.Engine.Completion;
 using AkmlSql.Engine.Completion.Providers;
 using AkmlSql.Engine.Parser;
+using AkmlSql.Engine.Schema.Models;
 using MessagePack;
 
 namespace AkmlSql.Web.Services;
@@ -18,10 +19,10 @@ namespace AkmlSql.Web.Services;
 /// completion through the engine bridge when the bridge is open; when the bridge
 /// is closed, falls back to the most-recently-used IndexedDB schema snapshot and
 /// synthesises a completion list from the cached schemas + objects (+ columns when
-/// Phase B is present). Column-context-aware completion (e.g. dot-after-alias)
-/// requires a parser pass on the document text and is deferred — the offline
-/// fallback returns the full schema/object surface so the user has something
-/// useful while disconnected (FR-016).
+/// Phase B is present). Where the words before the caret say what is wanted (an object
+/// after FROM, a column after an alias and a dot) only that is offered
+/// (<see cref="OfflineCompletionPlace"/>); everywhere else the full schema/object surface, so
+/// the user has something useful while disconnected (FR-016).
 /// </summary>
 public interface ICompletionService
 {
@@ -43,13 +44,14 @@ internal sealed class CompletionService : ICompletionService
     private readonly IDialectGate? _gate;
 
     public CompletionService(IEngineBridge bridge, ISchemaCacheStore? cache = null, IDialectGate? gate = null, ISqlConnectionService? connection = null,
-        ISnippetStore? snippets = null)
+        ISnippetStore? snippets = null, TimeProvider? clock = null)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _cache = cache;   // null in tests that only exercise the online path
         _gate = gate;
         _connection = connection;
         _snippets = snippets;
+        _clock = clock ?? TimeProvider.System;
         if (_snippets != null) _snippets.Changed += OnSnippetsChanged;
     }
 
@@ -59,28 +61,37 @@ internal sealed class CompletionService : ICompletionService
     // store says it changed (a save, delete or import), so typing does not read IndexedDB on every keystroke.
     private readonly ISnippetStore? _snippets;
     private readonly object _snippetLock = new();
-    private readonly Dictionary<DatabaseKind, CompletionItem[]> _userSnippetItems = new();
-    private int _snippetVersion;
+    private readonly Dictionary<DatabaseKind, KeptSnippets> _userSnippets = new();
+    // UI test 2026-12-29, SN-6 and CB-5: another member can publish or remove a snippet, or another window of this browser save one,
+    // and nothing tells this page. The list is read again at the first key after a pause, and once a minute while typing goes on.
+    private static readonly TimeSpan SnippetListAge = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan TypingPause = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SnippetPatience = TimeSpan.FromSeconds(1);
+    private readonly TimeProvider _clock;
+
+    private sealed class KeptSnippets
+    {
+        public CompletionItem[]? Items;
+        public DateTimeOffset ReadAt, AskedAt;
+        public Task Reading = Task.CompletedTask;
+    }
 
     private void OnSnippetsChanged()
     {
-        lock (_snippetLock)
-        {
-            _snippetVersion++;
-            _userSnippetItems.Clear();
-        }
+        lock (_snippetLock) _userSnippets.Clear();   // a reading under way fills the list nobody has any more
     }
 
     public async Task<CompletionResponse> CompleteAsync(
         CompletionRequest request, CancellationToken ct, string? liveDocumentText = null)
     {
+        var mine = StartUserSnippets();   // beside the engine's work, not after it
         if (_bridge.State != BridgeState.Open)
         {
             // T109 cache-backed fallback: if a schema snapshot is available locally,
             // synthesise a completion list from it. Returns empty when no cache.
             if (_cache != null)
             {
-                return await BuildFromCacheAsync(request.CursorOffset, liveDocumentText).ConfigureAwait(false);
+                return await BuildFromCacheAsync(request.CursorOffset, liveDocumentText, mine).ConfigureAwait(false);
             }
             return new CompletionResponse();
         }
@@ -88,20 +99,20 @@ internal sealed class CompletionService : ICompletionService
         {
             var response = await _bridge.SendAsync<CompletionRequest, CompletionResponse>(
                 MessageTypes.RequestCompletion, request, ct).ConfigureAwait(false);
-            return await WithUserSnippetsAsync(response, liveDocumentText, request.CursorOffset, engineReplied: true).ConfigureAwait(false);
+            return await WithUserSnippetsAsync(response, mine, liveDocumentText, request.CursorOffset, engineReplied: true).ConfigureAwait(false);
         }
         catch (InvalidOperationException)
         {
             // Bridge dropped mid-call -- try cache before returning empty.
             if (_cache != null)
             {
-                return await BuildFromCacheAsync(request.CursorOffset, liveDocumentText).ConfigureAwait(false);
+                return await BuildFromCacheAsync(request.CursorOffset, liveDocumentText, mine).ConfigureAwait(false);
             }
             return new CompletionResponse();
         }
     }
 
-    private async Task<CompletionResponse> BuildFromCacheAsync(int cursorOffset, string? liveDocumentText)
+    private async Task<CompletionResponse> BuildFromCacheAsync(int cursorOffset, string? liveDocumentText, KeptSnippets? mine)
     {
         // Spec 042 (FR-065, FR-090): connected-only. The offline list is T-SQL keywords, @variables and [brackets];
         // PostgreSQL gets completion from the engine, and an engine that is gone means no suggestions, not wrong ones.
@@ -142,6 +153,8 @@ internal sealed class CompletionService : ICompletionService
 
             if (payloadA != null || payloadB != null)
             {
+                var wanted = WantedAt(payloadB ?? payloadA!, cursorOffset, liveDocumentText);
+                if (wanted != null) return new CompletionResponse { Items = wanted.ToArray(), IsIncomplete = false };
                 AppendSchemaSurface(items, payloadB ?? payloadA!);
                 if (payloadB != null) AppendColumns(items, payloadB);
             }
@@ -151,7 +164,7 @@ internal sealed class CompletionService : ICompletionService
         {
             Items = items.ToArray(),
             IsIncomplete = false,
-        }, liveDocumentText, cursorOffset, engineReplied: false).ConfigureAwait(false);
+        }, mine, liveDocumentText, cursorOffset, engineReplied: false).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -160,18 +173,22 @@ internal sealed class CompletionService : ICompletionService
     /// word, so for a shortcode no built-in matches it returns no snippet at all; the statement-start rule covers that too.
     /// A user snippet with a built-in's shortcode replaces the built-in, as the expansion lookup does.
     /// </summary>
-    private async Task<CompletionResponse> WithUserSnippetsAsync(CompletionResponse response, string? text, int caret, bool engineReplied)
+    private async Task<CompletionResponse> WithUserSnippetsAsync(CompletionResponse response, KeptSnippets? kept, string? text, int caret, bool engineReplied)
     {
-        if (_snippets == null || response == null) return response!;
+        if (kept == null || response == null) return response!;
         // The list is kept per kind, so this is cheap; most people have no snippet of their own, and then nothing below runs.
         // Review of PR #261: AtStatementStart tokenizes the whole text before the caret, and ran first on every request the
         // engine answered without a snippet.
-        var mine = await UserSnippetItemsAsync(_gate?.IsPostgres == true ? DatabaseKind.PostgreSql : DatabaseKind.SqlServer).ConfigureAwait(false);
-        if (mine.Length == 0) return response;
+        if (kept.Reading.IsCompleted && kept.Items is not { Length: > 0 }) return response;
 
         var items = response.Items ?? Array.Empty<CompletionItem>();
         var engineOffersSnippets = engineReplied && items.Any(i => i.ObjectType == (int)CompletionObjectType.Snippet);
         if (!engineOffersSnippets && !AtStatementStart(text, caret)) return response;
+
+        // CB-5: only here is the list worth waiting for; the tables behind "dbo." do not wait for snippets.
+        if (kept.Items == null) await kept.Reading.ConfigureAwait(false);
+        else if (!kept.Reading.IsCompleted) await Task.WhenAny(kept.Reading, Task.Delay(SnippetPatience)).ConfigureAwait(false);
+        if (kept.Items is not { Length: > 0 } mine) return response;
 
         var shortcodes = new HashSet<string>(mine.Select(m => m.DisplayText), StringComparer.OrdinalIgnoreCase);
         response.Items = items
@@ -181,31 +198,34 @@ internal sealed class CompletionService : ICompletionService
         return response;
     }
 
-    private async Task<CompletionItem[]> UserSnippetItemsAsync(DatabaseKind kind)
+    /// <summary>The list for the tab's dialect, which is being read again when it is due.</summary>
+    private KeptSnippets? StartUserSnippets()
     {
-        int version;
+        if (_snippets == null) return null;
+        var kind = _gate?.IsPostgres == true ? DatabaseKind.PostgreSql : DatabaseKind.SqlServer;
+        KeptSnippets? kept;
         lock (_snippetLock)
         {
-            if (_userSnippetItems.TryGetValue(kind, out var kept)) return kept;
-            version = _snippetVersion;
+            if (!_userSnippets.TryGetValue(kind, out kept)) _userSnippets[kind] = kept = new KeptSnippets();
+            var now = _clock.GetUtcNow();
+            var typing = now - kept.AskedAt < TypingPause && now - kept.ReadAt < SnippetListAge;
+            kept.AskedAt = now;
+            // One reading at a time, which the next key waits for too.
+            if (kept.Reading.IsCompleted && !(kept.Items != null && (typing || (_bridge.TeamMode == TeamStates.On && _bridge.State != BridgeState.Open))))
+                kept.Reading = ReadUserSnippetsAsync(kept, kind);
         }
+        return kept;
+    }
 
-        CompletionItem[] items;
+    private async Task ReadUserSnippetsAsync(KeptSnippets kept, DatabaseKind kind)
+    {
         try
         {
             var list = await _snippets!.ListAsync(kind).ConfigureAwait(false);
-            items = list.Where(s => !s.IsBuiltIn && !string.IsNullOrWhiteSpace(s.Metadata.Shortcode)).Select(ToCompletionItem).ToArray();
+            kept.Items = list.Where(s => !s.IsBuiltIn && !string.IsNullOrWhiteSpace(s.Metadata.Shortcode)).Select(ToCompletionItem).ToArray();
         }
-        catch
-        {
-            return Array.Empty<CompletionItem>();   // a store that cannot be read must never break the popup
-        }
-
-        lock (_snippetLock)
-        {
-            if (version == _snippetVersion) _userSnippetItems[kind] = items;   // not a list read before a change
-        }
-        return items;
+        catch { }   // a store that cannot be read must never break the popup: what was known stays
+        kept.ReadAt = _clock.GetUtcNow();
     }
 
     /// <summary>Data-model §10: a user snippet as a completion item; the editor expands its body on accept.</summary>
@@ -373,6 +393,79 @@ internal sealed class CompletionService : ICompletionService
             }
         }
     }
+
+    /// <summary>
+    /// UI test 2026-12-29, CX-5: the only names that can stand at the caret — objects after FROM and its like (the schema's own
+    /// once one is typed), the columns of a table after its name or alias — or null where the text does not say, and the whole
+    /// list is offered as before. Labels and what is written are the engine's: the bare name after a schema, else both.
+    /// </summary>
+    private static List<CompletionItem>? WantedAt(SchemaPhasePayload payload, int caret, string? text)
+    {
+        var place = OfflineCompletionPlace.Read(text, caret);
+        if (place == null) return null;
+        Func<string, string> write = place.InBracket ? SqlIdentifier.Quote : SqlIdentifier.QuoteIfNeeded;
+
+        if (place.Before.Count > 0 && ColumnsAfter(payload, place, text!, caret) is { } table)
+        {
+            return table.Columns.Select(col => new CompletionItem
+            {
+                DisplayText = col.Name,
+                InsertText = write(col.Name),
+                ObjectType = (int)CompletionObjectType.Column,
+                SecondaryText = col.TypeName,
+                SourceObject = $"{table.SchemaName}.{table.ObjectName}",
+                SortPriority = 20,
+            }).ToList();
+        }
+        if (place.Objects == null) return null;
+
+        var items = new List<CompletionItem>();
+        var schema = place.Before.Count > 0 ? place.Before[^1] : null;
+        // The cache is one database's, so a name that starts with another one's gets nothing.
+        if (place.Before.Count > 2 || (place.Before.Count == 2 && !SameName(place.Before[0], payload.DatabaseName))) return items;
+        if (schema is { Length: 0 }) schema = "dbo";
+        foreach (var s in payload.Schemas.Where(s => schema == null || SameName(s.Name, schema)))
+        {
+            items.AddRange(s.Objects.Where(o => place.Objects.Contains((DbObjectType)o.ObjectType)).Select(o => new CompletionItem
+            {
+                DisplayText = schema == null ? $"{o.SchemaName}.{o.ObjectName}" : o.ObjectName,
+                InsertText = schema == null ? $"{write(o.SchemaName)}.{write(o.ObjectName)}" : write(o.ObjectName),
+                ObjectType = MapObjectType(o.ObjectType),
+                SecondaryText = o.SchemaName,
+                SourceObject = $"{o.SchemaName}.{o.ObjectName}",
+                SortPriority = 10,
+            }));
+            if (schema != null) continue;
+            items.Add(new CompletionItem { DisplayText = s.Name, InsertText = write(s.Name), ObjectType = (int)CompletionObjectType.Schema, SortPriority = 30 });
+        }
+        return items;
+    }
+
+    /// <summary>The cached table (with its columns) that the names before the caret stand for: an alias, a table, or schema and table.</summary>
+    private static SchemaPhaseObject? ColumnsAfter(SchemaPhasePayload payload, OfflineCompletionPlace place, string text, int caret)
+    {
+        // Directly after FROM a name before the dot is a schema, unless there is none of that name (TRIM('x' FROM c.Name)).
+        if (place.Objects != null && (place.Before.Count > 1 || payload.Schemas.Any(s => SameName(s.Name, place.Before[0])))) return null;
+
+        var name = place.Before[^1];
+        var schema = place.Before.Count > 1 ? place.Before[^2] : null;
+        if (schema == null)
+        {
+            string? known;
+            try { known = place.TableOf(name, text, caret, _offlineParser.GetTokenStream); }
+            catch { known = null; }   // text the tokenizer cannot read: the name may still be a table's
+            if (known != null)
+            {
+                var dot = known.IndexOf('.');
+                (schema, name) = (known.Substring(0, dot), known.Substring(dot + 1));
+            }
+        }
+
+        var tables = payload.Schemas.SelectMany(s => s.Objects).Where(o => SameName(o.ObjectName, name) && o.Columns is { Length: > 0 }).ToList();
+        return tables.FirstOrDefault(o => SameName(o.SchemaName, schema ?? "dbo")) ?? (place.Before.Count == 1 && tables.Count == 1 ? tables[0] : null);
+    }
+
+    private static bool SameName(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     private static void AppendColumns(List<CompletionItem> items, SchemaPhasePayload payload)
     {

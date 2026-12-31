@@ -19,16 +19,12 @@
 @inject INotificationService Notifications
 @inject IServiceProvider Services
 
-<div class="akml-chat">
+@* tabindex: a click between the controls puts the focus here, and Escape reaches the handler (UI test 2026-12-29, AI-7). *@
+<div class="akml-chat" tabindex="-1" @onkeydown="OnPanelKeyDown">
     <div class="akml-chat-header">
-        <h3>AI chat</h3>
-        @if (!_hasProvider)
-        {
-            <span class="akml-chat-no-provider">
-                No AI provider configured. <a href="settings/ai-assistance">Add one in Settings</a>.
-            </span>
-        }
-        else
+        @* UI review 2026-12-03 (TH7): h2 — the panel heading follows the page's h1 (axe heading-order). *@
+        <h2>AI chat</h2>
+        @if (_gap == null)
         {
             @if (_conversation.Turns.Count > 0)
             {
@@ -41,9 +37,19 @@
         }
     </div>
 
-    @if (_hasProvider)
+    @if (_gap != null)
     {
-        <div class="akml-chat-log" @ref="_log">
+        <AiNoAgent @ref="_noAgent" TestId="chat-no-agent" Gap="_gap" Purpose="Add an agent to chat about your SQL.">
+            @if (_canChoose)
+            {
+                <AiAgentSelector Changed="OnAgentChangedAsync" />
+            }
+        </AiNoAgent>
+    }
+    else
+    {
+        @* tabindex: a click in an answer puts the focus here, so Page Up still scrolls the log. *@
+        <div class="akml-chat-log" @ref="_log" tabindex="-1">
             @if (_conversation.Turns.Count == 0)
             {
                 <div class="akml-empty akml-chat-empty" data-testid="chat-empty">
@@ -66,11 +72,11 @@
                     var turn = _conversation.Turns[i];
                     @foreach (var notice in NoticesBefore(i))
                     {
-                        <p class="akml-chat-notice" data-testid="chat-notice">@notice</p>
+                        <p class="akml-chat-notice" data-testid="chat-notice">Now answering with <span dir="auto">@notice</span>.</p>
                     }
                     <div class="akml-chat-turn akml-chat-role-@turn.Role">
                         <div class="akml-chat-role-label">
-                            <span>@SpeakerOf(turn)</span>
+                            <span dir="auto">@SpeakerOf(turn)</span>
                             @if (!string.IsNullOrEmpty(turn.Content))
                             {
                                 <button type="button" class="akml-chat-copy" title="Copy message"
@@ -97,19 +103,35 @@
             }
             @foreach (var notice in NoticesBefore(_conversation.Turns.Count))
             {
-                <p class="akml-chat-notice" data-testid="chat-notice">@notice</p>
+                <p class="akml-chat-notice" data-testid="chat-notice">Now answering with <span dir="auto">@notice</span>.</p>
             }
-            @if (_busy)
-            {
-                <p class="akml-chat-thinking">@WorkingText</p>
-            }
+            @* UI test 2026-12-29 (AI-7): always in the page, so both sentences are announced. *@
+            <div role="status">
+                @if (_busy)
+                {
+                    <p class="akml-chat-thinking">@if (string.IsNullOrWhiteSpace(_inFlightLabel)) { <text>Thinking…</text> } else { <text>Asking <span dir="auto">@_inFlightLabel</span>…</text> }</p>
+                    @if (_silence.IsLong)
+                    {
+                        <p class="akml-chat-thinking" data-testid="chat-silent">@AiSilence.Text</p>
+                    }
+                }
+                else if (_stopped != null)
+                {
+                    <p class="akml-chat-notice" data-testid="chat-stopped">@_stopped</p>
+                }
+                @if (!_busy && History.NotStored is { } notStored)
+                {
+                    <p class="akml-chat-notice" data-testid="chat-not-kept">@notStored</p>
+                }
+            </div>
             @if (!string.IsNullOrEmpty(_lastError))
             {
                 <p class="akml-chat-error" role="alert" data-testid="ai-chat-error">@_lastError</p>
-                @if (_retryMessage != null && !_busy)
-                {
-                    <button type="button" class="akml-btn" data-testid="ai-chat-retry" @onclick="RetryAsync">Retry</button>
-                }
+            }
+            @if (_retryMessage != null && !_busy)
+            {
+                <button type="button" class="akml-btn" data-testid="ai-chat-retry" @onclick="RetryAsync"
+                        title="@(AnotherQuestionTyped ? "Send the question as it is in the box now" : "Ask the same question again")">Retry</button>
             }
         </div>
 
@@ -121,27 +143,32 @@
                is the DEFAULT ACTION of Enter's keypress, so it is suppressed there and armed one
                event earlier — see OnKeyDown / _suppressEnterNewline for why it cannot ride on
                keydown. *@
+            @* UI test 2026-12-29 (AI-7): read-only while an answer runs, not disabled: a disabled box drops the focus to the page,
+               and Escape with it. *@
             <textarea class="akml-chat-input" @ref="_composer" @bind="_pending" @bind:event="oninput"
-                      placeholder="@PlaceholderText" rows="3"
+                      placeholder="@(_busy ? RunningPlaceholderText : PlaceholderText)" rows="3"
                       @onkeydown="OnKeyDown" @onkeypress="OnKeyPress"
-                      @onkeypress:preventDefault="_suppressEnterNewline" disabled="@_busy" aria-label="Question"
-                      title="@(_busy ? "Wait for the answer to finish" : null)"></textarea>
-            <button class="akml-chat-send" @onclick="SendAsync" disabled="@(_busy || string.IsNullOrWhiteSpace(_pending))"
-                    title="@SendTitle">
-                Send
+                      @onkeypress:preventDefault="_suppressEnterNewline" readonly="@_busy" aria-label="Question"
+                      title="@(_busy ? "Wait for the answer, or press Esc to stop it" : null)"></textarea>
+            @* One button for both, so the focus stays on it when an answer starts and ends. *@
+            <button type="button" class="akml-chat-send" data-testid="chat-send" @onclick="OnSendClickAsync"
+                    aria-disabled="@(!_busy && string.IsNullOrWhiteSpace(_pending) ? "true" : null)" title="@SendTitle">
+                @(_busy ? "Stop" : "Send")
             </button>
         </div>
         @* Spec 046 (FR-030/FR-033): the answering agent, in view where the user types. *@
-        <div class="akml-chat-composer-footer">
-            <AiAgentSelector Changed="OnAgentChangedAsync" />
+        <div class="akml-chat-composer-footer" @onkeydown="() => _keyInAgentList = true">
+            <AiAgentSelector @ref="_selector" Changed="OnAgentChangedAsync" />
         </div>
     }
 </div>
 
 <style>
-    .akml-chat { display: flex; flex-direction: column; height: 100%; padding: var(--akml-scalar-spacing-m); }
+    .akml-chat { display: flex; flex-direction: column; height: 100%; padding: var(--akml-scalar-spacing-m); outline: none; }
     .akml-chat-header { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); margin-bottom: var(--akml-scalar-spacing-s); }
-    .akml-chat-no-provider { color: var(--akml-status-warning); }
+    .akml-chat-header h2 { flex: none; margin: 1em 0; font-size: 1.17em; white-space: nowrap; }
+    /* UI review 2026-12-03 (TH7): a link inside a sentence is underlined (axe link-in-text-block). */
+    .akml-chat .akml-empty a { text-decoration: underline; }
     .akml-chat-log {
         flex: 1 1 auto;
         overflow-y: auto;
@@ -150,6 +177,7 @@
         border-radius: var(--akml-scalar-radius-xs);
         padding: var(--akml-scalar-spacing-s);
         min-height: 240px;
+        outline: none;
     }
     .akml-chat-turn {
         margin-bottom: var(--akml-scalar-spacing-m);
@@ -180,7 +208,7 @@
         border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs);
         padding: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-s); cursor: pointer; text-align: left;
     }
-    .akml-chat-starter:hover:not(:disabled) { background-color: var(--akml-surface-hover); }
+    .akml-chat-starter:hover:not(:disabled) { background-color: var(--akml-surface-hover); color: var(--akml-text-primary); }
     .akml-chat-starter:disabled { opacity: 0.6; cursor: not-allowed; }
     .akml-chat-role-label {
         display: flex;
@@ -189,27 +217,29 @@
         gap: var(--akml-scalar-spacing-s);
         font-weight: bold;
         font-size: 12px;
-        color: var(--akml-text-secondary);
+        color: var(--akml-text-primary);   /* UI test 2026-12-29 (AI-19): the grey and the link blue were below 4.5:1 on the bubbles */
         margin-bottom: var(--akml-scalar-spacing-xs);
     }
-    .akml-chat-role-user .akml-chat-role-label > span { color: var(--akml-text-link); }
+    /* UI test 2026-12-29: a long agent name without spaces pushed Copy message out of the bubble. */
+    .akml-chat-role-label > span { min-width: 0; overflow-wrap: anywhere; }
+    .akml-chat-thinking, .akml-chat-notice { overflow-wrap: anywhere; }
     .akml-chat-copy {
+        flex: none;
         background: transparent;
         border: none;
         border-radius: var(--akml-scalar-radius-xs);
-        color: var(--akml-text-secondary);
+        color: var(--akml-text-primary);
         cursor: pointer;
         font-size: 12px;
         line-height: 1;
         padding: 2px 4px;
-        opacity: 0.8;
+        min-width: 24px;
+        min-height: 24px;
     }
-    .akml-chat-turn:hover .akml-chat-copy,
-    .akml-chat-copy:focus-visible { opacity: 1; }
-    .akml-chat-copy:hover {
-        color: var(--akml-text-primary);
-        background-color: var(--akml-surface-hover);
-    }
+    .akml-chat-copy:hover { background-color: var(--akml-surface-hover); }
+    /* The hover fill is the text colour there. */
+    [data-akml-theme="high-contrast"] .akml-chat-copy:hover,
+    [data-akml-theme="high-contrast"] .akml-chat-starter:hover:not(:disabled) { color: var(--akml-text-onaccent); }
     .akml-chat-turn-text {
         /* Spec 043 (FR-020): answers carry SQL, so they use the editor font and size from Settings › Editor. */
         font-family: var(--akml-editor-font-family, var(--akml-type-editor-family));
@@ -223,8 +253,9 @@
     /* Spec 046 (FR-034): a plainly stated line between turns; not a turn, never saved. */
     .akml-chat-notice { color: var(--akml-text-secondary); font-style: italic; font-size: 11px; margin: 0 0 var(--akml-scalar-spacing-s); }
     .akml-chat-composer-footer { display: flex; align-items: center; gap: var(--akml-scalar-spacing-s); margin-top: var(--akml-scalar-spacing-xs); }
-    .akml-chat-error { color: var(--akml-status-danger); }
-    .akml-chat-incomplete { margin: var(--akml-scalar-spacing-xs) 0 0; color: var(--akml-status-warning); font-style: italic; }
+    /* UI review 2026-12-03 (TH4): the readable status text colours, not the fills. */
+    .akml-chat-error { color: var(--akml-statustext-danger); }
+    .akml-chat-incomplete { margin: var(--akml-scalar-spacing-xs) 0 0; color: var(--akml-statustext-warning); font-style: italic; }
     .akml-chat-composer {
         display: flex;
         gap: var(--akml-scalar-spacing-s);
@@ -256,9 +287,10 @@
         cursor: pointer;
         /* Stretch to the composer's height so button and textarea read as one bar. */
         align-self: stretch;
+        min-width: 5em;   /* the same for Send and Stop */
     }
-    .akml-chat-send:hover:not(:disabled) { background-color: var(--akml-accent-primaryhover); }
-    .akml-chat-send:disabled { opacity: 0.6; cursor: not-allowed; }
+    .akml-chat-send:hover:not([aria-disabled="true"]) { background-color: var(--akml-accent-primaryhover); }
+    .akml-chat-send[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
 </style>
 
 @code {
@@ -272,10 +304,12 @@
     /// <summary>Spec 046 (FR-012): the composer's hint names both send keys and the new-line key.</summary>
     internal const string PlaceholderText = "Ask anything about your SQL…   (Enter or Ctrl+Enter sends · Shift+Enter for a new line)";
 
+    /// <summary>The same place while an answer runs: the box takes no text then.</summary>
+    internal const string RunningPlaceholderText = "Esc stops the answer";
+
     /// <summary>Spec 046 (FR-011): Send names its shortcut when it can send, and says why when it cannot.</summary>
     private string SendTitle =>
-        !_hasProvider ? "No AI agent can answer yet — add one in Settings"
-        : _busy ? "Wait for the answer to finish"
+        _busy ? "Stop the answer (Esc)"
         : string.IsNullOrWhiteSpace(_pending) ? "Type a question first"
         : "Send (Ctrl+Enter)";
 
@@ -291,10 +325,18 @@
         "Which stored procedures were modified most recently?",
     };
 
+    /// <summary>How long nothing may arrive before the panel says so. The call goes on: a slow local model may still answer.</summary>
+    [Parameter] public TimeSpan SilenceAfter { get; set; } = AiSilence.Default;
+
     private ElementReference _log;
+    private AiSilence _silence = new();
+    private AiNoAgent? _noAgent;
+    private AiAgentSelector? _selector;
     private bool _scrollAfterRender;
 
-    private bool _hasProvider;
+    /// <summary>Why no agent can answer; null when the active one can. <see cref="_canChoose"/>: another agent could.</summary>
+    private AiAgentGap? _gap;
+    private bool _canChoose;
 
     /// <summary>Spec 046 (FR-022): "Name · Provider · model" of the active agent, or null when no key
     /// vault is available to name it (the turn then reads "Assistant").</summary>
@@ -303,24 +345,28 @@
     /// <summary>The label of the agent the answer in flight was requested from (FR-014).</summary>
     private string? _inFlightLabel;
 
-    /// <summary>Spec 046 (FR-034): notices, each shown before the turn at its index — never saved.</summary>
-    private readonly List<(int BeforeTurn, string Text)> _notices = new();
+    /// <summary>Spec 046 (FR-034): notices, each shown before the turn at its index — never saved. The label of the agent that took over.</summary>
+    private readonly List<(int BeforeTurn, string Agent)> _notices = new();
 
     private IEnumerable<string> NoticesBefore(int turnIndex)
-        => _notices.Where(n => n.BeforeTurn == turnIndex).Select(n => n.Text);
+        => _notices.Where(n => n.BeforeTurn == turnIndex).Select(n => n.Agent);
 
     private static string SpeakerOf(ChatTurn turn)
         => turn.Role == "user" ? "You" : string.IsNullOrWhiteSpace(turn.AgentLabel) ? "Assistant" : turn.AgentLabel!;
 
-    private string WorkingText
-        => string.IsNullOrWhiteSpace(_inFlightLabel) ? "Thinking…" : $"Asking {_inFlightLabel}…";
     private bool _busy;
+    private Running? _running;
     private string _pending = string.Empty;
     private string? _lastError;
 
+    /// <summary>What stopping the last answer did, until the next question.</summary>
+    private string? _stopped;
+
     // Review WEB-18: the message of a turn whose answer failed or broke off; Retry sends it again in place of that turn.
     private string? _retryMessage;
+    private string _boxAtFailure = string.Empty;   // what the box held when it failed: a draft that was there before is no answer to it
     private ChatConversation _conversation = NewConversation();
+    private string? _storedDraft;   // the draft as the store holds it, which the conversation here may no longer have
     private CancellationTokenSource? _cts;
     private IJSObjectReference? _downloadModule;
     private bool _disposed;
@@ -337,9 +383,15 @@
     protected override async Task OnInitializedAsync()
     {
         var active = await Preference.GetActiveAsync();
-        _hasProvider = !string.IsNullOrEmpty(active);
-        _agentLabel = await LabelOfAsync(active);
+        await ReadAgentAsync(active);
         _conversation = await History.GetAsync() ?? NewConversation();
+        if (!string.IsNullOrWhiteSpace(_conversation.Draft))
+        {
+            _storedDraft = _conversation.Draft;
+            _pending = _conversation.Draft;
+            _stopped = "Your question is back in the box.";
+        }
+        if (_conversation.Turns.Count > 0) await FollowAsync(force: true);   // what was said last, and what became of it
     }
 
     /// <summary>Armed by <see cref="OnKeyDown"/> when the key just pressed is an Enter that sends;
@@ -373,135 +425,250 @@
         }
     }
 
+    // Set by the footer's handler, which runs before the panel's: Escape there closes the agent list.
+    private bool _keyInAgentList;
+
+    /// <summary>Escape anywhere in the panel stops the running answer.</summary>
+    private void OnPanelKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && !_keyInAgentList) Stop();
+        _keyInAgentList = false;
+    }
+
+    private async Task OnSendClickAsync(MouseEventArgs e)
+    {
+        // The second click of a double-click meets the button's other meaning: it would stop the answer just asked for, or send
+        // the question that Stop just put back.
+        if (e.Detail > 1) return;
+        if (!_busy)
+        {
+            await SendAsync();
+            return;
+        }
+        Stop();
+        await FocusComposerAsync();
+    }
+
+    /// <summary>UI test 2026-12-29 (AI-7): ends the running answer; <see cref="SendAsync"/> keeps what arrived and the conversation.</summary>
+    private void Stop()
+    {
+        if (_busy) _cts?.Cancel();
+    }
+
     /// <summary>No behaviour of its own: registered so Blazor installs the global keypress listener
     /// that the paired <c>@onkeypress:preventDefault="_suppressEnterNewline"</c> rides on.</summary>
     private void OnKeyPress(KeyboardEventArgs e)
     {
     }
 
-    private async Task SendAsync()
-    {
-        if (_busy || string.IsNullOrWhiteSpace(_pending)) return;
+    private Task SendAsync() => AskAsync(_pending.Trim(), replaceLast: false);
 
-        var userMessage = _pending.Trim();
-        _lastError = null;
-        _retryMessage = null;
+    /// <summary>An answer on its way, and what puts the conversation back when it ends without a word.</summary>
+    /// <param name="Replaced">Retry: the failed question and its partial answer, which this answer stands in for.</param>
+    private sealed record Running(
+        ChatConversation Conversation, string Question, ChatTurn Answer, System.Text.StringBuilder Text, int TurnsBefore, IReadOnlyList<ChatTurn> Replaced);
+
+    /// <param name="question">What to ask. The box keeps anything else it holds.</param>
+    /// <param name="replaceLast">Retry: ask it in place of the last turn, which is that question with an answer that broke off.</param>
+    private async Task AskAsync(string question, bool replaceLast)
+    {
+        if (_busy || question.Length == 0) return;
+
+        var agentId = await Preference.GetActiveAsync();
+        var known = _agentLabel;
+        var agent = await ReadAgentAsync(agentId);
+        if (_busy || _disposed) return;   // the same question sent twice while the settings were read
+        if (_gap != null)
+        {
+            // Another tab of the browser removed the agent or turned Fully local on (UI test 2026-12-29, AI-8).
+            await ShowGapAsync(question);
+            return;
+        }
 
         // FR-004 / FR-012: chat honours the fully-local guard too -- refuse a cloud provider
         // under Fully local before anything is sent.
-        var agentId = await Preference.GetActiveAsync();
         var providerId = await Preference.GetActiveProviderAsync();
         var mode = await Settings.ResolveModeAsync("chat");
-        if (mode == AiPrivacyMode.FullyLocal && !AiProviders.IsLocal(providerId))
+        if (_busy || _disposed) return;
+        _stopped = null;
+        if (mode == AiPrivacyMode.FullyLocal && !(agent != null ? AiAgentState.RunsLocally(agent) : AiProviders.IsLocal(providerId)))
         {
-            _lastError = "Chat is set to Fully local, but the active provider is not local. " +
-                         "Switch to Ollama or LM Studio in Settings -> AI.";
+            _lastError = AiAgentState.NotLocalText("Chat", agent);
+            if (!replaceLast) _retryMessage = null;   // the broken-off answer is still there, and Retry with it
             StateHasChanged();
             return;
         }
 
-        _pending = string.Empty;
+        _lastError = null;
+        _retryMessage = null;
+        if (_pending.Trim() == question) _pending = string.Empty;
         _busy = true;
+
+        // One in-flight stream per panel (FR-010). Before the first await, so Stop always reaches this answer.
+        _cts?.Dispose();
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+
+        var conversation = _conversation;   // spec 046: New chat may replace _conversation mid-answer
+        var replaced = replaceLast ? conversation.Turns.TakeLast(2).ToArray() : Array.Empty<ChatTurn>();
+        conversation.Turns.RemoveRange(conversation.Turns.Count - replaced.Length, replaced.Length);
+        if (string.IsNullOrWhiteSpace(_pending)) conversation.Draft = null;   // a starter leaves a question that came back in the box
 
         // Build the history BEFORE adding the new turns (every prior NON-EMPTY turn, oldest-first).
         var snapshot = BuildHistorySnapshot();
-        var conversation = _conversation;   // spec 046: New chat may replace _conversation mid-answer
-        var preTurns = conversation.Turns.Count;
-        conversation.Turns.Add(new ChatTurn { Role = "user", Content = userMessage, Timestamp = DateTimeOffset.UtcNow });
-        _inFlightLabel = await LabelOfAsync(agentId);
+        var turnsBefore = conversation.Turns.Count;
+        conversation.Turns.Add(new ChatTurn { Role = "user", Content = question, Timestamp = DateTimeOffset.UtcNow });
+        _inFlightLabel = agent == null ? null : AiAgentState.Label(agent);
         var assistant = new ChatTurn
         {
             Role = "assistant", Content = string.Empty, ProviderId = providerId, Timestamp = DateTimeOffset.UtcNow,
             AgentLabel = _inFlightLabel,   // spec 046 (FR-022): who this answer was requested from
         };
         conversation.Turns.Add(assistant);
+        var sb = new System.Text.StringBuilder();
+        var running = _running = new Running(conversation, question, assistant, sb, turnsBefore, replaced);
+        _silence.Dispose();
+        var silence = _silence = new AiSilence(SilenceAfter, () => InvokeAsync(() =>
+        {
+            assistant.Content = sb.ToString();   // with the last words, which the throttle held back
+            StateHasChanged();
+        }));
+        if (_agentLabel != known && _selector != null) await _selector.ReloadAsync();   // another tab made another agent the active one
         await FollowAsync(force: true);   // the user's own message always comes into view (FR-024)
         StateHasChanged();
-
-        // One in-flight stream per panel; a new message cancels the previous (FR-010).
-        _cts?.Cancel();
-        _cts?.Dispose();
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
 
         var request = new AiChatRequest
         {
             SystemPrompt = SystemPrompt,
-            UserPrompt = userMessage,
+            UserPrompt = question,
             History = snapshot,
         };
 
-        var sb = new System.Text.StringBuilder();
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             await foreach (var token in Client.StreamAsync(agentId, request, ct))
             {
                 sb.Append(token);   // O(1) amortized — avoids O(n^2) string rebuild per token
+                silence.Heard();
                 if (sw.ElapsedMilliseconds >= RenderThrottleMs) { sw.Restart(); await FollowAsync(force: false); assistant.Content = sb.ToString(); StateHasChanged(); }
             }
             Diagnostics.Log(DiagnosticLevel.Info, "ai-chat", $"Turn {_conversation.Turns.Count / 2} ({sb.Length} chars).");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Superseded by a newer message -- keep whatever partial text rendered, marked as stopped.
+            // Stopped by the user, by New chat or by closing the panel -- keep whatever partial text rendered, marked as stopped.
+            // Any other cancellation is a time limit: a failure to tell the user about (UI test 2026-12-29, AI-6).
             assistant.IncompleteReason = StoppedReason;
+            _stopped = HasText(sb) ? "Stopped." : null;   // the rest is said where the question goes back
         }
-        catch (ProviderNotBrowserDirectException ex)
+        catch (Exception ex) when (ex is ProviderNotBrowserDirectException or UnauthorizedOriginException or AiAgentNeedsKeyException or AiAgentGoneException)
         {
-            _lastError = ex.Message;
-            Diagnostics.Log(DiagnosticLevel.Error, "ai-chat", ex.Message);
-        }
-        catch (UnauthorizedOriginException ex)
-        {
+            // Refused before anything was sent: the same call would be refused again, so there is no Retry.
             _lastError = ex.Message;
             Diagnostics.Log(DiagnosticLevel.Error, "ai-chat", ex.Message);
         }
         catch (AiStreamException ex)
         {
             // Review WEB-18: the provider accepted the request, then the answer broke off. What arrived stays, marked incomplete.
-            _lastError = ex.Message + (sb.Length > 0 ? " The answer above is incomplete." : string.Empty);
-            _retryMessage = userMessage;
+            _lastError = ex.Message + (HasText(sb) ? " The answer above is incomplete." : string.Empty);
+            _retryMessage = question;
             assistant.IncompleteReason = ex.Message;   // re-review REV-07: stays with the turn, not only on screen
             Diagnostics.Log(DiagnosticLevel.Warn, "ai-chat", $"Stream failed: {ex.Failure} {ex.Code}");
         }
         catch (Exception ex)
         {
-            _lastError = "Chat call failed: " + ex.Message;
-            _retryMessage = userMessage;
+            _lastError = ex is OperationCanceledException
+                ? new AiStreamException(AiStreamFailure.TimedOut).Message
+                : "Chat call failed: " + ex.Message;
+            _retryMessage = question;
             assistant.IncompleteReason = FailedReason;
             Diagnostics.Log(DiagnosticLevel.Error, "ai-chat", $"Chat call failed: {ex.GetType().Name}");
         }
         finally
         {
-            assistant.Content = sb.ToString();   // flush full / partial text before the empty check
-            if (!ReferenceEquals(conversation, _conversation))
+            silence.Dispose();
+            if (!_disposed)   // else Dispose has kept what there was
             {
-                // Spec 046 (FR-042): New chat replaced the conversation while this answer streamed —
-                // the stopped answer belonged to the old one; nothing to roll back, save or restore.
-                _lastError = null;
-                _retryMessage = null;
-            }
-            else if (string.IsNullOrEmpty(assistant.Content))
-            {
-                // Nothing came back (error / cancel before the first token): roll back the
-                // user + assistant turns so an empty turn can't poison history or get persisted,
-                // and restore the typed text so the user can retry.
-                conversation.Turns.RemoveRange(preTurns, conversation.Turns.Count - preTurns);
-                _pending = userMessage;
-            }
-            else if (!_disposed)
-            {
-                await History.SaveAsync(_conversation);   // persist successful/partial turn (FR-030); local-only
-            }
-            _busy = false;
-            if (!_disposed)
-            {
-                await FollowAsync(force: false);
-                StateHasChanged();
+                _running = null;
+                assistant.Content = sb.ToString();   // flush full / partial text before the empty check
+                if (!ReferenceEquals(conversation, _conversation))
+                {
+                    // Spec 046 (FR-042): New chat replaced the conversation while this answer streamed —
+                    // the stopped answer belonged to the old one; nothing to roll back, save or restore.
+                    _lastError = null;
+                    _retryMessage = null;
+                    _stopped = null;
+                }
+                else if (HasText(sb))
+                {
+                    await History.SaveAsync(_conversation);   // persist successful/partial turn (FR-030); local-only
+                    _storedDraft = _conversation.Draft;
+                }
+                else
+                {
+                    TakeBack(running, stopped: ct.IsCancellationRequested);
+                }
+                _boxAtFailure = _pending.Trim();
+                _busy = false;
+                await FollowAsync(force: _lastError != null);   // an error under a long conversation must be seen
+                if (!_disposed) StateHasChanged();
             }
         }
     }
+
+    /// <summary>
+    /// Nothing came back (error / cancel before the first token): the user + assistant turns go, so an empty turn can't poison
+    /// history or get persisted. The question goes back into the box, unless something else is typed there. After Retry the turn it
+    /// was to replace comes back instead, as it was, with its Retry (UI test 2026-12-29, AI-7).
+    /// </summary>
+    private void TakeBack(Running running, bool stopped)
+    {
+        var turns = running.Conversation.Turns;
+        turns.RemoveRange(running.TurnsBefore, turns.Count - running.TurnsBefore);
+        turns.AddRange(running.Replaced);
+        if (running.Replaced.Count > 0)
+        {
+            _retryMessage = running.Question;
+            if (stopped) _stopped = "Stopped. The earlier answer is back.";
+        }
+        else if (string.IsNullOrWhiteSpace(_pending))
+        {
+            _pending = running.Question;
+            if (stopped) _stopped = "Stopped. Your question is back in the box.";
+        }
+        else if (stopped) _stopped = "Stopped.";
+    }
+
+    /// <summary>
+    /// No agent can answer now: why, in place of the chat, and the focus on it, as the box in use leaves. The question is kept for the way
+    /// back from Settings.
+    /// </summary>
+    private async Task ShowGapAsync(string question)
+    {
+        if (string.IsNullOrWhiteSpace(_pending)) _pending = question;
+        _lastError = null;
+        _stopped = null;
+        StateHasChanged();
+        await Task.Yield();   // the render that takes the box away may still be to come
+        if (_noAgent != null) await _noAgent.FocusAsync();
+        await KeepDraftAsync();
+    }
+
+    /// <summary>Stores what is in the box as the draft, and touches nothing else: another tab may have gone on with the conversation.</summary>
+    private async Task KeepDraftAsync()
+    {
+        try
+        {
+            var stored = await History.GetAsync() ?? _conversation;
+            stored.Draft = string.IsNullOrWhiteSpace(_pending) ? null : _pending;
+            await History.SaveAsync(stored);
+            _storedDraft = stored.Draft;
+        }
+        catch (Exception ex) { Diagnostics.Log(DiagnosticLevel.Warn, "ai-chat", $"The question could not be kept: {ex.GetType().Name}"); }
+    }
+
+    private static bool HasText(System.Text.StringBuilder text) => !string.IsNullOrWhiteSpace(text.ToString());
 
     /// <summary>
     /// Spec 046 (FR-034): the selector made another agent the active one — say so once in the
@@ -509,28 +676,22 @@
     /// </summary>
     private async Task OnAgentChangedAsync(string agentId)
     {
-        _hasProvider = !string.IsNullOrEmpty(agentId);
-        _agentLabel = await LabelOfAsync(agentId);
-        _notices.Add((_conversation.Turns.Count, $"Now answering with {_agentLabel ?? agentId}."));
+        var composerWasAway = _gap != null;
+        await ReadAgentAsync(agentId);
+        _notices.Add((_conversation.Turns.Count, _agentLabel ?? agentId));
         StateHasChanged();
+        if (composerWasAway && _gap == null) await FocusComposerAsync();   // the picker just used left with the empty state
     }
 
-    /// <summary>"Name · Provider · model" of <paramref name="agentId"/>, read from the key vault when the
-    /// host has one (optional, like the dialect context); null otherwise.</summary>
-    private async Task<string?> LabelOfAsync(string? agentId)
+    /// <summary>Reads whether the active agent can answer and its label. The key vault is optional, like the dialect context: without
+    /// it an agent that is chosen is taken as it is.</summary>
+    private async Task<AiProviderConfig?> ReadAgentAsync(string agentId)
     {
-        if (string.IsNullOrEmpty(agentId) || Services.GetService(typeof(IAiKeyVault)) is not IAiKeyVault vault)
-            return null;
-        try
-        {
-            var config = (await vault.ListAsync()).FirstOrDefault(c => c.Id == agentId);
-            return config == null ? null : AiAgentSelector.Label(config);
-        }
-        catch (Exception ex)
-        {
-            Diagnostics.Log(DiagnosticLevel.Warn, "ai-chat", $"Agent label unavailable: {ex.GetType().Name}");
-            return null;
-        }
+        var state = await AiAgentState.LoadAsync(Services, agentId, "chat");
+        _gap = state != null ? state.Gap : agentId.Length == 0 ? AiAgentGap.NoAgent : null;
+        _canChoose = state is { Usable.Count: > 0 };
+        _agentLabel = state?.Active is { } agent ? AiAgentState.Label(agent) : null;
+        return state?.Active;
     }
 
     internal const string StoppedReason = "it was stopped before it finished.";
@@ -539,8 +700,8 @@
     private async Task SendStarterAsync(string question)
     {
         if (_busy) return;
-        _pending = question;
-        await SendAsync();
+        await FocusComposerAsync();   // the pressed starter leaves with the empty state
+        await AskAsync(question, replaceLast: false);   // not through the box: it may hold a question of the user's own (UI test 2026-12-29, AI-17)
     }
 
     /// <summary>
@@ -576,18 +737,27 @@
         catch (Exception ex) when (ex is not OperationCanceledException) { _followUnavailable = true; }
     }
 
+    /// <summary>The box holds a question typed since: the failed one rewritten, or a new one. Not the draft a starter question left there.</summary>
+    private bool AnotherQuestionTyped =>
+        !string.IsNullOrWhiteSpace(_pending) && _pending.Trim() is var typed && typed != _retryMessage && typed != _boxAtFailure;
+
     /// <summary>Review WEB-18: send the failed turn's message again, in place of the failed (or partial) turn.</summary>
     private async Task RetryAsync()
     {
         if (_busy || _retryMessage == null) return;
+        if (AnotherQuestionTyped)
+        {
+            // UI test 2026-12-29 (AI-17): what was typed since is what the user wants to ask; it used to be replaced by the failed question.
+            await FocusComposerAsync();
+            await SendAsync();
+            return;
+        }
         var message = _retryMessage;
-        _retryMessage = null;
         // The failed pair is the last two turns (the user message and its partial answer), when the answer kept any text.
         int n = _conversation.Turns.Count;
-        if (n >= 2 && _conversation.Turns[n - 1].Role == "assistant" && _conversation.Turns[n - 2].Content == message)
-            _conversation.Turns.RemoveRange(n - 2, 2);
-        _pending = message;
-        await SendAsync();
+        var partial = n >= 2 && _conversation.Turns[n - 1] is { Role: "assistant", IncompleteReason: not null } && _conversation.Turns[n - 2].Content == message;
+        await FocusComposerAsync();   // the pressed Retry leaves the page
+        await AskAsync(message, replaceLast: partial);
     }
 
     /// <summary>Every existing NON-EMPTY turn (oldest-first) to send as conversation context.
@@ -667,6 +837,11 @@
         _pending = string.Empty;
         _retryMessage = null;
         await ClearAsync();
+        await FocusComposerAsync();
+    }
+
+    private async Task FocusComposerAsync()
+    {
         try
         {
             _ui ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
@@ -683,6 +858,8 @@
         _conversation = NewConversation();
         _notices.Clear();
         _lastError = null;
+        _stopped = null;
+        _storedDraft = null;
         await History.ClearAsync();   // FR-032: removed from storage; independent of schema/keys
         StateHasChanged();
     }
@@ -690,9 +867,37 @@
     public void Dispose()
     {
         _disposed = true;
+        _silence.Dispose();
+        if (_running is { } running && ReferenceEquals(running.Conversation, _conversation)) KeepWhatArrived(running);
+        else if (_storedDraft != null && _pending != _storedDraft) _ = KeepDraftAsync();   // rewritten or deleted since it came back
         _cts?.Cancel();
         _cts?.Dispose();
         if (_ui != null) _ = ReleaseUiAsync(_ui);
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29 (AI-7): leaving the chat, for the Actions tab or another page, stops the answer as Stop does. Saved here and not
+    /// when the call has ended: the chat may be open again by then, and has read the store.
+    /// </summary>
+    private void KeepWhatArrived(Running running)
+    {
+        if (HasText(running.Text))
+        {
+            running.Answer.Content = running.Text.ToString();
+            running.Answer.IncompleteReason = StoppedReason;
+        }
+        else
+        {
+            TakeBack(running, stopped: true);
+        }
+        _conversation.Draft = string.IsNullOrWhiteSpace(_pending) ? null : _pending;
+        _ = SaveOnLeavingAsync();
+    }
+
+    private async Task SaveOnLeavingAsync()
+    {
+        try { await History.SaveAsync(_conversation); }
+        catch (Exception ex) { Diagnostics.Log(DiagnosticLevel.Warn, "ai-chat", $"The stopped answer could not be saved: {ex.GetType().Name}"); }
     }
 
     private static async Task ReleaseUiAsync(IJSObjectReference ui)

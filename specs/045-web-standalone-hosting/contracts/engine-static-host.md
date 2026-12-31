@@ -95,10 +95,13 @@ The CSP today:
 ```
 default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline';
 img-src 'self' data:; connect-src 'self' ws://127.0.0.1:* wss://127.0.0.1:* ws://localhost:*
-wss://localhost:* wss: https://api.openai.com https://api.anthropic.com
-https://generativelanguage.googleapis.com https://*.openai.azure.com http://localhost:11434
-http://127.0.0.1:11434 http://localhost:1234 http://127.0.0.1:1234;
+wss://localhost:* wss: https: http://localhost:* http://127.0.0.1:*;
 ```
+
+2026-12 amendment: the fixed AI provider list (`https://api.openai.com … http://127.0.0.1:1234`) became `https:`
+plus loopback http, so the agent templates (Groq, OpenRouter, DeepSeek…) and the Custom provider can be called from
+the browser. It matches what the app allows a custom endpoint (any https server, http only on this computer);
+`wss:` already admitted any TLS host.
 
 **Validators (row 7)**:
 - If `If-None-Match` is present, it alone decides: a match gives 304.

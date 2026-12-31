@@ -43,6 +43,28 @@ export function caretPosition(doc, head) {
     return { line: line.number, column: at - line.from + 1 };
 }
 
+/** One throttled caret report per 100 ms, cancelled when its editor leaves the page. */
+export function createCaretReporter(notify) {
+    let timer = 0, state = null, disposed = false;
+    return {
+        report(next) {
+            if (disposed) return;
+            state = next;
+            if (timer) return;
+            timer = setTimeout(() => {
+                timer = 0;
+                if (!disposed) notify(caretPosition(state.doc, state.selection.main.head));
+            }, 100);
+        },
+        dispose() {
+            disposed = true;
+            if (timer) clearTimeout(timer);
+            timer = 0;
+            state = null;
+        },
+    };
+}
+
 // ── Spec 041 (research R53, FR-053) — editor options ─────────────────────────────────────────────────────
 
 // Spec 043 (research R12, FR-017): the fonts Settings › Editor offers, by the names EditorSettings.FontName gives.
@@ -120,12 +142,37 @@ export function editorAccessibleName(tabName) {
     return name ? `SQL query editor — ${name}` : 'SQL query editor';
 }
 
+/**
+ * PR #262 review (TH11): the words of CodeMirror's Find and replace panel in the app's sentence case (its buttons read
+ * 'next', 'previous', 'all', 'match case', 'regexp', 'by word', 'replace all'). The keys are CodeMirror's own phrase
+ * strings, exactly as its search panel asks for them; 'close' is also the lint panel's and 'go' the Go to line box's.
+ */
+export const SEARCH_PHRASES = Object.freeze({
+    'next': 'Next',
+    'previous': 'Previous',
+    'all': 'Select all',
+    'match case': 'Match case',
+    'regexp': 'Regular expression',
+    'by word': 'Whole word',
+    'replace': 'Replace',
+    'replace all': 'Replace all',
+    'close': 'Close',
+    'go': 'Go',
+});
+
+/** The extension that hands CodeMirror the app's words (SEARCH_PHRASES). */
+export function searchPhrases(cm) {
+    return cm.state.EditorState.phrases.of(SEARCH_PHRASES);
+}
+
 /** The content attributes that name the editor for assistive technology (pure; `cm` is the bundle). */
 export function editorNameAttributes(cm, tabName) {
     return cm.view.EditorView.contentAttributes.of({
         'aria-label': editorAccessibleName(tabName),
         'aria-multiline': 'true',
         role: 'textbox',
+        // Focusable without it, but axe does not count contenteditable: a line wider than the editor made it report the scroller.
+        tabindex: '0',
     });
 }
 
@@ -205,6 +252,43 @@ export function quotedReplaceSpan(docText, from, to, insertText) {
     return { from, to };
 }
 
+/**
+ * UI test 2026-12-29, CX-5 and CX-6 - where the double quote or the "[" stands that began the SQL Server name being typed, as an
+ * offset into the line up to the caret; -1 when there is none. Strings, comments and closed names are passed over, and what follows
+ * the mark must be what a name is made of, so one of anything else is never taken for it. Exported for tests.
+ */
+export function openNameAt(lineUpToCaret, mark) {
+    if (typeof lineUpToCaret !== 'string') return -1;
+    const closed = /--.*|\/\*.*?(?:\*\/|$)|'(?:[^']|'')*(?:'|$)|\[(?:[^\]]|\]\])*(\]|$)|"(?:[^"]|"")*("|$)/g;
+    for (let m; (m = closed.exec(lineUpToCaret)) !== null;) {
+        if (m[1] === '' || m[2] === '') return m[0][0] === mark && /^.[\p{L}\p{Nd} _\-#@$]*$/u.test(m[0]) ? m.index : -1;
+    }
+    return -1;
+}
+
+export const openQuoteAt = (lineUpToCaret) => openNameAt(lineUpToCaret, '"');
+
+/**
+ * CX-6 - whether a suggestion can stand in brackets or quotes: a name, or a data type (`[nvarchar]`). A keyword, a built-in function or
+ * a snippet stood first for `[Ord` and `[Cust`, and Tab wrote `[ORDER BY ` and `[CUME_DIST]`. Exported for tests.
+ */
+export function fitsInName({ type, detail, label }) {
+    if (type === 'keyword') return detail === 'Data Type';
+    if (type === 'function') return detail !== 'Built-in Function';
+    return type !== 'snippet' && type !== 'variable' && !(label || '').startsWith('▶');
+}
+
+/**
+ * CX-5 - what goes in for a suggestion inside such quotes, and the range it replaces. A name with its schema, or in brackets, takes
+ * the place of the quotes; a plain one stays in them, and they are closed once. Exported for tests.
+ */
+export function quotedInsert(doc, insertText, quoteAt, from, to) {
+    const end = to < doc.length && doc.sliceString(to, to + 1) === '"' ? to + 1 : to;
+    if (insertText.startsWith('[') || insertText.includes('.')) return { from: quoteAt, to: end, insert: insertText };
+    if (/^[\p{L}\p{Nd}_@#$]+$/u.test(insertText)) return { from, to: end, insert: insertText + '"' };
+    return { from, to, insert: insertText };
+}
+
 /** The pattern CodeMirror uses to keep a popup open while the typed word still matches. */
 export function completionValidFor(kind) {
     return isPostgresKind(kind) ? /^(?:"[^"]*|[\w$]*)$/ : /^[\w]*$/;
@@ -241,13 +325,68 @@ export const DOT_MEMBER_TRIGGER = /(?:[A-Za-z_\]"][\w$]*|\]|")\.$/;
  * keeps typing, so it only counts at the position the request was made (`explicitAt`). Read as "answer anyway", the
  * flag listed the table's columns after a `)` and Enter, meant to start the next line, inserted the first of them
  * (`(o.CustomerID = 1)OrderID`; UI scan 2026-11-03, T1).
+ *
+ * PR #262 review (IT5): `inLiteral` (literalAtCaret) rules every request out, Ctrl+Space included: inside a string
+ * literal or a comment there is nothing to complete, and an accepted item would be written into the user's text.
  */
-export function completionWanted(kind, lineUpToCaret, { hasWord, explicit, explicitAt, pos }) {
+export function completionWanted(kind, lineUpToCaret, { hasWord, explicit, explicitAt, pos, inLiteral }) {
+    if (inLiteral === true) return false;
     if (endsStatement(lineUpToCaret)) return false;
     if (hasWord) return true;
     if (postKeywordTrigger(kind).test(lineUpToCaret)) return true;
     if (DOT_MEMBER_TRIGGER.test(lineUpToCaret)) return true;
     return explicit === true && explicitAt === pos;
+}
+
+// PR #262 review (IT5): how long a completion request waits for the syntax tree to reach the caret before it goes on without one.
+const LITERAL_TREE_WAIT_MS = 20;
+
+/** A string literal's opening: a single quote, after at most two prefix letters (N'…', E'…', B'…', X'…'). */
+const STRING_LITERAL_OPENING = /^[A-Za-z]{0,2}'/;
+
+/**
+ * PR #262 review (IT5) — pure: whether a caret `offset` characters into the syntax node `node` is inside a string literal
+ * or a comment. `node` is `{ name, start, end, length }`: the node's name in the editor's SQL grammar, its first characters
+ * (at least three), its last two, and its length. Inside is: past the opening quote, up to the closing one; a literal with
+ * no closing quote yet (every literal while it is typed) also at its very end. A line comment runs to the end of its line,
+ * an open block comment to its end. A quoted name ("…", […]) is not a literal here, because names are completed inside
+ * their quotes, and neither is a dollar-quoted body ($$ … $$), which holds SQL.
+ */
+export function caretInLiteral(node, offset) {
+    if (!node || !(offset > 0)) return false;
+    const { name, start = '', end = '', length = 0 } = node;
+    if (name === 'LineComment') return true;
+    if (name === 'BlockComment') return offset < length || !(length >= 4 && end === '*/');
+    if (name !== 'String') return false;
+    const opening = STRING_LITERAL_OPENING.exec(start);
+    if (!opening || offset < opening[0].length) return false;
+    if (offset < length) return true;
+    return !(length > opening[0].length && end.endsWith("'"));   // not closed yet: its end is still inside it
+}
+
+/**
+ * PR #262 review (IT5): whether `pos` in `state` is inside a string literal or a comment (caretInLiteral), read from the
+ * editor's own syntax tree — the one that colours the text. The engine cannot say it: its lexer does not see a literal
+ * without its closing quote as a literal, and a literal has none the whole time it is typed, so `SELECT 'abc fro` offered
+ * FROM and Tab wrote it into the text. With no tree (no language, or the parse has not reached the caret in time) nothing
+ * is ruled out and the text rules decide as before.
+ */
+export function literalAtCaret(cm, state, pos) {
+    try {
+        const lang = cm.language;
+        const tree = (typeof lang.ensureSyntaxTree === 'function' && lang.ensureSyntaxTree(state, pos, LITERAL_TREE_WAIT_MS))
+            || lang.syntaxTree(state);
+        if (!tree || tree.length < pos) return false;
+        const node = tree.resolveInner(pos, -1);
+        if (!node || node.from >= pos) return false;
+        const doc = state.doc;
+        return caretInLiteral({
+            name: node.name,
+            start: doc.sliceString(node.from, Math.min(node.to, node.from + 4)),
+            end: doc.sliceString(Math.max(node.from, node.to - 2), node.to),
+            length: node.to - node.from,
+        }, pos - node.from);
+    } catch { return false; /* never let the check break completion */ }
 }
 
 // ── Spec 030 — expand "SELECT *" on Tab (SQL Prompt parity) ──────────────────────────────────────────────
@@ -642,19 +781,12 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
     let explicitAt = -1;
 
     // Spec 041 (R65, FR-083): the caret for the status bar ("Ln 1, Col 12"), throttled to one report per 100 ms.
-    let caretTimer = 0;
-    let caretState = null;
-    const reportCaret = (state) => {
-        caretState = state;
-        if (caretTimer) return;
-        caretTimer = setTimeout(() => {
-            caretTimer = 0;
-            const pos = caretPosition(caretState.doc, caretState.selection.main.head);
-            dotNetRef.invokeMethodAsync('OnSelectionChangedFromJs', pos.line, pos.column).catch(() => { /* page gone */ });
-        }, 100);
-    };
+    const caret = createCaretReporter(pos =>
+        dotNetRef?.invokeMethodAsync('OnSelectionChangedFromJs', pos.line, pos.column).catch(() => { /* page gone */ }));
+    const reportCaret = caret.report;
 
     const updateListener = cm.view.EditorView.updateListener.of((update) => {
+        if (!_instances.has(hostElementId)) return;
         if (dotNetRef && (update.selectionSet || update.docChanged)) reportCaret(update.state);
         if (!update.docChanged || !dotNetRef) return;
 
@@ -725,7 +857,11 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
         // A `;` ends the statement (the popup never opens on it, and a session already open ends with it); otherwise a
         // word, a clause word + space or a member dot wants the list, and the explicit flag only at the position it was
         // requested — not inherited through `)`, a space after an identifier, or anything else typed since.
-        if (!completionWanted(kind, lineUpToCaret, { hasWord: wordValid, explicit: context.explicit, explicitAt, pos: context.pos })) return null;
+        // PR #262 review (IT5): and never inside a string literal or a comment, closed or still being typed.
+        if (!completionWanted(kind, lineUpToCaret, {
+            hasWord: wordValid, explicit: context.explicit, explicitAt, pos: context.pos,
+            inLiteral: literalAtCaret(cm, context.state, context.pos),
+        })) return null;
 
         try {
             // Pass the LIVE document text so the offline smart GROUP BY action parses what the
@@ -736,15 +872,21 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
             let stale = false;
             if (isPostgresKind(kind)) context.addEventListener('abort', () => { stale = true; }, { onDocChange: true });
             const tabAtRequest = shownTab();
-            const items = await dotNetRef.invokeMethodAsync(
+            let items = await dotNetRef.invokeMethodAsync(
                 'RequestCompletionsFromJs', context.pos, context.state.doc.toString());
             if (stale || context.aborted || shownTab() !== tabAtRequest) return null;
+            // CX-5: a SQL Server name begun with a double quote, as an offset into the document.
+            const openQuote = isPostgresKind(kind) ? -1 : openQuoteAt(lineUpToCaret);
+            if (openQuote >= 0 || (!isPostgresKind(kind) && openNameAt(lineUpToCaret, '[') >= 0)) items = items?.filter(fitsInName);
             if (!items || items.length === 0) return null;
+            const quoteAt = openQuote < 0 ? -1 : lineAtCaret.from + openQuote;
             // Spec 042: while a quoted name is being typed CodeMirror matches the text from the opening quote, so the
             // label is the quoted form (a label without the quote can never match `"Aud`).
             const quotedPrefix = isPostgresKind(kind) && word && word.text.startsWith('"');
+            const from = wordValid ? word.from : context.pos;
+            const opened = !isPostgresKind(kind) && context.state.sliceDoc(Math.max(0, from - 1), from) === '[';
             return {
-                from: wordValid ? word.from : context.pos,
+                from,
                 options: items.map(i => {
                     const type = i.type || 'text';
                     // Smart-action items (SQL-Prompt-style "▶ Add columns from SELECT") must sort
@@ -777,7 +919,8 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
                     // already typed. Plain-string apply replaces only the word CM matched, which
                     // for `[Ord` is "Ord" — leaving the typed "[" in place and producing
                     // "[[Order Details]". applyBracketed widens the replacement to take in an
-                    // open "[" (and an auto-closed "]") so the name goes in exactly once.
+                    // open "[" (and an auto-closed "]") so the name goes in exactly once, and closes
+                    // the "[" that was opened for a plain name.
                     const insertText = i.insertText;
                     if (quotedPrefix && typeof insertText === 'string' && insertText.startsWith('"')) {
                         return {
@@ -791,9 +934,21 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
                             boost,
                         };
                     }
+                    if (quoteAt >= 0 && typeof insertText === 'string') {
+                        return {
+                            label: i.label,
+                            apply: (view, _completion, from, to) => {
+                                const { insert, ...range } = quotedInsert(view.state.doc, insertText, quoteAt, from, to);
+                                view.dispatch({ changes: { ...range, insert }, selection: { anchor: range.from + insert.length }, userEvent: 'input.complete' });
+                            },
+                            type,
+                            detail: i.detail || undefined,
+                            boost,
+                        };
+                    }
                     return {
                         label: i.label,
-                        apply: (!isPostgresKind(kind) && typeof insertText === 'string' && insertText.includes('['))
+                        apply: (!isPostgresKind(kind) && typeof insertText === 'string' && (opened || /[[.]/.test(insertText)))
                             ? (view, _completion, from, to) => applyBracketed(view, insertText, from, to)
                             : insertText,
                         type,
@@ -1226,6 +1381,7 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
     // Spec 043 (R6): kept on the instance, so every query tab's state is built with the same extensions (switchTab).
     const extensions = [
         writingAssistantOptOut(cm),   // Spec 043 (FR-036): Grammarly and LanguageTool stay out of the SQL
+        searchPhrases(cm),            // PR #262 review (TH11): Find and replace in sentence case
         nameCompartment.of(editorNameAttributes(cm, options && options.tabName)),
         wrapCompartment.of(optionExt.wrap),
         tabCompartment.of(optionExt.tab),
@@ -1281,12 +1437,42 @@ export async function create(hostElementId, initialText, dotNetRef, options) {
 
     const disposeLintKeyboard = installLintKeyboard(view, hostElementId);
     _instances.set(hostElementId, {
-        hostElementId, view, cm, dotNetRef, ghost, wrapCompartment, tabCompartment, dialectCompartment, nameCompartment, disposeLintKeyboard, kind: options && options.dialect,
+        hostElementId, view, cm, dotNetRef, ghost, wrapCompartment, tabCompartment, dialectCompartment, nameCompartment, disposeLintKeyboard, disposeCaret: caret.dispose, kind: options && options.dialect,
         // UI scan 2026-11-03 (W4): a tab shown by showTab reports its own caret; setState raises no update.
         reportCaret,
+        reportText: (text, tabId) => { dotNetRef?.invokeMethodAsync('OnTextChangedFromJs', text, tabId)?.catch(() => { /* page gone */ }); },
+        shownBefore: !!(options && options.tabId),
         // Spec 043 (R6): the query tabs. The view shows `currentTab`; every other tab's state waits in `tabs`.
         extensions, optionExt, tabs: new Map(), currentTab: (options && options.tabId) || null,
     });
+}
+
+/**
+ * PR #262 review (TH7): CodeMirror hides its whole gutter strip from assistive technology (aria-hidden="true" on
+ * .cm-gutters), and a finding's marker, made a tab stop below, was focusable content inside a hidden subtree (axe
+ * aria-hidden-focus, serious): a screen reader user tabs onto something they are told is not there. For a strip that
+ * holds the lint gutter the hiding moves from the strip to its other gutters (line numbers, folding), one by one.
+ * Returns whether anything changed; a strip already done, or one with no lint gutter, is left alone.
+ */
+export function exposeLintGutter(strip) {
+    if (!strip || strip.getAttribute('aria-hidden') !== 'true') return false;
+    const gutters = Array.from(strip.children || []);
+    if (!gutters.some(g => g.classList.contains('cm-gutter-lint'))) return false;
+    strip.removeAttribute('aria-hidden');
+    for (const gutter of gutters) {
+        if (!gutter.classList.contains('cm-gutter-lint')) gutter.setAttribute('aria-hidden', 'true');
+    }
+    return true;
+}
+
+/**
+ * A finding's gutter marker as a tab stop with a name. PR #262 review (TH7): and the role that may carry one —
+ * aria-label is not allowed on a div with no role.
+ */
+export function nameLintMarker(marker) {
+    marker.tabIndex = 0;
+    marker.setAttribute('role', 'img');
+    marker.setAttribute('aria-label', 'SQL diagnostics');
 }
 
 // CodeMirror's lint gutter opens its own tooltip on mouseover. Give its markers the same
@@ -1300,10 +1486,9 @@ function installLintKeyboard(view, hostElementId) {
         window.dispatchEvent(new MouseEvent('mousemove', { clientX: -100, clientY: -100 }));
     };
     const decorate = () => {
-        for (const marker of view.dom.querySelectorAll('.cm-lint-marker')) {
-            marker.tabIndex = 0;
-            marker.setAttribute('aria-label', 'SQL diagnostics');
-        }
+        // CodeMirror builds the gutter strip again for every state it is handed (a query tab switch), hidden again.
+        for (const strip of view.dom.querySelectorAll('.cm-gutters[aria-hidden="true"]')) exposeLintGutter(strip);
+        for (const marker of view.dom.querySelectorAll('.cm-lint-marker')) nameLintMarker(marker);
         const tip = view.dom.querySelector('.cm-tooltip-lint');
         if (focused && tip) {
             tip.id = `${hostElementId}-lint-help`;
@@ -1408,6 +1593,12 @@ export function setTabName(hostElementId, tabName) {
 export function showTab(inst, tabId, seedText, kind, tabName) {
     if (!inst || !tabId || inst.currentTab === tabId) return;
     const view = inst.view;
+    // UI test 2026-12-29, RT-1: the editor takes keys before the page has read its query tabs. What was typed then is the first
+    // tab's: its text when that one is empty (the tab's own empty text used to replace it), else in front of its text, where the
+    // caret is and the next letters go.
+    const typed = !inst.shownBefore && !inst.currentTab && !inst.tabs.has(tabId) ? view.state.doc.toString() : '';
+    const early = typed !== '' && !seedText;
+    inst.shownBefore = true;
     const shown = inst.currentTab
         ? { state: view.state, scrollTop: view.scrollDOM.scrollTop, scrollLeft: view.scrollDOM.scrollLeft }
         : null;
@@ -1416,7 +1607,7 @@ export function showTab(inst, tabId, seedText, kind, tabName) {
     inst.currentTab = tabId;
     inst.kind = kind;
     removePeek(inst.hostElementId);   // a definition peeked in one tab is not shown over another
-    view.setState(next.state);
+    if (!early) view.setState(next.state);
     // A stored state keeps the compartments it was made with: bring them to today's options and this tab's kind.
     view.dispatch({ effects: [
         inst.dialectCompartment.reconfigure(dialectExtension(inst.cm, kind)),
@@ -1425,9 +1616,14 @@ export function showTab(inst, tabId, seedText, kind, tabName) {
         // Spec 047 (WEB-007): the name of the tab now shown (an instance built by hand in a test may have no compartment).
         ...(inst.nameCompartment ? [inst.nameCompartment.reconfigure(editorNameAttributes(inst.cm, tabName))] : []),
     ] });
+    if (typed && !early) view.dispatch({ changes: { from: 0, insert: typed }, selection: { anchor: typed.length } });
+    if (typeof inst.reportCaret === 'function') inst.reportCaret(view.state);
+    if (early) {
+        if (typeof inst.reportText === 'function') inst.reportText(view.state.doc.toString(), tabId);   // it was reported for no tab
+        return;
+    }
     view.scrollDOM.scrollTop = next.scrollTop;
     view.scrollDOM.scrollLeft = next.scrollLeft;
-    if (typeof inst.reportCaret === 'function') inst.reportCaret(view.state);
 }
 
 /** Forget a closed tab's stored state. The page shows another tab first; closing the shown one leaves none current. */
@@ -1613,13 +1809,26 @@ export function closeCompletion(hostElementId) {
     if (inst && inst.cm && inst.cm.autocomplete && inst.cm.autocomplete.closeCompletion) inst.cm.autocomplete.closeCompletion(inst.view);
 }
 
+/** The line breaks that give a script lines of its own at the caret; `before` and `after` are the rest of the caret's line. */
+export function ownLines(before, after) {
+    return { lead: before.trim() ? '\n' : '', trail: after.trim() ? '\n' : '' };
+}
+
+/**
+ * The SQL of an AI answer, at the caret and on lines of its own (UI test 2026-12-29, AI-9): it used to run on from the
+ * statement in front of it. One transaction, so a single Ctrl+Z takes it out again.
+ */
 export function insertAtCaret(hostElementId, text) {
     const inst = _instances.get(hostElementId);
     if (!inst || typeof text !== 'string' || text.length === 0) return;
-    const head = inst.view.state.selection.main.head;
+    const state = inst.view.state;
+    const head = state.selection.main.head;
+    const line = state.doc.lineAt(head);
+    const { lead, trail } = ownLines(line.text.slice(0, head - line.from), line.text.slice(head - line.from));
     inst.view.dispatch({
-        changes: { from: head, insert: text },
-        selection: { anchor: head + text.length },
+        changes: { from: head, insert: lead + text + trail },
+        selection: { anchor: head + state.toText(lead + text).length },
+        scrollIntoView: true,
     });
     inst.view.focus();
 }
@@ -1629,41 +1838,67 @@ export function insertAtCaret(hostElementId, text) {
 // Snippet bodies are authored in the ENGINE-NATIVE placeholder syntax (so a web-authored
 // .akmlsnippet ALSO expands on the SSMS/WPF surface — FR-006): a tab-stop is `$Name$`
 // (must start with a letter/underscore), the final caret is `$CURSOR$`, and the selection
-// slot for surround-with is `$SELECTEDTEXT$`. These helpers translate that into CodeMirror 6's
-// `${...}` snippet template at expand time, falling back to a literal insertion if CM6's
-// snippet() is unavailable (the function is feature-detected — it cannot be verified headless).
+// slot for surround-with is `$SELECTEDTEXT$`. Nothing else is a placeholder: everything else in a body is SQL (`$10`,
+// `${x}`, `\{`), and what is put in at `$SELECTEDTEXT$` is the user's own text (UI test 2026-12-29, CX-1). CodeMirror's
+// template reads more than that, so it gets stand-ins for the selection and the braces, and they are filled in the same change.
 
-// Engine-native named token, e.g. `$table$` / `$CURSOR$` (AkmlSql.Engine PlaceholderParser:
-// regex \$([A-Za-z_]\w*)\$). Numbered `$1`/`$2` tokens (the shared SnippetProvider dialect)
-// are handled separately — both normalise to CM6 `${...}` fields so the one expander serves
-// every in-repo snippet source.
-const SNIPPET_NAMED = /\$([A-Za-z_]\w*)\$/g;
-const SNIPPET_NUMBERED = /\$(\d+)/g;
+// The engine's rule (AkmlSql.Engine PlaceholderParser: \$([A-Za-z_]\w*)\$, where .NET's \w is any letter or digit).
+const SNIPPET_TOKEN = /\$([A-Za-z_][\p{L}\p{Mn}\p{Nd}\p{Pc}]*)\$/gu;
 
-/**
- * Translate a snippet body into a CodeMirror 6 snippet template.
- * `$Name$`   -> `${Name}`  (CM6 tab-stop; repeated names link, matching the engine)
- * `$CURSOR$` -> `${}`       (CM6 final cursor stop)
- * `$1`,`$2`  -> `${1}`,`${2}` (the SnippetProvider numbered-stop dialect)
- * Escapes any pre-existing `${` so literal text is not mis-read as a CM6 field.
- */
-function toCmTemplate(body) {
-    return String(body)
-        .replace(/\$\{/g, '\\${')                          // protect literal ${ in user text
-        .replace(SNIPPET_NAMED, (_m, name) =>
-            name.toUpperCase() === 'CURSOR' ? '${}' : '${' + name + '}')
-        .replace(SNIPPET_NUMBERED, (_m, n) => '${' + n + '}');
+/** The body cut into its text and its placeholders: `[{ text } | { name }]`, the name as it is written. */
+function snippetParts(body) {
+    const parts = [];
+    let at = 0;
+    for (const token of body.matchAll(SNIPPET_TOKEN)) {
+        parts.push({ text: body.slice(at, token.index) }, { name: token[1] });
+        at = token.index + token[0].length;
+    }
+    parts.push({ text: body.slice(at) });
+    return parts;
 }
 
 /**
- * Strip snippet tokens to plain text for the no-CM6-snippet fallback. Named stops become
- * their name, numbered stops vanish, `$CURSOR$` is removed. The caret lands at end of the
- * inserted text (an exact mid-body caret is not worth reconstructing for the rare fallback).
+ * A CodeMirror 6 template for a body, and what its stand-in characters stand for. Equal names are one stop, and `$CURSOR$` is the
+ * last one wherever it is written.
  */
-function toLiteral(body) {
-    return String(body)
-        .replace(SNIPPET_NAMED, (_m, name) => name.toUpperCase() === 'CURSOR' ? '' : name)
-        .replace(SNIPPET_NUMBERED, '');
+function toCmTemplate(body, selected) {
+    let code = 0xE000;   // characters without a meaning, none of which the body has
+    const spare = () => { while (body.includes(String.fromCharCode(code))) code++; return String.fromCharCode(code++); };
+    const [selection, open, close] = [spare(), spare(), spare()];
+    const stops = new Map();
+    const template = snippetParts(body).map(({ text, name }) => {
+        if (name === undefined) return text.replaceAll('{', open).replaceAll('}', close);
+        const key = name.toUpperCase();
+        if (key === 'SELECTEDTEXT') return selection;
+        if (key === 'CURSOR') return '${0}';
+        if (!stops.has(key)) stops.set(key, stops.size + 1);
+        return '${' + stops.get(key) + ':' + name + '}';
+    }).join('');
+    return { template, fill: new Map([[selection, selected], [open, '{'], [close, '}']]) };
+}
+
+/** The body as text, for a bundle without snippet support: a stop is its name, and `$CURSOR$` is nothing. */
+function toLiteral(body, selected) {
+    return snippetParts(body).map(({ text, name }) => {
+        if (name === undefined) return text;
+        const key = name.toUpperCase();
+        return key === 'SELECTEDTEXT' ? selected : key === 'CURSOR' ? '' : name;
+    }).join('');
+}
+
+// A string, a quoted name or a dollar-quoted PostgreSQL text; comments are read too, for a quote inside one opens nothing.
+const SQL_TEXT = /--[^\n]*|\/\*[^]*?(?:\*\/|$)|'[^']*(?:'|$)|"[^"]*(?:"|$)|\[[^\]]*(?:\]|$)|\$([A-Za-z_]\w*)?\$[^]*?\$\1\$/g;
+
+/** Indent the lines of `sql` after the first, but not an empty one, and not one that is the inside of a string or a quoted
+ *  name: the spaces would become part of its value. */
+function indentSql(sql, indent) {
+    if (!indent || !sql.includes('\n')) return sql;
+    const values = [...sql.matchAll(SQL_TEXT)].filter(m => !/^(?:--|\/\*)/.test(m[0]) && m[0].includes('\n'));
+    let v = 0;
+    return sql.replace(/\n(?=[^\n])/g, (lineBreak, at) => {
+        while (v < values.length && values[v].index + values[v][0].length <= at) v++;
+        return v < values.length && values[v].index < at ? lineBreak : lineBreak + indent;
+    });
 }
 
 /**
@@ -1676,8 +1911,11 @@ function toLiteral(body) {
  * may lie between that "[" and the partial (and at most 128 of them): anything else — a "]", a
  * comma, an operator, a quote, a comment — means the "[" belongs to something else and is left alone.
  *
+ * A name that comes with its schema takes the place of the typed brackets too (UI test 2026-12-29, CX-6): "dbo.Customers" for
+ * `[Cust|]` gave "[dbo.Customers]", which is one name with a dot in it. A plain name stays inside the user's brackets.
+ *
  * Symmetrically, a "]" sitting immediately after the caret (auto-closed brackets) is consumed when
- * the insert ENDS with "]", so the result is never "[Order Details]]".
+ * the insert ENDS with "]" or its "[" was taken in, so the result is never "[Order Details]]".
  *
  * Exported for tests; pure except for the dispatch.
  */
@@ -1685,7 +1923,7 @@ export function bracketedRange(doc, insertText, from, to) {
     let start = from;
     let end = to;
 
-    if (insertText.startsWith('[')) {
+    if (insertText.startsWith('[') || insertText.includes('.')) {
         // Only the "[" that opens the name being typed: everything between it and the partial must
         // be what a bracketed name is made of, so a "[" in a string, a comment or another name is
         // never swallowed. Same rule as the SSMS shell's BracketedRange.
@@ -1696,38 +1934,75 @@ export function bracketedRange(doc, insertText, from, to) {
         }
     }
 
-    if (insertText.endsWith(']') && end < doc.length && doc.sliceString(end, end + 1) === ']') {
+    if ((insertText.endsWith(']') || start < from) && end < doc.length && doc.sliceString(end, end + 1) === ']') {
         end += 1;
     }
 
     return { from: start, to: end };
 }
 
+/**
+ * What goes in for a suggestion, and the range it replaces. A plain name chosen after an opened "[" also gets the "]": this editor
+ * does not close brackets by itself, and `dbo.[Ord|` was left as "dbo.[Orders". Exported for tests.
+ */
+export function bracketedInsert(doc, insertText, from, to) {
+    const range = bracketedRange(doc, insertText, from, to);
+    if (range.from < from || from === 0 || doc.sliceString(from - 1, from) !== '[' || !/^[\p{L}\p{Nd}_@#$]+$/u.test(insertText)) {
+        return { ...range, insert: insertText };
+    }
+    const closed = to < doc.length && doc.sliceString(to, to + 1) === ']';
+    return { from, to: closed ? to + 1 : to, insert: insertText + ']' };
+}
+
 function applyBracketed(view, insertText, from, to) {
-    const range = bracketedRange(view.state.doc, insertText, from, to);
+    const range = bracketedInsert(view.state.doc, insertText, from, to);
     view.dispatch({
-        changes: { from: range.from, to: range.to, insert: insertText },
-        selection: { anchor: range.from + insertText.length },
+        changes: { from: range.from, to: range.to, insert: range.insert },
+        selection: { anchor: range.from + range.insert.length },
         // Keep it a single undo step and let CM treat it as a completion pick.
         userEvent: 'input.complete',
     });
 }
 
-function applySnippetBody(cm, view, body, from, to) {
+/**
+ * Put a snippet's body in place of `from`..`to`, with `selected` at its `$SELECTEDTEXT$`, as one change that one Undo takes back.
+ * The first stop is selected; a body without any leaves the caret at its end, as in SSMS. Exported for tests.
+ */
+export function applySnippetBody(cm, view, body, from, to, selected = '') {
     if (typeof body !== 'string' || body.length === 0) return;
+    const { state } = view;
+    const text = body.replace(/\r\n?/g, '\n');
+    const value = indentSql(selected, /^\s*/.exec(state.doc.lineAt(from).text)[0]);
     const snippetFn = cm.autocomplete && cm.autocomplete.snippet;
     if (typeof snippetFn === 'function') {
         try {
-            // CM6: snippet(template) -> (view, completion, from, to) => void
-            snippetFn(toCmTemplate(body))(view, null, from, to);
+            const { template, fill } = toCmTemplate(text, value);
+            let expanded = null;
+            // CM6: snippet(template) -> (view, completion, from, to) => void. Its transaction is caught, not dispatched.
+            snippetFn(template)({ state, dispatch: tr => { expanded = tr; } }, null, from, to);
+            const start = expanded.changes.mapPos(from, -1), end = expanded.changes.mapPos(to, 1);
+            const inserted = expanded.newDoc.sliceString(start, end, '\n');
+            const standIns = [];
+            for (let i = 0; i < inserted.length; i++) {
+                if (fill.has(inserted[i])) standIns.push({ from: start + i, to: start + i + 1, insert: state.toText(fill.get(inserted[i])) });
+            }
+            const filled = cm.state.ChangeSet.of(standIns, expanded.newDoc.length);
+            const changes = expanded.changes.compose(filled);
+            view.dispatch({
+                changes,
+                selection: expanded.selection ? expanded.selection.map(filled) : { anchor: changes.mapPos(to, 1) },
+                effects: cm.state.StateEffect.mapEffects(expanded.effects, filled),
+                annotations: cm.commands.isolateHistory.of('full'),
+                scrollIntoView: true,
+            });
             view.focus();
             return;
         } catch { /* fall through to literal */ }
     }
-    const text = toLiteral(body);
+    const literal = state.toText(toLiteral(text, value));
     view.dispatch({
-        changes: { from, to, insert: text },
-        selection: { anchor: from + text.length },
+        changes: { from, to, insert: literal },
+        selection: { anchor: from + literal.length },
     });
     view.focus();
 }
@@ -1745,18 +2020,14 @@ export function expandSnippet(hostElementId, body) {
 
 /**
  * Spec 027 T010 — surround the current selection: the snippet body's `$SELECTEDTEXT$` token
- * is replaced by the selected text, then the body expands as a normal snippet at the
- * selection range. With no selection, `$SELECTEDTEXT$` resolves to empty (caret lands there).
+ * is replaced by the selected text, and the body expands as a normal snippet at the
+ * selection range. With no selection, `$SELECTEDTEXT$` resolves to empty.
  */
 export function surroundSelection(hostElementId, body) {
     const inst = _instances.get(hostElementId);
     if (!inst || typeof body !== 'string') return;
     const sel = inst.view.state.selection.main;
-    const selected = inst.view.state.sliceDoc(sel.from, sel.to);
-    // Substitute the selection slot first (case-insensitive, engine-native token), then let
-    // the standard snippet path handle any remaining $Name$ / $CURSOR$ tab-stops.
-    const resolved = body.replace(/\$SELECTEDTEXT\$/gi, () => selected);
-    applySnippetBody(inst.cm, inst.view, resolved, sel.from, sel.to);
+    applySnippetBody(inst.cm, inst.view, body, sel.from, sel.to, inst.view.state.doc.sliceString(sel.from, sel.to, '\n'));
 }
 
 /** Select the given (1-based) line and scroll it into view. */
@@ -1907,10 +2178,12 @@ export function setSelection(hostElementId, anchor, head) {
     inst.view.dispatch({ selection: { anchor, head } });
 }
 
-/** Dispose the editor and free the DotNetObjectReference. */
+/** Dispose the editor; its Blazor component owns and releases the DotNetObjectReference. */
 export function dispose(hostElementId) {
     const inst = _instances.get(hostElementId);
     if (!inst) return;
+    _instances.delete(hostElementId);
+    inst.disposeCaret?.();
     // Spec 028 (M6) US5: cancel any pending ghost-text debounce so it can't fire requestGhost
     // on a destroyed view / disposed DotNetObjectReference, and supersede any in-flight response.
     if (inst.ghost) {
@@ -1921,8 +2194,4 @@ export function dispose(hostElementId) {
     if (host && host._akmlPeek) { host._akmlPeek.remove(); host._akmlPeek = null; }
     inst.disposeLintKeyboard?.();
     inst.view.destroy();
-    if (inst.dotNetRef && typeof inst.dotNetRef.dispose === 'function') {
-        inst.dotNetRef.dispose();
-    }
-    _instances.delete(hostElementId);
 }

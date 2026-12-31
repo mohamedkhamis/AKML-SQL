@@ -284,13 +284,14 @@ namespace AkmlSql.Core.Text
             return "N'" + value.Replace("'", "''") + "'";
         }
 
-        /// <summary>The kind of a column's values from its declared type, else its CLR hint. The name is matched with its
+        /// <summary>The kind of a column's values from its declared type, else its CLR hint; bytes by the hint first, which alone tells SQL
+        /// Server's geography from PostGIS's (UI test 2026-12-29, PO-1). The name is matched with its
         /// PostgreSQL suffix (<see cref="SqlTypeName.MatchName"/>): a <c>timestamp(3) without time zone</c> is text, not
         /// SQL Server's binary timestamp (review of the 2026-11-03 scan, W3).</summary>
         public static GridValueKind KindOf(SqlTypeName? type, int clrHint)
         {
             var name = type?.MatchName ?? string.Empty;
-            if (SqlTypeName.IsBinaryType(name)) return GridValueKind.Binary;
+            if (clrHint == ClrTypeHint.Binary || SqlTypeName.IsBinaryType(name)) return GridValueKind.Binary;
             switch (name)
             {
                 case "bit":
@@ -319,8 +320,6 @@ namespace AkmlSql.Core.Text
                 case ClrTypeHint.Decimal:
                 case ClrTypeHint.Bool:
                     return GridValueKind.Number;
-                case ClrTypeHint.Binary:
-                    return GridValueKind.Binary;
                 case ClrTypeHint.Variant:
                     return GridValueKind.Unknown;
                 default:

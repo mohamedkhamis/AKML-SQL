@@ -43,6 +43,20 @@ public sealed class SettingsCatalogConsistencyTests : IDisposable
         Assert.Null(cut.Find("[data-testid=settings-nav-queries]").GetAttribute("aria-disabled"));
     }
 
+    // UI test 2026-12-29, CD-5: "Skip to content" stopped at the page's title, and the list of sections came after it.
+    [Fact]
+    public void Skip_to_content_goes_past_the_list_of_sections_to_the_title_of_the_section()
+    {
+        foreach (var section in SettingsCatalog.Sections)
+            Assert.Equal(section.Title, Assert.Single(_host.Open($"settings/{section.Id}").FindAll("[data-skip-target]")).TextContent.Trim());
+
+        var cut = _host.Open("settings");
+        cut.Find("[data-testid=settings-filter]").Input("timeout");
+        Assert.Equal("Queries", cut.Find("[data-skip-target]").TextContent.Trim());
+        cut.Find("[data-testid=settings-filter]").Input("nothing has this name");
+        Assert.Empty(cut.FindAll("[data-skip-target]"));   // then the page's title has it
+    }
+
     [Fact]
     public void A_section_title_match_shows_its_tables_and_forms()
     {

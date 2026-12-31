@@ -25,7 +25,7 @@ public sealed class TeamStyleWriteRefusalTests : IDisposable
     {
         _root = Path.Combine(Path.GetTempPath(), "akml_team_refusal_" + Guid.NewGuid().ToString("N"));
         _builtInDir = Path.Combine(_root, "builtin");
-        _customDir = Path.Combine(_root, "custom");
+        _customDir = Path.Combine(_root, "O'Brien", "custom");   // a file error quotes the path in the same mark
         _teamDir = Path.Combine(_root, "team");
         Directory.CreateDirectory(_builtInDir);
         Directory.CreateDirectory(_customDir);
@@ -69,6 +69,30 @@ public sealed class TeamStyleWriteRefusalTests : IDisposable
         Assert.False(team.IsBuiltIn);
         Assert.Equal("builtIn", list.Profiles.Single(p => p.Name == "Default").Source);
         Assert.False(list.TeamFolderUnavailable);
+    }
+
+    // UI test 2026-12-29, SI-4: the import named the server's folder, with the internal id of the account in it, as the reason.
+    [Fact]
+    public void A_name_too_long_for_a_file_is_refused_in_words_and_no_message_names_the_folder()
+    {
+        ProfileSaveResponse Save(string name)
+        {
+            var profile = new FormattingProfile();
+            profile.Metadata.Name = name;
+            return _handler.HandleProfileSave(new ProfileSaveRequest { Name = name, ProfileJson = ProfileSerializer.Serialize(profile), CreateOnly = true });
+        }
+
+        Assert.True(Save(new string('a', 241)).Success);
+        Assert.Equal("A style name can have up to 241 characters.", Save(new string('a', 242)).ErrorMessage);
+        Assert.True(Save("Short").Success);
+        Assert.Equal("A style name can have up to 241 characters.",
+            _handler.HandleProfileRename(new ProfileRenameRequest { OldName = "Short", NewName = new string('b', 260) }).ErrorMessage);
+
+        // Any other file error keeps its words and the file's name.
+        Directory.CreateDirectory(Path.Combine(_customDir, "Blocked.akmlstyle.tmp"));
+        var blocked = Save("Blocked").ErrorMessage!;
+        Assert.Contains("Blocked.akmlstyle.tmp", blocked);
+        Assert.DoesNotContain(_root, blocked);
     }
 
     [Fact]

@@ -1,0 +1,185 @@
+@*
+    Spec 048 (T069, contracts/web-ui.md §10): the frame of every Administration page — the list of pages the user may open
+    on the left, the page on the right. Someone without the page's permission sees the refusal and the page itself is never
+    rendered, so it sends no request. The refusal (live QA QA-03) names the permission the page needs, keeps the list of the
+    Administration pages the user may open, and offers the Editor and the first of those pages. A first sign-in that lands
+    on a page the account cannot open goes to the Editor instead, with a notice saying why.
+    UI test 2026-12-29 (AD-51): the page loads its content from OnAvailable, raised when it is shown to someone who may open it
+    and again when a permission granted meanwhile replaces the refusal. The list of pages is in AdminLayout (AD-54).
+*@
+@using AkmlSql.Web.Services
+@using AkmlSql.Core.Team
+@using AkmlSql.Core.Ipc.Messages
+@implements IDisposable
+@inject IServiceProvider Services
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>@(Title is null ? "Administration" : $"{Title} — Administration") — AKML SQL</PageTitle>
+
+@if (!Allowed)
+{
+    var others = Admin.AdminPages.AllowedFor(_team).ToList();
+    <section @ref="_main" class="akml-admin-main akml-admin-refusal" aria-labelledby="admin-title" data-testid="admin-not-available">
+        <h1 class="akml-page-title" id="admin-title" tabindex="-1">@(Title ?? "Administration")</h1>
+        <p data-testid="admin-not-available-reason">@Reason</p>
+        @if (_team is { IsTeamOn: true })
+        {
+            <p class="akml-hint">Ask an administrator for it if you need this page.</p>
+        }
+        <div class="akml-page-actions">
+            <a class="akml-btn akml-btn--primary" href="editor" data-testid="admin-not-available-editor">Open the Editor</a>
+            @if (others.FirstOrDefault() is { } first)
+            {
+                <a class="akml-btn" href="@first.Href" data-testid="admin-not-available-first">Open @first.Title</a>
+            }
+        </div>
+    </section>
+}
+else
+{
+    <section @ref="_main" class="akml-admin-main" aria-labelledby="admin-title" data-testid="@($"admin-page-{PageId}")">
+        <h1 class="akml-page-title" id="admin-title" tabindex="-1">@Title</h1>
+        @if (_team?.HasPermission(TeamPermissions.TeamManage) == true && _backup is { LastFailureUtc: not null })
+        {
+            <p class="akml-field-error" role="alert" data-testid="admin-backup-failed">The last backup failed. @_backup.LastError <a href="admin/backups">Open Backups</a></p>
+        }
+        @ChildContent
+    </section>
+}
+
+<style>
+    .akml-admin-main { min-width: 0; }
+    .akml-admin-refusal { display: grid; gap: var(--akml-scalar-spacing-s); align-content: start; max-width: 72ch; }
+    .akml-admin-refusal p { margin: 0; }
+</style>
+
+@code {
+    /// <summary>The page's id in <see cref="Admin.AdminPages"/>; null for the bare /admin address.</summary>
+    [Parameter] public string? PageId { get; set; }
+
+    [Parameter] public string? Title { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>
+    /// The user may open the page: load its content here, not in the page's own OnInitialized. Raised once when the page opens
+    /// for someone who has the permission, and again each time a refusal gives way to the page; never while it is refused.
+    /// </summary>
+    [Parameter] public EventCallback OnAvailable { get; set; }
+
+    private ITeamAccount? _team;
+    private bool _available;
+    private bool _raising, _raiseAgain;
+    private bool _replaced;
+    private ElementReference _main;
+    private BackupStatusDto? _backup;
+    public void SetBackupStatus(BackupStatusDto status) { _backup = status; StateHasChanged(); }
+
+    private bool Allowed =>
+        _team is { IsTeamOn: true } && (PageId is null
+            ? _team.IsAdministrator
+            : Admin.AdminPages.AllowedFor(_team).Any(p => p.Id == PageId));
+
+    /// <summary>Why the page is refused, naming the permission it needs.</summary>
+    private RenderFragment Reason => builder =>
+    {
+        if (_team is not { IsTeamOn: true })
+        {
+            builder.AddContent(0, "Administration is part of Team mode, and Team mode is off on this AKML server.");
+            return;
+        }
+        if (Admin.AdminPages.Find(PageId) is { } page)
+        {
+            // "any administration permission" already has the word, and takes no article.
+            var one = page.Permissions.Count == 1;
+            builder.AddContent(1, $"{page.Title} needs {(one ? "the " : "")}");
+            builder.OpenElement(2, "strong");
+            builder.AddContent(3, Admin.AdminPages.PermissionText(page));
+            builder.CloseElement();
+            builder.AddContent(4, $"{(one ? " permission" : "")}, which your account does not have.");
+            return;
+        }
+        builder.AddContent(5, "Administration needs an administration permission, such as ");
+        builder.OpenElement(6, "strong");
+        builder.AddContent(7, TeamPermissions.Label(TeamPermissions.UsersManage));
+        builder.CloseElement();
+        builder.AddContent(8, ". Your account has none.");
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _team = Services.GetService(typeof(ITeamAccount)) as ITeamAccount;
+        if (_team != null) _team.Changed += OnChanged;
+        if (LeaveForEditorOnFirstSignIn()) return;
+        _available = Allowed;
+        await Task.WhenAll(_available ? RaiseAvailableAsync() : Task.CompletedTask, RefreshBackupAsync());
+    }
+
+    /// <summary>One load at a time: a permission taken and granted again during a load loads once more after it.</summary>
+    private async Task RaiseAvailableAsync()
+    {
+        _raiseAgain = true;
+        if (_raising) return;
+        _raising = true;
+        try
+        {
+            while (_raiseAgain && Allowed)
+            {
+                _raiseAgain = false;
+                await OnAvailable.InvokeAsync();
+            }
+        }
+        finally { _raising = false; }
+    }
+
+    /// <summary>
+    /// A first sign-in followed a link to a page this account cannot open (an administrator shared the wrong address, say):
+    /// open the Editor rather than a refusal, and say why in the notification area (a polite live region).
+    /// </summary>
+    private bool LeaveForEditorOnFirstSignIn()
+    {
+        if (Allowed || _team is not { IsTeamOn: true, ShowFirstSignInNotice: true }) return false;
+        var where = Title is null ? "Administration" : $"Administration › {Title}";
+        (Services.GetService(typeof(INotificationService)) as INotificationService)?.Notify(
+            $"Your account can't open {where}, so the Editor opened instead.", NotificationKind.Info, TimeSpan.FromSeconds(10));
+        Nav.NavigateTo("editor", replace: true);
+        return true;
+    }
+
+    private async Task RefreshBackupAsync()
+    {
+        _backup = null;
+        if (Allowed && _team?.HasPermission(TeamPermissions.TeamManage) == true && Services.GetService(typeof(ITeamAdminClient)) is ITeamAdminClient admin)
+            _backup = (await admin.BackupsAsync(new())).Status;
+    }
+    private void OnChanged() => _ = InvokeAsync(async () =>
+    {
+        var was = _available;
+        _available = Allowed;
+        _replaced |= was != _available;
+        // Raised before the page is drawn again, so that it can leave out what was open when the permission went (a dialog).
+        var available = _available && !was ? RaiseAvailableAsync() : Task.CompletedTask;
+        StateHasChanged();
+        await Task.WhenAll(available, RefreshBackupAsync());
+        StateHasChanged();
+    });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_replaced) return;
+        _replaced = false;
+        // The control that had the focus went with the refusal (or with the page): the title takes it, so the change is read out.
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await ui.InvokeVoidAsync("focusIfLost", _main, "#admin-title");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    public void Dispose()
+    {
+        if (_team != null) _team.Changed -= OnChanged;
+    }
+}

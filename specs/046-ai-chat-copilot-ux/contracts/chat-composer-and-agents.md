@@ -31,8 +31,8 @@ Send (`ToolTip` in WPF, `title` in HTML), recomputed on text change, send state 
 |-------|------|
 | sendable | `Send (Ctrl+Enter)` |
 | empty composer | `Type a question first` |
-| answer in flight | `Wait for the answer to finish` |
-| no usable agent | SSMS `No AI agent can answer yet — add one in Options`; web `No AI agent can answer yet — add one in Settings` |
+| answer in flight | SSMS `Wait for the answer to finish`; web: the button is **Stop**, `Stop the answer (Esc)` |
+| no usable agent | SSMS `No AI agent can answer yet — add one in Options`; web: no composer, the block of Part 6 says why |
 
 Placeholder: SSMS `Ask about this database…   (Enter or Ctrl+Enter sends · Shift+Enter for a new line)`;
 web `Ask anything about your SQL…   (Enter or Ctrl+Enter sends · Shift+Enter for a new line)`.
@@ -52,6 +52,23 @@ Every control has a tooltip and an accessible name (FR-013):
 
 While an answer is in flight the working state reads `Asking {AgentLabel}…` (SSMS replaces
 `Thinking...`; web replaces `Thinking…`).
+
+**As built after the UI test of 2026-12-29 (AI-7, web).** While an answer runs, Send is **Stop** (the same button,
+`data-testid="chat-send"`) and Escape in the composer does the same. What arrived stays, marked incomplete; before the
+first word the question goes back to the box; `chat-stopped` says so. The box is read-only and Send is `aria-disabled`
+when it cannot send, so neither drops the focus. Actions has `ai-stop` and `ai-stopped`, and its buttons are
+`aria-disabled` while an answer runs.
+
+Escape works from anywhere in the panel, also after a click in an answer: the panels and the chat log are focusable by script and mouse
+(`tabindex="-1"`). Escape in the agent list only closes the list. Leaving Chat (the Actions tab, another page) stops the answer
+as Stop does and saves it at once: what arrived as a stopped turn, or, before the first word, the question as
+`ChatConversation.Draft`, which goes back to the box. A stored conversation opens at its end. After 60 seconds without a word
+both tabs say so (`chat-silent`, `ai-silent`; `Services/AiSilence.cs`); the call goes on.
+
+**As built after the UI test of 2026-12-29 (AI-17, web).** **Retry** sends the question that is in the box when it is not
+the one that failed; the failed turn stays. With an empty box, or the same text, it repeats the failed question in place.
+Its tooltip says which. A Retry that ends before its first word (Stop, a failure) leaves the answer it was to replace as it was, with
+its Retry. A starter question is sent without passing through the box, which keeps what is typed there.
 
 ## Part 3 — Agent label
 
@@ -107,15 +124,43 @@ No keyboard shortcut is bound; the control is reachable by Tab. Accessible name 
 
 **Web** (`AiAgentSelector.razor`, in the chat composer footer):
 
-- Source `IAiKeyVault.ListAsync()`; usable = `Enabled && (HasKey || !AiAgentResolver.RequiresApiKey(ProviderId))`.
+- Source `IAiKeyVault.ListAsync()`; usable = `AiAgentState.Usable`: on, of a service the browser can call (not OpenAI or Azure OpenAI, CA-3), with the key its service
+  needs (`AiProviders.KeyRequired(ProviderId, Endpoint)`, the rule of Settings), and on this computer while Fully local is on.
 - `<select aria-label="Answering agent" data-testid="chat-agent-select">` of labels (Part 3),
   selected = `IAiPreference.GetActiveAsync()`, final option `Manage agents…` (navigates to
   `settings/ai-assistance` without changing the selection).
 - Change → `IAiPreference.SetActiveAsync(id)` (the shared active agent — all web AI actions
-  follow, per spec Assumptions) → the panel re-reads `_hasProvider` and adds the FR-034 line as a
+  follow, per spec Assumptions) → the panel reads `AiAgentState` again and adds the FR-034 line as a
   non-persisted notice.
-- When no usable agent exists the selector shows only `Manage agents…` and the existing
-  "No AI provider configured" state stays.
+- When no usable agent exists the selector shows only `Manage agents…` and the panel shows its
+  empty state. UI review 2026-12-03 (IT8, TH10): both tabs (Actions and Chat) show the same centred
+  "No AI agent configured" block, with an underlined "Add one in Settings" link
+  (`data-testid="chat-no-agent"` in Chat); it was "No AI provider configured" in Actions and a one-line
+  orange notice in Chat. The title now depends on why no agent can answer: see the table below.
+
+**As built after the UI test of 2026-12-29 (AI-8, web).** Both tabs read the agent and the privacy mode again before each question,
+because another tab of the browser may have changed them: the block below then takes the place of the box or the buttons, gets the
+focus, and Chat keeps the question. A feature that is set to Fully local by itself says so, without Retry
+(`AiAgentState.NotLocalText`). A call for an agent that is gone fails with `AiAgentGoneException`, never with the CORS sentence.
+
+**As built after the UI test of 2026-12-29 (AI-14, AI-8, web).** `Services/AiAgentState.cs` is the one reading of the agents
+for both tabs and the selector; `Shared/AiNoAgent.razor` is the block both tabs show (`chat-no-agent`, `ai-empty`) while the
+active agent cannot answer. Its title gives the reason, its link goes to Settings:
+
+| State | Title |
+|---|---|
+| no agent saved | `No AI agent configured` |
+| none active, Fully local is the global mode (or Chat's), and an agent that is not on this computer exists | `Fully local is on` |
+| the active agent (or the only one) is off | `{name} is turned off` |
+| the active agent (or the only one) is of a service the browser cannot call (OpenAI, Azure OpenAI; CA-3) | `{name} can't be used directly from the browser` |
+| the active agent (or the only one) lacks the key its service needs, as after an import | `{name} has no API key` |
+| none active otherwise | `No AI agent is active` |
+
+In Chat the block holds the selector when another agent can answer; it starts with `Choose an agent…` while the active agent is
+not listed. The label names the service of a custom endpoint: `Fast one · Groq · llama-3.3` (`AiAgentLabel.FormatService`); SSMS
+labels are unchanged. The client refuses a call without a needed key before anything is sent (`AiAgentNeedsKeyException`), and a 401
+to a request without a key says that a key is needed, not that one was rejected. "On this computer" is Ollama, LM Studio or a custom
+endpoint on a loopback host.
 
 ## Part 7 — Acceptance mapping
 

@@ -8,11 +8,17 @@ namespace AkmlSql.Engine.Transports;
 /// <summary>Read-only public bundle on the bridge listener; private state is never in its manifest.</summary>
 internal sealed class StaticWebResponder
 {
+    /// <summary>
+    /// The page's policy; equal to web-iis-setup.ps1's (StaticWebResponderCspTests). connect-src: the bridge sockets, then
+    /// the AI providers the browser calls directly. Since 2026-12 that is any https server (the agent templates — Groq,
+    /// OpenRouter, DeepSeek… — and the Custom provider, whose server the user names) and plain http on this computer only,
+    /// as the app itself allows (AiProviders.IsCustomOriginAllowed). The provider list it replaces blocked every template
+    /// before it left the page ("Could not reach the provider"). <c>wss:</c> already admitted any TLS host.
+    /// </summary>
     public const string ContentSecurityPolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; " +
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' " +
         "ws://127.0.0.1:* wss://127.0.0.1:* ws://localhost:* wss://localhost:* wss: " +
-        "https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com " +
-        "https://*.openai.azure.com http://localhost:11434 http://127.0.0.1:11434 http://localhost:1234 http://127.0.0.1:1234;";
+        "https: http://localhost:* http://127.0.0.1:*;";
 
     private static readonly IReadOnlyDictionary<string, string> ContentTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {

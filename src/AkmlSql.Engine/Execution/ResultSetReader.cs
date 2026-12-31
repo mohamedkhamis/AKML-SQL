@@ -27,7 +27,7 @@ namespace AkmlSql.Engine.Execution
         private const long ByteBudget = 15L * 1024 * 1024;
 
         // Binary cells larger than this are replaced with a "[binary N bytes]" indicator on the wire.
-        private const int BlobIndicatorThreshold = 64 * 1024;
+        internal const int BlobIndicatorThreshold = (int)AkmlSql.Core.Text.EngineCutIndicator.LongestWholeValue;
 
         private readonly DatabaseCache? _dbCache;
         private readonly Func<string?>? _currentDatabase;
@@ -187,6 +187,7 @@ namespace AkmlSql.Engine.Execution
 
             set.Rows = rows.ToArray();
             set.Truncated = truncated;
+            set.CutBySize = truncated && rows.Count < maxRows;
             set.RowsOmitted = omitted;
             return set;
         }
@@ -223,12 +224,17 @@ namespace AkmlSql.Engine.Execution
         /// <summary>Spec 041 (N2): SqlClient's 255 "not applicable" precision/scale sentinel becomes null.</summary>
         internal static int? ApplicableNumeric(int? value) => value is int v && v != 255 ? v : null;
 
+        /// <summary>A cell as a result set carries it — a very large value as its size indicator — for a row read back after a
+        /// write (code review of PR #262), so the grid holds the same text a run would have given it.</summary>
+        internal static string? EncodeCellAsFetched(SqlDataReader reader, int ordinal) =>
+            EncodeCell(reader, ordinal, ResolveSqlDbType(reader, ordinal));
+
         private static string? EncodeCell(SqlDataReader reader, int ordinal, SqlDbType sqlDbType)
         {
             if (reader.IsDBNull(ordinal)) return null;
 
             // Large BINARY → "[binary N bytes]" indicator (DoS / frame-cap protection).
-            if (sqlDbType is SqlDbType.VarBinary or SqlDbType.Binary or SqlDbType.Image or SqlDbType.Timestamp)
+            if (sqlDbType is SqlDbType.VarBinary or SqlDbType.Binary or SqlDbType.Image or SqlDbType.Timestamp or SqlDbType.Udt)
             {
                 long len = reader.GetBytes(ordinal, 0, null, 0, 0);
                 if (len > BlobIndicatorThreshold)
@@ -251,7 +257,9 @@ namespace AkmlSql.Engine.Execution
                 }
             }
 
-            var value = reader.GetValue(ordinal);
+            // UI test 2026-12-29, PO-1: GetValue wants the .NET type of a CLR column, whose assembly the engine does not ship. Its
+            // bytes are what SSMS shows.
+            var value = sqlDbType == SqlDbType.Udt ? reader.GetSqlBytes(ordinal).Value : reader.GetValue(ordinal);
             var encoded = SqlScalarEncoder.Encode(value);
             // Backstop: any encoded cell that is still oversized (e.g. an xml cell GetChars couldn't
             // size, or a sql_variant holding a huge string) is replaced with the same indicator.
@@ -364,6 +372,12 @@ namespace AkmlSql.Engine.Execution
 
                 set.Provenance = prov;
                 set.IsEditable = editable;
+                // Live QA cycle 2 (L3): a result read from a table that still can't be edited says why, in PostgreSQL's words; a
+                // computed result (SELECT 1) says nothing, as before.
+                set.ReadOnlyReason = editable || !anyRealBaseTable ? null
+                    : multipleBaseTables ? AkmlSql.Engine.PostgreSql.PgReadOnlyReasons.ManyTables
+                    : !anyKey ? NoKeyReason
+                    : null;
                 set.BaseCatalog = baseCatalog;
                 set.BaseSchema = baseSchema;
                 set.BaseTable = baseTable;
@@ -376,6 +390,9 @@ namespace AkmlSql.Engine.Execution
                 set.IsEditable = false;
             }
         }
+
+        /// <summary>Live QA cycle 2 (L3): a SQL Server table (or a result of it) without a primary key or unique index among its columns.</summary>
+        internal const string NoKeyReason = "The result has no primary key or unique column, so a row cannot be identified.";
 
         /// <summary>The schema of <paramref name="catalog"/>; the fixed cache for a single-database reader.</summary>
         private DatabaseCache? SchemaFor(string? catalog)
@@ -444,6 +461,8 @@ namespace AkmlSql.Engine.Execution
         {
             try
             {
+                // hierarchyid, geography, geometry and the CLR types of a database are the ones with a name of three parts.
+                if (reader.GetDataTypeName(ordinal).Contains('.')) return SqlDbType.Udt;
                 // SqlDataReader.GetProviderSpecificFieldType / GetFieldType give the CLR type; the most
                 // reliable SqlDbType source is the schema's ProviderType. Fall back to CLR-type inference.
                 var clr = reader.GetFieldType(ordinal);
@@ -457,8 +476,15 @@ namespace AkmlSql.Engine.Execution
 
         private static string SafeDataTypeName(SqlDataReader reader, int ordinal)
         {
-            try { return reader.GetDataTypeName(ordinal); }
+            try { return SystemTypeName(reader.GetDataTypeName(ordinal)); }
             catch { return "sql_variant"; }
+        }
+
+        /// <summary>SqlClient names a CLR type with its database and schema; the system ones read as in SSMS: hierarchyid.</summary>
+        private static string SystemTypeName(string name)
+        {
+            int sys = name.LastIndexOf(".sys.", StringComparison.OrdinalIgnoreCase);
+            return sys < 0 ? name : name.Substring(sys + ".sys.".Length);
         }
 
         /// <summary>Spec 041 (R10) — the declared type (<c>nvarchar(50)</c>, <c>decimal(10,2)</c>,
@@ -470,7 +496,7 @@ namespace AkmlSql.Engine.Execution
             try
             {
                 var col = cols[ordinal];
-                var declared = SqlTypeName.Format(string.IsNullOrEmpty(col.DataTypeName) ? bare : col.DataTypeName,
+                var declared = SqlTypeName.Format(string.IsNullOrEmpty(col.DataTypeName) ? bare : SystemTypeName(col.DataTypeName),
                     col.ColumnSize, col.NumericPrecision, col.NumericScale);
                 return string.IsNullOrEmpty(declared) ? bare : declared;
             }

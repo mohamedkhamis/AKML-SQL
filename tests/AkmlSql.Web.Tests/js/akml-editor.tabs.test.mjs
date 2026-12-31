@@ -85,7 +85,7 @@ function fakeInstance(reports) {
         state: make(''),
         scrollDOM: { scrollTop: 0, scrollLeft: 0 },
         setState(s) { this.state = s; },
-        dispatch() { /* compartment reconfiguration only */ },
+        dispatch(spec) { if (spec.changes) this.state = this.state.update(spec).state; /* else compartment reconfiguration only */ },
     };
     return {
         view, cm, extensions, tabs: new Map(), currentTab: null, kind: 'sqlserver',
@@ -106,6 +106,43 @@ test("showing a tab reports that tab's caret, so the status bar never keeps the 
     showTab(inst, 'tab-a', null, 'sqlserver');
     assert.deepEqual(reports.at(-1), { line: 2, column: 10 }, 'back on tab-a the caret is where it was left');
     assert.equal(reports.length, 3);
+});
+
+// UI test 2026-12-29, RT-1: the first letters typed after the page appeared were gone: the page had not read its query tabs yet.
+test('what was typed before the first tab was there is the text of that tab, with its caret and its undo', () => {
+    const texts = [], inst = fakeInstance([]);
+    inst.reportText = (text, tab) => texts.push([text, tab]);
+    inst.view.state = type(make(''), 'SEL');
+    inst.view.state = inst.view.state.update({ selection: { anchor: 3 } }).state;
+
+    showTab(inst, 'tab-a', '', 'sqlserver');
+
+    assert.equal(inst.view.state.doc.toString(), 'SEL');
+    assert.equal(inst.view.state.selection.main.head, 3);
+    assert.equal(undo(inst.view.state).doc.toString(), '');
+    assert.deepEqual(texts, [['SEL', 'tab-a']], 'the page is told whose text it is');
+    showTab(inst, 'tab-b', '', 'sqlserver');
+    assert.equal(inst.view.state.doc.toString(), '', 'only the first tab takes it');
+    showTab(inst, 'tab-a', null, 'sqlserver');
+    assert.equal(inst.view.state.doc.toString(), 'SEL');
+    assert.equal(texts.length, 1);
+});
+
+test('letters typed too early stand in front of a kept text, and a closed tab leaves nothing to the next one', () => {
+    const restored = fakeInstance([]);
+    restored.view.state = type(make(''), 'x');
+    showTab(restored, 'tab-a', 'SELECT 1', 'sqlserver');
+    assert.equal(restored.view.state.doc.toString(), 'xSELECT 1');
+    assert.equal(restored.view.state.selection.main.head, 1, 'the next letter goes behind them');
+    assert.equal(undo(restored.view.state).doc.toString(), 'SELECT 1');
+    showTab(restored, 'tab-b', 'SELECT 2', 'sqlserver');
+    assert.equal(restored.view.state.doc.toString(), 'SELECT 2', 'only the first tab takes them');
+
+    const closed = fakeInstance([]);
+    showTab(closed, 'tab-a', 'DROP TABLE t', 'sqlserver');
+    closed.currentTab = null;   // closeTab
+    showTab(closed, 'tab-b', '', 'sqlserver');
+    assert.equal(closed.view.state.doc.toString(), '');
 });
 
 test('showing the tab that is already shown reports nothing', () => {

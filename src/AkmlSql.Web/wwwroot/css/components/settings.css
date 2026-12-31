@@ -55,9 +55,13 @@
 [data-akml-theme="high-contrast"] .akml-settings-nav-link[aria-current="page"] .akml-settings-nav-count { color: var(--akml-text-onaccent); }
 [data-akml-theme="high-contrast"] .akml-settings-nav-link[aria-current="page"] { box-shadow: none; }
 
-.akml-settings-nav-link[aria-disabled="true"] {
+/* A section without a match, also under the pointer. Its handler ignores the press. */
+.akml-settings-nav-link[aria-disabled="true"],
+[data-akml-theme="high-contrast"] .akml-settings-nav-link[aria-disabled="true"]:hover {
     color: var(--akml-text-disabled);
-    pointer-events: none;
+    background-color: transparent;
+    text-decoration: none;
+    cursor: default;
 }
 
 .akml-settings-nav-count {
@@ -112,6 +116,9 @@
 }
 
 .akml-settings-status { color: var(--akml-text-secondary); font-size: var(--akml-type-chrome-size); }
+.akml-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-xs); }
+/* A name or server without spaces breaks inside its column instead of pushing the buttons off the page. */
+.akml-settings-typed { min-width: 9em; overflow-wrap: anywhere; }
 .akml-settings-badge {
     display: inline-block;
     padding: 0 var(--akml-scalar-spacing-xs);
@@ -166,7 +173,8 @@
 }
 .akml-agents__item:focus-visible { outline: 2px solid var(--akml-border-focus); outline-offset: -2px; }
 .akml-agents__item.is-off .akml-agents__name { color: var(--akml-text-secondary); font-weight: 400; }
-.akml-agents__name { grid-column: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The whole name (40 characters at most): cut off, "… (copy)" and "… (copy 2)" read the same (UI test 2026-12-29, AI-18). */
+.akml-agents__name { grid-column: 1; font-weight: 600; overflow-wrap: anywhere; }
 .akml-agents__meta {
     grid-column: 1;
     color: var(--akml-text-secondary);
@@ -201,6 +209,30 @@
 .akml-pill--warn { color: var(--akml-statustext-warning); }
 .akml-pill--neutral { color: var(--akml-text-secondary); }
 .akml-pill--active { color: var(--akml-text-link); font-weight: 600; }
+/* UI review 2026-12-03 (PS2/TH2): on the hover and selection fill the secondary text and the link blue read 4.04:1 and
+   4.07:1 in dark, so the meta line and the quiet pills take the primary text colour there. So does the red pill under the
+   pointer, 3.74:1 (UI test 2026-12-29, PO-3); green and orange read on it. */
+.akml-agents__item:hover .akml-agents__meta,
+.akml-agents__item[aria-current="true"] .akml-agents__meta,
+.akml-agents__item:hover .akml-pill--neutral,
+.akml-agents__item[aria-current="true"] .akml-pill--neutral,
+.akml-agents__item:hover .akml-pill--active,
+.akml-agents__item[aria-current="true"] .akml-pill--active,
+.akml-agents__item:hover .akml-pill--failed { color: var(--akml-text-primary); }
+/* The same in a table row, and every pill on the blue of a selected one. "inherit", not a token: this is as strong as
+   high contrast's "tr:hover *" in shell.css, and comes after it. */
+.akml-table tbody tr:hover .akml-pill--neutral,
+.akml-table tbody tr:hover .akml-pill--active,
+.akml-table tbody tr:hover .akml-pill--failed,
+.akml-table tbody tr.is-selected .akml-pill,
+.akml-table tbody tr[aria-selected="true"] .akml-pill { color: inherit; }
+/* UI review 2026-12-03 (PS2): high contrast fills hover and selection with CanvasText, so the agent's name, meta line and
+   pills invert, as the section list above does (they were black on black, the meta line 4.06:1). */
+[data-akml-theme="high-contrast"] .akml-agents__item:hover,
+[data-akml-theme="high-contrast"] .akml-agents__item[aria-current="true"],
+[data-akml-theme="high-contrast"] .akml-agents__item:hover *,
+[data-akml-theme="high-contrast"] .akml-agents__item[aria-current="true"] * { color: var(--akml-text-onaccent); }
+[data-akml-theme="high-contrast"] .akml-agents__item[aria-current="true"] { box-shadow: none; }
 
 .akml-agents__detail {
     display: flex;
@@ -229,6 +261,52 @@
 
 .akml-ai-form { display: flex; flex-direction: column; gap: var(--akml-scalar-spacing-s); }
 .akml-ai-form .akml-field { margin-bottom: 0; }
+.akml-ai-form .akml-select[aria-invalid="true"] { border-color: var(--akml-status-danger); }
+
+/* 2026-12: Add starts from a template — chips grouped by kind; the picked one is outlined in the accent colour. */
+.akml-agents__templates {
+    display: flex;
+    flex-direction: column;
+    gap: var(--akml-scalar-spacing-xs);
+    margin: 0;
+    padding: var(--akml-scalar-spacing-s);
+    border: 1px solid var(--akml-border-subtle);
+    border-radius: var(--akml-scalar-radius-s);
+}
+.akml-agents__templates legend { padding: 0 var(--akml-scalar-spacing-xs); font-weight: 600; }
+.akml-agents__template-group { display: grid; grid-template-columns: 11em minmax(0, 1fr); align-items: baseline; gap: var(--akml-scalar-spacing-s); }
+.akml-agents__template-group-name { color: var(--akml-text-secondary); font-size: var(--akml-type-chrome-size); }
+.akml-agents__template-chips { display: flex; flex-wrap: wrap; gap: var(--akml-scalar-spacing-xs); }
+.akml-agents__template {
+    padding: 2px var(--akml-scalar-spacing-s);
+    border: 1px solid var(--akml-border-control);
+    border-radius: var(--akml-scalar-radius-pill);
+    background-color: var(--akml-surface-panel);
+    color: var(--akml-text-primary);
+    font: inherit;
+    font-size: var(--akml-type-chrome-size);
+    cursor: pointer;
+}
+.akml-agents__template:hover { background-color: var(--akml-surface-hover); }
+.akml-agents__template:focus-visible { outline: 2px solid var(--akml-border-focus); outline-offset: 1px; }
+.akml-agents__template.is-on {
+    border-color: var(--akml-accent-primary);
+    box-shadow: inset 0 0 0 1px var(--akml-accent-primary);
+    background-color: var(--akml-surface-selection);
+    font-weight: 600;
+}
+.akml-agents__template-note { font-weight: 400; }
+/* High contrast fills both with CanvasText, so the name inverts as the agent list above does (UI test 2026-12-29, AI-2). */
+[data-akml-theme="high-contrast"] .akml-agents__template:hover,
+[data-akml-theme="high-contrast"] .akml-agents__template.is-on,
+[data-akml-theme="high-contrast"] .akml-agents__template:hover *,
+[data-akml-theme="high-contrast"] .akml-agents__template.is-on * { color: var(--akml-text-onaccent); }
+
+/* The key box with its Show / Hide button; the stored key shown in the details. */
+.akml-agents__key-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--akml-scalar-spacing-s); }
+.akml-agents__key-help { margin: 0; }
+.akml-agents__key { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--akml-scalar-spacing-xs); }
+.akml-agents__key-value { overflow-wrap: anywhere; user-select: all; }
 .akml-agents__row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--akml-scalar-spacing-m); }
 .akml-agents__test {
     display: flex;
@@ -240,6 +318,9 @@
     border-left: 3px solid var(--akml-accent-primary);
     border-radius: var(--akml-scalar-radius-s);
 }
+/* The hint and the result share one place beside the button, with room for two lines: Save stays where it is when one replaces the
+   other. It moved between the press and the release of the mouse, and the click was lost (UI test 2026-12-29, AI-4). */
+.akml-agents__test > span { flex: 1 1 12em; min-width: 0; min-height: 2lh; margin: 0; display: flex; align-items: center; overflow-wrap: anywhere; }
 
 @media (max-width: 900px) {
     .akml-agents { grid-template-columns: minmax(0, 1fr); }
@@ -248,4 +329,5 @@
 }
 @media (max-width: 600px) {
     .akml-agents__row { grid-template-columns: minmax(0, 1fr); }
+    .akml-agents__template-group { grid-template-columns: minmax(0, 1fr); }
 }

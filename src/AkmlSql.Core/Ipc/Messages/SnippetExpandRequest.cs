@@ -3,7 +3,7 @@ using MessagePack;
 namespace AkmlSql.Core.Ipc.Messages
 {
     [MessagePackObject]
-    public class SnippetExpandRequest
+    public class SnippetExpandRequest : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;
@@ -25,5 +25,10 @@ namespace AkmlSql.Core.Ipc.Messages
 
         [Key(6)]
         public string ClipboardText { get; set; } = string.Empty;
+
+        /// <summary>The snippet to expand when the caller knows which one; two snippets can share a shortcode
+        /// (UI test 2026-12-29, SN-1). Empty: the first one with <see cref="Shortcode"/>.</summary>
+        [Key(7)]
+        public string SnippetId { get; set; } = string.Empty;
     }
 }

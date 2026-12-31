@@ -7,6 +7,7 @@
 @using AkmlSql.Engine.Analysis
 @using AkmlSql.Core.Ipc.Messages
 @using Microsoft.Extensions.DependencyInjection
+@implements IDisposable
 @inject IAnalysisSettingsStore Store
 @inject INotificationService Notifications
 @inject IServiceProvider Services
@@ -42,13 +43,13 @@
         }
         else
         {
-            <ul class="akml-settings-rules">
+            <ul class="akml-settings-rules" @onkeydown="_press.Keys">
                 @foreach (var (id, _) in Suppressed)
                 {
                     <li data-testid="@($"suppressed-rule-{id}")" data-kind="@KindKey(id)">
                         <strong>@id</strong> @RuleName(id)
                         <button type="button" class="akml-btn akml-btn--ghost" data-testid="@($"suppressed-rule-undo-{id}")"
-                                aria-label="@($"Undo: bring {id} back")" @onclick="@(() => UndoAsync(id))">Undo</button>
+                                aria-label="@($"Undo: bring {id} back")" @onclick="@(e => UndoAsync(id, e))">Undo</button>
                     </li>
                 }
                 @foreach (var (id, severity) in Remapped)
@@ -100,6 +101,7 @@
 
 @code {
     private WebAnalysisSettings _settings = new();
+    private readonly Admin.OnePress _press = new();
     private IReadOnlyList<AnalysisRuleInfoDto> _pgRules = Array.Empty<AnalysisRuleInfoDto>();
 
     private const string SqlServerKey = "sqlserver";
@@ -190,6 +192,7 @@
     {
         await Store.ReloadAsync();
         _settings = await Store.GetAsync();
+        Store.Changed += OnChanged;
 
         // The PostgreSQL rules live in the engine; a page without one shows the T-SQL rules and says why the rest is missing.
         var engine = Services.GetService<IPostgresAnalysisEngine>();
@@ -200,44 +203,45 @@
         }
     }
 
-    private async Task SaveAsync(string message)
+    // UI test 2026-12-29, ST-1: settings taken over from the account show here.
+    private void OnChanged() => _ = InvokeAsync(async () => { _settings = await Store.GetAsync(); StateHasChanged(); });
+
+    public void Dispose() => Store.Changed -= OnChanged;
+
+    private async Task SaveAsync(Action<WebAnalysisSettings> change, string message)
     {
-        await Store.SetAsync(_settings);
+        await Store.UpdateAsync(change);   // what the page shows may be older than what another window or the account has (CA-2)
+        _settings = await Store.GetAsync();
         Notifications.Notify(message, NotificationKind.Success);
     }
 
     private Task OnEnabledAsync(ChangeEventArgs e)
     {
-        _settings.Enabled = e.Value is bool b && b;
-        return SaveAsync(_settings.Enabled ? "Code analysis is on." : "Code analysis is off.");
+        bool on = e.Value is bool b && b;
+        return SaveAsync(s => s.Enabled = on, on ? "Code analysis is on." : "Code analysis is off.");
     }
 
     private Task OnAutoAnalyseAsync(ChangeEventArgs e)
     {
-        _settings.AutoAnalyseOnFormat = e.Value is bool b && b;
-        return SaveAsync(_settings.AutoAnalyseOnFormat ? "Format SQL re-analyses." : "Format SQL no longer re-analyses.");
+        bool on = e.Value is bool b && b;
+        return SaveAsync(s => s.AutoAnalyseOnFormat = on, on ? "Format SQL re-analyses." : "Format SQL no longer re-analyses.");
     }
 
     private Task OnAdvisoryDisplayAsync(ChangeEventArgs e)
     {
-        _settings.AdvisoryDisplay = string.Equals(e.Value as string, WebAnalysisSettings.Underline, StringComparison.Ordinal)
-            ? WebAnalysisSettings.Underline
-            : WebAnalysisSettings.MarkerOnly;
-        return SaveAsync(_settings.AdvisoryDisplay == WebAnalysisSettings.Underline
+        bool underline = string.Equals(e.Value as string, WebAnalysisSettings.Underline, StringComparison.Ordinal);
+        return SaveAsync(s => s.AdvisoryDisplay = underline ? WebAnalysisSettings.Underline : WebAnalysisSettings.MarkerOnly, underline
             ? "Advisory findings are underlined in the text."
             : "Advisory findings show as a margin marker only.");
     }
 
     private Task OnFilterAsync(ChangeEventArgs e, Action<ProblemsFilter, bool> set)
     {
-        set(_settings.ProblemsFilter, e.Value is bool b && b);
-        return SaveAsync("Default Problems filters saved.");
+        bool on = e.Value is bool b && b;
+        return SaveAsync(s => set(s.ProblemsFilter, on), "Default Problems filters saved.");
     }
 
-    /// <summary>Undo removes the key exactly as stored (R48).</summary>
-    private Task UndoAsync(string id)
-    {
-        _settings.RuleOverrides.Remove(id);
-        return SaveAsync($"{id} is back.");
-    }
+    /// <summary>Undo removes the key exactly as stored (R48). The second click of a double click does not bring the next rule back too.</summary>
+    private Task UndoAsync(string id, MouseEventArgs click) =>
+        _press.IsRest(click) ? Task.CompletedTask : SaveAsync(s => s.RuleOverrides.Remove(id), $"{id} is back.");
 }

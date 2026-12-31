@@ -13,7 +13,8 @@ contracts in [contracts/web-ui.md](./contracts/web-ui.md); tokens and settings i
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| Id | string (guid "N") | stable for the tab's life; the IndexedDB key suffix; the results pane id prefix |
+| Id | string (guid "N") | stable for the tab's life; the results pane id prefix |
+| StoredId | string (guid "N") | the IndexedDB key suffix, the id in the tab set and in the leases; the same as Id until another window changed or closed the record (UI test of 2026-12-29, CX-3; §5) |
 | Name | string | `SQLQuery{n}` or the saved / opened file name (`EditorDocument.SanitizeFileName`) |
 | IsDefaultName | bool (derived) | `EditorDocument.IsDefaultName(Name)` |
 | IsModified | bool | text ≠ baseline; a programmatic set-text moves the baseline first (spec 041 rule) |
@@ -30,7 +31,7 @@ contracts in [contracts/web-ui.md](./contracts/web-ui.md); tokens and settings i
 | RunStartedAt | DateTimeOffset? | the pane's running clock |
 | ResultReceivedAt | DateTimeOffset? | as today |
 | CursorOffset | int | persisted; restored into the editor state |
-| AutorunPending | bool | set by History's Re-execute; consumed once, after the tab is connected — only while the tab still holds exactly the query History sent (an edit cancels it) and only in the page that set it (a reload drops it: it never runs a query the user did not see start) |
+| AutorunPending | bool | set by History's Re-execute; consumed once, after the tab is connected — only while the tab still holds exactly the query History sent (an edit cancels it) and only in the page that set it (a reload drops it: it never runs a query the user did not see start). Since the UI test of 2026-12-29 (GR-1) also only on the entry's server and database (`AutorunPlace`, not persisted) |
 | AutorunSql | string? | runtime only: the query History sent |
 | AutorunKind | int? | the kind of server the entry ran on (a connection of another kind never runs it); written with the record like AutorunPending, and dropped with it on restore |
 | ImportedFromKey | string? | persisted: the history key of an older build's single document this tab was brought back from; a later copy of it updates this tab instead of adding another |
@@ -143,10 +144,56 @@ Write rules: a tab record is written by the per-key debounce (500 ms, one pendin
 key**) on text change, name change, modified change, cursor change and binding change; the set
 record is written at once on create, close, reorder and activation. `FlushAsync` flushes every
 pending key on page dispose. `RestoreAsync` for a key returns its pending record when one is
-waiting (today's rule, per key). A tab save whose id is no longer in the set record is a no-op
-(a debounced write must not resurrect a tab closed in another window). (Review of US1: the set is
+waiting (today's rule, per key). A tab save whose id is no longer in the set record does not write that record
+(a debounced write must not resurrect a tab closed in another window; what was typed since goes on as below, CX-3). (Review of US1: the set is
 written read-modify-write, merging what other windows added or closed; the user's Disconnect is
 written at once, not after the debounce.)
+
+As built after the UI test of 2026-12-29 (CN-11): a write counts as done when its transaction has
+ended. One that fails (the browser's storage is full) is kept in memory and tried again with the
+next save; `IEditorSessionStore.Failure` tells the page, which says so until a write works again
+(`Shared/UnkeptTextGuard.razor`) and asks before the browser leaves it. Sign out, Turn off and Turn on
+Team mode end in a reload, so they ask in the page first (`Services/LeaveQuestion.cs`, dialog `leave-loses`);
+once answered, and on the sign-in page, the browser holds nobody back.
+
+As built after the UI test of 2026-12-29 (CA-4), for everything else a click stores while the browser
+refuses it: a choice (the active style, the connection used last and the active engine, as every
+setting before them) holds for this visit through `Services/Settings/SettingsStorage.cs`, with one
+message that stays. Only the change made in this window is held: the record is still read, and what
+another window stored since is put together with it setting by setting (for the same setting the
+stored one, the later choice, wins; a single value such as the active agent is the stored one), both
+when it is read and when it is written at last. The AI chat keeps its conversation until the page is closed and says so under the last answer
+(`IChatHistoryStore.NotStored`, `chat-not-kept`); a style, a saved connection or an engine that could
+not be stored is said by name, in place (an engine that answered stays connected, and a pairing
+keeps its earlier token until the new one is stored); and an AI agent and its key can still be deleted.
+
+As built after the UI test of 2026-12-29 (CX-3): two windows of the app show the same tabs, and the text of neither is lost.
+A tab record is written with `IIndexedDbAdapter.SetUnlessChangedAsync` (`setUnlessChanged` in `akml-indexeddb.js`), which
+compares and writes in one IndexedDB transaction. Compared are only DocumentText (line ends aside), DocumentName and
+IsModified: the stored record with what this window last read or wrote of it, and with what it writes now. Nothing in the
+record is new, so records of an older build raise no false alarm.
+
+| Stored record | This window's text, name, modified state | Result |
+| --- | --- | --- |
+| as this window knows it, or the same as the new one | any | written |
+| changed by another window | as this window knows it (only the caret or the connection is new) | nothing is written; the other window's record stays |
+| changed by another window | changed here too | the tab goes on under a new StoredId, and its own history key when both had the same one; the old record stays |
+| closed or reset by another window | as this window knows it | nothing is written (as before) |
+| closed or reset by another window | changed here | the tab goes on under a new StoredId |
+| as this window knows it, or gone | the tab is closed here | the record is deleted (`DeleteUnlessChangedAsync`), and the tab leaves the set |
+| changed by another window | the tab is closed here | the record and its place in the set stay, and one staying message says so |
+
+The name of a tab that goes on under a new StoredId: it stays when no other tab has it (after a close, or when one of the two
+windows gave its tab another name), when it was given in this window since the record was last read or written, unless the other
+window gave the same one, and always when the tab is linked to a saved query, because it saves to that query. Otherwise it is
+the next `SQLQuery{n}`, or `{name} (2)`.
+
+The set record is written the same way (`IEditorSessionStore.UpdateSetAsync` over `IIndexedDbAdapter.SetIfSameAsync`): only over
+the set that was read, and changed again from the start when another window wrote it in between. The number of a new tab's name
+is taken in that write, so New query pressed in two windows at the same moment gives two names.
+
+A tab that goes on under a new StoredId keeps its Id, so the result, the caret, the engine session and the connection stay in
+the window. Its new record never names the engine session the old record names. It happens once per tab, not at every key.
 
 Migration (first load after the upgrade, in C#): if `editorTabs/set` is absent and
 `editorSession/current` exists, create tab 1 from it (text, cursor, profile, session key, name,
@@ -157,7 +204,7 @@ stopped at any point finds either no set (and moves the document again) or a set
 Every later load also reads `editorSession/current`: a window of an older build may still write it,
 and its document comes back as a tab (one tab per older document, updated on later loads) before the
 record is deleted. Settings › Editor's "reset session" clears every `editorTabs` record and the
-legacy record.
+legacy record, those of other windows too; its question says so (UI test of 2026-12-29, CX-3).
 
 Engine sessions across windows (review of US1): a window holds a lease on every engine session id it
 uses for as long as its page lives (a Web Lock; where a page has none, the windows ask each other

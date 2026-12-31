@@ -42,15 +42,15 @@ storage.
    - Unwraps the key for the duration of one fetch.
    - Sends a POST to `https://api.openai.com/v1/chat/completions` (allow-listed).
    - Drops the unwrapped key as soon as the fetch returns.
-4. The response renders in the result pane with **Accept (copy)** / **Discard**.
+4. The response renders in the result pane with **Copy** and **Insert at caret** on each SQL block, and **Discard**.
 
 ## Verify origin allow-list
 
 1. With DevTools open, network tab on.
 2. Force the provider's endpoint to a different origin by editing the **Endpoint**
    field in Settings → AI to e.g. `https://attacker.example/v1/chat/completions`.
-3. Run Explain — the request is **refused at the AiClientFactory** with an
-   "Unauthorized origin" error, before any network request is issued.
+3. Run Explain — the request is **refused at the AiClientFactory** ("… can't be asked at
+   https://attacker.example from the browser, so nothing was sent"), before any network request is issued.
 4. Verify in the network tab: no request to attacker.example was made.
 
 ## Spec 028 (M6 closure) — now built

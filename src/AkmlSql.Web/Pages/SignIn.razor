@@ -1,0 +1,346 @@
+@*
+    Spec 048 (T066, contracts/web-ui.md §1): the sign-in page, shown by the gate (and at /signin). Enter submits; while
+    waiting the button reads "Signing in…" and takes no press. A failure is one sentence in an alert. An ended session's reason
+    is shown above the form. A successful sign-in stores the token and reloads the page (research R19).
+
+    UI test 2026-12-29, SI-14: the username of the last sign-in here is filled in. The box to type in takes the focus on a page
+    that was just opened; in place of a workspace that was in use the card has it, so that SQL still being typed goes nowhere.
+    SI-16: while the server is out of reach the same form stays, with what was typed in it, and the page says that it keeps
+    trying. The boxes can be filled in meanwhile; only Sign in waits for the server.
+    CD-1: the box that had the focus has it again once the server is back. CD-2: a sign-in in another tab of this browser is
+    this tab's too: at once while nothing is typed here and it is the same person, otherwise when the user says so.
+    FS-1: data that was to be removed with a sign-out, and is or may be still here, is named until it is gone.
+*@
+@using AkmlSql.Web.Services
+@inject ITeamAccount Team
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>Sign in — AKML SQL</PageTitle>
+
+<div class="akml-signin" data-testid="@(SaysUnreachable ? "signin-unreachable" : "signin-page")">
+    <form @ref="_card" tabindex="-1" class="akml-signin-card" @onsubmit="SubmitAsync" @onsubmit:preventDefault="true" aria-labelledby="signin-title" aria-describedby="@CardDescribedBy" aria-busy="@(_busy ? "true" : null)">
+        <h1 id="signin-title" class="akml-signin-title">Sign in to AKML SQL</h1>
+
+        @if (SaysUnreachable)
+        {
+            <p class="akml-signin-reason" id="signin-reason" role="status">Can't reach the AKML server. This page keeps trying by itself, and what you typed stays here.</p>
+            <ServerRetry />
+        }
+        else if (!string.IsNullOrEmpty(Team.SignInReason))
+        {
+            <p class="akml-signin-reason" id="signin-reason" data-testid="signin-reason" role="status">@Team.SignInReason</p>
+        }
+        <div role="status" class="akml-signin-elsewhere">
+            @if (_unremoved != null)
+            {
+                <p class="akml-signin-unremoved" data-testid="signin-unremoved">@(_triedAgain ? "Not removed yet. " : "")@Unremoved</p>
+            }
+            else if (_removed != null)
+            {
+                <p class="akml-signin-reason" data-testid="signin-removed">The data of @Owner(_removed) is removed from this browser.</p>
+            }
+        </div>
+        @if (_unremoved != null)
+        {
+            <button type="button" class="akml-btn akml-signin-continue" data-testid="signin-unremoved-retry" aria-disabled="@(_removing || _busy ? "true" : null)" @onclick="RemoveAgainAsync">@(_removing ? "Removing…" : "Try again")</button>
+        }
+        @if (!_canSignIn)
+        {
+            <SecureContextNotice What="your sign-in" />
+        }
+        <div role="status" class="akml-signin-elsewhere">
+            @if (_elsewhere != null)
+            {
+                <p class="akml-signin-reason" data-testid="signin-elsewhere">Another tab of this browser is signed in as <bdi>@_elsewhere</bdi>.</p>
+            }
+        </div>
+        @if (_elsewhere != null)
+        {
+            <button type="button" class="akml-btn akml-signin-continue" data-testid="signin-elsewhere-continue" aria-disabled="@(_busy || Unreachable ? "true" : null)" @onclick="ContinueAsync">Continue as <bdi>@_elsewhere</bdi></button>
+        }
+        @if (_afterWork && !SigningOut)
+        {
+            <p class="akml-hint" id="signin-keys-hint" data-testid="signin-keys-hint">Click a box or press Tab to start. What you type before that is ignored.</p>
+        }
+
+        <label class="akml-field">
+            <span class="akml-field-label">Username</span>
+            <input class="akml-input" data-testid="signin-username" autocomplete="username" spellcheck="false"
+                   @bind="_username" @bind:event="oninput" @ref="_usernameBox" @onfocus="() => _lastBox = UsernameBox"
+                   aria-invalid="@(_usernameWrong ? "true" : null)" aria-describedby="@(_usernameWrong ? "signin-error" : null)"
+                   readonly="@(_busy || SigningOut)" disabled="@(!_canSignIn)" />
+        </label>
+        <label class="akml-field">
+            <span class="akml-field-label">Password</span>
+            <input class="akml-input" type="@(_show ? "text" : "password")" data-testid="signin-password" autocomplete="current-password" spellcheck="false"
+                   @bind="_password" @bind:event="oninput" @ref="_passwordBox" @onfocus="() => _lastBox = PasswordBox"
+                   aria-invalid="@(_passwordWrong ? "true" : null)" aria-describedby="@(!_passwordWrong ? null : _spaceHint ? "signin-error signin-space-hint" : "signin-error")"
+                   readonly="@(_busy || SigningOut)" disabled="@(!_canSignIn)" />
+        </label>
+        <label class="akml-field-inline">
+            <input type="checkbox" data-testid="signin-show-password" @bind="_show" disabled="@(!_canSignIn)" />
+            Show password
+        </label>
+
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <p class="akml-field-error" id="signin-error" data-testid="signin-error" role="alert">@_error</p>
+            @if (_spaceHint)
+            {
+                <p class="akml-hint" id="signin-space-hint" data-testid="signin-space-hint">@PasswordSpaces.Hint</p>
+            }
+            @if (_failures >= LockoutHintAfter)
+            {
+                @* Live QA cycle 2 (L4): the engine's one sentence never says whether the account is locked (so a name can't be
+                   probed); after a few failures here, say what may be going on and what to do. *@
+                <p class="akml-hint" data-testid="signin-lockout-hint">After several failed attempts an account is locked for a few
+                    minutes, and even the right password is refused until then. Wait, or ask an administrator to unlock it.</p>
+            }
+        }
+
+        <div class="akml-signin-actions">
+            <button type="submit" class="akml-btn akml-btn--primary" data-testid="signin-submit"
+                    disabled="@(!_canSignIn)" aria-disabled="@(_busy || SigningOut || Unreachable ? "true" : null)">
+                @(_busy ? "Signing in…" : SigningOut ? "Signing out…" : "Sign in")
+            </button>
+            <a class="akml-signin-help" data-testid="signin-help" href="https://akml.khamis.work/docs/topics/team-mode" target="_blank" rel="noopener">Help</a>
+        </div>
+    </form>
+</div>
+
+<style>
+    .akml-signin-elsewhere { display: contents; }   /* always there, so that it is read out, and no gap in the card while empty */
+    .akml-signin-elsewhere p { min-width: 0; overflow-wrap: anywhere; }
+    .akml-signin-unremoved { margin: 0; padding-inline-start: var(--akml-scalar-spacing-s); border-inline-start: 3px solid var(--akml-status-warning); }
+    .akml-btn.akml-signin-continue { display: block; justify-self: start; max-width: 100%; min-width: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+</style>
+
+@code {
+    /// <summary>The server is out of reach: the form says so and cannot be sent.</summary>
+    [Parameter] public bool Unreachable { get; set; }
+
+    /// <summary>FS-1: not while a sign-in is on its way. One that this browser cannot keep is ended at the server, which closes the
+    /// link for a moment; a link that is really down ends the attempt at once.</summary>
+    private bool SaysUnreachable => Unreachable && !_busy;
+
+    private string _username = string.Empty;
+    private string _password = string.Empty;
+    private string? _error;
+    private bool _busy;
+
+    /// <summary>SI-14, SI-16: the boxes the message is about. None is wrong when the server did not answer.</summary>
+    private bool _usernameWrong, _passwordWrong;
+
+    /// <summary>UI test 2026-12-29, SI-18: the password is shown as text; a refused one had a space at its start or end.</summary>
+    private bool _show, _spaceHint;
+
+    /// <summary>R41 (merged web fix e1): false where the page cannot keep a sign-in (an insecure context).</summary>
+    private bool _canSignIn = true;
+
+    // UI review 2026-12-03, TM7 / TV10: the fields are read-only, not disabled, while the engine answers (a disabled box
+    // drops focus to the page body); the username has focus on load and the emptied password after a refusal.
+    private ElementReference _card, _usernameBox, _passwordBox;
+    private bool _placed, _afterWork, _focusUsername, _focusPassword;
+    private IJSObjectReference? _ui;
+
+    private const string UsernameBox = "signin-username", PasswordBox = "signin-password";
+
+    /// <summary>CD-1: the box that had the focus last, and whether the server was out of reach at the last render.</summary>
+    private string? _lastBox;
+    private bool _wasUnreachable;
+
+    /// <summary>CD-2: who signed in in another tab, while this one waits for its user to say what to do.</summary>
+    private string? _elsewhere;
+    private bool _offerGone;
+    private IAsyncDisposable? _signIns;
+
+    /// <summary>What the card says when it has the focus itself.</summary>
+    private string? CardDescribedBy =>
+        (SaysUnreachable || !string.IsNullOrEmpty(Team.SignInReason), _afterWork && !SigningOut) switch
+        {
+            (true, true) => "signin-reason signin-keys-hint",
+            (true, false) => "signin-reason",
+            (false, true) => "signin-keys-hint",
+            _ => null,
+        };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _username = Team.LastUsername ?? string.Empty;
+        _canSignIn = await Team.CanSignInHereAsync();
+        if (!Team.IsLeaving) await LookForUnremovedAsync();   // while it is being removed it is no news
+    }
+
+    /// <summary>FS-1: this page is shown while the sign-out goes on, which can take seconds when data is removed; then it is loaded again.</summary>
+    private bool SigningOut => Team.IsLeaving && !_busy;
+
+    /// <summary>FS-1: the data that should be gone from this browser, whether it was tried again here, and what that removed.</summary>
+    private UnremovedData? _unremoved, _removed;
+    private bool _removing, _triedAgain;
+
+    private RenderFragment Unremoved => @<text>The data of @Owner(_unremoved) was to be removed from this browser and may still be here: query tabs with their SQL, AI agents with their API keys and AI chats. Close the other AKML SQL tabs and windows of this browser, then press Try again. If this message stays, clear this site's data in the browser's settings.</text>;
+
+    private static RenderFragment Owner(UnremovedData? data)
+    {
+        if (data?.Username is { Length: > 0 } name) return @<bdi>@name</bdi>;
+        return @<text>an account</text>;
+    }
+
+    private async Task LookForUnremovedAsync()
+    {
+        try { _unremoved = await Team.UnremovedDataAsync(); }
+        catch (JSException) { /* what is known already stays on the page */ }
+    }
+
+    private async Task RemoveAgainAsync()
+    {
+        if (_removing || _busy || _unremoved is not { } data) return;
+        _removing = true;
+        try
+        {
+            if (await Team.RemoveUnremovedDataAsync(data)) _removed = data;
+        }
+        catch (JSException) { /* still here: said below */ }
+        await LookForUnremovedAsync();
+        _removing = false;
+        _triedAgain = _unremoved?.Database == data.Database;
+        _offerGone = _unremoved == null;   // the button goes, and the focus with it
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_canSignIn) return;
+        var back = _wasUnreachable && !Unreachable;
+        _wasUnreachable = Unreachable;
+        var offerGone = _offerGone;
+        _offerGone = false;
+        try
+        {
+            if (!_placed)
+            {
+                _placed = true;
+                _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                var box = _username.Length > 0 ? _passwordBox : _usernameBox;
+                if (_ui == null)
+                {
+                    await box.FocusAsync();
+                    return;
+                }
+                // SI-18: Enter held down sent the emptied form again, and "Enter your password." took the place of the refusal.
+                await _ui.InvokeVoidAsync("holdEnterRepeats", _card);
+                _afterWork = await _ui.InvokeAsync<bool>("cameAfterWork");
+                if (_afterWork) StateHasChanged();   // the hint first, so that the focus reads it out
+                await _ui.InvokeVoidAsync("focusAfterWork", _card, box);
+                _signIns = await Team.WatchSignInsAsync(() => InvokeAsync(LookElsewhereAsync));
+                if (_disposed && _signIns != null) await _signIns.DisposeAsync();
+                await LookElsewhereAsync();
+            }
+            else if (_focusUsername || _focusPassword)
+            {
+                var box = _focusUsername ? _usernameBox : _passwordBox;
+                _focusUsername = _focusPassword = false;
+                await box.FocusAsync();
+            }
+            else if (back || offerGone)
+            {
+                // Try now went with the outage, or "Continue as …" with the other tab's sign-in, and the focus with it.
+                var box = _lastBox ?? (_username.Length > 0 ? PasswordBox : UsernameBox);
+                if (_ui != null) await _ui.InvokeVoidAsync("focusIfLost", _card, $"[data-testid={box}]");
+                if (back) await LookElsewhereAsync();
+            }
+        }
+        catch (JSException) { /* the page is going away */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_signIns != null) await _signIns.DisposeAsync();
+        if (_ui == null) return;
+        try { await _ui.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private bool _disposed;
+
+    /// <summary>CD-2: another tab may have signed in, or out again.</summary>
+    private async Task LookElsewhereAsync()
+    {
+        if (_disposed || _busy || Unreachable || !_canSignIn) return;
+        string? name;
+        try { name = await Team.SignedInElsewhereAsync(); }
+        catch (JSException) { return; }   // nobody asked for this look; the next one may work
+        if (_disposed || _busy) return;
+        if (name != null && _password.Length == 0 && (string.IsNullOrWhiteSpace(_username) || string.Equals(_username.Trim(), name, StringComparison.OrdinalIgnoreCase)))
+        {
+            await ContinueAsync();
+            return;
+        }
+        if (_elsewhere == name) return;
+        _offerGone = name == null;
+        _elsewhere = name;
+        StateHasChanged();
+    }
+
+    private async Task ContinueAsync()
+    {
+        if (_busy || Unreachable) return;
+        _busy = true;
+        _error = null;
+        _usernameWrong = _passwordWrong = _spaceHint = false;
+        StateHasChanged();
+        try { if (await Team.ContinueElsewhereAsync()) return; }   // the page loads again
+        catch (JSException) { _error = "This tab could not take over the sign-in of the other tab. Sign in here."; }
+        // Signed out there meanwhile, or the browser refused: the boxes are free again.
+        _busy = false;
+        _elsewhere = null;
+        _focusPassword = _username.Length > 0;
+        _focusUsername = !_focusPassword;
+        StateHasChanged();
+    }
+
+    /// <summary>Failed sign-ins in this page since it opened (live QA cycle 2, L4).</summary>
+    private int _failures;
+
+    internal const int LockoutHintAfter = 3;
+
+    private async Task SubmitAsync()
+    {
+        if (_busy || SigningOut || Unreachable || !_canSignIn) return;
+        _spaceHint = false;
+        _usernameWrong = string.IsNullOrWhiteSpace(_username);
+        _passwordWrong = string.IsNullOrEmpty(_password);
+        if (_usernameWrong || _passwordWrong)
+        {
+            _error = !_passwordWrong ? "Enter your username." : _usernameWrong ? "Enter your username and password." : "Enter your password.";
+            _focusUsername = _usernameWrong;
+            _focusPassword = !_usernameWrong;
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Team.SignInAsync(_username, _password);
+            if (result.NothingRefused) _error = result.Message;   // nothing was refused: the password stays in its box
+            else if (!result.Ok)
+            {
+                _error = result.Message;
+                _passwordWrong = true;
+                _spaceHint = PasswordSpaces.Around(_password);
+                _password = string.Empty;
+                _failures++;
+                _focusPassword = true;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+        if (_error == null) return;
+        if (_unremoved != null) await LookForUnremovedAsync();   // the sign-in may have removed it
+        await LookElsewhereAsync();   // not looked for meanwhile
+    }
+}

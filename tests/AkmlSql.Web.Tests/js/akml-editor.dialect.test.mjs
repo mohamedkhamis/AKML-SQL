@@ -9,11 +9,14 @@ import { dialectExtension } from '../../../src/AkmlSql.Web/wwwroot/js/akml-edito
 
 const cm = await import('../../../src/AkmlSql.Web/wwwroot/lib/codemirror/akml-cm.js');
 
-/** The node names of the syntax tree for `doc` under a dialect extension (names only; whitespace is skipped). */
+/** The node names of the syntax tree for `doc` under a dialect extension (names only; whitespace is skipped). The whole text is
+ *  parsed: `syntaxTree` alone has only what the first 20 ms gave, which on a busy computer is a part of it. */
 function nodeNames(kind, doc) {
     const state = cm.state.EditorState.create({ doc, extensions: [dialectExtension(cm, kind)] });
     const names = [];
-    cm.language.syntaxTree(state).iterate({
+    const tree = cm.language.ensureSyntaxTree(state, doc.length, 10_000);
+    assert.ok(tree, "the text was not parsed to its end");
+    tree.iterate({
         enter: n => { if (n.name !== 'Script' && n.name !== 'Statement') names.push(doc.slice(n.from, n.to) + ':' + n.name); },
     });
     return names;

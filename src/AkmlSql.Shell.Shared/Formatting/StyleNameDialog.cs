@@ -69,7 +69,7 @@ namespace AkmlSql.Shell.Shared.Formatting
             };
             _nameBox.SetResourceReference(Control.BackgroundProperty, ThemeTokens.SurfaceInput);
             _nameBox.SetResourceReference(Control.ForegroundProperty, ThemeTokens.TextPrimary);
-            _nameBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderDefault);
+            _nameBox.SetResourceReference(Control.BorderBrushProperty, ThemeTokens.BorderControl);
             root.Children.Add(_nameBox);
 
             if (baseCandidates != null)

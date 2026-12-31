@@ -25,6 +25,8 @@ builder.RootComponents.Add<HeadOutlet>("head::after");
 //   IEditorSessionStore        T051 -- editor session persistence + restore.
 //   IDiagnosticsRingBuffer     T048 -- fixed-size ring with debounced IndexedDB flush.
 builder.Services.AddSingleton<IIndexedDbAdapter, JsIndexedDbAdapter>();
+// UI test 2026-12-29, CN-11: the settings use that storage through this, so a setting works also while the browser cannot store it.
+builder.Services.AddSingleton<SettingsStorage>();
 builder.Services.AddSingleton<IThemeApplier, JsThemeApplier>();
 
 builder.Services.AddSingleton<IFormatterService, FormatterService>();
@@ -32,8 +34,10 @@ builder.Services.AddSingleton<IFormatterService, FormatterService>();
 builder.Services.AddSingleton<IDialectGate, DialectGate>();
 builder.Services.AddSingleton<IProfileStore>(sp => new ProfileStore(
     sp.GetRequiredService<IIndexedDbAdapter>(),
-    sp.GetRequiredService<IEngineBridge>()));
-builder.Services.AddSingleton<IAnalysisSettingsStore, AnalysisSettingsStore>();
+    sp.GetRequiredService<IEngineBridge>(),
+    sp.GetRequiredService<INotificationService>(),
+    sp.GetRequiredService<SettingsStorage>()));
+builder.Services.AddSingleton<IAnalysisSettingsStore>(sp => new AnalysisSettingsStore(sp.GetRequiredService<SettingsStorage>()));
 // Spec 027 T024/T026 (US4): AnalyserService honours the browser-local per-rule overrides
 // from IAnalysisSettingsStore. Registered via an explicit factory so the store is
 // unambiguously injected (rather than relying on DI to fill the optional ctor param) —
@@ -42,7 +46,8 @@ builder.Services.AddSingleton<IAnalysisSettingsStore, AnalysisSettingsStore>();
 builder.Services.AddSingleton<IPostgresAnalysisEngine, EnginePostgresAnalysis>();
 builder.Services.AddSingleton<IAnalyserService>(sp =>
     new AnalyserService(sp.GetRequiredService<IAnalysisSettingsStore>(), sp.GetRequiredService<IDialectGate>(), sp.GetRequiredService<IPostgresAnalysisEngine>()));
-builder.Services.AddSingleton<IThemeService, ThemeService>();
+builder.Services.AddSingleton<IThemeService>(sp => new ThemeService(
+    sp.GetRequiredService<SettingsStorage>(), sp.GetRequiredService<IThemeApplier>(), sp.GetRequiredService<IBrowserUserData>()));
 builder.Services.AddSingleton<IEditorSessionStore, EditorSessionStore>();
 builder.Services.AddSingleton<IDiagnosticsRingBuffer, DiagnosticsRingBuffer>();
 
@@ -56,12 +61,12 @@ builder.Services.AddSingleton<ICommandRegistry, CommandRegistry>();
 builder.Services.AddSingleton<IDialogService, DialogService>();
 //   INotificationService  R60 -- the one notification area for transient status messages.
 builder.Services.AddSingleton<INotificationService, NotificationService>();
-//   IWorkspaceStatus      R41 -- execution phase / rows / time / caret / document, read by the status bar
+//   IWorkspaceStatus      R41 -- execution phase / rows / time / caret / last message, read by the status bar
 //                                and the results pane's running indicator.
 builder.Services.AddSingleton<IWorkspaceStatus, WorkspaceStatus>();
 builder.Services.AddSingleton<SchemaTreeExpansion>();
 // Spec 041 (R36) — the remembered editor workspace layout (one IndexedDB record per field).
-builder.Services.AddSingleton<IWorkspaceLayoutStore, WorkspaceLayoutStore>();
+builder.Services.AddSingleton<IWorkspaceLayoutStore>(sp => new WorkspaceLayoutStore(sp.GetRequiredService<SettingsStorage>()));
 
 // Spec 021 M3 (browser-side bridge):
 //   IWebCryptoWrapper      T069 -- AES-GCM wrap via wwwroot/js/akml-crypto.js.
@@ -76,10 +81,25 @@ builder.Services.AddSingleton<IWebCryptoWrapper, JsWebCryptoWrapper>();
 builder.Services.AddSingleton<IPairingTokenVault, PairingTokenVault>();
 // Spec 047 (WEB-003): asked once to keep the browser's data, when the first connection or engine is saved.
 builder.Services.AddSingleton<IBrowserStorageState, BrowserStorageState>();
-builder.Services.AddSingleton<IConnectionStore, ConnectionStore>();
+builder.Services.AddSingleton<IConnectionStore>(sp => new ConnectionStore(
+    sp.GetRequiredService<IIndexedDbAdapter>(), sp.GetService<IBrowserStorageState>(), sp.GetRequiredService<SettingsStorage>()));
+// Spec 048 (R19): picks this page's browser database (shared, or the signed-in Team user's) before anything reads a store.
+builder.Services.AddSingleton<IBrowserUserData, BrowserUserData>();
+// Spec 048 (T064, T065): the signed-in Team account, and the account and administration calls.
+builder.Services.AddSingleton<ITeamAccount, TeamAccount>();
+builder.Services.AddSingleton<ITeamAdminClient, TeamAdminClient>();
+// Spec 048 (US2): the saved-queries library, its two save questions (Shared/Library/LibraryDialogHost) and the editor's use of it.
+builder.Services.AddSingleton<ILibraryService, LibraryService>();
+builder.Services.AddSingleton<ILibraryDialogs, LibraryDialogs>();
+builder.Services.AddSingleton<LibraryPlace>();
+builder.Services.AddSingleton<LibraryEditorFlow>(sp => new LibraryEditorFlow(
+    sp.GetRequiredService<ILibraryService>(), sp.GetRequiredService<ILibraryDialogs>(), sp.GetRequiredService<IDialogService>(),
+    sp.GetRequiredService<INotificationService>(), sp.GetRequiredService<IWorkspaceStatus>(), sp.GetRequiredService<ISavedSqlConnectionStore>(),
+    () => sp.GetRequiredService<ITeamAccount>().Account?.DisplayName));
 builder.Services.AddTransient<IBridgeWebSocket, JsBridgeWebSocket>();
 builder.Services.AddSingleton<Func<IBridgeWebSocket>>(sp => () => sp.GetRequiredService<IBridgeWebSocket>());
 builder.Services.AddSingleton<IEngineBridge, EngineBridge>();
+builder.Services.AddSingleton<IKeptSignIn, KeptSignIn>();
 
 // Keeps the bridge up without the user asking: startup connect, bounded-backoff retry, and a
 // wake-up when the tab regains focus or the browser comes back online. Singleton because there is
@@ -95,15 +115,16 @@ builder.Services.AddSingleton<ISqlConnectionService, SqlConnectionService>();
 // Spec 030 — Phase 5: query execution + results grid + inline CRUD. QueryExecutionService routes
 // ExecuteQuery / ExecuteCancel / ApplyChanges through the bridge using the canonical SessionId;
 // ExecutionSettingsStore persists the advisory max-rows / timeout caps (the engine re-clamps).
-builder.Services.AddSingleton<IExecutionSettingsStore, ExecutionSettingsStore>();
+builder.Services.AddSingleton<IExecutionSettingsStore>(sp => new ExecutionSettingsStore(sp.GetRequiredService<SettingsStorage>()));
 // Spec 041 (R53) — the editor options of Settings › Editor (key editorSettings in the analysisSettings store).
-builder.Services.AddSingleton<IEditorSettingsStore, EditorSettingsStore>();
+builder.Services.AddSingleton<IEditorSettingsStore>(sp => new EditorSettingsStore(sp.GetRequiredService<SettingsStorage>()));
 // Spec 041 (R64) — the browser download a document saves through. Spec 043: each query tab has its own document flow (IQueryTabs).
 builder.Services.AddSingleton<IFileDownloader, JsFileDownloader>();
 // Spec 043 (R1, R8) — the editor's query tabs: their order, their documents, their engine sessions and their records.
 // Review of US1: a window's lease on each engine session id it uses (Web Locks), so two windows never share an engine session.
 builder.Services.AddSingleton<ISessionLeases, JsSessionLeases>();
 builder.Services.AddSingleton<IQueryTabs, QueryTabs>();
+builder.Services.AddSingleton<IUnappliedEdits, UnappliedEdits>();
 builder.Services.AddSingleton<IQueryExecutionService, QueryExecutionService>();
 // Spec 030 — web SQL History: read/search/record/manage via the engine's history IPC (40/41/42)
 // over the bridge (shared per-user store; no new engine code). Editor.razor records user-initiated
@@ -112,7 +133,12 @@ builder.Services.AddSingleton<IHistoryService, HistoryService>();
 
 // Phase 4 (web connection manager): saved SQL-Server connections (IndexedDB, no password) + the
 // modal-opener singleton that the command palette / Settings / StatusBar call to surface the modal.
-builder.Services.AddSingleton<ISavedSqlConnectionStore, SavedSqlConnectionStore>();
+// Spec 048 (US5): in Team mode the rows are the account's on the AKML server (shared + personal), never this browser's.
+builder.Services.AddSingleton(sp => new SavedSqlConnectionStore(
+    sp.GetRequiredService<IIndexedDbAdapter>(), sp.GetService<IBrowserStorageState>(), sp.GetRequiredService<SettingsStorage>()));
+builder.Services.AddSingleton<ITeamConnections, TeamConnections>();
+builder.Services.AddSingleton<ISavedSqlConnectionStore>(sp => new TeamSavedSqlConnectionStore(
+    sp.GetRequiredService<SavedSqlConnectionStore>(), sp.GetRequiredService<ITeamAccount>(), sp.GetRequiredService<ITeamConnections>()));
 builder.Services.AddSingleton<IConnectionManagerController, ConnectionManagerController>();
 
 // M3.5 bridge-routed services (T072, T073, T074). Each routes through the bridge
@@ -148,8 +174,8 @@ builder.Services.AddSingleton<IRefactoringService, RefactoringService>();
 //   IAiFeatureSettings        T006 -- global + per-feature privacy disclosure modes + ghost-text knobs.
 //   IAiSchemaContextProvider  T007 -- resolves prompt schema text from the M5 cache per mode.
 builder.Services.AddSingleton<IAiKeyVault, AiKeyVault>();
-builder.Services.AddSingleton<IAiPreference, AiPreference>();
-builder.Services.AddSingleton<IAiFeatureSettings, AiFeatureSettingsStore>();
+builder.Services.AddSingleton<IAiPreference>(sp => new AiPreference(sp.GetRequiredService<SettingsStorage>()));
+builder.Services.AddSingleton<IAiFeatureSettings>(sp => new AiFeatureSettingsStore(sp.GetRequiredService<SettingsStorage>()));
 builder.Services.AddSingleton<IAiSchemaContextProvider, AiSchemaContextProvider>();
 builder.Services.AddSingleton(sp => new System.Net.Http.HttpClient
 {
@@ -177,7 +203,22 @@ builder.Services.AddSingleton<ISettingsSection, CodeAnalysisSettingsSection>();
 builder.Services.AddSingleton<ISettingsSection, AiAssistanceSettingsSection>();
 builder.Services.AddSingleton<ISettingsSection, LayoutSettingsSection>();
 builder.Services.AddSingleton<ISettingsPortability, SettingsPortabilityService>();
+builder.Services.AddSingleton<IPreferencesSync>(sp => new PreferencesSync(
+    sp.GetRequiredService<ITeamAdminClient>(), sp.GetRequiredService<ISettingsPortability>(), sp.GetRequiredService<SettingsStorage>(),
+    sp.GetRequiredService<IThemeService>(), sp.GetRequiredService<IEditorSettingsStore>(), sp.GetRequiredService<IExecutionSettingsStore>(),
+    sp.GetRequiredService<IAnalysisSettingsStore>(), sp.GetRequiredService<IProfileStore>(), clock: null, sp.GetRequiredService<IWorkspaceStatus>()));
+builder.Services.AddSingleton<ILegacyImport, LegacyImport>();
 // Spec 028 (M6) T031 (US5): direct-to-provider inline ghost-text completion.
 builder.Services.AddSingleton<IAiGhostTextService, AiGhostTextService>();
 
-await builder.Build().RunAsync();
+// Spec 048 (T037): the browser database is chosen before the first component reads a store.
+var host = builder.Build();
+// UI test 2026-12-29, CN-20: a browser that does not store data for this address gets a page that says so (App.razor).
+var storage = host.Services.GetRequiredService<IIndexedDbAdapter>();
+await storage.ProbeAsync();
+if (storage.Problem == null)
+{
+    await host.Services.GetRequiredService<IBrowserUserData>().InitializeAsync();
+    _ = host.Services.GetRequiredService<ITeamAccount>().InitializeAsync();
+}
+await host.RunAsync();

@@ -63,7 +63,7 @@
         get
         {
             var filter = Filter ?? SettingsFilter.None;
-            if (!filter.IsActive) return true;
+            if (!filter.IsActive || filter.Keeps(Id)) return true;
             var entry = SettingsCatalog.Find(Id);
             if (entry != null && filter.TitleMatches(SettingsCatalog.Resolve(entry.SectionId))) return true;
             return entry != null ? filter.Matches(entry) : filter.Matches(LabelText, HelpText);

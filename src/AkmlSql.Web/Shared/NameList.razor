@@ -1,0 +1,9 @@
+@* UI test 2026-12-29, VA-2: names in one line, each with the direction of its own letters. As one text, an Arabic name turned the order of the names around it. *@
+@for (var i = 0; i < Names.Count; i++)
+{
+    if (i > 0) { @(", ") }<span dir="auto">@Names[i]</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<string> Names { get; set; } = Array.Empty<string>();
+}

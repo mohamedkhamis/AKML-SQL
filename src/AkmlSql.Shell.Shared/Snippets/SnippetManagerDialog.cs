@@ -69,6 +69,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             var bg          = (SolidColorBrush)res[ThemeTokens.SurfaceCanvas];
             var fg          = (SolidColorBrush)res[ThemeTokens.TextPrimary];
             var border      = (SolidColorBrush)res[ThemeTokens.BorderDefault];
+            var boxEdge     = (SolidColorBrush)res[ThemeTokens.BorderControl];   // what takes input (UI test 2026-12-29, CC-8)
             var highlight   = (SolidColorBrush)res[ThemeTokens.SurfaceHover];
             var accent      = (SolidColorBrush)res[ThemeTokens.AccentPrimary];
             var editorPanel = (SolidColorBrush)res[ThemeTokens.SurfaceElevated];
@@ -107,7 +108,7 @@ namespace AkmlSql.Shell.Shared.Snippets
                 Padding = new Thickness(4, 3, 4, 3),
                 Background = editorPanel,
                 Foreground = fg,
-                BorderBrush = border,
+                BorderBrush = boxEdge,
                 BorderThickness = new Thickness(1),
             };
             _searchBox.TextChanged += OnSearchTextChanged;
@@ -185,7 +186,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             Grid.SetColumn(shortcodeLabel, 0);
             rightPanel.Children.Add(shortcodeLabel);
 
-            _shortcodeBox = CreateFieldTextBox(fg, editorPanel, border);
+            _shortcodeBox = CreateFieldTextBox(fg, editorPanel, boxEdge);
             Grid.SetRow(_shortcodeBox, 0);
             Grid.SetColumn(_shortcodeBox, 1);
             rightPanel.Children.Add(_shortcodeBox);
@@ -196,7 +197,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             Grid.SetColumn(nameLabel, 0);
             rightPanel.Children.Add(nameLabel);
 
-            _nameBox = CreateFieldTextBox(fg, editorPanel, border);
+            _nameBox = CreateFieldTextBox(fg, editorPanel, boxEdge);
             Grid.SetRow(_nameBox, 1);
             Grid.SetColumn(_nameBox, 1);
             rightPanel.Children.Add(_nameBox);
@@ -207,7 +208,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             Grid.SetColumn(descLabel, 0);
             rightPanel.Children.Add(descLabel);
 
-            _descriptionBox = CreateFieldTextBox(fg, editorPanel, border);
+            _descriptionBox = CreateFieldTextBox(fg, editorPanel, boxEdge);
             Grid.SetRow(_descriptionBox, 2);
             Grid.SetColumn(_descriptionBox, 1);
             rightPanel.Children.Add(_descriptionBox);
@@ -218,7 +219,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             Grid.SetColumn(catLabel, 0);
             rightPanel.Children.Add(catLabel);
 
-            _categoryBox = CreateFieldTextBox(fg, editorPanel, border);
+            _categoryBox = CreateFieldTextBox(fg, editorPanel, boxEdge);
             Grid.SetRow(_categoryBox, 3);
             Grid.SetColumn(_categoryBox, 1);
             rightPanel.Children.Add(_categoryBox);
@@ -229,7 +230,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             Grid.SetColumn(tagsLabel, 0);
             rightPanel.Children.Add(tagsLabel);
 
-            _tagsBox = CreateFieldTextBox(fg, editorPanel, border);
+            _tagsBox = CreateFieldTextBox(fg, editorPanel, boxEdge);
             _tagsBox.ToolTip = "Comma-separated tags";
             Grid.SetRow(_tagsBox, 4);
             Grid.SetColumn(_tagsBox, 1);
@@ -318,7 +319,7 @@ namespace AkmlSql.Shell.Shared.Snippets
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Background = editorPanel,
                 Foreground = fg,
-                BorderBrush = border,
+                BorderBrush = boxEdge,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(4),
             };
@@ -819,35 +820,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             {
                 try
                 {
-                    var tags = string.IsNullOrWhiteSpace(_viewModel.EditTags)
-                        ? Array.Empty<string>()
-                        : _viewModel.EditTags.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
-                            .Select(t => t.Trim())
-                            .Where(t => t.Length > 0)
-                            .ToArray();
-
-                    var bodyLines = (_viewModel.EditBody ?? string.Empty)
-                        .Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
-
-                    var snippetObj = new System.Collections.Generic.Dictionary<string, object>
-                    {
-                        ["metadata"] = new System.Collections.Generic.Dictionary<string, object>
-                        {
-                            ["id"] = snippet.Id ?? Guid.NewGuid().ToString(),
-                            ["shortcode"] = _viewModel.EditShortcode ?? string.Empty,
-                            ["name"] = _viewModel.EditName ?? string.Empty,
-                            ["description"] = _viewModel.EditDescription ?? string.Empty,
-                            ["category"] = _viewModel.EditCategory ?? string.Empty,
-                            ["tags"] = tags
-                        },
-                        // Spec 030 T046 / FR-036 — export the snippet's custom variables instead of
-                        // wiping them (the second of the two former variables=[] wipe sites).
-                        ["variables"] = _viewModel.SerializeVariables(),
-                        ["body"] = bodyLines
-                    };
-
-                    var json = System.Text.Json.JsonSerializer.Serialize(snippetObj,
-                        new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                    var json = _viewModel.ToJson(string.IsNullOrEmpty(snippet.Id) ? Guid.NewGuid().ToString() : snippet.Id, indented: true);
                     File.WriteAllText(dlg.FileName, json);
 
                     if (_statusText != null)
@@ -904,7 +877,7 @@ namespace AkmlSql.Shell.Shared.Snippets
 
             var res = ThemeRegistry.Instance.Resources;
             var fg          = (SolidColorBrush)res[ThemeTokens.TextPrimary];
-            var border      = (SolidColorBrush)res[ThemeTokens.BorderDefault];
+            var boxEdge     = (SolidColorBrush)res[ThemeTokens.BorderControl];
             var editorPanel = (SolidColorBrush)res[ThemeTokens.SurfaceElevated];
             var placeholder = (SolidColorBrush)res[ThemeTokens.TextPlaceholder];
 
@@ -924,7 +897,7 @@ namespace AkmlSql.Shell.Shared.Snippets
 
             foreach (var variable in _viewModel.Variables)
             {
-                var row = BuildVariableRow(variable, fg, editorPanel, border, canEdit);
+                var row = BuildVariableRow(variable, fg, editorPanel, boxEdge, canEdit);
                 _variablesPanel.Children.Add(row);
             }
         }
@@ -933,7 +906,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             SnippetVariableRow variable,
             SolidColorBrush fg,
             SolidColorBrush editorPanel,
-            SolidColorBrush border,
+            SolidColorBrush boxEdge,
             bool canEdit)
         {
             var grid = new Grid { Margin = new Thickness(4, 2, 4, 2) };
@@ -942,17 +915,17 @@ namespace AkmlSql.Shell.Shared.Snippets
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) }); // Tooltip
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });                        // Remove
 
-            var nameBox = MakeVariableCell(variable.Name, "name", fg, editorPanel, border, canEdit);
+            var nameBox = MakeVariableCell(variable.Name, "name", fg, editorPanel, boxEdge, canEdit);
             nameBox.TextChanged += (s, _) => variable.Name = nameBox.Text;
             Grid.SetColumn(nameBox, 0);
             grid.Children.Add(nameBox);
 
-            var defaultBox = MakeVariableCell(variable.Default, "default", fg, editorPanel, border, canEdit);
+            var defaultBox = MakeVariableCell(variable.Default, "default", fg, editorPanel, boxEdge, canEdit);
             defaultBox.TextChanged += (s, _) => variable.Default = defaultBox.Text;
             Grid.SetColumn(defaultBox, 1);
             grid.Children.Add(defaultBox);
 
-            var tooltipBox = MakeVariableCell(variable.Tooltip, "tooltip", fg, editorPanel, border, canEdit);
+            var tooltipBox = MakeVariableCell(variable.Tooltip, "tooltip", fg, editorPanel, boxEdge, canEdit);
             tooltipBox.TextChanged += (s, _) => variable.Tooltip = tooltipBox.Text;
             Grid.SetColumn(tooltipBox, 2);
             grid.Children.Add(tooltipBox);
@@ -980,7 +953,7 @@ namespace AkmlSql.Shell.Shared.Snippets
             string placeholderText,
             SolidColorBrush fg,
             SolidColorBrush editorPanel,
-            SolidColorBrush border,
+            SolidColorBrush boxEdge,
             bool canEdit)
         {
             return new TextBox
@@ -988,7 +961,7 @@ namespace AkmlSql.Shell.Shared.Snippets
                 Text = value ?? string.Empty,
                 Foreground = fg,
                 Background = editorPanel,
-                BorderBrush = border,
+                BorderBrush = boxEdge,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(3, 2, 3, 2),
                 Margin = new Thickness(0, 0, 2, 0),
@@ -1020,13 +993,13 @@ namespace AkmlSql.Shell.Shared.Snippets
         private static TextBox CreateFieldTextBox(
             SolidColorBrush foreground,
             SolidColorBrush background,
-            SolidColorBrush borderBrush)
+            SolidColorBrush boxEdge)
         {
             return new TextBox
             {
                 Foreground = foreground,
                 Background = background,
-                BorderBrush = borderBrush,
+                BorderBrush = boxEdge,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(4, 3, 4, 3),
                 Margin = new Thickness(0, 3, 0, 3),

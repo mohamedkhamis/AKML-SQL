@@ -106,11 +106,11 @@ public sealed class DocumentFlowTests
         Assert.True(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, "The file has no UTF-8 BOM.");
         Assert.Equal("SELECT 1 AS audit;", Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3));
         await Assertions.Expect(Id(page, "doc-name")).ToHaveTextAsync("orders-audit");
-        await Assertions.Expect(page).ToHaveTitleAsync("orders-audit - localhost.tempdb - AKML SQL");
+        await Assertions.Expect(page).ToHaveTitleAsync("orders-audit — localhost.tempdb — AKML SQL");
 
         await TypeAsync(page, " -- more");
         await Assertions.Expect(Id(page, "doc-modified")).ToBeVisibleAsync();
-        await Assertions.Expect(page).ToHaveTitleAsync("orders-audit* - localhost.tempdb - AKML SQL");
+        await Assertions.Expect(page).ToHaveTitleAsync("orders-audit* — localhost.tempdb — AKML SQL");
 
         // Save again: named now, so no prompt.
         var again = await page.RunAndWaitForDownloadAsync(() => Id(page, "doc-save").ClickAsync());

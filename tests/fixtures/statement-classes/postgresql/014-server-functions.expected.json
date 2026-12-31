@@ -1,0 +1,134 @@
+{
+  "statements": [
+    {
+      "line": 3,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 4,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 5,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 6,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 7,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 8,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 9,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 10,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 11,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 13,
+      "classes": [
+        "read",
+        "data"
+      ]
+    },
+    {
+      "line": 14,
+      "classes": [
+        "read",
+        "data"
+      ]
+    },
+    {
+      "line": 15,
+      "classes": [
+        "read",
+        "data"
+      ]
+    },
+    {
+      "line": 17,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 18,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 19,
+      "classes": [
+        "read"
+      ]
+    },
+    {
+      "line": 22,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 23,
+      "classes": [
+        "read",
+        "admin"
+      ]
+    },
+    {
+      "line": 24,
+      "classes": [
+        "read",
+        "data"
+      ]
+    },
+    {
+      "line": 25,
+      "classes": [
+        "data"
+      ]
+    }
+  ],
+  "parseable": true
+}

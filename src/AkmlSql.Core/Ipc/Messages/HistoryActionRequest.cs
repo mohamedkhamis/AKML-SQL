@@ -13,7 +13,7 @@ namespace AkmlSql.Core.Ipc.Messages
         /// The action to perform.
         /// 0 = GetFullSql, 1 = ToggleFavorite, 2 = Delete, 3 = Export, 4 = GetDiff, 5 = DeleteAll,
         /// 6 = Rename, 7 = GetVersions, 8 = SetOpenStatus, 9 = SaveVersion, 10 = RemoveOlderThan,
-        /// 11 = ReconcileOpen.
+        /// 11 = ReconcileOpen, 12 = GetFilterValues, 13 = GetEntries, 14 = CountDeletion, 15 = CountOlder.
         /// </summary>
         [Key(0)]
         public int Action { get; set; }
@@ -72,15 +72,16 @@ namespace AkmlSql.Core.Ipc.Messages
         public string? SqlText { get; set; }
 
         /// <summary>
-        /// For RemoveOlderThan: keep favorited entries (default true). The cutoff is the executed_at
+        /// For RemoveOlderThan and CountOlder: keep favorited entries (default true). The cutoff is the executed_at
         /// timestamp of <see cref="EntryIds"/>[0], resolved server-side.
         /// </summary>
         [Key(8)]
         public bool? KeepFavorites { get; set; }
 
         /// <summary>
-        /// Spec 040 (HIS-04): for Delete, ToggleFavorite and GetVersions, <c>true</c> acts on the
-        /// whole query session of <see cref="EntryIds"/>[0] (every run of the grouped row).
+        /// Spec 040 (HIS-04): for Delete, CountDeletion, ToggleFavorite and GetVersions, <c>true</c> acts on
+        /// every run of the grouped row of <see cref="EntryIds"/>[0] (Delete, CountDeletion: of each id). For RemoveOlderThan and
+        /// CountOlder it means the rows whose newest run is older, with all their runs, and no run of any other row.
         /// Null or false keeps the per-id behaviour.
         /// </summary>
         [Key(9)]
@@ -107,6 +108,9 @@ namespace AkmlSql.Core.Ipc.Messages
     /// </summary>
     public static class HistoryActions
     {
+        /// <summary><c>HistoryActionResponse.Error</c> when an entry does not exist, or is another user's: the caller is not told which.</summary>
+        public const string NotFound = "Entry not found";
+
         public const int GetFullSql = 0;
         public const int ToggleFavorite = 1;
         public const int Delete = 2;
@@ -136,5 +140,19 @@ namespace AkmlSql.Core.Ipc.Messages
         /// session key (restore on start reopens them). Answers in <c>HistoryActionResponse.Entries</c>.
         /// </summary>
         public const int GetEntries = 13;
+
+        /// <summary>
+        /// UI test 2026-12-29, HS-3: what a <see cref="Delete"/> with the same <c>EntryIds</c> and <c>GroupScope</c> would remove now:
+        /// <c>HistoryActionResponse.RunCount</c> and <c>VersionCount</c>, for the question before it. The counts of a listed entry
+        /// are of the runs that matched the search. An older engine answers that it does not know the action.
+        /// </summary>
+        public const int CountDeletion = 14;
+
+        /// <summary>
+        /// UI test 2026-12-29, HS-2: how many entries a <see cref="RemoveOlderThan"/> with the same <c>EntryIds</c>, <c>KeepFavorites</c>
+        /// and <c>GroupScope</c> would remove now: <c>HistoryActionResponse.EntryCount</c>. An older engine answers that it does not
+        /// know the action, and its RemoveOlderThan does not know GroupScope either.
+        /// </summary>
+        public const int CountOlder = 15;
     }
 }

@@ -2,13 +2,30 @@
 
 <!--
 Sync Impact Report
-- Version change: none (unfilled template) → 1.0.0 (initial ratification)
-- Modified principles: none (no prior ratified principles; all five are new,
-  replacing the template's [PRINCIPLE_*] placeholder slots)
-- Added sections: Core Principles (I–V), Additional Constraints,
-  Development Workflow, Governance
+- Version change: 1.1.0 → 1.1.1 (PATCH: clarification, no rule changed)
+- Modified principles: none (Principles I–V unchanged)
+- Modified sections: Additional Constraints › "Network exposure".
+  The last bullet said the bridge's only unauthenticated surface is the public web
+  bundle. The engine also serves its plain reachability page (/akmlsql, spec 045)
+  without authentication. The bullet now names both read-only surfaces: the public web
+  bundle (including the HEAD probe of its pages) and /akmlsql.
+  Rationale: spec 048 second analysis, finding M3. Owner approval: 2026-11-25.
+- Prior amendment, 1.0.0 → 1.1.0 (MINOR, 2026-11-25, spec 048 finding C1):
+  - "IPC stays local-only … no network listener" was scoped to the shell↔engine named
+    pipe;
+  - the WebSocket bridge became the one sanctioned network transport (loopback by
+    default with Origin/Host allowlists; TLS and an authenticated handshake before any
+    RPC handler whenever reachable from another computer, and in Team mode on loopback
+    too; no other listener).
+- Added sections: none
 - Removed sections: none
-- Follow-up TODOs: none — no placeholders intentionally deferred
+- Templates requiring updates:
+  - ✅ .specify/templates/plan-template.md — Constitution Check is generic; no change.
+  - ✅ .specify/templates/spec-template.md — no constitution-specific sections; no change.
+  - ✅ .specify/templates/tasks-template.md — no principle-driven task type changed.
+  - ✅ CLAUDE.md — "Named pipe + SID ACL: local-only IPC" matches the scoped rule.
+  - ✅ specs/048-web-user-management/plan.md — refers to 1.1.1.
+- Follow-up TODOs: none
 -->
 
 ## Core Principles
@@ -78,9 +95,22 @@ diff beats clever abstraction every time.
 **Security & robustness bounds**: Validate paths with `Path.GetFullPath()` canonical
 checks, never substring checks; file paths accepted over IPC MUST be absolute.
 Enforce the established size limits (10 MB per editor document, 1 MB snippet JSON).
-Config writes MUST be atomic (temp file + rename). IPC stays local-only with
-owner-SID ACLs — no network listener. Secrets (AI keys, SQL credentials) are wrapped
-at rest (DPAPI / non-extractable AES-GCM) and never logged.
+Config writes MUST be atomic (temp file + rename). The shell↔engine IPC (the named
+pipe) stays local-only with owner-SID ACLs — no network listener. Secrets (AI keys,
+SQL credentials) are wrapped at rest (DPAPI / non-extractable AES-GCM) and never logged.
+
+**Network exposure**: the web edition's WebSocket bridge is the one sanctioned network
+transport, and new features add no other listener. Its conditions:
+
+- It binds to loopback unless the owner chooses LAN exposure. On loopback it accepts
+  only its own origins (Origin and Host allowlists).
+- Whenever it is reachable from another computer, it MUST use TLS.
+- Whenever it is reachable from another computer, every RPC request MUST pass an
+  authenticated handshake (pairing PIN or bearer token, or Team-mode sign-in) before
+  it reaches a handler. In Team mode this also applies on loopback.
+- Its only unauthenticated surfaces are read-only: the public web bundle it serves
+  (including the `HEAD` probe of its pages) and the engine's plain reachability page
+  (`/akmlsql`).
 
 **Technology pins**: .NET Framework 4.7.2 shell + netstandard2.0/net10.0 shared
 libraries + net10.0 engine/web; VS SDK 17.14.x for both shell targets; Inno Setup 7
@@ -115,4 +145,4 @@ wording. Compliance is reviewed at the plan/tasks Constitution Check gates and b
 ignoring the principle. `CLAUDE.md` remains the runtime development-guidance file;
 where the two disagree, the constitution wins and `CLAUDE.md` is updated to match.
 
-**Version**: 1.0.0 | **Ratified**: 2026-08-27 | **Last Amended**: 2026-08-27
+**Version**: 1.1.1 | **Ratified**: 2026-08-27 | **Last Amended**: 2026-11-25

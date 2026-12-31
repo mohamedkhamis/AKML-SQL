@@ -92,7 +92,7 @@ public sealed class EngineLaunchFixture : IAsyncLifetime
         var psi = new ProcessStartInfo
         {
             FileName = "dotnet",
-            ArgumentList = { "build", csproj, "-c", "Release", "-v:quiet" },
+            ArgumentList = { "build", csproj, "-c", "Release", "-v:quiet", "-nr:false" },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

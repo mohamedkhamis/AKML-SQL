@@ -66,15 +66,24 @@ async function withFetch(fake, body) {
     try { await body(); } finally { globalThis.fetch = originalFetch; }
 }
 
-test('readManifest returns the published object and asks with GET and no-cache', async () => {
+// Spec 048 (ipc-team.md §2.4): the engine rewrites teamMode on every Team transition, so the file is read without any cache.
+test('readManifest returns the published object and asks with GET and no-store', async () => {
     await withFetch(async (url, options) => {
         assert.equal(url, 'http://localhost:59416/akml-engine.json');
         assert.equal(options.method, 'GET');
-        assert.equal(options.cache, 'no-cache');
+        assert.equal(options.cache, 'no-store');
         return new Response('{"manifestVersion":1,"bridgePort":59417,"scheme":"ws"}', { status: 200 });
     }, async () => {
         assert.deepEqual(await readManifest('http://localhost:59416/akml-engine.json'),
             { manifestVersion: 1, bridgePort: 59417, scheme: 'ws' });
+    });
+});
+
+test('readManifest keeps teamMode for the sign-in gate', async () => {
+    await withFetch(async () => new Response('{"manifestVersion":1,"bridgePort":59417,"scheme":"wss","teamMode":true}', { status: 200 }), async () => {
+        const manifest = await readManifest('http://localhost/akml-engine.json');
+        assert.equal(manifest.teamMode, true);
+        assert.equal(manifest.scheme, 'wss');
     });
 });
 

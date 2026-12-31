@@ -20,6 +20,8 @@
 @inject IDialogService Dialogs
 @inject INotificationService Notifications
 @inject IServiceProvider ServiceProvider
+@inject NavigationManager Nav
+@inject IJSRuntime JS
 
 <div class="akml-connections">
     <div class="akml-connections-header">
@@ -27,22 +29,40 @@
         {
             <h3>Engine connections</h3>
         }
-        <button class="akml-btn" @onclick="ShowAddDialog">Add</button>
+        <span @ref="_addHost"><button class="akml-btn" data-testid="engine-add" @onclick="ShowAddDialog">Add</button></span>
     </div>
 
     @* The question users actually have: "does the other server need AKML on it?" Answered here,
        where they are about to add one. *@
     <p class="akml-connections-intro" data-testid="engine-connections-intro">
-        The engine is the AKML SQL service that does the work for this page. You normally use the one on this
-        computer. <b>To query a SQL Server on another machine you don't need an engine there</b> — use
-        <i>Connect to database</i> with that server's address and SQL Server authentication. Add a remote engine
-        only when AKML SQL Web is installed in network mode on the other computer.
+        @if (TeamOn)
+        {
+            @* UI test 2026-12-29, CN-16: a member signs in to the server; nobody pairs, and it is often another computer. *@
+            <text>The AKML server does the work for this page. <b>To query a database on another machine you don't need AKML SQL
+            there</b> — use <i>Connect to database</i>. Add another engine only when you also use AKML SQL Web on another server.</text>
+        }
+        else
+        {
+            <text>The engine is the AKML SQL service that does the work for this page. You normally use the one on this
+            computer. <b>To query a SQL Server on another machine you don't need an engine there</b> — use
+            <i>Connect to database</i> with that server's address and SQL Server authentication. Add a remote engine
+            only when AKML SQL Web is installed in network mode on the other computer.</text>
+        }
     </p>
 
     @if (_connections == null || _connections.Count == 0)
     {
         <p class="akml-connections-empty">
-            No connections yet. Click <b>Add</b> to pair with a local or LAN engine.
+            @if (Bridge.State == BridgeState.Open)
+            {
+                @* UI review 2026-12-03, PS13: the list can be empty while the page still uses the engine it was opened
+                   from (its record was removed); say so instead of contradicting the status bar. *@
+                <text>No saved engine connections. This page is still connected to the engine it is using. Click <b>Add</b> to save it or to pair with another engine.</text>
+            }
+            else
+            {
+                <text>No connections yet. Click <b>Add</b> to pair with a local or LAN engine.</text>
+            }
         </p>
     }
     else
@@ -51,7 +71,7 @@
             @foreach (var c in _connections)
             {
                 <li class="akml-connections-row @(c.Id == _activeId ? "akml-connections-row-active" : "")">
-                    <span class="akml-connections-name">@c.Name</span>
+                    <span class="akml-connections-name" dir="auto">@c.Name</span>
                     <span class="akml-connections-host">@c.Host:@c.Port</span>
                     @* Where the engine is, from its address: a network-mode engine paired at localhost is still local. *@
                     <span class="akml-connections-badge">@(EngineEndpoint.IsLoopbackHost(c.Host) ? "Local" : "LAN")</span>
@@ -63,13 +83,13 @@
                     }
                     else
                     {
-                        <button class="akml-btn" data-testid="@($"engine-connect-{c.Id}")" @onclick="@(() => ConnectAsync(c))">Connect</button>
+                        <button class="akml-btn" data-testid="@($"engine-connect-{c.Id}")" aria-disabled="@(_busy ? "true" : null)" @onclick="@(() => ConnectAsync(c))">Connect</button>
                     }
                     @if (!c.IsLocalhost)
                     {
                         @* Spec 041 (FR-057): a new PIN replaces the stored pairing token (an engine re-installed, or
                            a token that expired). *@
-                        <button class="akml-btn" data-testid="@($"engine-repair-{c.Id}")" @onclick="@(() => RepairAsync(c))">Re-pair…</button>
+                        <button class="akml-btn" data-testid="@($"engine-repair-{c.Id}")" aria-disabled="@(_busy ? "true" : null)" @onclick="@(() => RepairAsync(c))">Re-pair…</button>
                     }
                     <button class="akml-btn" data-testid="@($"engine-remove-{c.Id}")" @onclick="@(() => RemoveAsync(c))">Remove…</button>
                 </li>
@@ -81,8 +101,12 @@
     {
         <div class="akml-connections-dialog">
             <h4>Add connection</h4>
+            @if (_form.IsChanged)
+            {
+                <AkmlSql.Web.Shared.Settings.KeepShown Section="@AkmlSql.Web.Services.Settings.SettingsCatalog.Connections" Row="connections-engines" What="the engine connection" />
+            }
             <label class="akml-field"><span class="akml-field-label">Name</span>
-                <input class="akml-input" @bind="_form.Name" placeholder="optional" data-testid="engine-add-name" /></label>
+                <input class="akml-input" dir="auto" @bind="_form.Name" placeholder="optional" data-testid="engine-add-name" /></label>
             <label class="akml-field"><span class="akml-field-label">Address</span>
                 <input class="akml-input" @bind="_form.Host" @bind:event="oninput" placeholder="localhost, a server name or IP, or host:port"
                        data-testid="engine-add-host" />
@@ -118,14 +142,17 @@
                 </p>
             }
             <div class="akml-connections-dialog-buttons">
-                <button class="akml-btn" @onclick="SubmitAddAsync" data-testid="engine-add-pair">Pair</button>
-                <button class="akml-btn" @onclick="() => _showAdd = false">Cancel</button>
+                <button class="akml-btn" @onclick="SubmitAddAsync" data-testid="engine-add-pair" aria-disabled="@(_busy ? "true" : null)">Pair</button>
+                <button class="akml-btn" @onclick="CancelAdd" data-testid="engine-add-cancel">Cancel</button>
             </div>
-            @if (!string.IsNullOrEmpty(_lastError))
-            {
-                <p class="akml-connections-error" data-testid="engine-add-error">@_lastError</p>
-            }
         </div>
+    }
+
+    @* UI test 2026-12-29, CN-9: an address that does not answer said nothing for up to 110 s. *@
+    <p class="akml-connections-hint" role="status" data-testid="engine-connecting">@(_dialled is { } to ? $"Connecting to {to}…" : null)</p>
+    @if (!string.IsNullOrEmpty(_lastError))
+    {
+        <p class="akml-connections-error" role="alert" data-testid="engine-add-error">@_lastError</p>
     }
 
     @if (_diagnosis is { } d)
@@ -172,12 +199,14 @@
     }
     .akml-connections-name { font-weight: bold; }
     .akml-connections-host { color: var(--akml-text-secondary); font-family: var(--akml-type-editor-family); }
-    /* On the active row the background is --akml-surface-selection, which is a saturated system
-       Highlight in the high-contrast theme. The de-emphasised host colour (text-secondary = GrayText)
-       drops to ~1.15:1 on it — effectively invisible. Promote it to text-primary on the active row so
-       it reads against the selection fill in every theme (light/dark selection tints are subtle, so
-       primary text stays readable there too). */
+    /* The host is de-emphasised (text-secondary); on the active row's selection tint it reads as primary text. */
     .akml-connections-row-active .akml-connections-host { color: var(--akml-text-primary); }
+    /* UI review 2026-12-03, PS2/TH2: in high contrast --akml-surface-selection and --akml-text-primary are both
+       CanvasText, so the active row was black text on black. Use the selection pair, as the settings navigation does. */
+    [data-akml-theme="high-contrast"] .akml-connections-row-active,
+    [data-akml-theme="high-contrast"] .akml-connections-row-active .akml-connections-name,
+    [data-akml-theme="high-contrast"] .akml-connections-row-active .akml-connections-host { color: var(--akml-text-onaccent); }
+    [data-akml-theme="high-contrast"] .akml-connections-row-active { box-shadow: none; }
     .akml-connections-badge {
         font-size: 11px;
         padding: 0 var(--akml-scalar-spacing-xs);
@@ -201,7 +230,7 @@
         gap: var(--akml-scalar-spacing-s);
         margin-top: var(--akml-scalar-spacing-s);
     }
-    .akml-connections-error { color: var(--akml-status-danger); margin-top: var(--akml-scalar-spacing-s); }
+    .akml-connections-error { color: var(--akml-statustext-danger); margin-top: var(--akml-scalar-spacing-s); }
     .akml-connections-intro,
     .akml-connections-hint {
         color: var(--akml-text-secondary);
@@ -269,6 +298,7 @@
         catch (JSException) { _secureStorage = false; }
         catch (JSDisconnectedException) { }
         Bridge.StateChanged += OnBridgeStateChanged;
+        Connections.Changed += OnConnectionsChanged;
         _pageEngine = ServiceProvider.GetService(typeof(IPageEngine)) as IPageEngine;
         if (_pageEngine != null)
         {
@@ -281,7 +311,106 @@
     // Connected / Connect follows the bridge, and the active engine can change from another page or tab.
     private void OnBridgeStateChanged(BridgeState state) => _ = InvokeAsync(ReloadAsync);
 
-    public void Dispose() => Bridge.StateChanged -= OnBridgeStateChanged;
+    // UI test 2026-12-29, CN-19: the page's own engine is recorded after the page connected to it, when the list is shown already.
+    private void OnConnectionsChanged() => _ = InvokeAsync(ReloadAsync);
+
+    public void Dispose()
+    {
+        Bridge.StateChanged -= OnBridgeStateChanged;
+        Connections.Changed -= OnConnectionsChanged;
+        StopAttempt();
+    }
+
+    private bool TeamOn => (ServiceProvider.GetService(typeof(ITeamAccount)) as ITeamAccount)?.IsTeamOn == true;
+
+    // UI test 2026-12-29, CN-19: the pressed button went away with its row or its form; the keyboard goes on from Add.
+    private ElementReference _addHost;
+    private bool _focusIfLost;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusIfLost) return;
+        _focusIfLost = false;
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await ui.InvokeVoidAsync("focusIfLost", _addHost);
+        }
+        catch (JSException) { /* the page is going away */ }
+        catch (JSDisconnectedException) { }
+    }
+
+    private bool _busy, _wentAway;
+    private string? _dialled;
+    private CancellationTokenSource? _attempt;
+
+    /// <summary>
+    /// UI test 2026-12-29, CN-9: one attempt at a time, and it ends: by an answer, by Cancel, by leaving the page, or by itself.
+    /// The bridge let go of the engine the page was using, so when this one did not open the page goes back to that.
+    /// </summary>
+    private async Task AttemptAsync(Func<Task> connect)
+    {
+        if (_busy) return;
+        _busy = true;
+        _wentAway = false;
+        _lastError = null;
+        _diagnosis = null;
+        try { await connect(); }
+        finally
+        {
+            _busy = false;
+            if (_wentAway && Bridge.State is BridgeState.Failed or BridgeState.Disconnected
+                && ServiceProvider.GetService(typeof(IEngineAutoConnect)) is IEngineAutoConnect auto)
+                await auto.StartAsync();
+        }
+        StateHasChanged();
+    }
+
+    private Task<HandshakeResponse> DialAsync(EngineConnection to, string? bearerToken, string? pairingPin)
+    {
+        _wentAway = true;
+        return AskAsync(to, ct => Bridge.ConnectAsync(to, bearerToken, pairingPin, ct));
+    }
+
+    private async Task<T> AskAsync<T>(EngineConnection to, Func<CancellationToken, Task<T>> ask)
+    {
+        using var attempt = new CancellationTokenSource(EngineBridge.AttemptTimeout);
+        _attempt = attempt;
+        _dialled = $"{to.Host}:{to.Port}";
+        StateHasChanged();
+        try { return await ask(attempt.Token); }
+        catch (OperationCanceledException) when (_attempt != null)
+        {
+            throw new TimeoutException($"The engine at {_dialled} did not answer within {EngineBridge.AttemptTimeout.TotalSeconds:0} seconds.");
+        }
+        finally
+        {
+            _attempt = null;
+            _dialled = null;
+        }
+    }
+
+    private void StopAttempt()
+    {
+        var attempt = _attempt;
+        _attempt = null;   // tells a stopped attempt from one that ran out of time
+        attempt?.Cancel();
+    }
+
+    /// <summary>While an attempt runs it stops the attempt and keeps the form with what was typed; else it closes the form.</summary>
+    private void CancelAdd()
+    {
+        if (_busy) { StopAttempt(); return; }
+        _showAdd = false;
+        _focusIfLost = true;
+    }
+
+    private void Explain(EngineConnection to, Exception ex)
+    {
+        _diagnosis = EngineConnectDiagnosis.For(to.Host, to.Port, ex);
+        if (ex is TimeoutException) _diagnosis = _diagnosis with { Summary = ex.Message };
+        Diagnostics.Log(DiagnosticLevel.Warn, "connections", _diagnosis.RawError);
+    }
 
     private async Task ReloadAsync()
     {
@@ -297,6 +426,7 @@
         {
             _form.Host = info.Host;
             _form.Port = info.Port;
+            _form.Start = (info.Host, info.Port);
         }
         _lastError = null;
         _diagnosis = null;
@@ -304,11 +434,10 @@
         _showAdd = true;
     }
 
-    private async Task SubmitAddAsync()
-    {
-        _lastError = null;
-        _diagnosis = null;
+    private Task SubmitAddAsync() => AttemptAsync(AddAsync);
 
+    private async Task AddAsync()
+    {
         // A pasted "host:port" or whole URL fills both fields; a port in the text wins.
         if (!EngineEndpoint.TryParseAddress(_form.Host, _form.Port, out var host, out var port))
         {
@@ -337,10 +466,14 @@
         {
             var pageInfo = _pageEngine?.PairingPrefill ?? _pageEngineInfo;
             var pageAddress = pageInfo != null && pageInfo.Host.Equals(host, StringComparison.OrdinalIgnoreCase) && pageInfo.Port == port;
+            // UI test 2026-12-29, SI-3: an engine that is listed already keeps its one record, and one that was removed gets its
+            // id back: the browser keeps an account's query tabs under that id.
+            var saved = (await Connections.ListAsync()).FirstOrDefault(c => c.Host.Equals(host, StringComparison.OrdinalIgnoreCase) && c.Port == port);
             var connection = new EngineConnection
             {
-                Id = Guid.NewGuid().ToString(),
-                Name = string.IsNullOrWhiteSpace(_form.Name) ? host : _form.Name.Trim(),
+                Id = saved?.Id ?? await Connections.IdForAddressAsync(host, port),
+                Name = !string.IsNullOrWhiteSpace(_form.Name) ? _form.Name.Trim() : saved?.Name ?? host,
+                TlsFingerprint = saved?.TlsFingerprint,
                 Host = host,
                 Port = port,
                 IsLocalhost = isLocalhost,
@@ -349,9 +482,7 @@
             };
 
             // Attempt the handshake first. On localhost we skip the PIN unless the engine asked for it; on LAN we send it.
-            var response = await Bridge.ConnectAsync(
-                connection, bearerToken: null, pairingPin: sendPin ? _form.PairingPin.Trim() : null,
-                CancellationToken.None);
+            var response = await DialAsync(connection, bearerToken: null, pairingPin: sendPin ? _form.PairingPin.Trim() : null);
 
             if (response.Status == HandshakeStatus.PinRequired && !sendPin)
             {
@@ -381,8 +512,15 @@
             connection.LastKnownEngineVersion = response.EngineVersion;
             connection.LastKnownCapabilities = response.EngineCapabilities;
 
-            await Connections.AddAsync(connection);
+            if (saved == null) await Connections.AddAsync(connection);
+            else await Connections.UpdateAsync(connection);
             await Connections.SetActiveIdAsync(connection.Id);
+            // A new token took the place of the old one. Without one the old one is of no use any more.
+            if (saved?.BearerTokenWrappedRef != null && connection.BearerTokenWrappedRef == null)
+            {
+                try { await Vault.RemoveAsync(saved.Id); }
+                catch (JSException) { }   // storage full
+            }
             if (_pageEngine != null) _pageEngine.PairingPrefill = null;
 
             // Phase 4: SchemaSync is now owned SOLELY by the MainLayout SqlConn.StateChanged
@@ -392,13 +530,14 @@
             // SchemaIdentify always returned HasConnection=false). Removed to keep one owner.
 
             _showAdd = false;
+            _focusIfLost = true;
             await ReloadAsync();
         }
+        catch (OperationCanceledException) { /* stopped by the person */ }
         catch (Exception ex) when (IsSocketFailure(ex))
         {
             // Nothing answered (or the page itself refused the address): explain, don't dump the stack.
-            _diagnosis = EngineConnectDiagnosis.For(host, port, ex);
-            Diagnostics.Log(DiagnosticLevel.Warn, "connections", _diagnosis.RawError);
+            Explain(new EngineConnection { Host = host, Port = port }, ex);
         }
         catch (Exception ex)
         {
@@ -412,29 +551,46 @@
     /// diagnosis; a handshake refusal (wrong PIN, expired token) already says what is wrong.
     /// </summary>
     private static bool IsSocketFailure(Exception ex) =>
-        ex is Microsoft.JSInterop.JSException
+        ex is TimeoutException || ex is Microsoft.JSInterop.JSException
         && (ex.Message.Contains("WebSocket", StringComparison.Ordinal)
             || ex.Message.Contains(EngineConnectDiagnosis.PolicyMarker, StringComparison.Ordinal));
 
-    private async Task ConnectAsync(EngineConnection c)
+    private Task ConnectAsync(EngineConnection c) => AttemptAsync(() => ConnectSavedAsync(c));
+
+    private async Task ConnectSavedAsync(EngineConnection c)
     {
-        _lastError = null;
-        _diagnosis = null;
         try
         {
+            if (await IsGoneAsync(c)) return;
             string? bearer = null;
             if (!c.IsLocalhost)
             {
                 bearer = await Vault.RetrieveAsync(c.Id);
             }
-            var response = await Bridge.ConnectAsync(c, bearer, pairingPin: null, CancellationToken.None);
+            if (UserData is { } userData && ServiceProvider.GetService(typeof(IKeptSignIn)) is IKeptSignIn kept
+                && await AskAsync(c, ct => kept.IsAcceptedAsync(c, bearer, ct)))
+            {
+                // UI test 2026-12-29, ER-7 (R44): a sign-in belongs to the browser data a page starts with, so this page cannot use
+                // it, and going back to an engine asked for the password again. A page that starts on that engine uses it. Asked
+                // first: a page that starts there with a sign-in the engine refuses has no way back to the engine it came from.
+                // RT-30: and before anything changes, about what is lost with the page. After "Stay" at the browser's own question the page was
+                // still on its engine, but the list and the next start were on the other one.
+                if (!await LeaveQuestion.MayLeaveAsync(ServiceProvider, "Connect without saving?", "Connect")) return;
+                await userData.UseSignInElsewhereAsync();
+                await Connections.SetActiveIdAsync(c.Id);
+                (ServiceProvider.GetService(typeof(IUnappliedEdits)) as IUnappliedEdits)?.Leave();
+                Nav.Refresh(forceReload: true);
+                return;
+            }
+            var response = await DialAsync(c, bearer, pairingPin: null);
             if (response.Status == HandshakeStatus.Ok)
             {
                 await Connections.SetActiveIdAsync(c.Id);
                 c.LastConnectedAt = DateTimeOffset.UtcNow;
                 c.LastKnownEngineVersion = response.EngineVersion;
                 c.LastKnownCapabilities = response.EngineCapabilities;
-                await Connections.UpdateAsync(c);
+                await UpdateSeenAsync(c);
+                _focusIfLost = true;   // Connect became the word Connected
                 // Phase 4: SchemaSync start removed — owned solely by the MainLayout SQL-connection
                 // owner (keyed on SqlConn.SessionId). This component remains engine-pairing only.
                 await ReloadAsync();
@@ -444,15 +600,35 @@
                 _lastError = $"Handshake declined: {response.Status} -- {response.ErrorMessage}";
             }
         }
+        catch (OperationCanceledException) { /* the page was left */ }
         catch (Exception ex) when (IsSocketFailure(ex))
         {
-            _diagnosis = EngineConnectDiagnosis.For(c.Host, c.Port, ex);
+            Explain(c, ex);
         }
         catch (Exception ex)
         {
             _lastError = EngineConnectDiagnosis.FirstLine(ex.Message);
         }
-        StateHasChanged();
+    }
+
+    /// <summary>The windows of a browser share the list (UI test 2026-12-29, CA-2): a row of an engine that another one removed says so and goes.</summary>
+    private async Task<bool> IsGoneAsync(EngineConnection c)
+    {
+        if (await Connections.GetAsync(c.Id) != null) return false;
+        _lastError = $"“{c.Name}” was removed in another window.";
+        _focusIfLost = true;
+        await ReloadAsync();
+        return true;
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29, CA-4: the page is connected already. When it was seen, and the engine's version, are not worth an error if
+    /// this browser cannot store them.
+    /// </summary>
+    private async Task UpdateSeenAsync(EngineConnection c)
+    {
+        try { await Connections.UpdateAsync(c); }
+        catch (InvalidOperationException ex) when (ex.InnerException is JSException) { }
     }
 
     private async Task RemoveAsync(EngineConnection c)
@@ -462,7 +638,7 @@
         {
             Title = "Remove engine connection",
             Message = $"Remove the engine connection “{c.Name}” ({c.Host}:{c.Port})?",
-            Details = c.IsLocalhost ? null : new[] { "Its pairing token is deleted: adding it again needs the engine's PIN." },
+            Details = RemoveDetails(c, await SignedInBeforeAsync(c)),
             ConfirmLabel = "Remove",
             Destructive = true,
         });
@@ -471,19 +647,47 @@
         {
             if (c.BearerTokenWrappedRef != null) await Vault.RemoveAsync(c.Id);
             await Connections.RemoveAsync(c.Id);
+            if (UserData is { } userData) await userData.ForgetSignInAsync(c.Id);
             Notifications.Notify($"Removed the engine connection “{c.Name}”.", NotificationKind.Success);
+            _focusIfLost = true;
             await ReloadAsync();
         }
         catch (Exception ex)
         {
-            _lastError = ex.Message;
+            // UI test 2026-12-29, CA-4: its key is overwritten before it is deleted, which a full browser refuses.
+            _lastError = ex is not JSException refused ? ex.Message
+                : (EditorSessionStore.FailureOf(refused) == EditorStoreFailure.StorageFull ? "This browser's storage is full, " : "This browser could not store the change, ")
+                  + $"so the engine connection “{c.Name}” was not removed.";
             StateHasChanged();
         }
     }
 
+    // UI review 2026-12-03, PS13: the dialog says when this page is using the engine; removing the record does not
+    // disconnect the page, which keeps working with it until it is closed.
+    // UI test 2026-12-29, SI-3: the engine that serves the page is found again by itself, and with Team mode the dialog says
+    // what becomes of the person's query tabs.
+    private string[]? RemoveDetails(EngineConnection c, bool signedIn)
+    {
+        var details = new List<string>();
+        var own = _pageEngineInfo is { } page && page.Host.Equals(c.Host, StringComparison.OrdinalIgnoreCase) && page.Port == c.Port;
+        if (c.Id == _activeId && Bridge.State == BridgeState.Open)
+            details.Add("This page is using this engine. It stays connected until you close or reload it; after that, " +
+                (!own ? "add the engine again to use it." : c.IsLocalhost ? "the page finds this engine again by itself." : "the page asks for this engine's PIN."));
+        if (!c.IsLocalhost) details.Add("Its pairing token is deleted: adding it again needs the engine's PIN.");
+        if (signedIn)
+            details.Add("You sign in again to use it. The query tabs, layout and AI agents that accounts keep in this browser stay, and come back with the sign-in.");
+        return details.Count == 0 ? null : details.ToArray();
+    }
+
+    private IBrowserUserData? UserData => ServiceProvider.GetService(typeof(IBrowserUserData)) as IBrowserUserData;
+
+    private async Task<bool> SignedInBeforeAsync(EngineConnection c) =>
+        UserData is { } userData && await userData.GetRecordAsync(c.Id) is { TeamMode: true, UserId.Length: > 0 };
+
     /// <summary>Spec 041 (FR-057): pair again with a new PIN; the new token replaces the stored one.</summary>
     private async Task RepairAsync(EngineConnection c)
     {
+        if (_busy) return;
         // Review WEB-03: the new token could not be stored; ask for no PIN the engine would spend for nothing.
         if (!_secureStorage)
         {
@@ -500,39 +704,42 @@
             Validate = v => string.IsNullOrWhiteSpace(v) ? "Enter the PIN." : null,
         });
         if (string.IsNullOrWhiteSpace(pin)) return;
-        _lastError = null;
-        _diagnosis = null;
+        await AttemptAsync(() => PairAgainAsync(c, pin));
+    }
+
+    private async Task PairAgainAsync(EngineConnection c, string pin)
+    {
         try
         {
-            var response = await Bridge.ConnectAsync(c, bearerToken: null, pairingPin: pin.Trim(), CancellationToken.None);
+            if (await IsGoneAsync(c)) return;   // before the engine spends its PIN
+            var response = await DialAsync(c, bearerToken: null, pairingPin: pin.Trim());
             if (response.Status != HandshakeStatus.Ok)
             {
                 _lastError = $"The engine refused the PIN: {response.Status} — {response.ErrorMessage}";
-                StateHasChanged();
                 return;
             }
+            var knowsToken = c.BearerTokenWrappedRef != null;   // the stored record: that it is paired
             if (!string.IsNullOrEmpty(response.NewBearerToken))
             {
-                if (c.BearerTokenWrappedRef != null) await Vault.RemoveAsync(c.Id);
                 c.BearerTokenWrappedRef = await Vault.StoreAsync(c.Id, response.NewBearerToken!, DateTimeOffset.UtcNow.AddDays(60));
             }
             c.LastConnectedAt = DateTimeOffset.UtcNow;
             c.LastKnownEngineVersion = response.EngineVersion;
             c.LastKnownCapabilities = response.EngineCapabilities;
-            await Connections.UpdateAsync(c);
+            if (knowsToken) await UpdateSeenAsync(c);
+            else await Connections.UpdateAsync(c);
             await Connections.SetActiveIdAsync(c.Id);
             Notifications.Notify($"Paired again with “{c.Name}”.", NotificationKind.Success);
             await ReloadAsync();
         }
+        catch (OperationCanceledException) { /* the page was left */ }
         catch (Exception ex) when (IsSocketFailure(ex))
         {
-            _diagnosis = EngineConnectDiagnosis.For(c.Host, c.Port, ex);
-            StateHasChanged();
+            Explain(c, ex);
         }
         catch (Exception ex)
         {
             _lastError = EngineConnectDiagnosis.FirstLine(ex.Message);
-            StateHasChanged();
         }
     }
 
@@ -545,5 +752,9 @@
         // matched nothing the engine listens on.)
         public int Port { get; set; } = EngineEndpoint.DefaultPort;
         public string PairingPin { get; set; } = string.Empty;
+
+        /// <summary>UI test 2026-12-29, CA-6: something was typed.</summary>
+        public bool IsChanged => Name.Length > 0 || PairingPin.Length > 0 || Host != Start.Host || Port != Start.Port;
+        public (string Host, int Port) Start { get; set; } = ("127.0.0.1", EngineEndpoint.DefaultPort);
     }
 }

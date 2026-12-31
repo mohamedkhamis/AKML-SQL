@@ -23,7 +23,7 @@ Exact names, keys and numbers the implementation and the tests share. Planning c
 
 | Constant | Value | Notes |
 |---|---|---|
-| Editor minimum width | 920 px *(validated 2026-10-09, T110)* | 120 Consolas-13 characters measured 857.7 px + gutter 35.3 px in Chromium at the default font, leaving ≈ 27 px for the scrollbar and CodeMirror's line padding; a 120-character line fits at 1100 px with no horizontal scroll (`WorkspaceLayoutTests`) (SC-003) |
+| Editor minimum width | 920 px *(validated 2026-10-09, T110)*; less when nothing is left to fold *(UI test 2026-12-29, GR-14: `WorkspaceLayout.EditorMinimum`, down to 240 px)* | 120 Consolas-13 characters measured 857.7 px + gutter 35.3 px in Chromium at the default font, leaving ≈ 27 px for the scrollbar and CodeMirror's line padding; a 120-character line fits at 1100 px with no horizontal scroll (`WorkspaceLayoutTests`) (SC-003) |
 | Editor minimum height | 320 px | existing |
 | Schema panel min / default | 180 / 260 px | |
 | AI panel min / default | 300 / 380 px | |
@@ -31,7 +31,7 @@ Exact names, keys and numbers the implementation and the tests share. Planning c
 | Edge strip | 24 px | `<button>` with `writing-mode: vertical-rl`, `title="Show Schema (F8)"` |
 | Splitter track / hit area | 6 px / 12 px | track colour `--akml-border-splitter`, hover/focus `--akml-accent-primary` |
 | Splitter keyboard step | 16 px (Shift: 64 px) | Home/End → min/max; Enter/Space collapse/restore; defaults cancelled by a targeted listener (Tab is never cancelled) |
-| Fold-away rule | measured | when `workspace − visible side widths − splitters < editor minimum`: fold AI first, then Schema; with default sizes Schema folds below ≈ 1210 px, so at 1100 px both are folded; derived, not stored. **[implementation]** the panel the user last opened by hand (toggle, strip, View menu) folds last — the default panels need 1572 px, so at 1440 px opening AI folds Schema instead of doing nothing; one opened by hand in a window too narrow even for it alone shows (the page scrolls) until the window width changes. A folded panel reads as unchecked in the View menu and the palette |
+| Fold-away rule | measured | when `workspace − visible side widths − splitters < editor minimum`: fold AI first, then Schema; with default sizes Schema folds below ≈ 1210 px, so at 1100 px both are folded; derived, not stored. **[implementation]** the panel the user last opened by hand (toggle, strip, View menu) folds last — the default panels need 1572 px, so at 1440 px opening AI folds Schema instead of doing nothing; one opened by hand in a window too narrow even for it alone shows (the editor gives way, the page no longer scrolls: GR-14) until the window width changes. A folded panel reads as unchecked in the View menu and the palette |
 | `.akml-main` padding | 0 on the editor route | 12 px elsewhere until FR-085 unifies pages |
 
 Regions and their toggles: navigation bar (`view:toggle-nav`), Schema panel (`view:toggle-schema`,
@@ -74,6 +74,25 @@ cancelled: the `contextmenu` event they fire on the grid root is routed to the f
 printable key is cancelled on the grid root (the edit starts with it; the browser must not type
 it a second time into the editor that just took focus).
 
+**As built after the UI test of 2026-12-29 (GR-2, GR-4, GR-6, GR-7, GR-13).**
+
+- A text column, and any value that holds a line break, is edited in a small text area: Enter keeps the value, Shift+Enter
+  adds a line, Escape cancels, Tab moves on; `results-cell-input-hint` says so. Line breaks that were not touched keep their
+  form (CR LF, LF, CR); an added one takes the form the value uses. The grid root also cancels the Enter that starts an edit.
+  The editor of several lines lies over the page (`position: fixed`, `placeEditor` in `akml-results-grid.js`), so a short grid
+  (several result sets) does not cut it; it keeps inside the window and goes above the cell where there is no room under it.
+- A cell that cannot be edited says why, in its title and in a message when an edit is tried (key, identity, computed,
+  rowversion, a deleted row, a value shown only by its size); it carries `aria-readonly`. A value shown only by its size can be
+  set to NULL and then typed anew. In a column too short for such a value the text is what is stored and is edited.
+- An Apply whose answer was lost is unknown, not failed: the result can no longer be edited or applied ("The last changes of
+  this result may already be saved. Run the query again…") until the next run. An Apply the engine did not run because it has no
+  connection for the tab is sent once more after the tab has connected again. Rows stay editable after a reconnect to the same
+  server, database and login (after a change of database and back, too); to any other they do not. When the connection the rows were
+  read on has ended, SQL Server rows ask once ("Apply on a new connection?": Apply, Don't apply), because an open transaction would
+  have been rolled back; PostgreSQL rows read inside a transaction that was rolled back are locked with that reason.
+- An Apply that could not be sent says so and stays possible; it is not the lost answer above.
+- While an Apply waits, Apply and Discard are `aria-disabled` and keep the focus; afterwards the grid takes it.
+
 Browser-reserved and not attempted: Ctrl+N, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab.
 `ShortcutCollisionTests` asserts no duplicate and no collision with CodeMirror's bound keys
 (Mod-Enter, Mod-F, F3, Mod-G, F12, Escape, Tab, Mod-Z/Y, Mod-/, Mod-D).
@@ -99,6 +118,13 @@ Browser-reserved and not attempted: Ctrl+N, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift
 
 `CommandAction` gains optional `Func<bool>? IsChecked` and `Func<bool>? IsEnabled`.
 
+As built after the UI test of 2026-12-29 (GR-17, VA-9, VA-1):
+- A command that cannot run stays in the palette with its reason in sight under the title (`command-palette-reason`; "Not
+  available right now." when it gives none). Enter keeps the palette open and says the reason to a screen reader.
+- The palette closes when the session ends and does not open over the sign-in page.
+- The theme commands say in the status bar what was chosen. Under a Windows contrast theme a message says instead that the
+  choice applies when that theme is off, as Settings › General does.
+
 ## 4. Results pane (FR-020..FR-035)
 
 - Tabs: `Results` · `Messages` · `Problems` (badge = findings passing the current severity
@@ -106,7 +132,8 @@ Browser-reserved and not attempted: Ctrl+N, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift
 - Active tab after Execute: Results when ≥ 1 set and no error, else Messages; after Analyse:
   Problems when findings > 0 (pane shown if hidden).
 - Empty state: "Run a query to see results here (F5)". Running state: spinner + elapsed time;
-  previous results dimmed and marked stale.
+  previous results dimmed and marked stale. *(UI test 2026-12-29, VA-7: only the rows of the last run, in the secondary text
+  colour; the notes, Messages and Problems keep theirs, and every text keeps 4.5:1.)*
 - Stacked sets: one `ResultSetGrid` per set with a divider and header `Result N (M rows)`; a
   "jump to set" control when > 5 sets; each editable set has its own Apply / Discard bar.
 - Messages text: `Msg 208, Level 16, State 1, Line 4` (+ `Procedure <name>, ` before `Line`)
@@ -155,6 +182,13 @@ Header: filter box (`settings-filter`, searches every section; greys zero-match 
 Restore all defaults, Export…, Import…. Every destructive action confirms through
 `IDialogService` with the section's `DescribeResetAsync()` lines.
 
+As built after the UI test of 2026-12-29 (CA-6): a form that holds unsaved text (an AI agent, an
+engine connection, turning on Team mode, a new password) renders `KeepShown`. Its section and row then stay while the
+settings are searched, whatever the word, until the form is saved, given up or another section is
+chosen. Restoring a section re-creates only that section; Restore all defaults and Import name the
+form that goes with them. (CA-5) The log of Diagnostics shows the day and the time of the reader's own
+time zone; the exported file keeps UTC, written as such (`+00:00`).
+
 Save model: simple preferences apply at once with a notification; the provider form and the
 connection manager keep explicit Save / Cancel.
 
@@ -163,7 +197,9 @@ connection manager keep explicit Save / Cancel.
 Left to right: outcome (`Query executed successfully.` / `Query completed with errors.` /
 `Executing query…`, icon + text, `role=status aria-live=polite`) · availability pill (existing
 texts; click → `/diagnostics`) · `Server/Database` (existing text format, kept for the E2E
-suites; click → connection manager; login shown beside it when known) · `16 rows · 87 ms` or
+suites; click → connection manager; login shown beside it when known) · `16 rows · 87 ms`
+(`1,000 rows, more exist · 87 ms` when a result was cut; the tooltip says which, and gives the advice that helps: raise rows,
+or — for a result the size of the reply cut, or one of 100,000 rows — select less, UI test 2026-12-29, ER-2) or
 elapsed counter · `Ln 1, Col 12` · `Web 1.26.1007.0613` ·
 `Engine 1.26.1007.0613` (raw string with hash on hover; `triangle-alert` "versions differ"
 when the stripped versions disagree — expected in developer builds, where each project stamps
@@ -218,3 +254,7 @@ scroll-text, key-round, columns-3, zap, list-ordered, link, scissors, history, s
 plug-zap, refresh-cw, x, chevron-down, chevron-right, panel-left, panel-right, panel-bottom,
 maximize-2, minimize-2, circle-check, circle-alert, triangle-alert, info, loader-circle, copy,
 download, filter, search, star, ellipsis-vertical, file-code.
+
+As built after the UI test of 2026-12-29 (CN-21): `js/akml-icons.js` puts the sprite into the page once and an icon refers
+to `#akml-icon-{name}` within the document. An icon that pointed at the file stayed blank when it was first drawn while the
+engine was down.

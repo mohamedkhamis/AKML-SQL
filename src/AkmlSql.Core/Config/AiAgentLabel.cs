@@ -22,11 +22,20 @@ namespace AkmlSql.Core.Config
         /// </summary>
         public static string Format(string? name, string? providerId, string? model)
         {
+            return FormatService(name,
+                string.IsNullOrWhiteSpace(providerId) ? null : AiProviderIds.DisplayName(AiProviderIds.Normalize(providerId)),
+                model);
+        }
+
+        /// <summary>
+        /// The same label with the service's name given as it reads: the web edition names the service behind a custom
+        /// endpoint ("Groq"), as its Settings do, not "Custom" (UI test 2026-12-29, AI-14).
+        /// </summary>
+        public static string FormatService(string? name, string? service, string? model)
+        {
             var parts = new List<string>(3);
             Add(parts, name);
-            var provider = string.IsNullOrWhiteSpace(providerId)
-                ? null
-                : AiProviderIds.DisplayName(AiProviderIds.Normalize(providerId));
+            var provider = service;
             // An agent named after its provider (and the offline fallback, which answers under the
             // provider's display name) would read "Ollama · Ollama · llama3" — say it once.
             if (provider != null && parts.Count == 1 &&

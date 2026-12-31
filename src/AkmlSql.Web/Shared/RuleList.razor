@@ -1,0 +1,23 @@
+@*
+    UI test 2026-12-29, SI-9: what a new password or passphrase must meet, beside its box, marked as it is typed. Looks like the
+    list of the change-password page: the state is a mark with a name (Met / Not met), not the colour alone.
+*@
+<ul class="akml-rule-list" id="@Id" data-testid="@Id">
+    @foreach (var (met, text) in Rules)
+    {
+        <li class="@(met ? "akml-rule-met" : "akml-rule-open")"><Icon Name="@(met ? "circle-check" : "circle-x")" Size="14" Label="@(met ? "Met" : "Not met")" />@text</li>
+    }
+</ul>
+
+<style>
+    .akml-rule-list { margin: 0; padding-left: 0; list-style: none; color: var(--akml-text-secondary); }
+    .akml-rule-list li { display: flex; align-items: center; gap: var(--akml-scalar-spacing-xs); }
+    .akml-rule-list .akml-icon { flex: 0 0 auto; }
+    .akml-rule-list .akml-rule-met { color: var(--akml-text-primary); }
+</style>
+
+@code {
+    /// <summary>The element's id, for the box's aria-describedby, and its test id.</summary>
+    [Parameter, EditorRequired] public string Id { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<(bool Met, string Text)> Rules { get; set; } = default!;
+}

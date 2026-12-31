@@ -1,0 +1,392 @@
+@*
+    Spec 048 (T066, contracts/web-ui.md §1): what a page shows before its user is known. With Team mode on and no valid
+    session it is the sign-in page only — no navigation, editor or status bar; with a password change due, the
+    change-password page only; otherwise the workspace as before. While the engine has not answered and Team mode is likely
+    (the page manifest, or remembered for this engine), a "Connecting…" panel; when the first attempt fails, or has no answer
+    for long, the sign-in page saying the server is out of reach. Without Team mode nothing changes.
+
+    UI review 2026-12-03: a link drop after the workspace was open (R17) keeps the workspace mounted, so pending grid edits
+    and other page state survive, and covers it with the reconnect state; the workspace is inert meanwhile, so nothing in it
+    can be used until the engine answers again. Only the engine's answer that the session ended (SignInRequired) unmounts
+    it. Until the page-engine probe answers (R46) the gate shows Connecting, not a workspace the answer would replace. The
+    legacy import result (R48) is a notification, not a paragraph in the app grid.
+
+    UI test 2026-12-29: one sentence for the whole outage, when the next try comes, and Try now (CN-9); the element that had the
+    focus gets it back when the cover goes (CN-8); one sign-in form for a server that answers and one that does not, so what was
+    typed stays (SI-16). A password change that becomes due while the workspace is open covers it (AD-2, PasswordDueOverlay), and
+    the page under it stays the page: Back would leave it, or open a question about unsaved work that nobody can see. During an
+    outage the reconnect state covers both, and the change-password page of a first sign-in too: it stays, with what was typed.
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Pages
+@using Microsoft.JSInterop
+@implements IDisposable
+@inject ITeamAccount Team
+@inject IEngineBridge Bridge
+@inject IPageEngine PageEngine
+@inject IServiceProvider Services
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+@{ var view = View; }
+@switch (view)
+{
+    case GateView.Connecting:
+        <main class="akml-team-connecting">
+            <h1 class="akml-visually-hidden">AKML SQL</h1>
+            <p data-testid="team-connecting" role="status">Connecting to the AKML server…</p>
+        </main>
+        break;
+    case GateView.SignIn:
+    case GateView.Unreachable:
+        <main><SignIn Unreachable="@(view == GateView.Unreachable)" /></main>
+        break;
+    case GateView.ChangePassword:
+        <div class="akml-password-due-host" inert="@Reconnecting" @ref="_due">
+            <main><ChangePassword /></main>
+        </div>
+        @ReconnectCover
+        break;
+    default:
+        @* display: contents, so header, main and footer stay the rows of the app grid; inert while the link is down. *@
+        <div class="akml-team-workspace" data-testid="team-workspace" inert="@(Reconnecting || (PasswordDueMeanwhile && _covered))" @ref="_workspace">
+            @* Before the workspace: its dialog host stays the top one. *@
+            @if (Team.ShowFirstSignInNotice)
+            {
+                <FirstSignInNotice />
+            }
+            else if (_offer != null)
+            {
+                <LegacyImportDialog Offer="_offer" OnFinished="ImportedAsync" OnPostponed="AskAgainLater" />
+            }
+            @ChildContent
+        </div>
+        @if (PasswordDueMeanwhile)
+        {
+            <div class="akml-password-due-host" inert="@Reconnecting" @ref="_due">
+                <PasswordDueOverlay OnCovering="() => _covered = true" />
+            </div>
+        }
+        @ReconnectCover
+        break;
+}
+
+<style>
+    .akml-signin {
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        padding: var(--akml-scalar-spacing-m);
+        background-color: var(--akml-surface-canvas);
+    }
+    .akml-signin-card {
+        display: grid;
+        gap: var(--akml-scalar-spacing-m);
+        width: min(100%, 360px);
+        padding: var(--akml-scalar-spacing-l);
+        background-color: var(--akml-surface-panel);
+        border: 1px solid var(--akml-border-default);
+        border-radius: var(--akml-scalar-radius-s);
+    }
+    .akml-signin-card:focus:not(:focus-visible) { outline: none; }   /* a click between the boxes; with keys the ring shows where the focus is */
+    .akml-signin-title {
+        margin: 0;
+        font-family: var(--akml-type-chrometitle-family);
+        font-size: var(--akml-type-chrometitle-size);
+        font-weight: var(--akml-type-chrometitle-weight);
+    }
+    .akml-signin-reason { margin: 0; color: var(--akml-text-secondary); }
+    .akml-signin-actions { display: flex; align-items: center; justify-content: space-between; }
+    .akml-signin-help { color: var(--akml-text-link); }
+    .akml-team-workspace, .akml-password-due-host { display: contents; }
+    .akml-password-due-host ~ .akml-scrim.akml-team-reconnecting { z-index: 1210; }   /* the password page is at 1200 */
+    .akml-team-reconnecting .akml-dialog { gap: var(--akml-scalar-spacing-m); }
+    .akml-team-reconnecting .akml-dialog p { margin: 0; }
+    .akml-team-connecting {
+        display: grid;
+        place-items: center;
+        height: 100vh;
+        color: var(--akml-text-secondary);
+        background-color: var(--akml-surface-canvas);
+    }
+</style>
+
+@code {
+    internal enum GateView { Workspace, Connecting, SignIn, Unreachable, ChangePassword }
+
+    private RenderFragment ReconnectCover => @<text>
+        @if (Reconnecting)
+        {
+            <div class="akml-scrim akml-team-reconnecting">
+                <div class="akml-dialog akml-dialog-body" role="dialog" aria-modal="true" aria-labelledby="team-reconnecting-text" tabindex="-1" data-testid="team-reconnecting" @ref="_cover">
+                    <p id="team-reconnecting-text">Can't reach the AKML server. This page keeps trying by itself, and @(_workspaceWasOpen ? "your work on it is kept" : "what you typed stays here").</p>
+                    <ServerRetry />
+                </div>
+            </div>
+        }
+    </text>;
+
+    /// <summary>The workspace: header, page and status bar.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>How long "Connecting…" may show before the server counts as out of reach (2 s; tests shorten it).</summary>
+    [Parameter] public TimeSpan ConnectingWindow { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>SI-16: how long the first attempt may take before the page says that the server is out of reach. On a slow link
+    /// that sentence stood there for a moment after every correct sign-in.</summary>
+    [Parameter] public TimeSpan FirstAnswerWindow { get; set; } = TimeSpan.FromSeconds(10);
+
+    private DateTimeOffset _started;
+    private bool _pageEngineKnown;
+    private bool _pageEngineAnswered;
+    private bool _workspaceWasOpen;
+    private bool _workspaceShown;   // RT-5: a Connect or Pair pressed in the first two seconds went with the page under it, which came back new
+    /// <summary>LE-6: the change-password page of a first sign-in was shown. An outage put the sign-in form in its place, and what was typed was gone.</summary>
+    private bool _passwordPageWasOpen;
+    private Timer? _timer, _lateTimer;
+    private bool _signInShown, _coverTrapped;
+    private (bool Workspace, bool PasswordDue) _watched;
+    private TeamModeEnd _teamModeEnded;
+    private bool _preparing, _syncChecked, _importAnswered, _focusWorkspace, _questionWasInert;
+    private ElementReference _workspace, _due, _cover;
+    private LegacyImportOffer? _offer;
+    private IPreferencesSync? Sync => Services.GetService(typeof(IPreferencesSync)) as IPreferencesSync;
+
+    internal GateView View
+    {
+        get
+        {
+            var state = Bridge.State;
+            if (state == BridgeState.SignInRequired) return GateView.SignIn;
+            if (state == BridgeState.Open)
+            {
+                if (PasswordDueMeanwhile) return GateView.Workspace;
+                if (PasswordDue) return GateView.ChangePassword;
+                if (Team.IsTeamOn && Sync != null && !_syncChecked) return GateView.Connecting;
+                return GateView.Workspace;
+            }
+
+            if (Reconnecting && !_workspaceWasOpen) return GateView.ChangePassword;
+            if (Reconnecting || (_workspaceWasOpen && OnAnotherEngine)) return GateView.Workspace;
+            var waited = DateTimeOffset.UtcNow - _started;
+            var waiting = waited < ConnectingWindow;
+            if (Team.IsTeamKnown)
+                return !_signInShown && (waiting || (FirstAttemptRuns && waited < FirstAnswerWindow)) ? GateView.Connecting : GateView.Unreachable;
+            return waiting && !_workspaceShown && (_pageEngineKnown || !_pageEngineAnswered) ? GateView.Connecting : GateView.Workspace;
+        }
+    }
+
+    private IEngineAutoConnect? AutoConnect => Services.GetService(typeof(IEngineAutoConnect)) as IEngineAutoConnect;
+
+    /// <summary>Auto-connect has not failed yet since the page opened.</summary>
+    private bool FirstAttemptRuns => AutoConnect is { LastFailure: null } && !Bridge.IsReconnecting && Bridge.State != BridgeState.Failed;
+
+    /// <summary>R17: the signed-in workspace, or the change-password page before it, was shown and the link is down now (not ended by the engine).</summary>
+    private bool Reconnecting => (_workspaceWasOpen || _passwordPageWasOpen) && Team.IsTeamKnown && !OnAnotherEngine && Bridge.State is not (BridgeState.Open or BridgeState.SignInRequired);
+
+    /// <summary>
+    /// UI test 2026-12-29, CN-9: the person points the page at another engine (Settings › Connections), or the page is on its way
+    /// back from one that did not answer. Nothing is lost, so nothing covers the form the person is using.
+    /// </summary>
+    private bool OnAnotherEngine => IsAnother || _comesBack;
+    private bool IsAnother => Bridge.ConnectedEngine is { } engine && UserData?.ActiveEngineId is { } own
+        && !string.Equals(engine.Id, own, StringComparison.Ordinal);
+    private bool _comesBack;
+    private IBrowserUserData? UserData => Services.GetService(typeof(IBrowserUserData)) as IBrowserUserData;
+
+    private bool PasswordDue => Team.IsTeamOn && Team.Account?.MustChangePassword == true;
+
+    /// <summary>AD-2: the change became due in the open workspace, which stays under the change-password page.</summary>
+    private bool PasswordDueMeanwhile => _workspaceWasOpen && PasswordDue;
+
+    /// <summary>The overlay has remembered where the focus was, so the workspace may lose it.</summary>
+    private bool _covered;
+
+    private IDisposable? _navigation;
+
+    /// <summary>Before the workspace is on the page: the handlers are asked in the order they came, and a page's own asks the user.</summary>
+    private void WatchNavigation()
+    {
+        if (Team.IsTeamOn) _navigation ??= Nav.RegisterLocationChangingHandler(StayUnderTheCover);
+    }
+
+    private ValueTask StayUnderTheCover(LocationChangingContext context)
+    {
+        // Signing out loads the same address again.
+        if (PasswordDueMeanwhile && context.TargetLocation != Nav.Uri) context.PreventNavigation();
+        return ValueTask.CompletedTask;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!PasswordDueMeanwhile) _covered = false;
+        if (View == GateView.Workspace) _workspaceShown = true;
+        if (View == GateView.Workspace && Bridge.State == BridgeState.Open && Team.IsTeamOn && Team.Account != null) _workspaceWasOpen = true;
+        else if (Bridge.State == BridgeState.SignInRequired) _workspaceWasOpen = false;
+        if (Bridge.State is BridgeState.Open or BridgeState.SignInRequired) _passwordPageWasOpen = View == GateView.ChangePassword;
+        if (View is GateView.SignIn or GateView.Unreachable) _signInShown = true;
+        await WatchWorkspaceAsync();
+        await TrapCoverAsync();
+        // While the link is down the workspace is inert and a question in it loses the focus: it gets it back.
+        if (Reconnecting) _questionWasInert = _offer != null;
+        else if (_questionWasInert) { _questionWasInert = false; _focusWorkspace = true; }
+        if (!_focusWorkspace) return;
+        _focusWorkspace = false;
+        var target = _offer != null ? "[data-testid=legacy-import-dialog]" : "main .cm-content, #admin-title";
+        try
+        {
+            // The question opened with the page, so there is nothing its focus could go back to: the editor takes it, else the page.
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (ui != null) await ui.InvokeVoidAsync("focusIfLost", _workspace, target);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    /// <summary>CN-8: the page's script keeps the place in the workspace, and in the change-password page over it, while they are inert.</summary>
+    private async Task WatchWorkspaceAsync()
+    {
+        var shown = (Workspace: View == GateView.Workspace, PasswordDue: PasswordDueMeanwhile || View == GateView.ChangePassword);
+        bool workspace = shown.Workspace && !_watched.Workspace, passwordDue = shown.PasswordDue && !_watched.PasswordDue;
+        _watched = shown;
+        if (!workspace && !passwordDue) return;
+        const string cover = ".akml-team-reconnecting [role=dialog]";
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (ui == null) return;
+            if (workspace) await ui.InvokeVoidAsync("keepFocusOverInert", _workspace, cover);
+            if (passwordDue && (PasswordDueMeanwhile || View == GateView.ChangePassword)) await ui.InvokeVoidAsync("keepFocusOverInert", _due, cover);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    /// <summary>CN-9: the cover is a dialog, so Tab stays in it. It went out to the browser, and back in behind the cover.</summary>
+    private async Task TrapCoverAsync()
+    {
+        if (_coverTrapped == Reconnecting) return;
+        _coverTrapped = Reconnecting;
+        if (!Reconnecting) return;   // the panel, and its trap with it, is gone
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (ui != null && Reconnecting) await ui.InvokeVoidAsync("trapTab", _cover);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _started = DateTimeOffset.UtcNow;
+        WatchNavigation();
+        Team.Changed += OnChanged;
+        Bridge.StateChanged += OnBridgeChanged;
+        if (AutoConnect is { } auto) auto.FailureChanged += OnChanged;
+        _timer = After(ConnectingWindow);
+        _lateTimer = After(FirstAnswerWindow);
+        try
+        {
+            var page = await PageEngine.GetAsync();
+            _pageEngineKnown = page.Kind == PageEngineKind.Engine;
+        }
+        catch (Exception)
+        {
+            _pageEngineKnown = false;
+        }
+        _pageEngineAnswered = true;
+        if (UserData is { } userData && await userData.TakeTeamModeEndedAsync() is var ended and not TeamModeEnd.None)
+        {
+            _teamModeEnded = ended;
+            TellTeamModeEnded();
+        }
+        await PrepareAsync();
+    }
+
+    private Timer? After(TimeSpan window) =>
+        window <= TimeSpan.Zero ? null : new Timer(_ => OnChanged(), null, window + TimeSpan.FromMilliseconds(50), Timeout.InfiniteTimeSpan);
+
+    private void OnBridgeChanged(BridgeState state)
+    {
+        // CN-9: the page says that it keeps trying, so somebody has to: an attempt at another engine (Settings › Connections)
+        // that failed leaves nobody dialling this one. Does nothing while auto-connect or the bridge is at it.
+        _comesBack = IsAnother || (_comesBack && state == BridgeState.Connecting);
+        if (state is BridgeState.Failed or BridgeState.Disconnected && (Team.IsTeamKnown || _workspaceWasOpen)) _ = AutoConnect?.StartAsync();
+        OnChanged();
+    }
+
+    private void OnChanged() => _ = InvokeAsync(async () => { WatchNavigation(); TellTeamModeEnded(); await PrepareAsync(); StateHasChanged(); });
+
+    /// <summary>SI-22, and SI-23: told once the server has answered, because one that is open to the network now wants its PIN.</summary>
+    private void TellTeamModeEnded()
+    {
+        // The sign-in page of a browser that remembers no Team mode becomes the workspace without a reload; the others reload first.
+        if (_signInShown && !_workspaceWasOpen && !Team.IsTeamKnown && Bridge.TeamMode is { } mode && mode != TeamStates.On && UserData?.Current?.TeamMode != true)
+        {
+            _signInShown = false;
+            _teamModeEnded = TeamModeEnd.SignedOut;
+            _focusWorkspace = true;
+        }
+        if (_teamModeEnded == TeamModeEnd.None || Notes is not { } notes) return;
+        if (Bridge.State is not (BridgeState.Open or BridgeState.Failed) && AutoConnect?.LastFailure == null) return;
+        var text = _teamModeEnded == TeamModeEnd.SignedIn ? TeamModeEndedText : NoSignInText;
+        _teamModeEnded = TeamModeEnd.None;
+        var pin = Bridge.State == BridgeState.Failed && Bridge.LastHandshake?.Status is HandshakeStatus.PinRequired or HandshakeStatus.PinInvalid;
+        notes.NotifyUntilDismissed(pin ? text + " " + PairAgainText : text);
+    }
+    private async Task PrepareAsync()
+    {
+        if (_preparing || !Team.IsTeamOn || Team.Account == null || Team.Account.MustChangePassword || Bridge.State != BridgeState.Open) return;
+        _preparing = true;
+        try
+        {
+            if (!_syncChecked && Sync is { } sync) { await sync.StartAsync(); _syncChecked = true; }
+            if (!_importAnswered && !Team.ShowFirstSignInNotice && Services.GetService(typeof(ILegacyImport)) is ILegacyImport import)
+            {
+                var offer = await import.PrepareAsync();
+                if (!_importAnswered) _offer = offer;   // SI-4: answered meanwhile, it never opens again on this page
+            }
+        }
+        finally { _preparing = false; }
+    }
+    /// <summary>SI-2: nothing was decided. Not asked again on this page, which would only cover the editor at the next link drop.</summary>
+    private void AskAgainLater()
+    {
+        _offer = null;
+        _importAnswered = _focusWorkspace = true;
+        Notes?.Notify("This browser asks again when this page is opened the next time.", NotificationKind.Info);
+    }
+
+    private void ImportedAsync(LegacyImportResult? result)
+    {
+        _offer = null;
+        _importAnswered = _focusWorkspace = true;
+        if (result == null || Notes is not { } notes) return;
+        var text = LegacyImportText.For(result);
+        if (result.Skipped > 0) notes.NotifyUntilDismissed(text, NotificationKind.Warning);
+        else if (result.Renamed.Count > 0 || result.AnsweredElsewhere) notes.NotifyUntilDismissed(text);
+        else notes.Notify(text, NotificationKind.Success);
+    }
+
+    private INotificationService? Notes => Services.GetService(typeof(INotificationService)) as INotificationService;
+
+    /// <summary>UI test 2026-12-29, SI-22: the page reloaded into the single-user workspace, and nothing said why or where the text is.</summary>
+    internal const string TeamModeEndedText = "Team mode was turned off on this AKML server, so you are signed out. The query tabs you had open are kept in this browser, without their results. " +
+        "They come back when Team mode is on again and you sign in here.";
+
+    /// <summary>SI-23: the same for a page that showed the sign-in form.</summary>
+    internal const string NoSignInText = "Team mode was turned off on this AKML server, so there is no sign-in any more. " +
+        "What you keep in an account here is back when Team mode is on again and you sign in.";
+
+    /// <summary>SI-23: a server that is open to the network asks every browser for its PIN when Team mode is off.</summary>
+    internal const string PairAgainText = "To go on without Team mode, pair this browser with the server's PIN in Settings › Connections.";
+
+    public void Dispose()
+    {
+        Team.Changed -= OnChanged;
+        Bridge.StateChanged -= OnBridgeChanged;
+        if (AutoConnect is { } auto) auto.FailureChanged -= OnChanged;
+        _timer?.Dispose();
+        _navigation?.Dispose();
+        _lateTimer?.Dispose();
+    }
+}

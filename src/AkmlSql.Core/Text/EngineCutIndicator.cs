@@ -23,6 +23,25 @@ namespace AkmlSql.Core.Text
             @"^\[(?:(text) (\d+) chars|(binary) (\d+) bytes)\]$",
             RegexOptions.CultureInvariant);
 
+        /// <summary>The engine sends a size in place of a value longer than this (characters, or bytes of a binary value).</summary>
+        public const long LongestWholeValue = 64 * 1024;
+
+        /// <summary>
+        /// UI test 2026-12-29, GR-4: the cell of a column declared as <paramref name="type"/> holds the size of a value and not the value.
+        /// A shorter "size", one in a column that cannot hold a value that long (<c>nvarchar(50)</c>) and one of the other kind are
+        /// texts somebody stored. An unknown type counts as able to hold one.
+        /// </summary>
+        public static bool IsOnlyTheSize(string? value, SqlTypeName? type) =>
+            TryParse(value, out var kind, out var size) && size > LongestWholeValue && CanHold(type, kind, size);
+
+        private static bool CanHold(SqlTypeName? type, EngineCutKind kind, long size)
+        {
+            if (type == null || type.IsArray) return true;
+            if (type.BaseName == "sql_variant") return false;   // 8,000 bytes at the most
+            if (type.IsCharacter && kind == EngineCutKind.Binary) return false;
+            return type.Length == null || type.Length.Value >= size;
+        }
+
         /// <summary>True when <paramref name="value"/> is exactly an engine-cut indicator.</summary>
         public static bool IsIndicator(string? value) => TryParse(value, out _, out _);
 

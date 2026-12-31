@@ -13,6 +13,12 @@ public sealed record WorkspaceLayoutLimits
 {
     public int EditorMinWidth { get; init; } = 920;
     public int EditorMinHeight { get; init; } = 320;
+
+    /// <summary>
+    /// UI test 2026-12-29, GR-14: how far the editor gives way in a window that is too narrow for its minimum with both side panels
+    /// folded (a tablet), or for a panel opened there by hand. Below it the page scrolls as a whole.
+    /// </summary>
+    public int EditorNarrowWidth { get; init; } = 240;
     public int SchemaMinWidth { get; init; } = 180;
     public int SchemaDefaultWidth { get; init; } = 260;
     public int AiMinWidth { get; init; } = 300;
@@ -133,6 +139,19 @@ public sealed record WorkspaceLayout
         if (keep == WorkspacePanel.Ai) { FoldSchema(); FoldAi(); }
         else { FoldAi(); FoldSchema(); }
         return new WorkspaceFold(schemaFolded, aiFolded);
+    }
+
+    /// <summary>
+    /// GR-14: the narrowest the editor column may be. Folding has already happened, so what the shown panels leave is all there is:
+    /// asking for more only pushes the right part of the editor, with Apply and Discard, out of the window. 0 before the first
+    /// measurement.
+    /// </summary>
+    public static int EditorMinimum(WorkspaceLayout fitted, bool schemaShown, bool aiShown, int width, WorkspaceLayoutLimits limits)
+    {
+        if (width <= 0) return 0;
+        int left = schemaShown ? fitted.SchemaWidth + limits.SplitterTrack : limits.EdgeStrip;
+        int right = aiShown ? fitted.AiWidth + limits.SplitterTrack : limits.EdgeStrip;
+        return Clamp(width - left - right, limits.EditorNarrowWidth, limits.EditorMinWidth);
     }
 
     private static int Clamp(int value, int min, int max) => value < min ? min : value > max ? max : value;

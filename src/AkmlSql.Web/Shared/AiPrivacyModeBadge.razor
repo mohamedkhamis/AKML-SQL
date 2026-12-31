@@ -72,7 +72,7 @@
         AiPrivacyMode.FullSchema      => ("Full schema",  "Tables, columns, FKs and descriptions are sent to the provider.", "warning"),
         AiPrivacyMode.SchemaNamesOnly => ("Names only",   "Only table and column names are sent — no data types or foreign keys.", "info"),
         AiPrivacyMode.NoSchema        => ("No schema",    "No schema is sent — only your SQL / prompt leaves the browser.", "info"),
-        AiPrivacyMode.FullyLocal      => ("Fully local",  "Full schema, but only a local provider (Ollama / LM Studio) may be used.", "success"),
+        AiPrivacyMode.FullyLocal      => ("Fully local",  "Full schema, but only an agent that runs on this computer may be used.", "success"),
         _ => ("…", string.Empty, string.Empty),
     };
 }

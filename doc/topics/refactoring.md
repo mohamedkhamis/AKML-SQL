@@ -42,7 +42,7 @@ These run quickly on the current script, still with preview:
 
 - Expand `SELECT *` into the explicit column list (uses the live schema)
 - Expand `INSERT` to include an explicit column list
-- Convert old-style comma joins (`FROM a, b WHERE a.id = b.id`) to ANSI `JOIN ... ON` syntax
+- Convert old-style comma joins (`FROM a, b WHERE a.id = b.id`) to ANSI `JOIN ... ON` syntax. Conditions that do not join two tables stay in `WHERE`, and the preview lists them
 - Encapsulate a statement in `BEGIN`/`END`
 - Add the `AS` keyword to implicit aliases
 - Qualify object names with their schema prefix

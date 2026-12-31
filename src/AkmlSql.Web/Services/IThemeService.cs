@@ -45,6 +45,9 @@ public interface IThemeApplier
     /// <summary>Apply <paramref name="mode"/> and remember it for the next first paint (the boot mirror).</summary>
     Task ApplyAsync(ThemeMode mode);
 
+    /// <summary>The mode in the boot mirror: the one this browser showed last. Null when there is none.</summary>
+    Task<ThemeMode?> RememberedAsync() => Task.FromResult<ThemeMode?>(null);
+
     /// <summary>Spec 041 (R54): forget the boot mirror, so the next first paint follows the system.</summary>
     Task ForgetAsync();
 }
@@ -67,6 +70,15 @@ internal sealed class JsThemeApplier : IThemeApplier
         await mod.InvokeVoidAsync("apply", ToToken(mode), true).ConfigureAwait(false);
     }
 
+    public async Task<ThemeMode?> RememberedAsync()
+    {
+        var mod = await _moduleLoader.Value.ConfigureAwait(false);
+        var token = await mod.InvokeAsync<string?>("remembered").ConfigureAwait(false);
+        foreach (var mode in Enum.GetValues<ThemeMode>())
+            if (ToToken(mode) == token) return mode;
+        return null;
+    }
+
     public async Task ForgetAsync()
     {
         var mod = await _moduleLoader.Value.ConfigureAwait(false);
@@ -87,9 +99,11 @@ internal sealed class ThemeService : IThemeService
     private const string PreferenceKey = "current";
     private readonly IIndexedDbAdapter _store;
     private readonly IThemeApplier _applier;
+    private readonly IBrowserUserData? _userData;
 
-    public ThemeService(IIndexedDbAdapter store, IThemeApplier applier)
+    public ThemeService(IIndexedDbAdapter store, IThemeApplier applier, IBrowserUserData? userData = null)
     {
+        _userData = userData;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _applier = applier ?? throw new ArgumentNullException(nameof(applier));
     }
@@ -120,6 +134,11 @@ internal sealed class ThemeService : IThemeService
                 // Corrupt record -- ignore and stay on System default.
             }
         }
+        // UI test 2026-12-29, SI-15: the sign-in page after a sign-out. The person's theme is in their own database, so the
+        // page keeps the one it was first painted with; whoever signs in next gets their own.
+        if (_userData is { UserDatabase: null, Current: { TeamMode: true, UserId.Length: > 0 } }
+            && await _applier.RememberedAsync().ConfigureAwait(false) is { } shown)
+            Current = shown;
         await _applier.ApplyAsync(Current).ConfigureAwait(false);
     }
 

@@ -83,6 +83,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Spec 048 (T004, research R6, FR-009): the 10,000 most common passwords (SecLists, MIT; see THIRD-PARTY-NOTICES.txt),
+         lower-cased, de-duplicated and gzipped. PasswordPolicy refuses any of them for a Team-mode account. -->
+    <EmbeddedResource Include="Team\Accounts\common-passwords.txt.gz" LogicalName="AkmlSql.Engine.Team.common-passwords.txt.gz" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Spec 021 M0.2 T012: expose internal types (TypedHandlerAdapter) to the engine tests. -->
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>AkmlSql.Engine.Tests</_Parameter1>

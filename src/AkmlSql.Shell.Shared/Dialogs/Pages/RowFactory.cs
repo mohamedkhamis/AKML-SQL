@@ -458,7 +458,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 Text = value,
                 Background = _theme.InputReadOnly,
                 Foreground = _theme.FgSecondary,
-                BorderBrush = _theme.Border,
+                BorderBrush = _theme.ComboBorder,
                 BorderThickness = new Thickness(1),
                 FontSize = 12,
                 IsReadOnly = true,

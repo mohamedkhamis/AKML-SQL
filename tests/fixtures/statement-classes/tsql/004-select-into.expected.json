@@ -1,0 +1,18 @@
+{
+  "statements": [
+    {
+      "line": 2,
+      "classes": [
+        "data",
+        "schema"
+      ]
+    },
+    {
+      "line": 3,
+      "classes": [
+        "read"
+      ]
+    }
+  ],
+  "parseable": true
+}

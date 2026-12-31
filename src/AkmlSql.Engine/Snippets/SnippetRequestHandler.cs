@@ -11,13 +11,19 @@ namespace AkmlSql.Engine.Snippets;
 public class SnippetRequestHandler
 {
     private const int MaxSnippetJsonChars = 1024 * 1024; // 1 MB
-    private readonly SnippetLoader _loader = new();
+    private readonly SnippetLoader _loader;
     private readonly SnippetIndex _index = new();
     private readonly BuiltInVariableResolver _variableResolver = new();
     private readonly List<SnippetSource> _sources = [];
+    private readonly bool _sharedReadOnly;
 
-    public SnippetRequestHandler(string personalFolder, string builtInFolder, string? teamFolder = null)
+    // One change of snippet files at a time: a name is chosen by looking at what is there (UI test 2026-12-29, SN-1).
+    private static readonly object Changing = new();
+
+    public SnippetRequestHandler(string personalFolder, string builtInFolder, string? teamFolder = null, bool sharedReadOnly = false, SnippetLoader? loader = null)
     {
+        _loader = loader ?? new SnippetLoader();
+        _sharedReadOnly = sharedReadOnly;
         _sources.Add(new SnippetSource { Type = SnippetSourceType.Personal, Path = personalFolder, IsWriteable = true });
         if (!string.IsNullOrEmpty(teamFolder))
             _sources.Add(new SnippetSource { Type = SnippetSourceType.Team, Path = teamFolder, IsWriteable = false });
@@ -35,17 +41,24 @@ public class SnippetRequestHandler
 
     public SnippetExpandResponse HandleExpand(SnippetExpandRequest request, string? databaseName = null, string? serverName = null, string? sqlUserName = null, string dialect = SnippetDialects.SqlServer)
     {
-        var snippet = _index.GetByShortcode(request.Shortcode, dialect);
+        // UI test 2026-12-29, SN-1: a caller that chose one of a list names it; its shortcode may belong to two.
+        var byId = !string.IsNullOrEmpty(request.SnippetId);
+        var snippet = byId ? _index.GetById(request.SnippetId)?.Snippet : _index.GetByShortcode(request.Shortcode, dialect);
+        if (snippet == null && byId)
+            return new SnippetExpandResponse { Success = false, ErrorMessage = "This snippet no longer exists. Refresh the list." };
         if (snippet == null)
             return new SnippetExpandResponse { Success = false, ErrorMessage = $"No snippet found for shortcode: {request.Shortcode}" };
 
         var bodyText = string.Join("\n", snippet.Body);
+        // UI test 2026-12-29, CX-1: what the user selected or copied is not a template. A stand-in keeps its place while the
+        // markers and placeholders are read; "$CURSOR$" in a selected string was taken out of it.
+        char selected = SpareChar(bodyText, '\uE000'), copied = SpareChar(bodyText, (char)(selected + 1));
         var context = new BuiltInVariableContext
         {
             DatabaseName = databaseName ?? string.Empty,
             ServerName = serverName ?? string.Empty,
-            ClipboardText = request.ClipboardText,
-            SelectedText = request.SelectedText,
+            ClipboardText = copied.ToString(),
+            SelectedText = selected.ToString(),
             // $USER$ prefers the SQL login; empty means fall back to Environment.UserName in the resolver.
             SqlUserName = sqlUserName ?? string.Empty
         };
@@ -86,16 +99,29 @@ public class SnippetRequestHandler
 
         var placeholders = PlaceholderParser.Parse(expandedText, snippet.Variables);
 
+        var template = expandedText;
+        string? TextFor(char c) => c == selected ? request.SelectedText ?? "" : c == copied ? request.ClipboardText ?? "" : null;
+        int Filled(int offset) => offset < 0 ? offset : offset + template.Take(offset).Sum(c => TextFor(c) is { } text ? text.Length - 1 : 0);
+        expandedText = string.Concat(template.Select(c => TextFor(c) ?? c.ToString()));
+        foreach (var placeholder in placeholders) placeholder.Offset = Filled(placeholder.Offset);
+
         return new SnippetExpandResponse
         {
             Success = true,
             ExpandedText = expandedText,
             Placeholders = placeholders.ToArray(),
-            CursorOffset = cursorOffset,
-            SelectionStartOffset = selectionStart,
-            SelectionEndOffset = selectionEnd,
+            CursorOffset = Filled(cursorOffset),
+            SelectionStartOffset = Filled(selectionStart),
+            SelectionEndOffset = Filled(selectionEnd),
             WasFormatted = false // TODO: integrate format-on-expand
         };
+    }
+
+    /// <summary>The first character from <paramref name="from"/> on, in the private use area, that the body does not have.</summary>
+    private static char SpareChar(string body, char from)
+    {
+        while (body.Contains(from)) from++;
+        return from;
     }
 
     public SnippetListResponse HandleList(SnippetListRequest request)
@@ -127,6 +153,7 @@ public class SnippetRequestHandler
             SurroundsWith = r.Snippet.Metadata.SurroundsWith,
             UsageCount = 0, // TODO: integrate usage tracker
             Tags = r.Snippet.Metadata.Tags,
+            SnippetJson = request.IncludeContent ? System.Text.Json.JsonSerializer.Serialize(r.Snippet) : null,
             // Spec 030 T046 / FR-036 — deliver the custom variable definitions to the shell so the
             // Snippet Manager can edit/re-save them without wiping. Engine SnippetVariable JSON keys
             // (name/default/tooltip/schemaAware) are preserved on the Core DTO.
@@ -152,6 +179,11 @@ public class SnippetRequestHandler
             var snippet = JsonSerializer.Deserialize<Snippet>(request.SnippetJson);
             if (snippet == null)
                 return new SnippetSaveResponse { Success = false, ErrorMessage = "Invalid snippet JSON" };
+            if (string.IsNullOrWhiteSpace(snippet.Metadata.Id))
+                snippet.Metadata.Id = Guid.NewGuid().ToString();
+
+            if (_sharedReadOnly && _index.GetById(snippet.Metadata.Id) is { Source: not SnippetSourceType.Personal })
+                return new SnippetSaveResponse { Success = false, ErrorMessage = "Shared and built-in snippets are read-only. Make your own copy first." };
 
             var personalSource = _sources.FirstOrDefault(s => s.Type == SnippetSourceType.Personal);
             if (personalSource == null)
@@ -161,13 +193,16 @@ public class SnippetRequestHandler
             if (request.IsNew)
                 snippet.Metadata.Created = DateTime.UtcNow;
 
-            _loader.SaveSnippet(snippet, personalSource.Path);
-            ReloadIndex();
+            lock (Changing)
+            {
+                _loader.SaveSnippet(snippet, personalSource.Path);
+                ReloadIndex();
+            }
             return new SnippetSaveResponse { Success = true };
         }
         catch (Exception ex)
         {
-            return new SnippetSaveResponse { Success = false, ErrorMessage = ex.Message };
+            return new SnippetSaveResponse { Success = false, ErrorMessage = FileErrorText.For(ex) };
         }
     }
 
@@ -178,13 +213,19 @@ public class SnippetRequestHandler
             return new SnippetDeleteResponse { Success = false, ErrorMessage = "Snippet not found" };
         if (entry.Value.Source == SnippetSourceType.BuiltIn)
             return new SnippetDeleteResponse { Success = false, ErrorMessage = "Cannot delete built-in snippet" };
+        if (_sharedReadOnly && entry.Value.Source != SnippetSourceType.Personal)
+            return new SnippetDeleteResponse { Success = false, ErrorMessage = "Shared and built-in snippets are read-only." };
 
         var filePath = _index.GetFilePath(request.SnippetId);
         if (filePath == null)
             return new SnippetDeleteResponse { Success = false, ErrorMessage = "Snippet file path not tracked" };
 
-        var deleted = _loader.DeleteSnippet(filePath);
-        if (deleted) ReloadIndex();
+        bool deleted;
+        lock (Changing)
+        {
+            deleted = _loader.DeleteSnippet(filePath);
+            if (deleted) ReloadIndex();
+        }
         return new SnippetDeleteResponse { Success = deleted, ErrorMessage = deleted ? null : "Snippet file not found" };
     }
 
@@ -210,33 +251,35 @@ public class SnippetRequestHandler
             var failedDetails = new List<string>();
             var importedIds = new List<string>();
 
-            foreach (var snippet in snippets)
+            lock (Changing)
             {
-                try
+                // Read once: reading the folder again for every snippet made a file of 300 take half a minute, and SSMS waits 10 s.
+                var folder = _loader.LoadFromDirectory(personalSource.Path, SnippetSourceType.Personal);
+                foreach (var snippet in snippets)
                 {
-                    if (string.IsNullOrWhiteSpace(snippet.Metadata.Shortcode))
+                    try
                     {
-                        var name = string.IsNullOrWhiteSpace(snippet.Metadata.Name) ? "(unnamed)" : snippet.Metadata.Name;
-                        failedDetails.Add($"Snippet '{name}' has no shortcode");
-                        continue;
+                        if (string.IsNullOrWhiteSpace(snippet.Metadata.Shortcode))
+                        {
+                            var name = string.IsNullOrWhiteSpace(snippet.Metadata.Name) ? "(unnamed)" : snippet.Metadata.Name;
+                            failedDetails.Add($"Snippet '{name}' has no shortcode");
+                            continue;
+                        }
+
+                        snippet.Metadata.Modified = DateTime.UtcNow;
+                        snippet.Metadata.Id = ImportId(snippet, folder);
+                        _loader.SaveSnippet(snippet, personalSource.Path, folder);
+                        importedIds.Add(snippet.Metadata.Id);
+                        importedCount++;
                     }
-
-                    snippet.Metadata.Modified = DateTime.UtcNow;
-                    if (string.IsNullOrWhiteSpace(snippet.Metadata.Id))
-                        snippet.Metadata.Id = Guid.NewGuid().ToString();
-
-                    _loader.SaveSnippet(snippet, personalSource.Path);
-                    importedIds.Add(snippet.Metadata.Id);
-                    importedCount++;
+                    catch (Exception ex)
+                    {
+                        failedDetails.Add($"Failed to save snippet '{snippet.Metadata.Shortcode}': {FileErrorText.For(ex)}");
+                    }
                 }
-                catch (Exception ex)
-                {
-                    failedDetails.Add($"Failed to save snippet '{snippet.Metadata.Shortcode}': {ex.Message}");
-                }
+
+                if (importedCount > 0) ReloadIndex();
             }
-
-            if (importedCount > 0)
-                ReloadIndex();
 
             return new SnippetImportResponse
             {
@@ -250,8 +293,26 @@ public class SnippetRequestHandler
         catch (Exception ex)
         {
             Log.Error(ex, "Unexpected error during snippet import");
-            return new SnippetImportResponse { Success = false, FailedCount = 1, FailedDetails = [ex.Message] };
+            return new SnippetImportResponse { Success = false, FailedCount = 1, FailedDetails = [FileErrorText.For(ex)] };
         }
+    }
+
+    /// <summary>
+    /// The id an imported snippet is stored under. It never takes the place of a different snippet (UI test 2026-12-29, SN-1):
+    /// the id in the file counts only while it is free or still belongs to your snippet of that shortcode. The same file
+    /// imported twice stays one snippet, also when its format has no ids (SQL Prompt).
+    /// </summary>
+    private string ImportId(Snippet snippet, List<(Snippet Snippet, SnippetSourceType Source, string? FilePath)> folder)
+    {
+        var id = snippet.Metadata.Id;
+        bool HasId(Snippet s) => string.Equals(s.Metadata.Id, id, StringComparison.OrdinalIgnoreCase);
+        var mine = folder.Select(s => s.Snippet).ToList();
+        var alike = mine.Where(s => SnippetDialects.Is(s, SnippetDialects.PostgreSql) == SnippetDialects.Is(snippet, SnippetDialects.PostgreSql)
+            && string.Equals(s.Metadata.Shortcode, snippet.Metadata.Shortcode, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (alike.Any(HasId)) return id;
+        if (alike.FirstOrDefault(s => s.Metadata.Name == snippet.Metadata.Name && s.Body.SequenceEqual(snippet.Body)) is { } same) return same.Metadata.Id;
+        var taken = string.IsNullOrWhiteSpace(id) || mine.Any(HasId) || (_sharedReadOnly && _index.GetById(id) != null);
+        return taken ? Guid.NewGuid().ToString() : id;
     }
 
     private static readonly JsonSerializerOptions ImportJsonOptions = new()

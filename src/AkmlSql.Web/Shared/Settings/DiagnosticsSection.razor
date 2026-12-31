@@ -59,10 +59,10 @@
 
 <SettingRow Id="diagnostics-log" Kind="block">
     <div class="akml-btn-group">
-        <span class="akml-settings-status">@(_snapshot?.Count ?? 0) entries</span>
+        <span class="akml-settings-status">@(_snapshot?.Count == 1 ? "1 entry" : $"{_snapshot?.Count ?? 0} entries")</span>
         <button type="button" class="akml-btn" @onclick="ExportBundleAsync">Export diagnostics</button>
         <button type="button" class="akml-btn akml-btn--danger" @onclick="ClearAsync">Clear…</button>
-        <button type="button" class="akml-btn" @onclick="RefreshAsync">Refresh</button>
+        <button type="button" class="akml-btn" @onclick="RefreshAsync"><Icon Name="refresh-cw" /><span>Refresh</span></button>
     </div>
 
     @if (_snapshot == null || _filtered.Count == 0)
@@ -79,7 +79,7 @@
                     var isLong = (e.Message?.Length ?? 0) > MessagePreviewLimit || (e.Message?.Contains('\n') ?? false);
                     var expanded = _expanded.Contains(e);
                     <tr class="akml-level-@e.Level.ToString().ToLowerInvariant()">
-                        <td>@e.Timestamp.ToString("HH:mm:ss.fff")</td>
+                        <td class="akml-diag-time">@LocalTime.Seconds(e.Timestamp)</td>
                         <td>@e.Level</td>
                         <td>@e.Source</td>
                         <td>
@@ -107,8 +107,10 @@
 
 <style>
     .akml-diag-table { font-family: var(--akml-type-editor-family); font-size: 12px; }
-    .akml-level-error td { color: var(--akml-status-danger); }
-    .akml-level-warn td { color: var(--akml-status-warning); }
+    .akml-diag-time { white-space: nowrap; }
+    /* UI review 2026-12-03 (TH4): the readable status text colours; the warning fill read 3.25:1 in light. */
+    .akml-level-error td { color: var(--akml-statustext-danger); }
+    .akml-level-warn td { color: var(--akml-statustext-warning); }
     .akml-level-trace td { color: var(--akml-text-secondary); }
     .akml-diag-message-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 80ch; display: inline-block; vertical-align: middle; }
     .akml-diag-message-full { margin: 0; padding: var(--akml-scalar-spacing-xs) 0; white-space: pre-wrap; word-break: break-word; font-family: var(--akml-type-editor-family); font-size: 11px; }
@@ -203,7 +205,7 @@
         var ok = await Dialogs.ConfirmAsync(new DialogRequest
         {
             Title = "Clear diagnostics",
-            Message = $"Clear the {_snapshot?.Count ?? 0} diagnostic entries kept in this browser?",
+            Message = _snapshot?.Count == 1 ? "Clear the one diagnostic entry kept in this browser?" : $"Clear the {_snapshot?.Count ?? 0} diagnostic entries kept in this browser?",
             Details = new[] { "Export them first if you need them for a support request." },
             ConfirmLabel = "Clear",
             Destructive = true,

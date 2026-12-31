@@ -81,9 +81,58 @@ public sealed class SqlSessionState
     /// <summary>A run is in flight on this tab: its connection and database cannot be changed until it ends.</summary>
     public bool IsBusy { get; set; }
 
+    /// <summary>Spec 048 (US5): the shared connection the session is on, and the account's level there (the grid's rule).</summary>
+    public string? SharedConnectionId { get; internal set; }
+
+    public string? GrantLevel { get; internal set; }
+
+    /// <summary>Spec 048 (FR-030): why the session lost its connection when an administrator took it away; null otherwise.</summary>
+    public string? RevokedText { get; internal set; }
+
     // The PostgreSQL schema-cache key, and the engine the connection was opened through (SqlConnectionService.SchemaIdentity).
     internal string? PgServerKey { get; set; }
     internal string? EngineUrl { get; set; }
+
+    /// <summary>UI test 2026-12-29, CN-10: the run of that engine (<c>HandshakeResponse.InstanceId</c>); null from an engine that does not say.</summary>
+    internal string? EngineInstance { get; set; }
+
+    /// <summary>CN-10: the engine was restarted under this connected tab, which has not connected again since.</summary>
+    public bool EngineRestarted { get; internal set; }
+
+    /// <summary>CN-10: that restart took the tab's temporary tables, SET options and open transaction. True until the page has said so,
+    /// whether the tab is connected again or waits for its password.</summary>
+    public bool RestartToSay { get; internal set; }
+
+    /// <summary>CN-10: that restart rolled back a transaction the engine had reported as open (PostgreSQL says so after every run). True
+    /// until the page has said so.</summary>
+    public bool RestartRolledBack { get; internal set; }
+
+    /// <summary>GR-7: counts the database connections this tab has had. A switch of database on SQL Server keeps the connection, and with it
+    /// an open transaction; a connect, a restart of the engine and a PostgreSQL switch do not.</summary>
+    internal int ConnectionNumber { get; private set; }
+
+    /// <summary>GR-7: the last of them that ended with a transaction the engine had reported as open; -1 when none did.</summary>
+    internal int RolledBackConnection { get; private set; } = -1;
+
+    /// <summary>The tab's database connection has ended: a transaction known to be open on it is rolled back. <paramref name="rolledBack"/>:
+    /// the engine said that there was one.</summary>
+    internal void NoteConnectionEnded(bool rolledBack = false)
+    {
+        if (rolledBack || TransactionState != TransactionState.None) RolledBackConnection = ConnectionNumber;
+    }
+
+    /// <summary>The tab is on a new database connection, which holds no transaction.</summary>
+    internal void NoteNewConnection()
+    {
+        NoteConnectionEnded();
+        ConnectionNumber++;
+        TransactionState = TransactionState.None;
+    }
+
+    /// <summary>UI test 2026-12-29, GR-7: what the session is connected to, or was when its connection was lost. A result read here can be
+    /// edited again once the tab is back on the same target, whatever <see cref="ConnectionGeneration"/> says.</summary>
+    internal (DatabaseKind Kind, string? Server, string? Database, bool WindowsAuth, string? Login, string? Shared, string? Personal, string? Engine) Target =>
+        (Kind, Server, Database, WindowsAuth, Login, SharedConnectionId, Binding?.PersonalConnectionId, EngineUrl);
 
     /// <summary>Raised when this tab's connection state changes (whether or not the tab is the active one).</summary>
     public event Action? StateChanged;

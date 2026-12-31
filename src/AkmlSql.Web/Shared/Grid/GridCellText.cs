@@ -16,6 +16,11 @@ public static class GridCellText
     /// <summary>The title an engine-cut cell carries.</summary>
     public const string EngineCutTitle = "The engine returned only this value's size; the value itself was not sent.";
 
+    /// <summary>UI test 2026-12-29, GR-4: why a cell that holds only the size (<see cref="EngineCutIndicator.IsOnlyTheSize"/>) cannot be edited, and what to do instead.</summary>
+    public static string OnlyTheSizeReason(bool allowsNull) => allowsNull
+        ? "The grid has only the size of this value, so it can't be edited here. To replace it, set it to NULL (Ctrl+0) and then type the new value, or use an UPDATE statement."
+        : "The grid has only the size of this value, so it can't be edited here. To change it, use an UPDATE statement.";
+
     public static bool IsEngineCutIndicator(string? value) => EngineCutIndicator.IsIndicator(value);
 
     /// <summary>"70,000 characters", "1,048,576 bytes", "NULL".</summary>

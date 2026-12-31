@@ -1,0 +1,9 @@
+@* UI test 2026-12-29, AD-48: what a reviewer calls another person's "My queries". Only the name takes its own direction. *@
+<span><span dir="auto">@Owner</span>'s queries</span>
+
+@code {
+    [Parameter, EditorRequired] public string Owner { get; set; } = string.Empty;
+
+    /// <summary>The same as plain text, for a tooltip.</summary>
+    internal static string Text(string owner) => $"\u2068{owner}\u2069's queries";
+}

@@ -208,18 +208,17 @@ internal sealed class AiPromptService : IAiPromptService
     /// </summary>
     private async Task<Call> PrepareAsync(string featureId, string text, bool isSql, CancellationToken ct)
     {
-        var (agentId, providerId) = await ResolveProviderAsync(featureId).ConfigureAwait(false);
+        var (agentId, runsLocally) = await ResolveAgentAsync(featureId).ConfigureAwait(false);
         var outbound = isSql
-            ? await _gate.PrepareSqlAsync(providerId, text, askUser: true, ct).ConfigureAwait(false)
+            ? await _gate.PrepareSqlAsync(runsLocally, text, askUser: true, ct).ConfigureAwait(false)
             : AiOutbound.Unchanged(text);
         return new Call(agentId, outbound);
     }
 
-    /// <summary>The active agent (what the call goes to) and its provider (what the guards test).</summary>
-    private async Task<(string AgentId, string ProviderId)> ResolveProviderAsync(string featureId)
+    /// <summary>The active agent (what the call goes to) and whether it runs on this computer (what the guards test).</summary>
+    private async Task<(string AgentId, bool RunsLocally)> ResolveAgentAsync(string featureId)
     {
         var agentId = await _preference.GetActiveAsync().ConfigureAwait(false);
-        var providerId = await _preference.GetActiveProviderAsync().ConfigureAwait(false);
         if (string.IsNullOrEmpty(agentId))
         {
             throw new InvalidOperationException(
@@ -229,15 +228,16 @@ internal sealed class AiPromptService : IAiPromptService
         // FR-004 / FR-012 fully-local guard, enforced at the send path on both buffered and
         // streaming calls so a per-feature override (or a global-mode flip while a cloud
         // provider is active) can never leak to a cloud provider.
+        var runsLocally = await _preference.IsLocalAsync(agentId).ConfigureAwait(false);
         var mode = await _settings.ResolveModeAsync(featureId).ConfigureAwait(false);
-        if (mode == AiPrivacyMode.FullyLocal && !AiProviders.IsLocal(providerId))
+        if (mode == AiPrivacyMode.FullyLocal && !runsLocally)
         {
             throw new InvalidOperationException(
-                $"'{featureId}' is set to Fully local, but the active provider '{providerId}' is not local. " +
-                "Switch to Ollama or LM Studio, or change the privacy mode in Settings -> AI.");
+                "This action is set to Fully local, but the active agent does not run on this computer. " +
+                "Choose an agent that does, or change the privacy mode in Settings › AI assistance.");
         }
 
-        return (agentId, providerId);
+        return (agentId, runsLocally);
     }
 
     private async Task<string> SendAsync(Call call, string systemPrompt, string userPrompt, CancellationToken ct)

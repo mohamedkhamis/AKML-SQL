@@ -40,6 +40,9 @@ internal sealed class FakeStylesEngine : IEngineBridge
         _custom[name] = ProfileSerializer.Serialize(profile);
     }
 
+    /// <summary>UI test 2026-12-29, RT-16: styles this person can use and not change, such as the team's.</summary>
+    public HashSet<string> ReadOnly { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The style file as the engine stores it (custom first), or null.</summary>
     public FormattingProfile? Stored(string name) =>
         _custom.TryGetValue(name, out var json) || _builtIn.TryGetValue(name, out json) ? ProfileSerializer.Deserialize(json) : null;
@@ -76,7 +79,46 @@ internal sealed class FakeStylesEngine : IEngineBridge
     /// <summary>The last ProfileSave request, as sent.</summary>
     public ProfileSaveRequest? LastSave { get; private set; }
 
-    public Task<TResponse> SendAsync<TRequest, TResponse>(int requestMessageType, TRequest request, CancellationToken ct)
+    private (int Type, bool Made)? _cut;
+    private int _timeOut;
+    private (int Type, TaskCompletionSource Answer)? _held;
+
+    /// <summary>UI test 2026-12-29, LN-1: the next request of this type is carried out or not, and the link is gone before the answer.</summary>
+    public void Cut(int type, bool made) => _cut = (type, made);
+
+    /// <summary>The next request of this type is not answered within the page's own limit.</summary>
+    public void TimeOut(int type) => _timeOut = type;
+
+    /// <summary>LN-2: the next request of this type is answered when the test says so.</summary>
+    public TaskCompletionSource HoldNext(int type)
+    {
+        var answer = new TaskCompletionSource();
+        _held = (type, answer);
+        return answer;
+    }
+
+    public async Task<TResponse> SendAsync<TRequest, TResponse>(int requestMessageType, TRequest request, CancellationToken ct)
+        where TRequest : class where TResponse : class
+    {
+        if (State != BridgeState.Open) throw new EngineLinkLostException();
+        if (_held is { } held && held.Type == requestMessageType)
+        {
+            _held = null;
+            await held.Answer.Task;
+        }
+        if (_timeOut == requestMessageType)
+        {
+            _timeOut = 0;
+            throw new OperationCanceledException();
+        }
+        if (_cut is not { } cut || cut.Type != requestMessageType) return await AnswerAsync<TRequest, TResponse>(requestMessageType, request);
+        _cut = null;
+        if (cut.Made) await AnswerAsync<TRequest, TResponse>(requestMessageType, request);
+        SetState(BridgeState.Reconnecting);
+        throw new EngineLinkLostException(sent: true);
+    }
+
+    private Task<TResponse> AnswerAsync<TRequest, TResponse>(int requestMessageType, TRequest request)
         where TRequest : class where TResponse : class
     {
         Sent.Add(requestMessageType);
@@ -113,11 +155,13 @@ internal sealed class FakeStylesEngine : IEngineBridge
                             IsBuiltIn = _builtIn.ContainsKey(name) && !_custom.ContainsKey(name),
                             IsCustomizedBuiltIn = _builtIn.ContainsKey(name) && _custom.ContainsKey(name),
                             IsSqlPromptStyle = profile.SqlPrompt != null,
+                            IsReadOnly = ReadOnly.Contains(name),
                         };
                     }).ToArray(),
             },
             ProfileGetRequest get => Get(get.Name),
             ProfileSaveRequest save => Save(save),
+            ProfileDeleteRequest delete when ReadOnly.Contains(delete.Name) => new ProfileDeleteResponse { Success = false, ErrorMessage = "This is a team style." },
             ProfileDeleteRequest delete => _builtIn.ContainsKey(delete.Name)
                 ? new ProfileDeleteResponse { Success = false, ErrorMessage = "built-in" }
                 : new ProfileDeleteResponse { Success = _custom.Remove(delete.Name) },

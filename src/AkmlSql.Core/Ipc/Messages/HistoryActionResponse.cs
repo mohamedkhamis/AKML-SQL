@@ -69,6 +69,21 @@ namespace AkmlSql.Core.Ipc.Messages
         /// </summary>
         [Key(12)]
         public HistoryEntryDto[]? Entries { get; set; }
+
+        /// <summary><see cref="HistoryActions.CountDeletion"/>: the runs that would be deleted (drafts are not runs).</summary>
+        [Key(13)]
+        public int? RunCount { get; set; }
+
+        /// <summary><see cref="HistoryActions.CountDeletion"/>: the different texts that would be deleted, as the entries' version counts say it.
+        /// 0: none of the entries exists any more.</summary>
+        [Key(14)]
+        public int? VersionCount { get; set; }
+
+        /// <summary><see cref="HistoryActions.CountOlder"/>: the entries that would be removed; <see cref="HistoryActions.RemoveOlderThan"/> with
+        /// GroupScope: the entries (rows) removed, <see cref="DeletedCount"/> being their runs. Null from an older engine, which ignores
+        /// GroupScope there and removes every older run, also of the chosen entry and of newer ones.</summary>
+        [Key(15)]
+        public int? EntryCount { get; set; }
     }
 
     /// <summary>
@@ -93,5 +108,20 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Spec 040 (HIS-12): the database the version ran in. Null from older engines.</summary>
         [Key(4)]
         public string? Database { get; set; }
+
+        /// <summary>
+        /// The kind of server the version ran on (<see cref="DatabaseKind"/>; UI test 2026-12-29, HS-2). Null from an older engine:
+        /// the kind of the row.
+        /// </summary>
+        [Key(5)]
+        public int? Kind { get; set; }
+
+        /// <summary>
+        /// Whether this version is the entry the versions were asked for (UI test 2026-12-29, HS-1). It then has that run's time and
+        /// place, although the same text may have run elsewhere later. Null from an older engine: see
+        /// <see cref="AkmlSql.Core.Models.History.HistoryEntryVersions"/>.
+        /// </summary>
+        [Key(6)]
+        public bool? IsEntry { get; set; }
     }
 }

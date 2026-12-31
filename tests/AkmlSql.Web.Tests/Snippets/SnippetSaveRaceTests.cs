@@ -16,7 +16,7 @@ public sealed class SnippetSaveRaceTests
     private sealed class DelayedWrite : IIndexedDbAdapter
     {
         private readonly InMemoryIndexedDbAdapter _inner = new();
-        public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Gate { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Started { get; private set; }
         public int Writes { get; private set; }
         public Exception? Fail { get; set; }
@@ -85,12 +85,47 @@ public sealed class SnippetSaveRaceTests
         page.WaitForAssertion(() => Assert.Single(dialogs.Confirms));
         Assert.Equal("SELECT 2;", Body(page));
 
-        page.WaitForAssertion(() => Assert.False(page.Find("[data-testid=snippet-save]").HasAttribute("disabled")));
+        page.WaitForAssertion(() => Assert.False(page.Find("[data-testid=snippet-save]").HasAttribute("aria-disabled")));
         page.Find("[data-testid=snippet-save]").Click();
         page.WaitForAssertion(() => Assert.Equal(2, adapter.Writes));
         // The list reloads after the write: one row for the snippet, not a second copy.
         page.WaitForAssertion(() => Assert.Single(page.FindAll("[data-testid=snippet-row]").Where(r => r.GetAttribute("data-shortcode") == "review_save_race")));
         Assert.Equal("SELECT 2;", Body(page));
+    }
+
+    /// <summary>UI test 2026-12-29, CB-5: what a finished save compares later is its own snippet, not the one that was opened meanwhile.</summary>
+    [Fact]
+    public void Another_snippet_opened_during_a_save_is_not_taken_for_changed_elsewhere()
+    {
+        var (context, adapter, page) = Open();
+        using var _ = context;
+        var dialogs = (FakeDialogService)context.Services.GetRequiredService<IDialogService>();
+        dialogs.ConfirmAnswer = _ => true;
+        adapter.Gate.SetResult();
+        page.Find("[data-testid=snippet-save]").Click();
+        page.WaitForElement("[data-shortcode=review_save_race]");
+        page.Find("[data-testid=snippet-new]").Click();
+        page.Find("#akml-snippet-shortcode").Input("other");
+        page.Find("#akml-snippet-body").Input("SELECT 'other';");
+        page.Find("[data-testid=snippet-save]").Click();
+        page.WaitForElement("[data-shortcode=other]");
+
+        adapter.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.Find("[data-shortcode=review_save_race]").Click();
+        page.Find("#akml-snippet-body").Input("SELECT 2;");
+        page.Find("[data-testid=snippet-save]").Click();
+        page.WaitForAssertion(() => Assert.Equal(3, adapter.Writes));
+        page.Find("[data-shortcode=other]").Click();   // leaves the draft that is being saved
+        page.WaitForAssertion(() => Assert.Equal("SELECT 'other';", Body(page)));
+        page.Find("#akml-snippet-body").Input("SELECT 'other', 2;");   // a draft, which the reload after the save leaves alone
+        adapter.Gate.SetResult();
+        page.WaitForAssertion(() => Assert.Contains("Saved", page.Find("[data-testid=snippet-status]").TextContent));
+        dialogs.Confirms.Clear();
+
+        page.WaitForAssertion(() => Assert.False(page.Find("[data-testid=snippet-save]").HasAttribute("aria-disabled")));
+        page.Find("[data-testid=snippet-save]").Click();
+        page.WaitForAssertion(() => Assert.Equal(4, adapter.Writes));
+        Assert.Empty(dialogs.Confirms);
     }
 
     [Fact]
@@ -100,7 +135,9 @@ public sealed class SnippetSaveRaceTests
         using var _ = context;
         page.Find("[data-testid=snippet-save]").Click();
 
-        Assert.True(page.Find("[data-testid=snippet-save]").HasAttribute("disabled"));
+        // aria-disabled, not disabled: a button that is disabled while it saves loses the keyboard to the page body.
+        Assert.Equal("true", page.Find("[data-testid=snippet-save]").GetAttribute("aria-disabled"));
+        Assert.False(page.Find("[data-testid=snippet-save]").HasAttribute("disabled"));
         page.Find("[data-testid=snippet-save]").Click();   // a handler that ran anyway is refused
         Assert.Equal(1, adapter.Writes);
         adapter.Gate.SetResult();

@@ -34,6 +34,9 @@ public interface IDialogService
     /// <summary>Tell the user something that needs acknowledging. Completes when they close it.</summary>
     Task AlertAsync(string title, string message);
 
+    /// <summary>The same with a list under the message (<see cref="DialogRequest.Details"/>).</summary>
+    Task AlertAsync(DialogRequest request) => AlertAsync(request.Title, request.Message);
+
     /// <summary>Host-facing: the dialog to show now, or null.</summary>
     DialogEntry? Current { get; }
 
@@ -109,6 +112,9 @@ public sealed class PromptRequest
     /// the value is invalid the message shows under the input and the confirm button is disabled.</summary>
     public Func<string, string?>? Validate { get; set; }
 
+    /// <summary>Returns something to know about a valid value, or null. It shows under the input and blocks nothing.</summary>
+    public Func<string, string?>? Warn { get; set; }
+
     public int MaxLength { get; set; } = 256;
 }
 
@@ -177,8 +183,13 @@ public sealed class DialogService : IDialogService
         };
     }
 
-    public Task AlertAsync(string title, string message) =>
-        Enqueue(new DialogEntry(DialogKind.Alert, new DialogRequest { Title = title, Message = message }, null));
+    public Task AlertAsync(string title, string message) => AlertAsync(new DialogRequest { Title = title, Message = message });
+
+    public async Task AlertAsync(DialogRequest request)
+    {
+        if (request == null) throw new ArgumentNullException(nameof(request));
+        await Enqueue(new DialogEntry(DialogKind.Alert, request, null)).ConfigureAwait(false);
+    }
 
     public void Complete(DialogEntry entry, object? result)
     {

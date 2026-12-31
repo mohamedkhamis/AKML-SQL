@@ -101,6 +101,7 @@ namespace AkmlSql.Shell.Shared.Ui.Theme
                 [ThemeTokens.BorderDefault]  = Solid(0x94, 0xA3, 0xB8),
                 [ThemeTokens.BorderStrong]   = Solid(0x64, 0x74, 0x8B),
                 [ThemeTokens.BorderSubtle]   = Solid(0xCB, 0xD5, 0xE1),
+                [ThemeTokens.BorderControl]  = Solid(0x74, 0x85, 0x9C),
                 [ThemeTokens.BorderFocus]    = Solid(0x25, 0x63, 0xEB),
                 [ThemeTokens.BorderSplitter] = Solid(0xCB, 0xD5, 0xE1),
 
@@ -205,6 +206,7 @@ namespace AkmlSql.Shell.Shared.Ui.Theme
                 [ThemeTokens.BorderDefault]  = Solid(0x14, 0xFF, 0xFF, 0xFF),
                 [ThemeTokens.BorderStrong]   = Solid(0x28, 0xFF, 0xFF, 0xFF),
                 [ThemeTokens.BorderSubtle]   = Solid(0x0D, 0xFF, 0xFF, 0xFF),
+                [ThemeTokens.BorderControl]  = Solid(0x6B, 0x7C, 0x93),
                 [ThemeTokens.BorderFocus]    = Solid(0x60, 0xA5, 0xFA),
                 [ThemeTokens.BorderSplitter] = Solid(0x14, 0xFF, 0xFF, 0xFF),
 
@@ -322,6 +324,7 @@ namespace AkmlSql.Shell.Shared.Ui.Theme
                 [ThemeTokens.BorderDefault]  = windowFrame,
                 [ThemeTokens.BorderStrong]   = windowFrame,
                 [ThemeTokens.BorderSubtle]   = controlDark,
+                [ThemeTokens.BorderControl]  = windowFrame,
                 [ThemeTokens.BorderFocus]    = hotTrack,
                 [ThemeTokens.BorderSplitter] = controlDark,
 

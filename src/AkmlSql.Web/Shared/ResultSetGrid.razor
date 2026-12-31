@@ -31,24 +31,30 @@
     _pointerRender = false;
 }
 @* Why the result cannot be edited (spec 042, FR-130): shown when the engine gave a reason; SQL Server results carry none. *@
-@if (!set.IsEditable && !string.IsNullOrEmpty(set.ReadOnlyReason))
+@* Spec 048 (T111): in Team mode a role without grid.edit or run.data reads every result read-only, and says so. *@
+@if (!Editable && !string.IsNullOrEmpty(ReadOnlyText))
 {
     <div class="akml-results-readonly" role="note" data-testid="results-readonly-reason">
-        <Icon Name="info" Size="12" /> <span>Read-only: @set.ReadOnlyReason</span>
+        <Icon Name="info" Size="12" /> <span>Read-only: @ReadOnlyText</span>
     </div>
+}
+@* UI test 2026-12-29, CN-5: edits thrown away with the user's access are named until the next result, not only in a message. *@
+@if (_discardedEdits > 0)
+{
+    <div class="akml-results-warning" role="note" data-testid="results-discarded">@DiscardedText(_discardedEdits)</div>
 }
 @* Why an editable result can't be changed right now (review WEB-01/WEB-08): a run in flight, or rows read through an
    earlier connection. Pending edits stay visible and can be discarded, never applied. *@
-@if (set.IsEditable && FrozenReason != null)
+@if (Editable && Frozen != null)
 {
     <div class="akml-results-readonly" role="note" data-testid="results-frozen-reason">
-        <Icon Name="info" Size="12" /> <span>@FrozenReason</span>
+        <Icon Name="info" Size="12" /> <span>@Frozen</span>
     </div>
 }
 @* CRUD bar — only when the set is editable. Until something is changed it says how to edit (a red struck-through "deleted"
    on every editable result read like an error); once there are changes, the legend explains their marks, each a glyph with
    the colour. *@
-@if (set.IsEditable)
+@if (Editable)
 {
     <div class="akml-results-legend" data-testid="results-legend">
         @if (HasPendingEdits)
@@ -69,16 +75,18 @@
 
 <div class="akml-results-grid" role="grid" data-testid="results-grid" tabindex="0"
      aria-label="@($"Result {SetIndex + 1}")" aria-multiselectable="true"
-     aria-readonly="@(set.IsEditable && CanMutate ? null : "true")"
+     aria-readonly="@(Editable && CanMutate ? null : "true")"
      aria-rowcount="@(set.Rows.Length + 1 + _inserts.Count)" aria-colcount="@(colCount + 1)"
-     aria-activedescendant="@ActiveDescendantId"
+     aria-activedescendant="@ActiveDescendantId" data-active-id="@ActiveDescendantId"
      style="@($"--akml-grid-cols:{_layout.ToCssTracks()}")"
      @ref="_root" @onkeydown="OnGridKeyDownAsync">
     @* Header row (aria-rowindex 1; data rows start at 2). *@
     <div class="akml-results-row akml-results-headerrow" role="row" aria-rowindex="1">
+        @* UI review 2026-12-03 (EG7, TH7): the corner was a column header with no text (axe empty-table-header); the words are for
+           assistive technology. *@
         <div class="akml-results-cell akml-results-rowmarker akml-results-corner @(_selection.IsAll ? "akml-cell-selected" : null)"
              role="columnheader" data-testid="results-corner" title="Select all"
-             @onmousedown="OnCornerMouseDown"></div>
+             @onmousedown="OnCornerMouseDown"><span class="akml-visually-hidden">Select all</span></div>
         @for (int c = 0; c < colCount; c++)
         {
             var col = c;
@@ -153,14 +161,12 @@
 
 @* Footer: row count + truncation banner + apply result message. *@
 <div class="akml-results-footer">
-    <span class="akml-results-stat" data-testid="results-rowcount">
-        showing @set.Rows.Length row@(set.Rows.Length == 1 ? "" : "s")
-    </span>
+    @* UI review 2026-12-03 (EG12): the number format of the set header and the status bar, and the omitted count as exact as the
+       engine knows it (ResultsFooterText). *@
+    <span class="akml-results-stat" data-testid="results-rowcount">@ResultsFooterText.Showing(set.Rows.Length)</span>
     @if (set.Truncated)
     {
-        <span class="akml-results-truncated" data-testid="results-truncated">
-            result capped (~@(set.RowsOmitted)+ rows omitted) — raise rows in the toolbar to fetch more
-        </span>
+        <span class="akml-results-truncated" data-testid="results-truncated">@ResultsFooterText.Capped(set, OneOfSeveral)</span>
     }
     @* The apply result message lives HERE, not in the apply-bar: a SUCCESSFUL apply clears the pending
        edits, which removes the apply-bar entirely, so the confirmation must render in the always-present
@@ -175,7 +181,7 @@
 
 @* Apply bar — only when there are pending edits. RUN-IMMEDIATELY (no confirm); blocked while a cell is
    invalid (FR-014), and the bar says why. *@
-@if (set.IsEditable && HasPendingEdits)
+@if (Editable && HasPendingEdits)
 {
     var invalid = InvalidCellCount;
     <div class="akml-results-applybar" data-testid="results-applybar">
@@ -188,10 +194,10 @@
         }
         <span class="akml-results-spacer"></span>
         <button type="button" class="akml-btn" data-testid="@($"results-discard{ApplyTestIdSuffix}")"
-                @onclick="DiscardEditsAsync" disabled="@_applying" title="@(_applying ? "Wait for changes to finish applying" : null)">Discard</button>
+                @onclick="DiscardEditsAsync" aria-disabled="@(_applying ? "true" : null)" title="@(_applying ? "Wait for changes to finish applying" : null)">Discard</button>
         <button type="button" class="akml-btn akml-btn--primary" data-testid="@($"results-apply{ApplyTestIdSuffix}")"
-                title="@(_applying ? "Wait for changes to finish applying" : FrozenReason ?? (invalid > 0 ? "Some cells need a valid value before the changes can be applied." : null))"
-                @onclick="ApplyEditsAsync" disabled="@(_applying || FrozenReason != null || invalid > 0)">@(_applying ? "Applying…" : "Apply")</button>
+                title="@(_applying ? "Wait for changes to finish applying" : Frozen ?? (invalid > 0 ? "Some cells need a valid value before the changes can be applied." : null))"
+                @onclick="ApplyEditsAsync" aria-disabled="@(_applying ? "true" : null)" disabled="@(!_applying && (Frozen != null || invalid > 0))">@(_applying ? "Applying…" : "Apply")</button>
     </div>
 }
 
@@ -221,8 +227,47 @@
     /// <summary>The set's position in its batch (0-based).</summary>
     [Parameter] public int SetIndex { get; set; }
 
-    /// <summary>Raised after a successful Apply so the page can re-run the query to refresh the grid.</summary>
-    [Parameter] public EventCallback OnApplied { get; set; }
+    /// <summary>The run gave more results than this one.</summary>
+    [Parameter] public bool OneOfSeveral { get; set; }
+
+    /// <summary>
+    /// Raised after a successful Apply so the page can re-run the query to refresh the grid, with the confirmation ("Applied 4
+    /// changes."). UI review 2026-12-03 (EG1): the re-run replaces this set and with it the footer's message, so the page says it
+    /// in the status bar.
+    /// </summary>
+    [Parameter] public EventCallback<string> OnApplied { get; set; }
+
+    /// <summary>UI review 2026-12-03 (EG11): raised after a failed Apply with the footer's message and what is known about the
+    /// changes (the page marks it in the status bar, beside the last run's outcome).</summary>
+    [Parameter] public EventCallback<GridApplyFailure> OnApplyFailed { get; set; }
+
+    /// <summary>
+    /// UI test 2026-12-29, GR-7: opens the tab's lost database connection again, on the same target; false when that is not
+    /// possible. The engine forgets its connections when it restarts and then answers an Apply without running it, so the same
+    /// edits are sent once more. Null: a lost connection is only reported.
+    /// </summary>
+    [Parameter] public Func<Task<bool>>? OnReconnect { get; set; }
+
+    /// <summary>GR-7: asked before the changes are sent, on the connection they will go to; false when the user decides against it
+    /// (the rows were read on a connection that has ended, perhaps inside a transaction that ended with it). Null: nothing to ask.</summary>
+    [Parameter] public Func<Task<bool>>? BeforeApply { get; set; }
+
+    /// <summary>UI review 2026-12-03 (EG11): the engine applies a grid's changes in one transaction, so a rejected Apply wrote none of
+    /// them — the valid ones included. Said after the failed edit's message.</summary>
+    public const string NothingSavedNote = "Nothing was saved: Apply writes all the changes or none.";
+
+    /// <summary>GR-7: said instead when the edits never ran for want of a connection.</summary>
+    public const string NotSentNote = "Nothing was saved: click Apply again once the connection is back.";
+
+    /// <summary>RT-2: said when the tab has a connection again, but not the one of these rows (another was chosen, or a transaction ended
+    /// with the old one). The note above the grid says what to do.</summary>
+    internal const string ConnectionEndedNote = "Nothing was saved: the connection these rows were read on has ended.";
+
+    /// <summary>GR-7: the user answered <see cref="BeforeApply"/>'s question with no.</summary>
+    internal const string NotAppliedNote = "Not applied. Your changes are still here.";
+
+    /// <summary>UI review 2026-12-03 (EG15): the room an invalid cell's alert mark takes (12 px icon and its 2 px margin).</summary>
+    public const int InvalidGlyphPx = 14;
 
     /// <summary>The document the result came from; names the files Save results writes.</summary>
     [Parameter] public string? DocumentName { get; set; }
@@ -246,6 +291,28 @@
     /// discarded; nothing is added to them, and they are never applied.
     /// </summary>
     [Parameter] public string? FrozenReason { get; set; }
+
+    /// <summary>UI test 2026-12-29, GR-6: said while nobody knows whether the pending changes were saved.</summary>
+    internal const string OutcomeUnknownReason =
+        "The last changes of this result may already be saved. Run the query again to see what the table holds before you change anything here.";
+
+    /// <summary>GR-7: said once the engine refused the changes because the rows came through another connection: sending them again
+    /// cannot help.</summary>
+    internal const string OtherConnectionReason =
+        "These results came from another connection, so changes to them can't be saved. Run the query again to edit rows on the current one.";
+
+    // Why this result takes no more changes, whatever the page says. Its Apply got no answer: applying the same changes again could
+    // add its new rows a second time. Or the engine said that the rows are another connection's. Kept with the result, as
+    // UnconfirmedRows is, so it holds until the query is run again even when the grid is made anew.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ExecuteResultSet, string> LockedSets = new();
+
+    private string? LockedFor => LockedSets.TryGetValue(Set, out var reason) ? reason : null;
+
+    /// <summary>An Apply of this result got no answer: its pending changes may have been saved.</summary>
+    public bool IsApplyOutcomeUnknown => LockedFor == OutcomeUnknownReason;
+
+    /// <summary>Why the grid takes no change: the page's reason, else what an Apply of this result met.</summary>
+    private string? Frozen => FrozenReason ?? LockedFor;
 
     /// <summary>The engine's stamp of the connection the rows were read through; sent with the edits so the engine
     /// refuses them on any other connection (WEB-01).</summary>
@@ -272,7 +339,8 @@
 
     private const int VirtualizeThreshold = 200;
     private const int PageRows = 20;
-    private const string InvalidTitle = "Enter a value or set NULL";
+    /// <summary>What a blank cell needs. UI test 2026-12-29, RT-12: NULL is offered only where the column allows it.</summary>
+    private string BlankTitle(int c) => AllowsNull(c) == false ? "Enter a value" : "Enter a value or set NULL";
     private const string NoColumnName = "(No column name)";
 
     private enum FocusArea { Cell, Header, RowNumber }
@@ -282,6 +350,33 @@
     private sealed record CellValueView(string Column, string? Type, bool? AllowsNull, string Value, bool IsEngineCut, bool IsBinary);
 
     private INotificationService? Notifications => Services.GetService<INotificationService>();
+
+    // Spec 048 (T111, web-ui.md §7): editing needs grid.edit and run.data in Team mode (until US5, the role's permissions; the
+    // engine refuses the Apply too). A permissions change re-renders the grid (the pane re-renders on ITeamAccount.Changed).
+    private ITeamAccount? TeamAccount => Services.GetService<ITeamAccount>();
+
+    internal const string TeamReadOnlyText = "your role does not include editing data in the results grid.";
+
+    // UI test 2026-12-29, RT-11: with only this one missing, the note above named a permission the role has.
+    internal const string TeamNoDataChangesText = "your role does not include \"Run data-change statements\", which editing a result needs.";
+
+    // Spec 048 (T131, statement-classes.md §1): on a shared connection the grant level narrows it too — read only has no data changes.
+    internal const string TeamReadOnlyLevelText = "your access to this shared connection is read only.";
+
+    private string? TeamReadOnlyReason =>
+        TeamAccount is not { IsTeamOn: true } team ? null
+        : !team.HasPermission(AkmlSql.Core.Team.TeamPermissions.GridEdit) ? TeamReadOnlyText
+        : !team.HasPermission(AkmlSql.Core.Team.TeamPermissions.RunData) ? TeamNoDataChangesText
+        : Session?.GrantLevel is { } level
+          && !AkmlSql.Core.Team.GrantLevels.ClassesOf(level).Contains(AkmlSql.Core.Team.StatementClasses.Data)
+            ? TeamReadOnlyLevelText
+        : null;
+
+    /// <summary>The set can be edited here: the engine says so, and the user's role allows it.</summary>
+    private bool Editable => Set.IsEditable && TeamReadOnlyReason == null;
+
+    /// <summary>Why the set is read-only: the role first, else the engine's reason.</summary>
+    private string? ReadOnlyText => Set.IsEditable ? TeamReadOnlyReason : Set.ReadOnlyReason;
     private IDialogService? Dialogs => Services.GetService<IDialogService>();
 
     // ── Per-set state ──────────────────────────────────────────────────────────────────────────────
@@ -366,6 +461,9 @@
     private DotNetObjectReference<ResultSetGrid>? _selfRef;
     private bool _fitPending;
     private bool _focusRootPending;
+
+    /// <summary>The pressed button of the apply bar may be gone or off after this render: the grid takes the focus it leaves behind.</summary>
+    private bool _focusLostPending;
     private bool _scrollPending;
     private bool _disposed;
 
@@ -380,7 +478,7 @@
 
     /// <summary>Why no change may be made now: an Apply in flight owns the pending edits (what was sent must be what is
     /// marked committed), or the page froze the grid. Null when changes are allowed.</summary>
-    private string? LockReason => _applying ? "Wait for the changes to finish applying." : FrozenReason;
+    private string? LockReason => _applying ? "Wait for the changes to finish applying." : Frozen;
 
     private bool CanMutate => LockReason == null;
 
@@ -388,7 +486,7 @@
     private bool RefuseWhileLocked()
     {
         if (CanMutate) return false;
-        Notify(LockReason!, NotificationKind.Info);
+        NotifyOnce(LockReason!);
         return true;
     }
 
@@ -413,10 +511,33 @@
     private int ColumnCount => Set.ColumnNames.Length;
     private int RowCount => _rowIndexes.Length;
     private bool IsEditing => _editCol >= 0;
+
+    private GridCellEditor? _cellEditor;
+
+    /// <summary>UI test 2026-12-29, RT-9: F5 in an open cell ran the query and dropped the typed value without a question. The page calls
+    /// this before it counts the changes: the value is kept, as Enter keeps it.</summary>
+    public Task FinishEditingAsync() => IsEditing && _cellEditor != null ? _cellEditor.CommitAsync() : Task.CompletedTask;
     private IReadOnlyList<int> AllColumns => Enumerable.Range(0, ColumnCount).ToArray();
+
+    // Spec 048 (T111): a permissions change re-renders the grid, read-only or editable, without a reload.
+    private ITeamAccount? _teamWatched;
+
+    private void OnTeamChanged() => _ = InvokeAsync(() =>
+    {
+        if (_disposed) return;
+        DropEditsIfNoLongerEditable();   // live QA cycle 2 (M1)
+        StateHasChanged();
+    });
+
+    protected override void OnInitialized()
+    {
+        _teamWatched = TeamAccount;
+        if (_teamWatched != null) _teamWatched.Changed += OnTeamChanged;
+    }
 
     protected override void OnParametersSet()
     {
+        DropEditsIfNoLongerEditable();
         if (ReferenceEquals(Set, _boundSet)) return;
         _boundSet = Set;
         _unconfirmed = UnconfirmedRows.GetOrCreateValue(Set);
@@ -425,6 +546,8 @@
         _types = new SqlTypeName[cols];
         for (int c = 0; c < cols; c++) _types[c] = SqlTypeName.Parse(Set.ColumnSqlTypes.ElementAtOrDefault(c));
         ResetEditState();
+        _discardedEdits = 0;
+        if (_discardedNote is { } note) { _discardedNote = null; Notifications?.Dismiss(note); }
         _sortCol = -1;
         _sortDesc = false;
         _menu = null;
@@ -456,6 +579,45 @@
     private const string UnconfirmedExportMessage = "Some inserted rows could not be read back. Run a SELECT query before copying or saving those rows.";
 
     private bool IsUnconfirmed(int row) => _unconfirmed.ContainsKey(row);
+
+    /// <summary>Whether the set was editable at the last render; a change of access is told by the pane's re-render.</summary>
+    private bool _wasEditable;
+
+    /// <summary>
+    /// Live QA cycle 2 (M1): when the user's access changes (a role or a shared connection's grant) and this result stops being
+    /// editable, its unapplied edits can no longer be applied or discarded here. They are dropped, the fetched values come back
+    /// and the user is told, instead of a typed value staying on screen as if it were saved.
+    /// </summary>
+    private void DropEditsIfNoLongerEditable()
+    {
+        var editable = Editable;
+        if (_wasEditable && !editable && ReferenceEquals(Set, _boundSet) && HasPendingEdits && !_applying)
+        {
+            int n = PendingEditCount;
+            ResetEditState();
+            _discardedEdits = n;
+            var why = ReadOnlyText?.TrimEnd('.') ?? "your access changed";
+            if (OnEditsDiscarded != null) OnEditsDiscarded(n, why);   // the pane says it for all its results together
+            else
+            {
+                _discardedNote = $"This result is now read-only ({why}). " + DiscardedText(n);
+                Notifications?.NotifyUntilDismissed(_discardedNote, NotificationKind.Warning);
+            }
+        }
+        if (!_applying) _wasEditable = editable;   // RT-2: a read-only connection chosen for a waiting Apply is judged when that has ended
+    }
+
+    /// <summary>How many unapplied changes went with the user's access to this result; 0 again with the next result.</summary>
+    private int _discardedEdits;
+
+    /// <summary>UI test 2026-12-29, CN-5: unapplied changes went with the user's access: how many, and why. A host with several
+    /// results says it once; without a listener the grid says it itself.</summary>
+    [Parameter] public Action<int, string>? OnEditsDiscarded { get; set; }
+
+    /// <summary>The message on screen about them; it goes with the result it is about.</summary>
+    private string? _discardedNote;
+
+    internal static string DiscardedText(int n) => $"{Plural(n, "unapplied change")} {(n == 1 ? "was" : "were")} discarded.";
 
     private void ResetEditState()
     {
@@ -586,7 +748,7 @@
     private string? Judge(int c, string? typed)
     {
         if (typed == null) return null;
-        if (typed.Length == 0) return IsCharacterColumn(c) ? null : InvalidTitle;
+        if (typed.Length == 0) return IsCharacterColumn(c) ? null : BlankTitle(c);
         return SqlValueDisplay.InvalidReason(typed, TypeOf(c), Set.ClrTypeHints.ElementAtOrDefault(c));
     }
 
@@ -610,7 +772,7 @@
         if (ins.Cells.ContainsKey(c)) return null;
         var p = Provenance(c);
         // Re-review REV-06: only a column known to have no default must be typed; with unknown defaults the server decides.
-        return p != null && !p.AllowDBNull && !p.IsAutoIncrement && !p.HasDefault && Set.DefaultsKnown ? InvalidTitle : null;
+        return p != null && !p.AllowDBNull && !p.IsAutoIncrement && !p.HasDefault && Set.DefaultsKnown ? BlankTitle(c) : null;
     }
 
     private string? ShownInsertReason(int insIdx, int c) =>
@@ -620,17 +782,23 @@
     /// that covers a typed value the column cannot take.</summary>
     private string BlockedText(int n)
     {
-        bool typed = false;
+        bool typed = false, nullable = false;
+        void See(int c, string? value)
+        {
+            typed |= value is { Length: > 0 };
+            nullable |= AllowsNull(c) != false;
+        }
         foreach (var (row, cells) in _edits)
         {
             if (_deletes.Contains(row)) continue;
-            foreach (var c in cells.Invalid.Keys) if (cells.Cells[c] is { Length: > 0 }) typed = true;
+            foreach (var c in cells.Invalid.Keys) See(c, cells.Cells[c]);
         }
-        for (int i = 0; i < _inserts.Count && !typed; i++)
-            foreach (var c in _inserts[i].Invalid.Keys) if (IsColumnInsertable(c) && _inserts[i].Cells[c] is { Length: > 0 }) typed = true;
+        for (int i = 0; i < _inserts.Count; i++)
+            for (int c = 0; c < ColumnCount; c++)
+                if (IsInvalidInsert(i, c)) See(c, _inserts[i].Cells.TryGetValue(c, out var value) ? value : null);
         return typed
-            ? $"{Plural(n, "cell")} {(n == 1 ? "needs" : "need")} a valid value: correct {(n == 1 ? "it" : "them")} or set NULL."
-            : $"{Plural(n, "cell")} {(n == 1 ? "needs" : "need")} a value: enter one or set NULL.";
+            ? $"{Plural(n, "cell")} {(n == 1 ? "needs" : "need")} a valid value: correct {(n == 1 ? "it" : "them")}{(nullable ? " or set NULL" : null)}."
+            : $"{Plural(n, "cell")} {(n == 1 ? "needs" : "need")} a value{(nullable ? ": enter one or set NULL" : null)}.";
     }
 
     /// <summary>Drops the server marks of one row or new row (<paramref name="index"/>), or of every row of that kind (-1).</summary>
@@ -665,8 +833,34 @@
 
     private bool IsAutoIncrement(int col) => Provenance(col)?.IsAutoIncrement == true;
 
-    private bool IsCellEditable(int row, int col) =>
-        Set.IsEditable && CanMutate && IsColumnEditable(col) && !_deletes.Contains(row) && !IsUnconfirmed(row);
+    private bool IsCellEditable(int row, int col) => Editable && CanMutate && CellRefusal(row, col) == null;
+
+    /// <summary>UI test 2026-12-29, GR-4 and GR-13: why a cell of an editable result cannot be edited, for the person who tries and
+    /// for its hover text; null when it can. What holds for the whole grid is <see cref="LockReason"/>.</summary>
+    private string? CellRefusal(int row, int col)
+    {
+        if (_deletes.Contains(row)) return RowDeletedReason;
+        if (IsUnconfirmed(row)) return UnconfirmedTitle;
+        if (!IsColumnEditable(col)) return ColumnRefusal(col);
+        // The value as it is now: once it is set to NULL, a whole new one can be typed.
+        return IsOnlyTheSize(row, col) ? GridCellText.OnlyTheSizeReason(AllowsNull(col) == true) : null;
+    }
+
+    private bool IsOnlyTheSize(int row, int col) => EngineCutIndicator.IsOnlyTheSize(CurrentWire(row, col), TypeOf(col));
+
+    private const string RowDeletedReason = "The row is marked for deletion.";
+
+    /// <summary>Why a column that <see cref="IsColumnEditable"/> leaves out cannot be written.</summary>
+    private string ColumnRefusal(int col)
+    {
+        var name = string.IsNullOrEmpty(Set.ColumnNames[col]) ? "This column" : Set.ColumnNames[col];
+        var p = Provenance(col);
+        if (p == null) return $"{name} can't be edited here.";
+        if (p.IsAutoIncrement) return $"The server numbers {name} itself, so it can't be edited here.";
+        if (TypeOf(col).MatchName is "rowversion" or "timestamp") return $"The server sets {name} itself each time the row changes, so it can't be edited.";
+        if (p.IsReadOnly || p.IsExpression || string.IsNullOrEmpty(p.BaseColumnName)) return $"{name} is computed from other values, so it can't be edited.";
+        return $"{name} is part of the key that finds the row, so it can't be edited here. To change it, use an UPDATE statement.";
+    }
 
     // ── Rendering helpers ──────────────────────────────────────────────────────────────────────────
 
@@ -697,6 +891,26 @@
     private bool IsCutByWidth(string text, int c) =>
         text.Length > 0 && GridColumnLayout.EstimatePx(text) + GridColumnLayout.CellPaddingPx + GridColumnLayout.CellBorderPx > _layout.WidthPx(c);
 
+    /// <summary>UI review 2026-12-03 (EG3): a fetched row's cell that holds a pending value.</summary>
+    private bool IsPendingCell(int row, int col) => _edits.TryGetValue(row, out var pending) && pending.Cells.ContainsKey(col);
+
+    /// <summary>A changed cell's tooltip: the value it replaces, after what the cell would say anyway (its whole text). An invalid or
+    /// refused cell keeps only its reason, which is what the user has to act on.</summary>
+    private string ChangedCellTitle(int row, int col, string? title)
+    {
+        var original = Set.Rows[row].ElementAtOrDefault(col);
+        string was = original == null ? GridTextFormats.NullText : GridCellText.Tooltip(Format(original, col, false).Text);
+        return (string.IsNullOrEmpty(title) ? string.Empty : title + "\n") + "Changed; was: " + was;
+    }
+
+    /// <summary>GR-13: a cell that cannot be edited says so on hover too, after its whole text when the column hides that.</summary>
+    private string? RefusedCellTitle(DisplayValue v, int row, int col)
+    {
+        var refusal = Editable ? CellRefusal(row, col) : null;
+        var title = v.IsEngineCut && refusal != null ? null : CellTitle(v, col, null);
+        return refusal == null ? title : string.IsNullOrEmpty(title) ? refusal : title + "\n" + refusal;
+    }
+
     private string? CellTitle(DisplayValue v, int c, string? invalidReason)
     {
         if (invalidReason != null) return invalidReason;
@@ -715,7 +929,7 @@
             if (_area != FocusArea.Cell || _selection.IsEmpty) return null;
             var f = _selection.Focus;
             var v = CellDisplay(_rowIndexes[f.Row], f.Col);
-            if (v.IsEngineCut) return GridCellText.EngineCutTitle;
+            if (v.IsEngineCut) return RefusedCellTitle(v, _rowIndexes[f.Row], f.Col);
             return v.IsPreview || IsCutByWidth(v.Text, f.Col) ? GridCellText.Tooltip(v.Text) : null;
         }
     }
@@ -770,7 +984,7 @@
                     <span title="@UnconfirmedTitle" data-testid="@($"results-unconfirmed-{r}")"><Icon Name="circle-alert" Size="12" Class="akml-row-glyph" Label="@UnconfirmedTitle" /></span>
                 }
                 <span class="akml-rownum">@(d + 1)</span>
-                @if (Set.IsEditable)
+                @if (Editable)
                 {
                     <button type="button" class="akml-rowmarker-btn" tabindex="-1" disabled="@(!CanMutate || knownCols != null)"
                             title="@(LockReason ?? (knownCols != null ? UnconfirmedTitle : deleted ? "Restore row" : "Delete row"))" aria-label="@(deleted ? "Restore row" : "Delete row")"
@@ -798,9 +1012,9 @@
                     int session = _editSession;
                     <div id="@CellId(d, col)" class="akml-results-cell akml-cell-editing" role="gridcell" aria-selected="true"
                          data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col">
-                        <GridCellEditor @key="session" InitialValue="@_editInitial"
+                        <GridCellEditor @ref="_cellEditor" @key="session" InitialValue="@_editInitial" IsText="@IsCharacterColumn(col)"
                                         Label="@($"Edit {ColumnLabel(col)}, row {d + 1}")"
-                                        OnDone="@(res => OnEditorDoneAsync(session, res))" />
+                                        OnDone="@(res => OnEditorDoneAsync(session, res))" OnPlace="PlaceEditorAsync" />
                     </div>
                     continue;
                 }
@@ -814,8 +1028,11 @@
                 var v = CellDisplay(r, col);
                 string? reason = ShownEditReason(r, col);
                 bool invalid = reason != null;
+                // UI review 2026-12-03 (EG3): the changed cell itself is marked, not only its row (Apply runs at once, unconfirmed).
+                bool changed = IsPendingCell(r, col);
                 string cellClass = "akml-results-cell"
                     + (editable ? " akml-cell-editable" : string.Empty)
+                    + (changed ? " akml-cell-edited" : string.Empty)
                     + (v.IsNull ? " akml-cell-null" : string.Empty)
                     + (v.IsEmptyString ? " akml-cell-empty" : string.Empty)
                     + (v.IsEngineCut ? " akml-cell-cut" : string.Empty)
@@ -826,7 +1043,8 @@
                 {
                     <div id="@CellId(d, col)" class="@cellClass" role="gridcell" aria-selected="@(selected ? "true" : "false")"
                          aria-invalid="@(invalid ? "true" : null)" aria-describedby="@(focus && tooltip != null ? TooltipId : null)"
-                         title="@CellTitle(v, col, reason)" data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col"
+                         title="@(changed && !invalid ? ChangedCellTitle(r, col, CellTitle(v, col, reason)) : CellTitle(v, col, reason))"
+                         data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col"
                          @ondblclick="() => OnCellDoubleClick(d, col)">
                         @if (invalid)
                         {
@@ -838,8 +1056,9 @@
                 else
                 {
                     <div id="@CellId(d, col)" class="@cellClass" role="gridcell" aria-selected="@(selected ? "true" : "false")"
-                         aria-describedby="@(focus && tooltip != null ? TooltipId : null)"
-                         title="@CellTitle(v, col, null)" data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col">@v.Text</div>
+                         aria-describedby="@(focus && tooltip != null ? TooltipId : null)" aria-readonly="@(Editable ? "true" : null)"
+                         title="@RefusedCellTitle(v, r, col)" data-testid="@($"results-cell-{r}-{col}")" data-r="@d" data-c="@col"
+                         @ondblclick="@(Editable ? () => OnCellDoubleClick(d, col) : null)">@v.Text</div>
                 }
             }
         </div>
@@ -865,9 +1084,9 @@
                 {
                     int session = _editSession;
                     <div class="akml-results-cell akml-cell-editing" role="gridcell" data-testid="@($"results-insert-cell-{i}-{col}")">
-                        <GridCellEditor @key="session" InitialValue="@_editInitial"
+                        <GridCellEditor @ref="_cellEditor" @key="session" InitialValue="@_editInitial" IsText="@IsCharacterColumn(col)"
                                         Label="@($"Edit {ColumnLabel(col)}, new row")"
-                                        OnDone="@(res => OnEditorDoneAsync(session, res))" />
+                                        OnDone="@(res => OnEditorDoneAsync(session, res))" OnPlace="PlaceEditorAsync" />
                     </div>
                     continue;
                 }
@@ -898,7 +1117,8 @@
                 }
                 else
                 {
-                    <div class="@cellClass" role="gridcell" data-testid="@($"results-insert-cell-{i}-{col}")">@text</div>
+                    <div class="@cellClass" role="gridcell" aria-readonly="true" title="@ColumnRefusal(col)" data-testid="@($"results-insert-cell-{i}-{col}")"
+                         @ondblclick="() => NotifyOnce(ColumnRefusal(col))">@text</div>
                 }
             }
         </div>
@@ -1046,6 +1266,7 @@
             return;
         }
         if (_viewValue != null) return;
+        if (e.Repeat && (key is "Enter" or "F2")) return;   // GR-2: an Enter held a moment too long must not open the cell it has just left
 
         if (e.ShiftKey && e.AltKey && !ctrl && key is "ArrowLeft" or "ArrowRight")
         {
@@ -1115,7 +1336,6 @@
         if (ctrl || _selection.IsEmpty) return;
 
         var focus = _selection.Focus;
-        if (!IsCellEditable(_rowIndexes[focus.Row], focus.Col)) return;
         if (key is "Enter" or "F2") BeginEdit(focus.Row, focus.Col);
         else if (key.Length == 1) BeginEdit(focus.Row, focus.Col, replaceWith: key);   // FR-013: typing replaces
     }
@@ -1165,7 +1385,7 @@
                 _selection.ClickRowHeader(row, shift, false);
                 break;
             case "Delete":
-                if (Set.IsEditable) ToggleDelete(_rowIndexes[row]);
+                if (Editable) ToggleDelete(_rowIndexes[row]);
                 break;
         }
     }
@@ -1286,7 +1506,7 @@
         var kinds = Enumerable.Range(0, ColumnCount)
             .Select(c => GridTextFormats.KindOf(TypeOf(c), Set.ClrTypeHints.ElementAtOrDefault(c))).ToArray();
         var result = GridClipboard.Build(_selection, Headers(), _rowIndexes, DisplayText, format, includeHeader, RetainLineBreaksOnCopy,
-            columnKinds: kinds);
+            columnKinds: kinds, isOnlyTheSize: IsOnlyTheSize);
         if (result.RowCount == 0) return;
         if (!await CopyTextAsync(result.Text))
         {
@@ -1333,7 +1553,7 @@
         int n = 0;
         for (int r = 0; r < Set.Rows.Length; r++)
             for (int c = 0; c < ColumnCount; c++)
-                if (EngineCutIndicator.IsIndicator(CurrentWire(r, c))) n++;
+                if (IsOnlyTheSize(r, c)) n++;
         return n;
     }
 
@@ -1351,7 +1571,7 @@
         if ((Set.Truncated || cut > 0) && Dialogs is { } dialogs)
         {
             var details = new List<string>();
-            if (Set.Truncated) details.Add($"The result was cut at the row limit: only the {Plural(Set.Rows.Length, "row")} shown will be saved.");
+            if (Set.Truncated) details.Add(ResultsFooterText.SavedPart(Set, OneOfSeveral));
             if (cut > 0) details.Add(cut == 1
                 ? "1 value the engine cut will be saved as its size, not its content."
                 : $"{cut} values the engine cut will be saved as their size, not their content.");
@@ -1473,10 +1693,10 @@
             new() { Label = "Select all", Shortcut = "Ctrl+A", TestId = "results-menu-select-all", OnSelect = Command(SelectAll) },
             ViewValueItem(),
         };
-        if (Set.IsEditable) items.Add(SetNullItem());
+        if (Editable) items.Add(SetNullItem());
         items.Add(new MenuItem { Label = "Save results as CSV…", TestId = "results-save-csv", OnSelect = Command(() => SaveResultsAsync(',')) });
         items.Add(new MenuItem { Label = "Save results as tab-delimited…", TestId = "results-save-tsv", OnSelect = Command(() => SaveResultsAsync('\t')) });
-        if (Set.IsEditable)
+        if (Editable)
         {
             items.Add(MenuItem.Separator());
             items.Add(DeleteRowsItem());
@@ -1566,7 +1786,7 @@
         var wire = CurrentWire(row, col);
         if (wire == null) return;
         _viewValue = new CellValueView(ColumnLabel(col), DeclaredType(col), AllowsNull(col), DisplayText(row, col)!,
-            EngineCutIndicator.IsIndicator(wire), IsBinaryColumn(col));
+            IsOnlyTheSize(row, col), IsBinaryColumn(col));
     }
 
     private void CloseViewValue()
@@ -1581,11 +1801,11 @@
     /// given only for a column that comes from a table, so exotic sources show no false reason (R14).</summary>
     private string? SetNullBlockedReason(int row, int col)
     {
-        if (!Set.IsEditable) return Set.ReadOnlyReason ?? "This result can't be edited.";
+        if (!Editable) return ReadOnlyText ?? "This result can't be edited.";
         if (LockReason != null) return LockReason;
-        if (_deletes.Contains(row)) return "The row is marked for deletion.";
+        if (_deletes.Contains(row)) return RowDeletedReason;
         if (IsUnconfirmed(row)) return UnconfirmedTitle;
-        if (!IsColumnEditable(col)) return $"{ColumnLabel(col)} can't be edited.";
+        if (!IsColumnEditable(col)) return ColumnRefusal(col);
         if (AllowsNull(col) == false) return $"{ColumnLabel(col)} does not allow NULL.";
         return null;
     }
@@ -1599,7 +1819,7 @@
         if (reason != null)
         {
             // A read-only result stays quiet unless the engine said why (spec 042): then the key press gets its answer.
-            if (Set.IsEditable || !string.IsNullOrEmpty(Set.ReadOnlyReason)) Notify(reason, NotificationKind.Info);
+            if (Editable || !string.IsNullOrEmpty(ReadOnlyText)) Notify(reason, NotificationKind.Info);
             return;
         }
         CommitEdit(row, f.Col, null);
@@ -1618,8 +1838,12 @@
     {
         int row = _rowIndexes[displayRow];
         if (_editInsert < 0 && _editRow == row && _editCol == col) return;   // already editing it
-        if (Set.IsEditable && RefuseWhileLocked()) return;
-        if (!IsCellEditable(row, col)) return;
+        if (!Editable || RefuseWhileLocked()) return;
+        if (CellRefusal(row, col) is { } refusal)
+        {
+            NotifyOnce(refusal);
+            return;
+        }
         _editSession++;
         _editRow = row;
         _editDisplay = displayRow;
@@ -1756,11 +1980,7 @@
             rowEdits.Set(col, value, reason);
             // A value longer than its column widens it, so the edit is not shown cut short ("beta ed…"). A width the user
             // set stays: WidthPx keeps returning it.
-            if (value != null)
-            {
-                int px = GridColumnLayout.Fit(GridColumnLayout.EstimatePx(ColumnLabel(col)), GridColumnLayout.EstimatePx(FormatEdited(value, col, reason != null, false).Text));
-                if (px > _layout.WidthPx(col)) _layout.ApplyFit(col, px);
-            }
+            if (value != null) WidenToShow(col, FormatEdited(value, col, reason != null, false).Text, reason != null);
         }
         else if (_edits.TryGetValue(row, out var rowEdits))
         {
@@ -1774,8 +1994,23 @@
     {
         if (RefuseWhileLocked()) return;
         if (insIdx < 0 || insIdx >= _inserts.Count) return;
-        _inserts[insIdx].Set(col, ToWire(value, col), Judge(col, value));
+        var reason = Judge(col, value);
+        var wire = ToWire(value, col);
+        _inserts[insIdx].Set(col, wire, reason);
         _rejected.Remove((CrudOp.Insert, insIdx, col));
+        WidenToShow(col, FormatEdited(wire, col, reason != null, false).Text, reason != null);
+    }
+
+    /// <summary>
+    /// A value longer than its column widens it, so an edit is not shown cut short ("beta ed…"); a width the user set stays (WidthPx
+    /// keeps returning it). UI review 2026-12-03 (EG15): an invalid value also needs room for its alert mark, which took its last
+    /// characters ("99999999…"), and a new row's cells for their placeholders ("(not s…").
+    /// </summary>
+    private void WidenToShow(int col, string text, bool withAlertMark)
+    {
+        int px = GridColumnLayout.Fit(GridColumnLayout.EstimatePx(ColumnLabel(col)), GridColumnLayout.EstimatePx(text))
+            + (withAlertMark ? InvalidGlyphPx : 0);
+        if (px > _layout.WidthPx(col)) _layout.ApplyFit(col, Math.Min(px, GridColumnLayout.MaxColumnPx));
     }
 
     private void ToggleDelete(int row)
@@ -1794,6 +2029,11 @@
     {
         if (RefuseWhileLocked()) return;
         _inserts.Add(new PendingRow());
+        for (int c = 0; c < ColumnCount; c++)
+        {
+            string? placeholder = IsAutoIncrement(c) ? "(auto)" : HasDefault(c) ? "(default)" : DefaultUnknown(c) ? "(not set)" : null;
+            if (placeholder != null) WidenToShow(c, placeholder, withAlertMark: false);
+        }
     }
 
     private void RemoveInsert(int insIdx)
@@ -1803,6 +2043,10 @@
         ForgetRejected(CrudOp.Insert, -1);   // the new rows after it move up: their marks would point at the wrong row
         if (_editInsert >= 0) EndEdit();
     }
+
+    /// <summary>GR-6: asked before pending changes without an answer leave the grid ("have not been applied" may be untrue).</summary>
+    internal const string MayBeSavedMessage =
+        "The connection dropped while these changes were being applied, so they may already be saved. Discarding them only clears them here; run the query again to see what the table holds.";
 
     /// <summary>The Discard button: ask first (FR-015), then drop this set's pending edits only.</summary>
     private async Task DiscardEditsAsync()
@@ -1814,7 +2058,7 @@
             bool discard = await dialogs.ConfirmAsync(new DialogRequest
             {
                 Title = $"Discard {Plural(n, "pending edit")}?",
-                Message = "The changes in this result have not been applied. Discard them?",
+                Message = IsApplyOutcomeUnknown ? MayBeSavedMessage : "The changes in this result have not been applied. Discard them?",
                 ConfirmLabel = "Discard",
                 CancelLabel = "Keep editing",
                 Destructive = true,
@@ -1822,6 +2066,7 @@
             if (!discard) return;
         }
         ResetEditState();
+        _focusLostPending = true;
     }
 
     // ── Apply ──────────────────────────────────────────────────────────────────────────────────────
@@ -1902,7 +2147,7 @@
     private async Task ApplyEditsAsync()
     {
         var set = Set;
-        if (set == null || !set.IsEditable || _applying || FrozenReason != null || InvalidCellCount > 0) return;
+        if (set == null || !Editable || _applying || Frozen != null || InvalidCellCount > 0) return;
 
         _applying = true;
         _applyMessage = null;
@@ -1911,10 +2156,23 @@
 
         try
         {
+            if (!await MayApplyAsync(set)) return;
             var req = BuildApplyRequest(set);
-            var result = Session != null
-                ? await QueryExec.ApplyAsync(Session, req, System.Threading.CancellationToken.None)
-                : await QueryExec.ApplyAsync(req, System.Threading.CancellationToken.None);
+            var result = await SendApplyAsync(req);
+            // GR-7: the engine ran nothing, because it has no connection for this tab (it was restarted). Open it again and send the
+            // same edits once; the engine still checks that it is the connection they were read through.
+            bool reopened = false;
+            // Not when the link itself is down: the engine may still hold the tab's connection, with an open transaction perhaps.
+            if (result.Status == ExecuteStatus.NoConnection && result.ErrorMessage != QueryExecutionService.ApplyUnreachableMessage
+                && OnReconnect != null && ReferenceEquals(Set, set) && await OnReconnect()
+                && ReferenceEquals(Set, set))
+            {
+                if (!await MayApplyAsync(set)) return;
+                reopened = true;
+                result = await SendApplyAsync(req);
+            }
+            if (result.Status is ExecuteStatus.Disconnected or ExecuteStatus.NoReply) LockedSets.AddOrUpdate(set, OutcomeUnknownReason);
+            else if (result.OtherConnection) LockedSets.AddOrUpdate(set, OtherConnectionReason);
 
             // A new run replaced the result while the reply was on its way: the pending state now belongs to that result, so
             // nothing here may be baked in or cleared. (The page refuses to run while an Apply is waiting; this is the backstop.)
@@ -1947,13 +2205,13 @@
                 // Set the success message AFTER ResetEditState — which clears _applyMessage — so it
                 // actually surfaces (previously it was set then immediately nulled by the reset).
                 _applyOk = true;
-                _applyMessage = $"Applied {Plural(req.Edits.Length, "change")}.";
+                _applyMessage = $"Applied {Plural(req.Edits.Length, "change")}{(reopened ? " on a new connection: the old one was lost" : string.Empty)}.";
                 if (notReadBack > 0)
                     _applyMessage += notReadBack == 1
                         ? " 1 new row could not be read back — use a SELECT query to check what was stored."
                         : $" {notReadBack} new rows could not be read back — use a SELECT query to check what was stored.";
                 // Caller may re-run the query to refresh; we surface the success and clear tints.
-                await OnApplied.InvokeAsync();
+                await OnApplied.InvokeAsync(_applyMessage);
             }
             else
             {
@@ -1965,16 +2223,48 @@
                 var failed = (result.Results ?? System.Array.Empty<CrudEditResult>())
                     .FirstOrDefault(r => !r.Ok && !string.IsNullOrEmpty(r.Error)
                                          && !r.Error.StartsWith("Rolled back — edit ", StringComparison.Ordinal));
+                var kind = result.Status is ExecuteStatus.Disconnected or ExecuteStatus.NoReply ? GridApplyFailureKind.Unknown
+                    : result.Status == ExecuteStatus.NoConnection ? (FrozenReason == null ? GridApplyFailureKind.NoConnection : GridApplyFailureKind.ConnectionEnded)
+                    : failed != null ? GridApplyFailureKind.ChangeRefused : GridApplyFailureKind.Refused;
                 _applyMessage = failed != null ? DescribeFailure(req, failed) : result.ErrorMessage ?? "Apply failed.";
                 if (result.ConnectionWasReset)
                     _applyMessage += " (connection was reset — #temp/SET state lost.)";
+                // UI review 2026-12-03 (EG11): the message named the refused edit but not that the valid ones were not written either.
+                // UI test 2026-12-29 (GR-6): only said when it is known; the note above the grid says what to do about a lost answer.
+                if (kind == GridApplyFailureKind.ConnectionEnded) _applyMessage = ConnectionEndedNote;
+                else if (kind != GridApplyFailureKind.Unknown && !result.OtherConnection)
+                    _applyMessage = AsSentence(_applyMessage) + " " + (kind == GridApplyFailureKind.NoConnection ? NotSentNote : NothingSavedNote);
+                await OnApplyFailed.InvokeAsync(new GridApplyFailure(_applyMessage, kind));
             }
         }
         finally
         {
             _applying = false;
+            _focusLostPending = true;
             StateHasChanged();
         }
+    }
+
+    /// <summary>GR-7: the page's question, if it has one. The edits go only when the answer is yes and the rows are still this grid's and
+    /// may still be changed (the connection can have moved while the question was open).</summary>
+    private async Task<bool> MayApplyAsync(ExecuteResultSet set)
+    {
+        if (BeforeApply == null) return true;
+        if (await BeforeApply() && ReferenceEquals(Set, set) && Frozen == null) return true;
+        if (ReferenceEquals(Set, set)) (_applyOk, _applyMessage) = (false, NotAppliedNote);
+        return false;
+    }
+
+    private Task<ApplyChangesResult> SendApplyAsync(ApplyChangesRequest req) => Session != null
+        ? QueryExec.ApplyAsync(Session, req, System.Threading.CancellationToken.None)
+        : QueryExec.ApplyAsync(req, System.Threading.CancellationToken.None);
+
+    /// <summary>Many reasons of a server end without a full stop (every one of PostgreSQL): what is said after them ran on in the same
+    /// sentence (UI test 2026-12-29, FS-5).</summary>
+    private static string AsSentence(string text)
+    {
+        text = text.TrimEnd();
+        return text.Length == 0 || text[^1] is '.' or '!' or '?' or '…' || text.EndsWith(".)", StringComparison.Ordinal) ? text : text + ".";
     }
 
     /// <summary>
@@ -2076,6 +2366,12 @@
                 Op = CrudOp.Update,
                 SetCells = setCells,
                 KeyCells = keyProv.Select(p => KeyCell(set, kv.Key, p)).ToArray(),
+                // Live QA cycle 2 (H3): the values fetched for the edited columns, so the engine refuses to overwrite a row
+                // another user changed in between.
+                OriginalCells = kv.Value.Cells.Keys
+                    .Where(c => IsUpdatable(set.Provenance[c]))
+                    .Select(c => KeyCell(set, kv.Key, set.Provenance[c]))
+                    .ToArray(),
             });
             _applyTargets.Add((CrudOp.Update, kv.Key));
         }
@@ -2106,7 +2402,8 @@
             _applyTargets.Add((CrudOp.Insert, insIdx));
         }
 
-        // The columns a write reads back from the stored row: PostgreSQL's UPDATE and INSERT, SQL Server's INSERT.
+        // The columns a write reads back from the stored row: an UPDATE or INSERT on either kind (SQL Server's UPDATE since the
+        // code review of PR #262, so a trigger's change reaches the grid).
         var returned = set.Provenance
             .Where(p => !p.IsExpression && !string.IsNullOrEmpty(p.BaseColumnName))
             .OrderBy(p => p.Ordinal)
@@ -2168,9 +2465,19 @@
         catch (TaskCanceledException) { }
     }
 
+    private Task PlaceEditorAsync(ElementReference editor) => CallModuleAsync("placeEditor", editor);
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_disposed) return;
+        // Live QA cycle 2 (M1): a grant changed on the session (a re-render without new parameters) is caught here too.
+        if (_wasEditable && !Editable && HasPendingEdits && !_applying)
+        {
+            DropEditsIfNoLongerEditable();
+            StateHasChanged();
+            return;
+        }
+        if (!_applying) _wasEditable = Editable;
         if (HasPendingEdits != _reportedPending)
         {
             _reportedPending = HasPendingEdits;
@@ -2191,7 +2498,13 @@
         if (_focusRootPending)
         {
             _focusRootPending = false;
+            _focusLostPending = false;
             await CallModuleAsync("focusRoot", _root);
+        }
+        else if (_focusLostPending)
+        {
+            _focusLostPending = false;
+            await CallModuleAsync("focusRootIfLost", _root);
         }
         if (_scrollPending)
         {
@@ -2202,12 +2515,19 @@
 
     private void Notify(string text, NotificationKind kind) => Notifications?.Notify(text, kind);
 
+    /// <summary>GR-13: the answer to a key press or a double-click. A word typed on such a cell gets it once, not per letter.</summary>
+    private void NotifyOnce(string text)
+    {
+        if (Notifications?.Visible.Any(n => n.Text == text) != true) Notify(text, NotificationKind.Info);
+    }
+
     private static string Plural(int n, string noun) =>
         n.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " " + noun + (n == 1 ? string.Empty : "s");
 
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
+        if (_teamWatched != null) _teamWatched.Changed -= OnTeamChanged;
         if (_module != null)
         {
             try

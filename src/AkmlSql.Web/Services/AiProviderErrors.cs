@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace AkmlSql.Web.Services;
 
-/// <summary>How an AI answer stream failed after the provider accepted the request (review WEB-18).</summary>
+/// <summary>How an AI answer failed although no HTTP error came back (review WEB-18).</summary>
 public enum AiStreamFailure
 {
     /// <summary>The provider sent an error event in the stream (overloaded, quota, content policy…).</summary>
@@ -16,6 +16,17 @@ public enum AiStreamFailure
 
     /// <summary>The provider sent data that is not the event format it promised.</summary>
     Malformed,
+
+    // UI test 2026-12-29 (AI-5, AI-6): three ways to answer HTTP 200, or not at all, without an answer.
+
+    /// <summary>The server replied with something else than an AI answer: a login page, another service, nothing.</summary>
+    NotAnAnswer,
+
+    /// <summary>The answer finished without any text.</summary>
+    Empty,
+
+    /// <summary>The provider did not reply within the time a call may wait.</summary>
+    TimedOut,
 }
 
 /// <summary>
@@ -29,19 +40,30 @@ public sealed class AiStreamException : Exception
     /// <summary>The provider's short error code (<c>overloaded_error</c>, <c>rate_limit_exceeded</c>), when it gave one.</summary>
     public string? Code { get; }
 
-    public AiStreamException(AiStreamFailure failure, string? code = null)
-        : base(MessageFor(failure, code))
+    /// <param name="waited">For <see cref="AiStreamFailure.TimedOut"/>: how long the call waited.</param>
+    public AiStreamException(AiStreamFailure failure, string? code = null, TimeSpan? waited = null)
+        : base(MessageFor(failure, code, waited))
     {
         Failure = failure;
         Code = code;
     }
 
-    private static string MessageFor(AiStreamFailure failure, string? code) => failure switch
+    private static string MessageFor(AiStreamFailure failure, string? code, TimeSpan? waited) => failure switch
     {
         AiStreamFailure.ProviderError => "The provider stopped the answer with an error" + (code != null ? $" ({code})" : "") + ".",
         AiStreamFailure.Truncated => "The connection to the provider ended before the answer was complete.",
+        AiStreamFailure.NotAnAnswer => "The server replied, but not with an AI answer. Check the endpoint in Settings › AI assistance.",
+        AiStreamFailure.Empty => "The provider sent an empty answer.",
+        AiStreamFailure.TimedOut => "No answer from the provider" + (waited is { } w ? $" after {Seconds(w)}" : " in time")
+                                    + ". Check that the service is running, or try again.",
         _ => "The provider sent a reply this app could not read.",
     };
+
+    private static string Seconds(TimeSpan time)
+    {
+        var n = (int)Math.Round(time.TotalSeconds);
+        return n == 1 ? "1 second" : n.ToString(System.Globalization.CultureInfo.InvariantCulture) + " seconds";
+    }
 }
 
 /// <summary>
@@ -57,21 +79,25 @@ public static class AiErrorText
     public const string GoogleRejectedKey = "API_KEY_INVALID";
 
     /// <summary>The message for an HTTP failure from <paramref name="providerId"/>.</summary>
-    public static string ForStatus(string providerId, HttpStatusCode status, string? code)
+    /// <param name="serviceName">The name to use instead of the provider's ("Groq" for a custom endpoint on api.groq.com).</param>
+    /// <param name="keySent">False when the request carried no key: none was rejected (UI test 2026-12-29, AI-14).</param>
+    public static string ForStatus(string providerId, HttpStatusCode status, string? code, string? serviceName = null, bool keySent = true)
     {
         int n = (int)status;
         string suffix = code != null ? $", {code}" : string.Empty;
         string what = n switch
         {
-            _ when string.Equals(code, GoogleRejectedKey, StringComparison.Ordinal) => "rejected the API key. Check the key in Settings › AI",
-            401 or 403 => "rejected the API key. Check the key in Settings › AI",
-            404 => "does not know the endpoint or the model. Check them in Settings › AI",
+            _ when string.Equals(code, GoogleRejectedKey, StringComparison.Ordinal) => "rejected the API key. Check the API key in Settings › AI assistance",
+            401 when !keySent => "needs an API key. Enter the key in Settings › AI assistance",
+            403 when !keySent => "refused access. Check the agent in Settings › AI assistance",
+            401 or 403 => "rejected the API key. Check the API key in Settings › AI assistance",
+            404 => "does not know the endpoint or the model. Check them in Settings › AI assistance",
             408 or 504 => "did not answer in time. Try again",
             429 => "is rate-limiting or out of quota. Try again later, or check the plan",
             >= 500 => "is unavailable at the moment. Try again later",
             _ => "refused the request",
         };
-        return $"{providerId} {what} (HTTP {n}{suffix}).";
+        return $"{serviceName ?? AkmlSql.Core.Config.AiProviderIds.DisplayName(providerId)} {what} (HTTP {n}{suffix}).";
     }
 
     /// <summary>
@@ -113,6 +139,13 @@ public static class AiErrorText
             return null;
         }
     }
+
+    /// <summary>
+    /// True for a line of an event stream (<c>data:</c>, <c>event:</c>, or a <c>:</c> keep-alive). A reply that ends without one was
+    /// never an answer: a login page, an error object, nothing (UI test 2026-12-29, AI-6).
+    /// </summary>
+    internal static bool IsEventLine(string line) =>
+        line.StartsWith("data:", StringComparison.Ordinal) || line.StartsWith("event:", StringComparison.Ordinal) || line.StartsWith(':');
 
     private static string? Shaped(JsonElement v)
     {

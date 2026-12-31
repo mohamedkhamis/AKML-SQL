@@ -202,4 +202,65 @@ public sealed class HistoryRaceAndKeyboardTests : BunitContext
         Assert.Equal("false", page.Find("[data-testid=history-group]").GetAttribute("aria-expanded"));
         Assert.Empty(page.FindAll("[data-testid=history-row]"));
     }
+
+    /// <summary>UI test 2026-12-29, LN-2: "0 entries" stood beside "Loading…".</summary>
+    [Fact]
+    public async Task Nothing_is_counted_before_the_first_answer()
+    {
+        var gate = new TaskCompletionSource();
+        _history.SearchGates.Enqueue(gate);
+        var page = Render<HistoryPage>();
+        page.WaitForAssertion(() => Assert.Contains("Loading", page.Markup));
+        Assert.Equal("", page.Find("[data-testid=history-count]").TextContent);
+
+        await page.InvokeAsync(gate.SetResult);
+        page.WaitForAssertion(() => Assert.Equal("2 entries", page.Find("[data-testid=history-count]").TextContent));
+    }
+
+    // ── UI test 2026-12-29, GR-15: the list follows the search box without Enter ─────────────────────────────────────────
+
+    [Fact]
+    public async Task Typing_searches_once_after_a_pause_and_Enter_searches_at_once()
+    {
+        var page = Render<HistoryPage>();
+        page.WaitForElement("[data-testid=history-row]");
+        int before = _history.Searches.Count;
+        var box = page.Find("[data-testid=history-search]");
+
+        // Within one turn of the page, so a busy computer cannot put the pause between two of the keys.
+        await page.InvokeAsync(() =>
+        {
+            foreach (var typed in new[] { "m", "ma", "made" }) _ = box.InputAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = typed });
+            Assert.Equal(before, _history.Searches.Count);
+        });
+        page.WaitForAssertion(() => Assert.Equal("made", _history.Searches.Last().SearchText), TimeSpan.FromSeconds(5));
+        Assert.Equal(before + 1, _history.Searches.Count);
+        Assert.Equal("status", page.Find("[data-testid=history-count]").GetAttribute("role"));
+
+        await page.InvokeAsync(() =>
+        {
+            _ = box.InputAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "made on" });
+            _ = page.Find("[data-testid=history-search]").KeyDownAsync(new KeyboardEventArgs { Key = "Enter" });
+            Assert.Equal("made on", _history.Searches.Last().SearchText);
+        });
+        await Task.Delay(HistoryPage.SearchPauseMs + 200);
+        Assert.Equal(before + 2, _history.Searches.Count);   // the pause does not search a second time
+    }
+
+    [Fact]
+    public async Task Leaving_the_page_in_the_pause_searches_nothing()
+    {
+        var page = Render<HistoryPage>();
+        page.WaitForElement("[data-testid=history-row]");
+        int before = _history.Searches.Count;
+
+        await page.InvokeAsync(async () =>
+        {
+            _ = page.Find("[data-testid=history-search]").InputAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "made" });
+            await page.Instance.DisposeAsync();
+        });
+        await Task.Delay(HistoryPage.SearchPauseMs + 200);
+
+        Assert.Equal(before, _history.Searches.Count);
+    }
 }

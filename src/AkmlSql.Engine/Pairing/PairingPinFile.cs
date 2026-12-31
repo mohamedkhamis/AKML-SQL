@@ -30,6 +30,15 @@ namespace AkmlSql.Engine.Pairing
             _path = path ?? throw new ArgumentNullException(nameof(path));
         }
 
+        /// <summary>Spec 048 (research R5): what the file says while Team mode is on — no PIN is published then.</summary>
+        public const string TeamModeText = "Team mode is on: sign in with your AKML account.";
+
+        /// <summary>The file's path (spec 048 tests).</summary>
+        public string FilePath => _path;
+
+        /// <summary>Spec 048: publishes <see cref="TeamModeText"/> in place of a PIN.</summary>
+        public void PublishTeamText() => Publish(TeamModeText);
+
         /// <summary>
         /// Atomically write the PIN. No-ops on an empty PIN so a consumed PIN (when
         /// <see cref="PairingService.CurrentPin"/> reports empty) leaves the last minted value on

@@ -39,6 +39,7 @@ internal sealed class AiGhostTextService : IAiGhostTextService
     private readonly IAiFeatureSettings _settings;
     private readonly Func<DateTimeOffset> _clock;
     private readonly AiOutboundGate _gate;
+    private readonly ITeamAccount? _team;
 
     private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
     private readonly Queue<DateTimeOffset> _recent = new();
@@ -46,16 +47,17 @@ internal sealed class AiGhostTextService : IAiGhostTextService
     public AiGhostTextService(
         IAiClientFactory client, IAiPreference preference,
         IAiSchemaContextProvider schema, IAiFeatureSettings settings,
-        IAiDialectContext? dialect = null, IPostgresRedactor? redactor = null)
-        : this(client, preference, schema, settings, () => DateTimeOffset.UtcNow, dialect, redactor)
+        IAiDialectContext? dialect = null, IPostgresRedactor? redactor = null, ITeamAccount? team = null)
+        : this(client, preference, schema, settings, () => DateTimeOffset.UtcNow, dialect, redactor, team)
     {
     }
 
     internal AiGhostTextService(
         IAiClientFactory client, IAiPreference preference,
         IAiSchemaContextProvider schema, IAiFeatureSettings settings, Func<DateTimeOffset> clock,
-        IAiDialectContext? dialect = null, IPostgresRedactor? redactor = null)
+        IAiDialectContext? dialect = null, IPostgresRedactor? redactor = null, ITeamAccount? team = null)
     {
+        _team = team;
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _preference = preference ?? throw new ArgumentNullException(nameof(preference));
         _schema = schema ?? throw new ArgumentNullException(nameof(schema));
@@ -71,9 +73,12 @@ internal sealed class AiGhostTextService : IAiGhostTextService
     public async Task<string?> CompleteAsync(string precedingText, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(precedingText)) return null;
+        // Spec 048 (FR-025): without ai.use in Team mode there is no ghost text and nothing is sent.
+        if (!AiPermission.Allows(_team)) return null;
 
         var settings = await _settings.GetAsync().ConfigureAwait(false);
-        if (!settings.GhostTextEnabled) return null; // opt-in (FR-027)
+        if (!settings.GhostTextEnabled) return await RefuseAsync().ConfigureAwait(false); // opt-in (FR-027)
+        var mode = settings.Resolve("ghosttext");
 
         // Schema is read from the local cache (no provider call), so the cache key is cheap.
         var schemaText = await _schema.GetSchemaTextAsync("ghosttext", precedingText, ct).ConfigureAwait(false);
@@ -95,15 +100,23 @@ internal sealed class AiGhostTextService : IAiGhostTextService
         var providerId = await _preference.GetActiveProviderAsync().ConfigureAwait(false);
         if (!_client.IsBrowserDirectCapable(providerId)) return null; // OpenAI/Azure: no ghost text
 
-        var mode = await _settings.ResolveModeAsync("ghosttext").ConfigureAwait(false);
-        if (mode == AiPrivacyMode.FullyLocal && !AiProviders.IsLocal(providerId)) return null; // silent FR-004
+        var runsLocally = await _preference.IsLocalAsync(agentId).ConfigureAwait(false);
+        if (mode == AiPrivacyMode.FullyLocal && !runsLocally) return await RefuseAsync().ConfigureAwait(false); // silent FR-004
 
         // PostgreSQL text bound for a cloud provider has its literals removed first. When that is not possible nothing is sent
         // and nothing is counted (spec 042, FR-081).
         AiOutbound outbound;
-        try { outbound = await _gate.PrepareSqlAsync(providerId, precedingText, askUser: false, ct).ConfigureAwait(false); }
+        try { outbound = await _gate.PrepareSqlAsync(runsLocally, precedingText, askUser: false, ct).ConfigureAwait(false); }
         catch (Exception) { return null; } // ghost text never surfaces an error into the editor
         if (outbound.Withheld) return null;
+
+        // UI test 2026-12-29, CA-1: another window of the browser may have chosen otherwise since this one read its settings. The
+        // stored choice decides before anything leaves; a text built under another privacy mode is dropped, and the next pause in
+        // typing makes a new one. The client reads the agent's record itself (deleted, turned off).
+        await _settings.ReloadAsync().ConfigureAwait(false);
+        var stored = await _settings.GetAsync().ConfigureAwait(false);
+        if (!stored.GhostTextEnabled || stored.Resolve("ghosttext") != mode) return null;
+        if (await _preference.GetActiveAsync().ConfigureAwait(false) != agentId) return null;
 
         _recent.Enqueue(now);
         SessionRequestCount++;
@@ -129,6 +142,16 @@ internal sealed class AiGhostTextService : IAiGhostTextService
         if (string.IsNullOrWhiteSpace(suggestion)) return null; // don't cache an empty suggestion
         _cache[key] = suggestion;
         return suggestion;
+    }
+
+    /// <summary>
+    /// No suggestion, because of a setting. The copy it was read from is forgotten, so that the next pause in typing sees when another
+    /// window of the browser allows it again: with ghost text off or only local agents allowed nothing else here would read it again.
+    /// </summary>
+    private async Task<string?> RefuseAsync()
+    {
+        await _settings.ReloadAsync().ConfigureAwait(false);
+        return null;
     }
 
     private static string StripFences(string s)

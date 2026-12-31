@@ -169,6 +169,92 @@ public sealed class ConnectionSaveRememberTests : BunitContext
         Assert.Single(await _store.ListAsync());
     }
 
+    // ── UI test 2026-12-29, CN-4: a save is about the form as it was when Save was pressed ──────────────────────
+
+    /// <summary>"Slow A" picked with a password typed and Remember on, Save pressed, the login still being checked.</summary>
+    private async Task<IRenderedComponent<ConnectionManagerModal>> SavingSlowAAsync(SavedSqlConnection slow, SavedSqlConnection other)
+    {
+        await _store.AddAsync(slow);
+        await _store.AddAsync(other);
+        _sql.EngineSupportsPostgres = true;
+        _sql.Gate = new TaskCompletionSource();
+        var cut = await OpenAsync();
+        Pick(cut, slow.Id);
+        cut.Find("[data-testid=conn-password-input]").Input("Secret#1");
+        cut.Find("[data-testid=conn-sql-remember]").Change(true);
+        cut.Find("[data-testid=conn-save-btn]").Click();
+        cut.WaitForAssertion(() => Assert.Single(_sql.Remembers));
+        return cut;
+    }
+
+    private static void Pick(IRenderedComponent<ConnectionManagerModal> cut, string id) => cut.Find($"[data-conn-id='{id}']").Click();
+
+    private static SavedSqlConnection SlowA() => new() { Name = "Slow A", Server = "10.255.255.1", Database = "master", WindowsAuth = false, Login = "sa" };
+
+    private static SavedSqlConnection GoodB(bool postgres) => postgres
+        ? new() { Name = "Good B", Kind = DatabaseKind.PostgreSql, Server = "localhost", Port = 5432, Database = "postgres", WindowsAuth = false, Login = "me" }
+        : new() { Name = "Good B", Server = "localhost", Database = "Northwind", WindowsAuth = true };
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task Another_connection_picked_while_the_login_is_checked_is_not_written_over(bool postgres, bool accepted)
+    {
+        if (!accepted) _sql.RememberReply = ConnectResult.Failed("The server was not found.");
+        var slow = SlowA();
+        var other = GoodB(postgres);
+        var cut = await SavingSlowAAsync(slow, other);
+
+        Pick(cut, other.Id);
+        await cut.InvokeAsync(() => _sql.Gate!.SetResult());
+
+        var rows = await _store.ListAsync();
+        Assert.Equal(new[] { "Good B", "Slow A" }, rows.Select(r => r.Name).Order());
+        var b = rows.Single(r => r.Id == other.Id);
+        Assert.Equal(("Good B", other.Kind, "localhost", other.Database, other.WindowsAuth), (b.Name, b.Kind, b.Server, b.Database, b.WindowsAuth));
+        var a = rows.Single(r => r.Id == slow.Id);
+        Assert.Equal(("Slow A", "10.255.255.1", "sa", accepted), (a.Name, a.Server, a.Login, a.RememberPassword));
+        Assert.Equal("Good B", cut.Find("[data-testid=conn-name-input]").GetAttribute("value"));
+        Assert.Empty(cut.FindAll("[data-testid=conn-message]"));
+        var said = Services.GetRequiredService<INotificationService>() as FakeNotificationService;
+        if (accepted) Assert.Empty(said!.Sent);
+        else Assert.Equal("Slow A: Saved without the password: the login test failed — The server was not found.", Assert.Single(said!.Sent).Text);
+    }
+
+    [Fact]
+    public async Task A_connection_deleted_or_saved_again_while_the_login_is_checked_stays_that_way()
+    {
+        var slow = SlowA();
+        var other = GoodB(false);
+        var cut = await SavingSlowAAsync(slow, other);
+        Pick(cut, other.Id);
+        await _store.RemoveAsync(slow.Id);
+
+        await cut.InvokeAsync(() => _sql.Gate!.SetResult());
+
+        Assert.Equal("Good B", Assert.Single(await _store.ListAsync()).Name);
+    }
+
+    [Fact]
+    public async Task What_is_typed_while_the_login_is_checked_stays_in_the_form_and_is_not_saved()
+    {
+        var slow = SlowA();
+        var cut = await SavingSlowAAsync(slow, GoodB(false));
+        cut.Find("[data-testid=conn-name-input]").Input("Typed later");
+        cut.Find("[data-testid=conn-password-input]").Input("later");
+        cut.Find("[data-testid=conn-server-input]").Input("otherbox");
+
+        await cut.InvokeAsync(() => _sql.Gate!.SetResult());
+
+        var row = (await _store.GetAsync(slow.Id))!;
+        Assert.Equal(("Slow A", "10.255.255.1", true), (row.Name, row.Server, row.RememberPassword));
+        Assert.Equal("Typed later", cut.Find("[data-testid=conn-name-input]").GetAttribute("value"));
+        Assert.Equal("later", cut.Find("[data-testid=conn-password-input]").GetAttribute("value"));
+        Assert.Equal("otherbox", cut.Find("[data-testid=conn-server-input]").GetAttribute("value"));
+    }
+
     [Fact]
     public async Task Without_an_engine_that_keeps_passwords_Save_keeps_the_rows_flag_and_says_nothing_was_checked()
     {

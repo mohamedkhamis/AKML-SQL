@@ -80,7 +80,7 @@ public sealed class UserStory5AiTests
         await page.GetByRole(AriaRole.Button, new() { Name = "Explain" }).ClickAsync();
 
         // 3. The streamed answer renders into the result pane.
-        var result = page.Locator(".akml-ai-result pre");
+        var result = page.Locator(".akml-ai-result");
         await result.WaitForAsync(new() { Timeout = 10_000 });
         await Assertions.Expect(result).ToContainTextAsync("MOCK-STREAM");
 
@@ -90,6 +90,62 @@ public sealed class UserStory5AiTests
         // 5. No AKML host in the AI path: the only chat-completions request went to the mock.
         // (The app's allow-list confines provider calls to the configured origin.)
         Assert.All(mock.Captures, c => Assert.True(c.TryGetProperty("messages", out _)));
+    }
+
+    /// <summary>UI test 2026-12-29 (AI-9): the answer of an action is formatted, and Insert puts its SQL alone on a line of its own.</summary>
+    [SkippableFact]
+    public async Task Insert_in_Actions_puts_only_the_sql_on_a_line_of_its_own()
+    {
+        using var mock = MockAiProvider.StartOllama();
+        mock.Stream = ["OPTIMIZED SQL:\n", "SELECT OrderID\nFROM dbo.Orders;\n\n", "EXPLANATION:\nOnly the column that is needed."];
+        await using var web = await StartWebOrSkipAsync();
+        using var pw = await Playwright.CreateAsync();
+        await using var browser = await TryLaunchAsync(pw);
+        Skip.If(browser is null, "Playwright Chromium not installed (run playwright.ps1 install chromium).");
+        var page = await browser!.NewPageAsync();
+
+        await UseMockAgentAsync(page, web.Url, mock);
+        await SetEditorTextAsync(page, "SELECT * FROM dbo.Orders;");
+        await page.Locator("[data-testid='sql-editor'] .cm-content").ClickAsync();
+        await page.Keyboard.PressAsync("Control+End");
+        await page.Locator("[data-testid='ai-button']").ClickAsync();
+        await page.Locator("[data-testid='ai-tab-actions']").ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Optimize" }).ClickAsync();
+        await page.Locator(".akml-ai-result").GetByRole(AriaRole.Button, new() { Name = "Insert at caret" }).ClickAsync(new() { Timeout = 15_000 });
+
+        await Assertions.Expect(page.Locator(".akml-ai-result")).ToContainTextAsync("Only the column that is needed.");
+        Assert.Equal("SELECT * FROM dbo.Orders;\nSELECT OrderID\nFROM dbo.Orders;", (await GetEditorTextAsync(page)).ReplaceLineEndings("\n"));
+    }
+
+    /// <summary>UI test 2026-12-29: the result of an action was gone, and a running one stopped without a word, after a look at Chat.</summary>
+    [SkippableFact]
+    public async Task An_action_goes_on_and_its_result_stays_while_Chat_is_in_front()
+    {
+        using var mock = MockAiProvider.StartOllama();
+        mock.TokenDelay = TimeSpan.FromMilliseconds(300);
+        await using var web = await StartWebOrSkipAsync();
+        using var pw = await Playwright.CreateAsync();
+        await using var browser = await TryLaunchAsync(pw);
+        Skip.If(browser is null, "Playwright Chromium not installed (run playwright.ps1 install chromium).");
+        var page = await browser!.NewPageAsync();
+
+        await UseMockAgentAsync(page, web.Url, mock);
+        await SetEditorTextAsync(page, "SELECT * FROM dbo.Orders;");
+        await page.GetByTestId("ai-button").ClickAsync();
+        await page.GetByTestId("ai-tab-actions").ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Explain" }).ClickAsync();
+        await page.GetByTestId("ai-stop").WaitForAsync(new() { Timeout = 10_000 });
+
+        await page.GetByTestId("ai-tab-chat").ClickAsync();
+        await Assertions.Expect(page.Locator(".akml-chat")).ToBeVisibleAsync();
+        await Assertions.Expect(page.Locator(".akml-ai-panel")).ToBeHiddenAsync();
+        await Assertions.Expect(page.GetByTestId("ai-stop")).ToHaveCountAsync(0, new() { Timeout = 20_000 });   // it ended by itself
+
+        await page.GetByTestId("ai-tab-actions").ClickAsync();
+        await Assertions.Expect(page.Locator(".akml-ai-result")).ToBeVisibleAsync();
+        await Assertions.Expect(page.Locator(".akml-ai-result")).ToContainTextAsync("MOCK-STREAM");
+        await Assertions.Expect(page.GetByTestId("ai-stopped")).ToHaveCountAsync(0);
+        Assert.Single(mock.Captures);
     }
 
     /// <summary>US5 acceptance — inline ghost text: enable it, type at end of line, see the grey
@@ -151,24 +207,7 @@ public sealed class UserStory5AiTests
         await using var browser = await TryLaunchAsync(pw);
         Skip.If(browser is null, "Playwright Chromium not installed.");
         var page = await browser!.NewPageAsync();
-
-        await page.GotoAsync(web.Url + "settings/ai");
-        await page.GetByLabel("Provider").SelectOptionAsync("ollama");
-        await page.GetByRole(AriaRole.Textbox, new() { Name = "Model" }).FillAsync("mock");
-        await page.GetByRole(AriaRole.Textbox, new() { Name = "Endpoint" }).FillAsync(mock.ChatCompletionsUrl);
-        await page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();
-        await Assertions.Expect(page.Locator("[data-testid^='ai-agent-active-']")).ToHaveCountAsync(1);
-        await page.WaitForTimeoutAsync(750);
-
-        await page.GotoAsync(web.Url);
-        await page.WaitForSelectorAsync("[data-testid='ai-button']");
-        await page.WaitForTimeoutAsync(1_000);
-        await page.Locator("[data-testid='ai-button']").ClickAsync();
-        await page.Locator("[data-testid='ai-tab-chat']").ClickAsync();
-        var composer = page.Locator(".akml-chat-input");
-        await composer.FillAsync("a long answer please");
-        await composer.PressAsync("Enter");
-        await page.Locator(".akml-chat-thinking").WaitForAsync(new() { Timeout = 10_000 });
+        await AskInChatAsync(page, web.Url, mock);
 
         await page.Locator("[data-testid='chat-new']").ClickAsync();
 
@@ -184,6 +223,101 @@ public sealed class UserStory5AiTests
         await page.Locator("[data-testid='ai-tab-chat']").ClickAsync();
         await Assertions.Expect(page.Locator("[data-testid='chat-empty']")).ToBeVisibleAsync(new() { Timeout = 10_000 });
         await Assertions.Expect(page.Locator(".akml-chat-turn")).ToHaveCountAsync(0);
+    }
+
+    /// <summary>UI test 2026-12-29 (AI-7): Stop ends the answer; the turn, its text and the focus stay, also after a reload.</summary>
+    [SkippableFact]
+    public async Task Stop_ends_the_answer_and_keeps_the_conversation()
+    {
+        using var mock = MockAiProvider.StartOllama();
+        mock.TokenDelay = TimeSpan.FromMilliseconds(400);
+        await using var web = await StartWebOrSkipAsync();
+        using var pw = await Playwright.CreateAsync();
+        await using var browser = await TryLaunchAsync(pw);
+        Skip.If(browser is null, "Playwright Chromium not installed.");
+        var page = await browser!.NewPageAsync();
+        await AskInChatAsync(page, web.Url, mock);
+        var answer = page.Locator(".akml-chat-role-assistant");
+        await Assertions.Expect(answer).ToContainTextAsync("This", new() { Timeout = 10_000 });
+
+        await page.Keyboard.PressAsync("Escape");
+
+        await Assertions.Expect(page.GetByTestId("chat-stopped")).ToHaveTextAsync("Stopped.");
+        await Assertions.Expect(page.GetByTestId("ai-chat-incomplete")).ToHaveCountAsync(1);
+        await Assertions.Expect(page.GetByTestId("chat-send")).ToHaveTextAsync("Send");
+        await Assertions.Expect(page.Locator(".akml-chat-input")).ToBeFocusedAsync();
+        var kept = await answer.InnerTextAsync();
+        await page.WaitForTimeoutAsync(2_000);   // the rest of the stream must not land
+        Assert.Equal(kept, await answer.InnerTextAsync());
+
+        await page.ReloadAsync();
+        await page.WaitForSelectorAsync("[data-testid='ai-button']");
+        await page.WaitForTimeoutAsync(1_000);
+        await page.Locator("[data-testid='ai-button']").ClickAsync();
+        await page.Locator("[data-testid='ai-tab-chat']").ClickAsync();
+        await Assertions.Expect(page.Locator(".akml-chat-turn")).ToHaveCountAsync(2, new() { Timeout = 10_000 });
+    }
+
+    /// <summary>UI test 2026-12-29 (AI-7): a click in the answer does not take Escape away, and the Actions tab stops the answer without losing it.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Escape_after_a_click_and_the_Actions_tab_stop_the_answer_and_keep_it(bool otherTab)
+    {
+        using var mock = MockAiProvider.StartOllama();
+        mock.TokenDelay = TimeSpan.FromMilliseconds(400);
+        await using var web = await StartWebOrSkipAsync();
+        using var pw = await Playwright.CreateAsync();
+        await using var browser = await TryLaunchAsync(pw);
+        Skip.If(browser is null, "Playwright Chromium not installed.");
+        var page = await browser!.NewPageAsync();
+        await AskInChatAsync(page, web.Url, mock);
+        var answer = page.Locator(".akml-chat-role-assistant");
+        await Assertions.Expect(answer).ToContainTextAsync("This", new() { Timeout = 10_000 });
+
+        if (otherTab)
+        {
+            await page.GetByTestId("ai-tab-actions").ClickAsync();
+            await page.GetByTestId("ai-tab-chat").ClickAsync();
+        }
+        else
+        {
+            await answer.Locator(".akml-chat-p").First.ClickAsync();
+            await page.Keyboard.PressAsync("Escape");
+        }
+
+        await Assertions.Expect(page.GetByTestId("ai-chat-incomplete")).ToHaveCountAsync(1);
+        await Assertions.Expect(page.GetByTestId("chat-send")).ToHaveTextAsync("Send");
+        await Assertions.Expect(page.Locator(".akml-chat-turn")).ToHaveCountAsync(2);
+        await Assertions.Expect(answer).ToContainTextAsync("This");
+    }
+
+    /// <summary>Saves the mock provider as the active agent and opens the editor.</summary>
+    private static async Task UseMockAgentAsync(IPage page, string url, MockAiProvider mock)
+    {
+        await page.GotoAsync(url + "settings/ai");
+        await page.GetByLabel("Provider").SelectOptionAsync("ollama");
+        await page.GetByRole(AriaRole.Textbox, new() { Name = "Model" }).FillAsync("mock");
+        await page.GetByRole(AriaRole.Textbox, new() { Name = "Endpoint" }).FillAsync(mock.ChatCompletionsUrl);
+        await page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();
+        await Assertions.Expect(page.Locator("[data-testid^='ai-agent-active-']")).ToHaveCountAsync(1);
+        await page.WaitForTimeoutAsync(750);
+
+        await page.GotoAsync(url);
+        await page.WaitForSelectorAsync("[data-testid='ai-button']");
+        await page.WaitForTimeoutAsync(1_000);
+    }
+
+    /// <summary>Sends a question in Chat to the mock provider; returns while the answer runs.</summary>
+    private static async Task AskInChatAsync(IPage page, string url, MockAiProvider mock)
+    {
+        await UseMockAgentAsync(page, url, mock);
+        await page.Locator("[data-testid='ai-button']").ClickAsync();
+        await page.Locator("[data-testid='ai-tab-chat']").ClickAsync();
+        var composer = page.Locator(".akml-chat-input");
+        await composer.FillAsync("a long answer please");
+        await composer.PressAsync("Enter");
+        await page.Locator(".akml-chat-thinking").WaitForAsync(new() { Timeout = 10_000 });
     }
 
     // ── editor helpers (drive the CodeMirror module the way EditorComponent does) ──────────────

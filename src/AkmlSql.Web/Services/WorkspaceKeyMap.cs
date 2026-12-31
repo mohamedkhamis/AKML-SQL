@@ -47,6 +47,9 @@ public static class WorkspaceKeyMap
         Key("PageDown", ctrl: true, shift: false, alt: true, "editor:next-tab"),
         Key("PageUp", ctrl: true, shift: false, alt: true, "editor:previous-tab"),
         Key("KeyW", ctrl: true, shift: false, alt: true, "editor:close-tab"),
+        // Spec 048 (US2, web-ui.md §6): the saved-queries library — save the tab to it, and open a query from it.
+        Chord(ChordK, "KeyQ", LibraryCommands.SaveToLibrary),
+        Chord(ChordK, "KeyO", LibraryCommands.Open),
     };
 
     /// <summary>The key text for a command, or null when it has no key.</summary>

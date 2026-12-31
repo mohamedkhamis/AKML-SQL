@@ -23,5 +23,8 @@ namespace AkmlSql.Core.Ipc.Messages
         /// <summary>Spec 042: <c>DatabaseKind</c> of the snippets wanted; 0 (SQL Server) when absent.</summary>
         [Key(5)]
         public int Kind { get; set; }
+
+        /// <summary>The snippet manager needs the source document; completion keeps the compact default.</summary>
+        [Key(6)] public bool IncludeContent { get; set; }
     }
 }

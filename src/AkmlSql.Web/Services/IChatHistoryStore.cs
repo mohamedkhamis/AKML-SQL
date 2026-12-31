@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.JSInterop;
 
 namespace AkmlSql.Web.Services;
 
@@ -40,6 +41,13 @@ public sealed class ChatConversation
     public DateTimeOffset UpdatedAt { get; set; }
     public List<ChatTurn> Turns { get; set; } = new();
 
+    /// <summary>
+    /// UI test 2026-12-29 (AI-7, AI-8): a question that was asked and has no answer, because the chat was left before the first word or
+    /// no agent could answer any more; it goes back into the box when the chat opens. Null otherwise, and in every conversation saved
+    /// before the field existed. Not a turn: never sent as context, never exported.
+    /// </summary>
+    public string? Draft { get; set; }
+
     /// <summary>Render the conversation as Markdown (FR-031). Turn content is emitted verbatim so
     /// SQL / fenced code blocks render as intended (a per-turn heading separates turns).</summary>
     public string ToMarkdown()
@@ -72,12 +80,20 @@ public interface IChatHistoryStore
 
     /// <summary>Drop the persisted conversation.</summary>
     Task ClearAsync();
+
+    /// <summary>
+    /// UI test 2026-12-29, CA-4: what the person must know when the browser refused the last change (its storage is full), else null.
+    /// The conversation then lives here for as long as the page is open.
+    /// </summary>
+    string? NotStored => null;
 }
 
 internal sealed class ChatHistoryStore : IChatHistoryStore
 {
     private const string Key = "current";
+    private const string KeptText = " is kept only until you reload or close this page.";
     private readonly IIndexedDbAdapter _store;
+    private string? _kept;   // what the browser refused; null for a conversation that should be gone
 
     public ChatHistoryStore(IIndexedDbAdapter store)
     {
@@ -86,7 +102,7 @@ internal sealed class ChatHistoryStore : IChatHistoryStore
 
     public async Task<ChatConversation?> GetAsync()
     {
-        var raw = await _store.GetAsync(StoreNames.ChatHistory, Key).ConfigureAwait(false);
+        var raw = NotStored != null ? _kept : await _store.GetAsync(StoreNames.ChatHistory, Key).ConfigureAwait(false);
         if (string.IsNullOrEmpty(raw)) return null;
         try { return JsonSerializer.Deserialize<ChatConversation>(raw!); }
         catch (JsonException) { return null; }
@@ -96,8 +112,28 @@ internal sealed class ChatHistoryStore : IChatHistoryStore
     {
         if (conversation == null) throw new ArgumentNullException(nameof(conversation));
         conversation.UpdatedAt = DateTimeOffset.UtcNow;
-        return _store.SetAsync(StoreNames.ChatHistory, Key, JsonSerializer.Serialize(conversation));
+        return WriteAsync(JsonSerializer.Serialize(conversation), conversation.Turns.Count > 0);
     }
 
-    public Task ClearAsync() => _store.DeleteAsync(StoreNames.ChatHistory, Key);
+    public Task ClearAsync() => WriteAsync(null);
+
+    public string? NotStored { get; private set; }
+
+    /// <param name="exportable">There is a conversation; else only a question that was not answered (UI test 2026-12-29, CA-4).</param>
+    private async Task WriteAsync(string? json, bool exportable = false)
+    {
+        try
+        {
+            await (json == null ? _store.DeleteAsync(StoreNames.ChatHistory, Key) : _store.SetAsync(StoreNames.ChatHistory, Key, json)).ConfigureAwait(false);
+            (NotStored, _kept) = (null, null);
+        }
+        catch (JSException ex)
+        {
+            _kept = json;
+            var full = EditorSessionStore.FailureOf(ex) == EditorStoreFailure.StorageFull;
+            NotStored = json == null ? "This browser could not delete the earlier conversation. It may be back after a reload."
+                : exportable ? (full ? "This browser's storage is full, so this conversation" : "This browser could not store this conversation, so it") + KeptText + " Export it to keep it."
+                : (full ? "This browser's storage is full, so what you type here" : "This browser could not store what you typed, so it") + KeptText;
+        }
+    }
 }

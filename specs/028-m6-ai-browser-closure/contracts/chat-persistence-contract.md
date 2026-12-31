@@ -19,6 +19,8 @@
 
 `AiChatPanel.razor`: persist each completed turn (user + assistant) via `IChatHistoryStore`; restore the active conversation on init; the existing Clear action also clears the store. Persistence is **local-only — no network egress** (FR-033).
 
+As built after the UI test of 2026-12-29 (CA-4): when the browser refuses to store the conversation (its storage is full), the store keeps it in memory for as long as the page is open, `IChatHistoryStore.NotStored` says why, and the panel shows that sentence under the last answer (`chat-not-kept`). It says "Export it to keep it" only when there is a conversation: a question that was typed and not sent has nothing to export.
+
 ## Export (FR-031)
 
 A new export action builds Markdown from the turns (`## You` / `## Assistant` headings + content, in order) and downloads it via the existing `akml-download.js` `downloadBase64(filename, "text/markdown", base64)`. Content is code-fence-safe (a turn containing ``` does not break the document). Filename `chat-{yyyy-MM-dd-HHmm}.md`.

@@ -25,6 +25,16 @@ internal sealed class FakeDialogService : IDialogService
         return Task.FromResult(ConfirmAnswer(request));
     }
 
+    /// <summary>Spec 048: the answer to a three-button question; null answers as a confirmation does (Confirm or Cancel).</summary>
+    public Func<DialogRequest, DialogChoice>? ChooseAnswer { get; set; }
+
+    public Task<DialogChoice> ChooseAsync(DialogRequest request)
+    {
+        Confirms.Add(request);
+        if (ChooseAnswer != null) return Task.FromResult(ChooseAnswer(request));
+        return Task.FromResult(ConfirmAnswer(request) ? DialogChoice.Confirm : DialogChoice.Cancel);
+    }
+
     public Task<string?> PromptAsync(PromptRequest request)
     {
         Prompts.Add(request);
@@ -35,6 +45,15 @@ internal sealed class FakeDialogService : IDialogService
     {
         Alerts.Add((title, message));
         return Task.CompletedTask;
+    }
+
+    /// <summary>The alerts that carry a list.</summary>
+    public List<DialogRequest> AlertRequests { get; } = new();
+
+    public Task AlertAsync(DialogRequest request)
+    {
+        AlertRequests.Add(request);
+        return AlertAsync(request.Title, request.Message);
     }
 
     public DialogEntry? Current => null;

@@ -73,6 +73,26 @@ absent, not disabled.
 The `<pre class="akml-chat-turn-text">` of today is replaced by `ChatMessageView` for assistant
 turns; user turns keep plain pre-wrapped text.
 
+**As built after the UI test of 2026-12-29 (AI-9, AI-19).** The Actions tab shows its result with `ChatMessageView` too.
+`Services/AiActionAnswer.cs` first gives a plain answer the same form: a section name of the prompt (`FIXED SQL:`,
+`EXPLANATION:` …) becomes a heading and the unfenced SQL under it a code block, so Insert puts in that SQL alone; a block of an
+action gets Insert once the answer has ended. Insert, in both tabs, puts the SQL on lines of its own at the caret
+(`akml-editor.js insertAtCaret`). The headings of an answer follow the panel's own (`TopHeading`: h3 in Chat, h4 in Actions) with no level left
+out; their size keeps the level the model gave. A code block can be focused, to scroll a long line by keyboard. Speaker names and
+Copy use `--akml-text-primary`: 4.5:1 or better on both bubbles, and so do Copy, Insert at caret and the starters under the pointer.
+
+SQL is looked for only where the prompt asks for it: under `FIXED SQL:`, `OPTIMIZED SQL:` and `INDEX SUGGESTIONS:`, and in front of
+the first section. An explanation, a summary and the answer of Explain are always text. `Services/AiAnswerSql.cs` finds the start of a
+script by what follows the first word, not by the word alone ("Use a date range" is text), and gives three kinds:
+
+| Found | Shown as |
+|---|---|
+| a script | a `sql` block with Copy and Insert; each statement of a numbered list is a block of its own, without its number |
+| text | markdown |
+| SQL whose start or end is not clear | a `text` block, exactly as written, with Copy only |
+
+A section name inside a block comment belongs to the script.
+
 ## Part 4 — Welcome and starters (FR-023)
 
 SSMS `AiChatWelcomeCard` (shown instead of the greeting bubble when an agent can answer and

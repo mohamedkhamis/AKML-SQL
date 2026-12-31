@@ -46,6 +46,7 @@ namespace AkmlSql.Shell.Shared.Tests
 
             var result = handler(payload);
             if (result is Exception ex) throw ex;
+            if (result is Task<T> later) return later;   // an answer that the test gives when it wants to
             return Task.FromResult((T)result!);
         }
 

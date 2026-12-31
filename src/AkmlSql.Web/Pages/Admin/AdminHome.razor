@@ -1,0 +1,18 @@
+@page "/admin"
+@*
+    Spec 048 (T069): /admin opens the first Administration page this user may open.
+*@
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@inject IServiceProvider Services
+@inject NavigationManager Nav
+
+<AdminPage />
+
+@code {
+    protected override void OnInitialized()
+    {
+        var first = AdminPages.AllowedFor(Services.GetService(typeof(ITeamAccount)) as ITeamAccount).FirstOrDefault();
+        if (first != null) Nav.NavigateTo(first.Href, replace: true);
+    }
+}

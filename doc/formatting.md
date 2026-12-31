@@ -492,7 +492,7 @@ Format operations can target specific transformations using the `FormatActionTyp
 | 9 | `ExpandInsertColumns` | Add the column list to an `INSERT` that has none (needs the schema cache) |
 | 10 | `ExpandExecParameters` | Turn positional `EXEC` arguments into named `@param = value` ones (needs the schema cache) |
 | 11 | `ExpandUpdateColumns` | Add the target table's missing columns to an `UPDATE`'s `SET` list, as `NULL` |
-| 12 | `ConvertOldStyleJoins` | Rewrite comma joins as `INNER JOIN ... ON` (non-equi predicates stay in `WHERE`) |
+| 12 | `ConvertOldStyleJoins` | Rewrite comma joins as `INNER JOIN ... ON` (other conditions stay in `WHERE`) |
 | 13 | `AddGroupByColumns` | Add a `GROUP BY` listing the non-aggregated columns |
 | 14 | `EncapsulateBeginEnd` | Wrap the selection (or the batch) in `BEGIN ... END` |
 | 15 | `ReplaceDeprecatedSyntax` | Replace deprecated syntax (for example `!=` with `<>`) |

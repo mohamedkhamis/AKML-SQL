@@ -52,6 +52,38 @@ public sealed class WindowsAuthHintTests : BunitContext
         => Assert.Equal("Windows authentication works for a SQL Server on the engine's own computer. For a remote server, use SQL Server authentication.",
             ConnectionManagerModal.WindowsAuthHintFor(runsAs));
 
+    /// <summary>UI test 2026-12-29 (found by the last testers): a few lines below, the list of databases named "the engine's account".</summary>
+    [Theory]
+    [InlineData(@"PC\ana", @"only the databases PC\ana can open are listed. For another database, grant that account access")]
+    [InlineData(null, "only the databases the engine's account can open are listed. For another database, grant that account access")]
+    public void The_list_of_databases_names_the_same_account(string? runsAs, string text)
+        => Assert.Contains(text, ConnectionManagerModal.WindowsDatabasesHintFor(runsAs));
+
+    /// <summary>UI test 2026-12-29, RT-23: opened before the engine was reached, the dialog went on saying that it cannot be, and listed only master.</summary>
+    [Fact]
+    public async Task The_databases_are_read_again_when_the_engine_is_reached()
+    {
+        var bridge = new FakeEngineBridge();
+        bridge.SetState(BridgeState.Reconnecting);
+        Services.AddSingleton<IEngineBridge>(bridge);
+        _sql.Refusal = _ => "Can't reach the engine.";
+        var cut = Render<ConnectionManagerModal>();
+        await cut.InvokeAsync(() => _controller.Open(new SqlSessionState(), new ConnectionBinding
+        {
+            Kind = DatabaseKind.SqlServer, Server = "localhost", Database = "aqmar", WindowsAuth = true,
+        }));
+        cut.WaitForAssertion(() => Assert.Equal("Can't reach the engine.", cut.Find("[data-testid=conn-database-hint]").TextContent.Trim()));
+        var asked = _sql.Listed.Count;
+        _sql.Refusal = null;
+
+        await cut.InvokeAsync(() => bridge.SetState(BridgeState.Open));
+
+        cut.WaitForAssertion(() => Assert.DoesNotContain("Can't reach", cut.Markup));
+        Assert.Equal(asked + 1, _sql.Listed.Count);
+        await cut.InvokeAsync(() => bridge.SetState(BridgeState.Open));
+        Assert.Equal(asked + 1, _sql.Listed.Count);   // nothing is missing any more
+    }
+
     [Fact]
     public async Task The_dialog_shows_the_hint_when_Windows_authentication_is_chosen()
     {

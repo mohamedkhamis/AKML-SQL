@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -32,10 +33,10 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
     /// </summary>
     internal sealed class AiAgentListView
     {
-        // Column widths shared by the captions and every row, so they line up.
         private const double MarkerWidth = 18;
-        private const double ProviderWidth = 110;
-        private const double StatusWidth = 150;
+
+        // What tells two agents of one service apart: "(copy)", "(copy 2)" or a number at the end.
+        private static readonly Regex DistinguishingEnd = new Regex(@"\s(\(copy( \d+)?\)|\d+)$", RegexOptions.CultureInvariant);
 
         internal ListBox List { get; }
         internal Button AddButton { get; }
@@ -123,10 +124,11 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 FontSize = 11.5,
                 Foreground = theme.FgSecondary,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 0, 0),
+                Margin = new Thickness(8, 0, 0, 4),
             };
 
-            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            // At the Options window's smallest width the actions wrap; "Test" was cut off (UI test 2026-12-29).
+            var actions = new WrapPanel();
             actions.Children.Add(AddButton);
             actions.Children.Add(EditButton);
             actions.Children.Add(DuplicateButton);
@@ -140,11 +142,13 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             actions.Children.Add(SetActiveButton);
             actions.Children.Add(TestButton);
 
-            _buttonRow = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
-            DockPanel.SetDock(actions, Dock.Left);
-            _buttonRow.Children.Add(actions);
+            foreach (FrameworkElement action in actions.Children)
+                action.Margin = new Thickness(action.Margin.Left, action.Margin.Top, action.Margin.Right, action.Margin.Bottom + 4);
+
+            _buttonRow = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
             DockPanel.SetDock(CountText, Dock.Right);
             _buttonRow.Children.Add(CountText);
+            _buttonRow.Children.Add(actions);
 
             // Column captions over a hairline, padded like a row (border 1 + item padding 8).
             _header = new Grid { Margin = new Thickness(9, 0, 9, 0) };
@@ -196,13 +200,14 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             _grid.Children.Add(EmptyText);
         }
 
+        /// <summary>The columns of the captions and of every row, so they line up. The name has the most room (UI test 2026-12-29, SS-4).</summary>
         private static void AddColumns(Grid grid)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(MarkerWidth) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ProviderWidth) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(StatusWidth) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.75, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star), MaxWidth = 130 });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.65, GridUnitType.Star), MaxWidth = 170 });
         }
 
         private static ListBoxItem? FindRow(DependencyObject source)
@@ -316,22 +321,38 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             };
             grid.Children.Add(marker);
 
-            var nameCell = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 8, 0) };
-            nameCell.Children.Add(new TextBlock
+            // Only the first part gives way when the name is too long; what follows it stays in sight.
+            var name = agent.Name ?? string.Empty;
+            var end = DistinguishingEnd.Match(name);
+            var nameCell = new Grid
             {
-                Text = agent.Name ?? string.Empty,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 8, 0),
+                Background = Brushes.Transparent,   // the tooltip shows wherever the mouse is in the cell
+                ToolTip = name.Length > 0 ? name : null,
+            };
+            void AddNamePart(TextBlock part)
+            {
+                var first = nameCell.Children.Count == 0;
+                nameCell.ColumnDefinitions.Add(new ColumnDefinition { Width = first ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+                part.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(part, nameCell.Children.Count);
+                nameCell.Children.Add(part);
+            }
+            AddNamePart(new TextBlock
+            {
+                Text = end.Success ? name.Substring(0, end.Index) : name,
                 FontWeight = FontWeights.SemiBold,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center,
             });
+            if (end.Success) AddNamePart(new TextBlock { Text = end.Value, FontWeight = FontWeights.SemiBold });
             if (!agent.Enabled)
             {
-                nameCell.Children.Add(new TextBlock
+                AddNamePart(new TextBlock
                 {
                     Text = "Off",
                     FontSize = 10.5,
                     Margin = new Thickness(6, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
                     ToolTip = "This agent is turned off",
                 });
             }
@@ -345,6 +366,7 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 8, 0),
+                ToolTip = ProviderLabel(agent),
             };
             Grid.SetColumn(provider, 2);
             grid.Children.Add(provider);
@@ -418,14 +440,17 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
                 RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(ListBoxItem), 1),
             };
 
-        /// <summary>The provider's display name ("Anthropic", "Kimi (Moonshot)"), or "Not set".</summary>
+        /// <summary>
+        /// The provider's display name ("Anthropic", "Kimi (Moonshot)"), the service's name for a
+        /// custom endpoint of a known one ("Groq", 2026-12 templates), or "Not set".
+        /// </summary>
         internal static string ProviderLabel(AiAgent agent)
         {
             var id = AiProviderIds.Normalize(agent.Provider);
             if (id.Length == 0) return string.IsNullOrEmpty(agent.Provider) ? "Not set" : agent.Provider;
             foreach (var (display, providerId) in AiAssistancePage.Providers)
             {
-                if (providerId == id) return display;
+                if (providerId == id) return AiProviderTemplates.Label(id, agent.Endpoint, display);
             }
             return agent.Provider ?? id;
         }

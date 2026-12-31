@@ -265,6 +265,89 @@ public sealed class StylesReviewFixTests : BunitContext
         Assert.Null(handed);   // the editor keeps the style it has
     }
 
+    // ── UI test 2026-12-29 (RT-16): Delete… beside the style box ────────────────────────────────────────
+
+    private async Task<(FakeStylesEngine Engine, FakeNotificationService Told, IRenderedComponent<ProfilePickerComponent> Picker)> PickerOnAsync(
+        string style, bool readOnly = false)
+    {
+        var (engine, store, saved) = await EngineWithStyleAsync(style);
+        if (readOnly) engine.ReadOnly.Add(style);
+        await store.SetActiveIdAsync(saved.Id);
+        var told = new FakeNotificationService();
+        Services.AddSingleton<IProfileStore>(store);
+        Services.AddSingleton<INotificationService>(told);
+        _dialogs.ConfirmAnswer = _ => true;
+        var picker = Render<ProfilePickerComponent>();
+        picker.WaitForAssertion(() => Assert.Equal(saved.Id, picker.Find("select").GetAttribute("value")));
+        return (engine, told, picker);
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public async Task The_picker_offers_Delete_only_for_a_style_that_may_be_deleted(bool readOnly, int buttons)
+    {
+        var (_, _, picker) = await PickerOnAsync("House style", readOnly);
+
+        Assert.Equal(buttons, picker.FindAll("button.akml-btn--destructive").Count);
+    }
+
+    [Fact]
+    public async Task A_refused_deletion_beside_the_style_box_says_why_and_the_page_goes_on()
+    {
+        var (engine, told, picker) = await PickerOnAsync("House style");
+        engine.ReadOnly.Add("House style");   // it was shared since this page read the list
+
+        await picker.Find("button.akml-btn--destructive").ClickAsync(new());
+
+        Assert.Equal(("“House style” was not deleted. This is a team style.", NotificationKind.Error), Assert.Single(told.Sent));
+        Assert.Contains("House style", picker.Find("select").GetAttribute("title"));
+        Assert.Empty(picker.FindAll("button.akml-btn--destructive"));   // the list was read again
+    }
+
+    [Fact]
+    public async Task A_style_that_is_gone_already_is_not_called_not_deleted()
+    {
+        var (engine, told, picker) = await PickerOnAsync("House style");
+        var id = picker.Find("select").GetAttribute("value")!;
+        await new ProfileStore(new InMemoryIndexedDbAdapter(), engine).DeleteAsync(id);   // in another browser
+
+        await picker.Find("button.akml-btn--destructive").ClickAsync(new());
+
+        Assert.Empty(told.Sent);
+        Assert.Equal("builtin.khamis", picker.Find("select").GetAttribute("value"));
+    }
+
+    /// <summary>RT-31: on a slow line another style was chosen before the deletion was answered, and the box went back to Khamis Style.</summary>
+    [Fact]
+    public async Task A_style_chosen_while_the_deletion_is_on_its_way_stays()
+    {
+        var (engine, _, picker) = await PickerOnAsync("House style");
+        var answer = engine.HoldNext(AkmlSql.Core.Ipc.MessageTypes.ProfileDelete);
+        var deleting = picker.Find("button.akml-btn--destructive").ClickAsync(new());
+
+        await picker.Find("select").ChangeAsync(new() { Value = "builtin.default" });
+        answer.SetResult();
+        await deleting;
+
+        picker.WaitForAssertion(() => Assert.DoesNotContain("House style", picker.Find("select").TextContent));
+        Assert.Equal("builtin.default", picker.Find("select").GetAttribute("value"));
+        Assert.Equal("builtin.default", await Services.GetRequiredService<IProfileStore>().GetActiveIdAsync());
+    }
+
+    [Fact]
+    public async Task A_deletion_that_gets_no_answer_says_that_it_may_have_happened()
+    {
+        var (engine, told, picker) = await PickerOnAsync("House style");
+        engine.TimeOut(AkmlSql.Core.Ipc.MessageTypes.ProfileDelete);
+
+        await picker.Find("button.akml-btn--destructive").ClickAsync(new());
+
+        Assert.Equal(("The engine did not answer in time. The style may have been deleted: see whether it is still in the list.",
+            NotificationKind.Error), Assert.Single(told.Sent));
+        Assert.Contains("House style", picker.Find("select").GetAttribute("title"));
+    }
+
     [Fact]
     public async Task On_first_load_an_unlisted_active_engine_style_is_shown_not_replaced()
     {

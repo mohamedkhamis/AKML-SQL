@@ -1,0 +1,361 @@
+@*
+    Spec 048 (T109, contracts/web-ui.md §10, FR-019): add or change a custom role — its name and its permissions, in the two
+    groups and the words of the spec. A built-in role opens read-only (it can only be copied). The engine's problems are
+    listed; a conflict says someone else changed the role.
+    UI review 2026-12-03 (TA3, TV3, R18; TV13, R52; TV14): it takes the keyboard through the akml-ui.js focus stack, keeps its
+    footer outside the scrolling body and lists problems inside an alert.
+    UI test 2026-12-29 (AD-34): what is wrong with the name is said by the Name box, and the focus goes there.
+    A built-in role is a list in words (AD-56); a permission says whom it reaches (AD-29); taking one away from oneself asks (AD-30).
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Core.Team
+@using AkmlSql.Web.Services
+@inject ITeamAdminClient Admin
+@inject IServiceProvider Services
+@inject IDialogService Dialogs
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="akml-scrim">
+    <div @ref="_panel" tabindex="-1" class="akml-dialog akml-role-editor" role="dialog" aria-modal="true" aria-labelledby="role-editor-title" data-testid="admin-role-editor" @onkeydown="OnKeyDownAsync">
+        <div class="akml-dialog-header">
+            <h2 id="role-editor-title" class="akml-dialog-title">@if (Role == null) { @("Add role") } else if (ReadOnly) { <span dir="auto" data-testid="admin-role-name">@Role.Name</span>@(" (built-in)") } else { @("Edit ")<span dir="auto">@Role.Name</span> }</h2>
+        </div>
+        <form class="akml-role-editor-form" @onsubmit="SaveAsync" @onsubmit:preventDefault="true">
+            <div class="akml-dialog-body akml-role-editor-body">
+                @if (ReadOnly)
+                {
+                    foreach (var group in Groups)
+                    {
+                        var has = group.Permissions.Where(_permissions.Contains).ToList();
+                        <section class="akml-role-editor-has" aria-labelledby="@($"role-editor-{group.Id}")" data-testid="@($"admin-role-group-{group.Id}")">
+                            <h3 id="@($"role-editor-{group.Id}")">@group.Title</h3>
+                            @if (has.Count == 0)
+                            {
+                                <p class="akml-hint">None</p>
+                            }
+                            else
+                            {
+                                <ul>
+                                    @foreach (var permission in has)
+                                    {
+                                        <li data-testid="@($"admin-role-permission-{permission}")"><Icon Name="check" />@TeamPermissions.Label(permission)</li>
+                                    }
+                                </ul>
+                            }
+                        </section>
+                    }
+                }
+                else
+                {
+                    <div class="akml-field">
+                        <label class="akml-field-label" for="role-editor-name">Name</label>
+                        <input @ref="_nameInput" id="role-editor-name" class="akml-input" dir="auto" data-testid="admin-role-name" maxlength="64"
+                               @bind="_name" @bind:event="oninput" @bind:after="() => _nameProblem = null"
+                               aria-invalid="@(_nameProblem != null ? "true" : null)" aria-describedby="@(_nameProblem != null ? "admin-role-name-error" : null)" />
+                        @if (_nameProblem != null)
+                        {
+                            <p id="admin-role-name-error" class="akml-field-error" role="alert" data-testid="admin-role-name-error">@_nameProblem</p>
+                        }
+                    </div>
+
+                    @foreach (var group in Groups)
+                    {
+                        <fieldset class="akml-role-editor-group" data-testid="@($"admin-role-group-{group.Id}")">
+                            <legend>@group.Title</legend>
+                            @foreach (var permission in group.Permissions)
+                            {
+                                var beyond = Beyond(permission);
+                                var reach = beyond ? null : ReachHint(permission);
+                                var reachId = reach == null ? null : $"admin-role-reach-{permission}";
+                                <label class="akml-field-inline @(beyond ? "akml-field-inline--off" : null)" title="@(beyond ? BeyondText : null)">
+                                    <input type="checkbox" data-testid="@($"admin-role-permission-{permission}")" checked="@_permissions.Contains(permission)"
+                                           disabled="@beyond" aria-describedby="@reachId" @onchange="e => Toggle(permission, e.Value is true)" />
+                                    @TeamPermissions.Label(permission)
+                                </label>
+                                @if (reach != null)
+                                {
+                                    <p id="@reachId" class="akml-hint akml-role-editor-reach" data-testid="@reachId">@reach</p>
+                                }
+                            }
+                        </fieldset>
+                    }
+
+                    @if (TeamPermissions.All.Any(Beyond))
+                    {
+                        @* Live QA cycle 2 (C3): a role gets only the permissions the administrator holds. *@
+                        <p class="akml-hint" data-testid="admin-role-beyond-note">@BeyondText</p>
+                    }
+                }
+
+                @if (_problems.Count > 0)
+                {
+                    <div @ref="_feedback" class="akml-field-error akml-dialog-problems" role="alert" data-testid="admin-role-problems">
+                        <ul>@foreach (var p in _problems) { <li>@p</li> }</ul>
+                    </div>
+                }
+            </div>
+
+            <div class="akml-dialog-footer">
+                <button @ref="_cancel" type="button" class="akml-btn" data-testid="admin-role-cancel" @onclick="CancelAsync">@(ReadOnly ? "Close" : "Cancel")</button>
+                @if (!ReadOnly)
+                {
+                    <button type="submit" class="akml-btn akml-btn--primary" data-testid="admin-role-save" aria-disabled="@(_busy ? "true" : null)">@(Role == null ? "Add role" : "Save")</button>
+                }
+            </div>
+        </form>
+    </div>
+</div>
+
+<style>
+    .akml-role-editor-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .akml-role-editor-body { display: grid; gap: var(--akml-scalar-spacing-s); }
+    /* A rule beside every message, not only its colour: in high contrast an error and a hint are the same colour (TA15). */
+    .akml-dialog-problems { border-left: 3px solid currentColor; padding-left: var(--akml-scalar-spacing-s); }
+    .akml-dialog-problems ul { margin: 0; padding-left: 1.25em; }
+    /* Not by colour alone: in high contrast every border is the same colour (as in Add user). */
+    .akml-role-editor .akml-input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--akml-status-danger); }
+    .akml-role-editor .akml-field-inline--off { color: var(--akml-text-secondary); }
+    .akml-role-editor-group { display: grid; gap: 2px; margin: 0; border: 1px solid var(--akml-border-default); border-radius: var(--akml-scalar-radius-xs); }
+    /* Under the words of its box, which takes 20 px with its margins. */
+    .akml-role-editor-reach { margin-left: calc(20px + var(--akml-scalar-spacing-s)); padding-bottom: var(--akml-scalar-spacing-xs); }
+    .akml-role-editor-has h3 { margin: 0 0 var(--akml-scalar-spacing-xs); font-size: 1em; font-weight: var(--akml-type-chrometitle-weight); }
+    .akml-role-editor-has ul { display: grid; gap: var(--akml-scalar-spacing-xs); margin: 0; padding: 0; list-style: none; }
+    .akml-role-editor-has li { display: flex; align-items: flex-start; gap: var(--akml-scalar-spacing-s); }
+    .akml-role-editor-has li .akml-icon { flex: none; margin-top: 1px; stroke-width: 2.5; }
+</style>
+
+@code {
+    /// <summary>The role to change, or to show read-only when built in; null adds one.</summary>
+    [Parameter] public RoleDto? Role { get; set; }
+
+    /// <summary>Saved: the role as stored.</summary>
+    [Parameter] public EventCallback<RoleDto> OnSaved { get; set; }
+
+    /// <summary>The engine refused the save, so the list the role came from may be old (AD-9). The dialog stays, with what was
+    /// typed and the version it opened with: a save never goes over a change that was not seen.</summary>
+    [Parameter] public EventCallback OnRefused { get; set; }
+
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    internal sealed record Group(string Id, string Title, IReadOnlyList<string> Permissions);
+
+    /// <summary>The permissions in the order and the two groups the spec lists them (FR-019).</summary>
+    internal static readonly Group[] Groups =
+    {
+        new("administration", "Administration", TeamPermissions.Administration),
+        new("work", "Work", TeamPermissions.Work),
+    };
+
+    private string _name = string.Empty;
+    private HashSet<string> _permissions = new(StringComparer.Ordinal);
+    private List<string> _problems = new();
+    private string? _nameProblem;
+    private bool _busy;
+    private readonly List<RoleDto> _unanswered = new();   // the saves that got no answer: one may have been stored (CC-2)
+    private RoleDto? _base;   // the role the change is made from: as it was opened, or as a save without an answer left it
+    private ElementReference _panel, _nameInput, _cancel, _feedback;
+    private bool _reveal, _focusWrong;
+    private IJSObjectReference? _ui;
+    private bool _focusStashed;
+    private DialogRequest? _question;
+    private bool _gone;
+
+    private bool ReadOnly => Role is { IsBuiltIn: true };
+
+    /// <summary>The signed-in person as the page knows them now; their roles can change while the dialog is open.</summary>
+    private AccountDto? Me => (Services.GetService(typeof(ITeamAccount)) as ITeamAccount)?.Account;
+
+    /// <summary>Live QA cycle 2 (C3): the signed-in administrator's permissions; a role gets only these. Null outside Team mode.</summary>
+    private HashSet<string>? _held;
+
+    private const string BeyondText = "Permissions you don't have can't be given to a role.";
+
+    /// <summary>AD-29: the first two reach only as far as the person's own permissions (TeamDelegation), which is learned too late when
+    /// the help desk calls back. RT-11: the third does nothing alone.</summary>
+    private static string? ReachHint(string permission) => permission switch
+    {
+        TeamPermissions.UsersManage =>
+            "People with this role can only change accounts and give roles whose permissions they have too. Tick those as well.",
+        TeamPermissions.RolesManage => "People with this role can only change roles whose permissions they have too.",
+        TeamPermissions.GridEdit => "Needs Run data-change statements too.",
+        _ => null,
+    };
+
+    private bool Beyond(string permission) => _held != null && !_held.Contains(permission) && !_permissions.Contains(permission);
+
+    protected override void OnInitialized()
+    {
+        if (Me is { } me) _held = new HashSet<string>(me.Permissions, StringComparer.Ordinal);
+        _base = Role;
+        _name = Role?.Name ?? string.Empty;
+        _permissions = new HashSet<string>(Role?.Permissions ?? Array.Empty<string>(), StringComparer.Ordinal);
+    }
+
+    /// <summary>Contracts/web-ui.md: the existing focus stack — the opener is remembered, Tab stays inside, focus starts in the
+    /// name (on Close for a built-in role, which has nothing to change).</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            await RevealFeedbackAsync();
+            await FocusWrongAsync();
+            return;
+        }
+        try
+        {
+            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (_ui != null)
+            {
+                _focusStashed = await _ui.InvokeAsync<bool>("stashFocus", ".akml-role-editor");
+                await _ui.InvokeVoidAsync("trapTab", _panel);
+            }
+            await (ReadOnly ? _cancel : _nameInput).FocusAsync();
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing or no JS */ }
+    }
+
+    /// <summary>The fields scroll and the footer does not (R52), so what a Test or Save says is brought into view.</summary>
+    private async Task RevealFeedbackAsync()
+    {
+        if (!_reveal || _ui == null) return;
+        _reveal = false;
+        try { await _ui.InvokeVoidAsync("scrollToElement", _feedback); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing */ }
+    }
+
+    /// <summary>AD-34: a refused name takes the focus, which also brings it into view.</summary>
+    private async Task FocusWrongAsync()
+    {
+        if (!_focusWrong || _ui == null) return;
+        _focusWrong = false;
+        try { await _ui.InvokeAsync<bool>("focusFirstInvalid", _panel); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* host closing */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _gone = true;
+        // The dialogs are outside the sign-in gate: when the session ends, the question does not stay over the sign-in page.
+        if (_question != null && Dialogs.Current is { } open && ReferenceEquals(open.Confirm, _question)) Dialogs.Complete(open, false);
+        if (_ui == null) return;
+        try
+        {
+            if (_focusStashed) await _ui.InvokeVoidAsync("restoreFocus");
+            await _ui.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    private void Toggle(string permission, bool on)
+    {
+        if (on) _permissions.Add(permission);
+        else _permissions.Remove(permission);
+    }
+
+    /// <summary>AD-30: what the signed-in person has only through this role and it has no longer; null when that is not known, which
+    /// is said. The roles are read again: a colleague may have changed another role of this person since the list was read.</summary>
+    private async Task<List<string>?> TakenFromMeAsync()
+    {
+        bool Mine() => _base is { } own && Me?.RoleIds.Contains(own.Id) == true;
+        if (!Mine() || _base!.Permissions.All(_permissions.Contains)) return new();
+        var all = await Admin.RolesAsync();
+        if (!all.Ok)
+        {
+            _problems = new List<string> { all.Message ?? "The roles could not be read, so nothing was saved." };
+            _reveal = true;
+            return null;
+        }
+        if (!Mine()) return new();
+        var (role, me) = (_base!, Me!);
+        // CC-6: a colleague changed or deleted this very role. The engine refuses this save by its version and says so.
+        if (all.Roles.FirstOrDefault(r => r.Id == role.Id)?.RowVersion != role.RowVersion) return new();
+        var kept = all.Roles.Where(r => r.Id != role.Id && me.RoleIds.Contains(r.Id)).SelectMany(r => r.Permissions).ToHashSet(StringComparer.Ordinal);
+        return TeamPermissions.All.Where(p => role.Permissions.Contains(p) && !_permissions.Contains(p) && !kept.Contains(p)).ToList();
+    }
+
+    /// <summary>Nobody gives a permission they do not have, so what is taken away here cannot be taken back by the same person.</summary>
+    private async Task<bool> MayTakeFromMeAsync()
+    {
+        // CC-6: read once more after the answer. A colleague may have changed the person's other roles while the question was open,
+        // and then more is lost than it said.
+        for (List<string>? asked = null; ;)
+        {
+            var taken = await TakenFromMeAsync();
+            if (taken == null || _gone) return false;
+            if (taken.All((asked ?? new()).Contains)) return true;
+            _question = new DialogRequest
+            {
+                Title = "Take permissions away from yourself?",
+                Message = (asked == null ? string.Empty : "Your other roles were changed meanwhile, so you lose more now. ")
+                          + "This is your own role. When you save, you lose what is listed here, and you can't give it back to yourself: another administrator has to."
+                          + (taken.Contains(TeamPermissions.RolesManage) ? " You will also lose this page at once." : string.Empty),
+                Details = taken.Select(TeamPermissions.Label).ToList(),
+                ConfirmLabel = "Save anyway",
+                Destructive = true,
+                DialogId = "admin-role-own",
+            };
+            var sure = await Dialogs.ConfirmAsync(_question);
+            _question = null;
+            if (!sure) return false;
+            asked = taken;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (ReadOnly || _busy) return;
+        _problems.Clear();
+        _nameProblem = string.IsNullOrWhiteSpace(_name) ? "Enter a name for the role." : null;
+        if (_nameProblem != null) { _focusWrong = true; return; }
+        _busy = true;
+        try
+        {
+            // CC-2: the version in the way may be one's own, from a save that got no answer. The change goes on from there.
+            if (Role != null && _unanswered.Count > 0) _base = await StoredAsync(_unanswered) ?? _base;
+            if (!await MayTakeFromMeAsync()) return;
+            var dto = new RoleDto
+            {
+                Id = Role?.Id ?? string.Empty,
+                Name = _name.Trim(),
+                Permissions = TeamPermissions.All.Where(_permissions.Contains).ToArray(),
+                RowVersion = _base?.RowVersion ?? 0,
+            };
+            var reply = await Admin.RoleActionAsync(new RoleAdminRequest
+            {
+                Action = Role == null ? RoleAdminActions.Create : RoleAdminActions.Update,
+                RoleId = Role?.Id,
+                Role = dto,
+            });
+            if (reply.Conflict && await StoredAsync(new[] { dto }) is { } stored) reply = new RoleAdminResponse { Ok = true, Roles = new[] { stored } };
+            if (!reply.Ok)
+            {
+                var said = reply.Problems.Length > 0 ? reply.Problems : new[] { reply.Message ?? "The role was not saved." };
+                _nameProblem = said.FirstOrDefault(RoleNameTexts.IsAboutName);
+                _problems = said.Where(p => p != _nameProblem).ToList();
+                if (Role == null && _nameProblem == RoleNameTexts.Taken && _unanswered.Exists(r => r.Name == dto.Name))
+                    _problems.Add("The role may have been added by the save that got no answer. Close this and look for it in the list.");
+                if (LostAnswer.Is(reply.Message)) _unanswered.Add(dto);
+                _focusWrong = _nameProblem != null;
+                _reveal = _problems.Count > 0;
+                await OnRefused.InvokeAsync();
+                return;
+            }
+            await OnSaved.InvokeAsync(reply.Roles.FirstOrDefault() ?? dto);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>CC-2: the role as stored, when it is what one of these saves asked for: the answer to that save was lost. The
+    /// conflict said that someone else had changed it.</summary>
+    private async Task<RoleDto?> StoredAsync(IReadOnlyCollection<RoleDto> asked) =>
+        (await Admin.RolesAsync()).Roles.FirstOrDefault(r => r.Id == Role?.Id) is { } now
+            && asked.Any(a => now.Name == a.Name && now.Permissions.ToHashSet(StringComparer.Ordinal).SetEquals(a.Permissions)) ? now : null;
+
+    private Task CancelAsync() => _busy ? Task.CompletedTask : OnCancel.InvokeAsync();
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CancelAsync() : Task.CompletedTask;
+}

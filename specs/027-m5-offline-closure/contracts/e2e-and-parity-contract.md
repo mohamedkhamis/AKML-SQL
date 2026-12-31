@@ -16,6 +16,7 @@ Reuses the spec-025 `EngineLaunchFixture` (`IAsyncLifetime`: build engine from s
 4. Confirm the schema was cached (Settings → Schema cache shows the db).
 5. **Kill the engine.** Assert the indicator transitions to **Cached** (not blank/Disconnected-only).
 6. Type SQL → assert completions **still resolve** from the cache (offline parity — SC-008).
+   > **As built after the UI test of 2026-12-29 (CX-5):** the offline list follows the words before the caret (`OfflineCompletionPlace`): after `FROM`, `JOIN`, `INTO`, `UPDATE`, `DELETE FROM`, `MERGE` and `TABLE` only objects that can stand there (the schema's own once one is typed, else each with its schema), after an alias or a table and a dot that table's columns, and everywhere else the whole list as before. Labels and inserted names are the engine's. A SQL Server name begun with a double quote is completed as one begun with a bracket, with the engine and without it: `"Cust` gives `dbo.Customers`, `dbo."Cust` gives `dbo."Customers"`. Without the engine PostgreSQL still offers nothing, and in Team mode the page is covered until the engine answers.
 7. Relaunch the engine (fixture `RelaunchAsync`). Assert the indicator returns to **Live** within the reconnect budget without a re-pair prompt.
 
 **Also exercises the heavyweight online path** (Part B of the refactoring contract / FR-014): with the engine live, drive a Smart Rename preview → apply and assert the rename committed — the first end-to-end coverage of that path.

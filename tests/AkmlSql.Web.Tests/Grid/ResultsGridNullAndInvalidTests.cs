@@ -87,7 +87,8 @@ public sealed class ResultsGridNullAndInvalidTests : IDisposable
 
         var cell = Cell(cut, 0, 1);
         Assert.Equal("", cell.TextContent.Trim());
-        Assert.Equal("(empty string)", cell.GetAttribute("title"));
+        // UI review 2026-12-03 (EG3): a changed cell's tooltip also gives the value it replaces.
+        Assert.Equal("(empty string)\nChanged; was: alpha", cell.GetAttribute("title"));
         Assert.Empty(cut.FindAll("[data-testid=results-apply-blocked]"));
         cut.Find("[data-testid=results-apply]").Click();
         Assert.Equal("", Assert.Single(Assert.Single(_host.Exec.Applied).Edits).SetCells.Single().Value);
@@ -104,13 +105,28 @@ public sealed class ResultsGridNullAndInvalidTests : IDisposable
         Edit(cut, 0, col, "");
 
         var glyph = cut.Find($"[data-testid=results-cell-invalid-0-{col}]");
-        Assert.Equal("Enter a value or set NULL", glyph.GetAttribute("title"));
+        // UI test 2026-12-29, RT-12: qty is NOT NULL, and the words offered NULL all the same.
+        Assert.Equal(col == 2 ? "Enter a value" : "Enter a value or set NULL", glyph.GetAttribute("title"));
         Assert.Contains("akml-cell-invalid", Cell(cut, 0, col).ClassName);
         Assert.True(cut.Find("[data-testid=results-apply]").HasAttribute("disabled"));
-        Assert.Contains("1 cell needs a value", cut.Find("[data-testid=results-apply-blocked]").TextContent);
+        Assert.Equal(col == 2 ? "1 cell needs a value." : "1 cell needs a value: enter one or set NULL.",
+            cut.Find("[data-testid=results-apply-blocked]").TextContent.Trim());
 
         cut.Find("[data-testid=results-apply]").Click();
         Assert.Empty(_host.Exec.Applied);
+    }
+
+    /// <summary>UI test 2026-12-29, RT-12.</summary>
+    [Fact]
+    public void The_reason_offers_NULL_when_one_of_the_cells_can_take_it()
+    {
+        var cut = _host.Render(EditableSet());
+
+        Edit(cut, 0, 2, "ten");
+        Assert.Equal("1 cell needs a valid value: correct it.", cut.Find("[data-testid=results-apply-blocked]").TextContent.Trim());
+
+        Edit(cut, 1, 3, "");
+        Assert.Equal("2 cells need a valid value: correct them or set NULL.", cut.Find("[data-testid=results-apply-blocked]").TextContent.Trim());
     }
 
     [Fact]

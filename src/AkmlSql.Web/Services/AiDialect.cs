@@ -301,8 +301,8 @@ internal sealed class AiOutbound
 }
 
 /// <summary>
-/// Spec 042 (FR-080, FR-081). Decides what PostgreSQL SQL may be sent to the active provider. A local provider keeps the text on
-/// the machine, so it gets the script as it is. A cloud provider gets it with the literals removed by the engine. When they cannot
+/// Spec 042 (FR-080, FR-081). Decides what PostgreSQL SQL may be sent to the active agent. An agent on this computer keeps the text
+/// on the machine, so it gets the script as it is. A cloud provider gets it with the literals removed by the engine. When they cannot
 /// be removed the user is asked, once per request and in words that do not quote the script, and "Cancel" sends nothing. SQL
 /// Server text is never touched: its behaviour is what it was before PostgreSQL support.
 /// </summary>
@@ -326,16 +326,16 @@ internal sealed class AiOutboundGate
 
     public string? ServerVersion => Dialect == SqlDialect.PostgreSql ? _dialect?.ServerVersion : null;
 
-    /// <param name="providerId">The provider the text is going to.</param>
+    /// <param name="runsLocally">Whether the agent the text is going to runs on this computer (<see cref="IAiPreference.IsLocalAsync"/>).</param>
     /// <param name="sql">The SQL (a script, a selection, the text before the caret).</param>
     /// <param name="askUser">
     /// True when a person is waiting on the answer and can be asked; false for ghost text, which fails silently and so sends
     /// nothing when the literals cannot be removed.
     /// </param>
     /// <exception cref="AiNotSentException">The literals could not be removed and the user chose not to send it as it is.</exception>
-    public async Task<AiOutbound> PrepareSqlAsync(string providerId, string sql, bool askUser, CancellationToken ct)
+    public async Task<AiOutbound> PrepareSqlAsync(bool runsLocally, string sql, bool askUser, CancellationToken ct)
     {
-        if (Dialect != SqlDialect.PostgreSql || string.IsNullOrWhiteSpace(sql) || AiProviders.IsLocal(providerId))
+        if (Dialect != SqlDialect.PostgreSql || string.IsNullOrWhiteSpace(sql) || runsLocally)
             return AiOutbound.Unchanged(sql);
 
         var redaction = _redactor == null

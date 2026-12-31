@@ -7,7 +7,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell -> Engine as MessageType 65 (StatementBoundary).
     /// </summary>
     [MessagePackObject]
-    public class StatementBoundaryRequest
+    public class StatementBoundaryRequest : ISessionScoped
     {
         /// <summary>Session identifier for the active editor.</summary>
         [Key(0)]

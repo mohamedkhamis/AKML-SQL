@@ -53,6 +53,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         if ($Port -lt 1024 -or $Port -gt 65535) { throw "The bridge port must be between 1024 and 65535 (got $Port)." }
         $json = Get-EngineManifestJson -Port $Port -Scheme $Scheme
+        if (Test-Path -LiteralPath $target) {
+            try {
+                $previous = Get-Content -LiteralPath $target -Raw | ConvertFrom-Json
+                if ($previous.teamMode -is [bool]) {
+                    $json = $json.TrimEnd('}') + ',"teamMode":' + $previous.teamMode.ToString().ToLowerInvariant() + '}'
+                }
+            } catch { } # An invalid previous manifest must not prevent a valid new one.
+        }
         $temp = "$target.tmp"
         [IO.File]::WriteAllText($temp, $json, (New-Object Text.UTF8Encoding($false)))
         Move-Item -LiteralPath $temp -Destination $target -Force

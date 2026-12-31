@@ -17,6 +17,9 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
     /// shown in the form), Cancel and Escape discard it. Nothing is written to disk here — the
     /// page copies the draft into its working copy and the Options window's OK saves it, the way
     /// the Windows Environment Variables dialog works.
+    ///
+    /// <para>UI test 2026-12-29, SS-5: the window grows with its form, but never past its monitor's
+    /// work area: there the form scrolls and the row with OK and Cancel stays in sight.</para>
     /// </summary>
     internal sealed class AiAgentEditorDialog : Window
     {
@@ -82,28 +85,54 @@ namespace AkmlSql.Shell.Shared.Dialogs.Pages
             var body = new StackPanel { Margin = new Thickness(18, 14, 18, 10) };
             body.Children.Add(editor.Root);
             body.Children.Add(note);
-            root.Children.Add(body);
+            var form = new ScrollViewer
+            {
+                Content = body,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Focusable = false,
+            };
+            form.PreviewMouseWheel += (_, e) =>
+            {
+                // The wheel scrolls the form wherever the mouse is: a closed list with the focus would
+                // change its selection instead, and a text box would swallow the turn.
+                if (editor.TemplateCombo.IsDropDownOpen || editor.ProviderCombo.IsDropDownOpen) return;
+                form.ScrollToVerticalOffset(form.VerticalOffset - e.Delta * 0.4);   // 48 px a notch, WPF's own step
+                e.Handled = true;
+            };
+            root.Children.Add(form);
 
             Content = root;
+            SourceInitialized += (_, _) => Ui.WindowBounds.FitHeight(this);
+            SizeChanged += (_, _) => Ui.WindowBounds.FitHeight(this);
 
             ok.Click += (_, _) => Accept();
             Loaded += (_, _) =>
             {
                 TitleBarTheme.Apply(this, ReferenceEquals(theme, PageTheme.Dark));
-                // Add… starts on the provider (the name is already suggested); Edit… on the name.
-                var first = (UIElement)(editor.IsNew ? editor.ProviderCombo : editor.NameBox);
+                // Add… starts on the template list (the name is already suggested); Edit… on the name.
+                var first = (UIElement)(editor.IsNew ? editor.TemplateCombo : editor.NameBox);
                 first.Focus();
                 if (!editor.IsNew) editor.NameBox.SelectAll();
             };
             PreviewKeyDown += (_, e) =>
             {
-                if (e.Key == Key.Escape) { DialogResult = false; e.Handled = true; }
+                // Escape in an open list closes the list (UI test 2026-12-29, SS-1).
+                if (e.Key != Key.Escape || ComboBoxTheming.IsInOpenList(e.OriginalSource)) return;
+                DialogResult = false;
+                e.Handled = true;
             };
         }
 
         private void Accept()
         {
-            if (_editor.TryAccept() != null) return;   // the refusal is shown in the form
+            if (_editor.TryAccept() != null)
+            {
+                // The refusal is the form's last line: scroll to it on a small screen.
+                UpdateLayout();
+                _editor.ErrorLine.BringIntoView();
+                return;
+            }
             DialogResult = true;
         }
 

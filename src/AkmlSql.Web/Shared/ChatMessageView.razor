@@ -16,9 +16,7 @@
         switch (block)
         {
             case ChatHeading heading:
-                @if (heading.Level == 1) { <h4 class="akml-chat-h">@InlinesOf(heading.Inlines)</h4> }
-                else if (heading.Level == 2) { <h5 class="akml-chat-h">@InlinesOf(heading.Inlines)</h5> }
-                else { <h6 class="akml-chat-h">@InlinesOf(heading.Inlines)</h6> }
+                @HeadingOf(heading)
                 break;
             case ChatListBlock list when list.Ordered:
                 <ol class="akml-chat-list" start="@list.Start">
@@ -46,7 +44,8 @@
                             </button>
                         }
                     </div>
-                    <pre><code>@fence.Code</code></pre>
+                    @* A long line scrolls inside the panel, so the keyboard must reach it (axe scrollable-region-focusable). *@
+                    <pre tabindex="0" role="group" aria-label="@CodeLabel(fence)"><code>@fence.Code</code></pre>
                 </div>
                 break;
             case ChatParagraph paragraph:
@@ -60,9 +59,9 @@
     .akml-chat-message { color: var(--akml-text-primary); font-family: var(--akml-type-chrome-family); font-size: var(--akml-type-chrome-size); line-height: 1.45; }
     .akml-chat-p { margin: 0 0 var(--akml-scalar-spacing-s); white-space: pre-wrap; overflow-wrap: anywhere; }
     .akml-chat-h { margin: var(--akml-scalar-spacing-xs) 0; font-weight: 600; }
-    h4.akml-chat-h { font-size: 1.15em; }
-    h5.akml-chat-h { font-size: 1.05em; }
-    h6.akml-chat-h { font-size: 1em; }
+    .akml-chat-h--1 { font-size: 1.15em; }
+    .akml-chat-h--2 { font-size: 1.05em; }
+    .akml-chat-h--3 { font-size: 1em; }
     .akml-chat-list { margin: 0 0 var(--akml-scalar-spacing-s); padding-left: 1.5em; }
     .akml-chat-list > li { margin-bottom: 2px; }
     .akml-chat-inline {
@@ -89,9 +88,12 @@
         background-color: var(--akml-surface-panel); color: var(--akml-text-link);
         border: 1px solid var(--akml-text-link); border-radius: var(--akml-scalar-radius-xs);
         padding: 1px var(--akml-scalar-spacing-s); cursor: pointer;
+        min-height: 24px;
     }
-    .akml-chat-code-action:hover { background-color: var(--akml-surface-hover); }
+    .akml-chat-code-action:hover { background-color: var(--akml-surface-hover); color: var(--akml-text-primary); }   /* the link colour reads 4.07:1 there in dark */
+    [data-akml-theme="high-contrast"] .akml-chat-code-action:hover { color: var(--akml-text-onaccent); }   /* the hover fill is the text colour there */
     .akml-chat-code-action:focus-visible { outline: 2px solid var(--akml-border-focus); outline-offset: 1px; }
+    .akml-chat-code pre:focus-visible { outline: 2px solid var(--akml-border-focus); outline-offset: -2px; }
     .akml-chat-code pre {
         margin: 0; padding: var(--akml-scalar-spacing-s);
         overflow-x: auto; white-space: pre;
@@ -108,9 +110,13 @@
     /// <summary>Insert at caret for a SQL block; Insert is shown only when this has a delegate.</summary>
     [Parameter] public EventCallback<string> OnInsert { get; set; }
 
+    /// <summary>The level of the answer's first heading: one below the heading the answer stands under. The chat's own is an h2.</summary>
+    [Parameter] public int TopHeading { get; set; } = 3;
+
     private const int CopiedIndicatorMs = 1500;
     private IReadOnlyList<ChatBlock> _blocks = Array.Empty<ChatBlock>();
     private int _codeCount;
+    private readonly Dictionary<ChatHeading, int> _headingLevels = new();
     private string? _parsed;
     private ChatCodeBlock? _flashed;
     private string _flashText = string.Empty;
@@ -125,13 +131,44 @@
         _parsed = Text;
         _blocks = ChatMarkdown.Parse(Text);
         _codeCount = ChatMarkdown.CountCodeBlocks(_blocks);
+        PlaceHeadings();
         _flashed = null;
     }
+
+    /// <summary>UI test 2026-12-29 (AI-9): a model starts at # or at ##, and may leave a level out. The page's outline must not (axe
+    /// heading-order), so the headings are placed under the panel's own; their look keeps the level the model gave.</summary>
+    private void PlaceHeadings()
+    {
+        _headingLevels.Clear();
+        var headings = _blocks.OfType<ChatHeading>().ToList();
+        if (headings.Count == 0) return;
+        var highest = headings.Min(h => h.Level);
+        var previous = TopHeading - 1;
+        foreach (var heading in headings)
+        {
+            previous = Math.Min(Math.Min(TopHeading + heading.Level - highest, previous + 1), 6);
+            _headingLevels[heading] = previous;
+        }
+    }
+
+    private RenderFragment HeadingOf(ChatHeading heading) => builder =>
+    {
+        builder.OpenElement(0, $"h{_headingLevels[heading]}");
+        builder.AddAttribute(1, "class", $"akml-chat-h akml-chat-h--{heading.Level}");
+        builder.AddContent(2, InlinesOf(heading.Inlines));
+        builder.CloseElement();
+    };
 
     private string CopyLabel(ChatCodeBlock code)
     {
         var noun = code.IsSql ? "SQL" : "code";
         return _codeCount > 1 ? $"Copy {noun} block {code.Index} of {_codeCount}" : $"Copy {noun}";
+    }
+
+    private string CodeLabel(ChatCodeBlock code)
+    {
+        var noun = code.IsSql ? "SQL" : "Code";
+        return _codeCount > 1 ? $"{noun} block {code.Index} of {_codeCount}" : $"{noun} block";
     }
 
     private string InsertLabel(ChatCodeBlock code)

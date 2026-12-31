@@ -22,7 +22,8 @@ public static class CliRunner
         string[]     args,
         string?      stdinText  = null,
         string?      workingDir = null,
-        int          timeoutMs  = 30_000)
+        int          timeoutMs  = 30_000,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         var psi = new ProcessStartInfo(exe)
         {
@@ -34,6 +35,8 @@ public static class CliRunner
             WorkingDirectory       = workingDir ?? Path.GetTempPath()
         };
 
+        if (environment != null)
+            foreach (var pair in environment) psi.Environment[pair.Key] = pair.Value;
         foreach (var arg in args)
             psi.ArgumentList.Add(arg);
 

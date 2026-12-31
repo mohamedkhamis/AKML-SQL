@@ -203,16 +203,20 @@ try {
     # CodeMirror is vendored locally (wwwroot/lib/codemirror/akml-cm.js), so script-src no longer
     # needs the esm.sh CDN -- everything loads from 'self'. 'wasm-unsafe-eval' stays for the Blazor
     # WASM runtime; style-src keeps 'unsafe-inline' for CodeMirror's injected editor styles.
+    #
+    # 2026-12: the AI providers the browser calls directly are any https server -- the agent templates
+    # (Groq, OpenRouter, DeepSeek...) and the Custom provider, whose server the user names -- and plain
+    # http on this computer only, as the app itself allows. The fixed provider list this replaces
+    # blocked every template before it left the page ("Could not reach the provider"); `wss:` above
+    # already admitted any TLS host, so `https:` adds no new way out. Must equal
+    # StaticWebResponder.ContentSecurityPolicy (StaticWebResponderCspTests).
     $csp = "default-src 'self'; " +
            "script-src 'self' 'wasm-unsafe-eval'; " +
            "style-src 'self' 'unsafe-inline'; " +
            "img-src 'self' data:; " +
            "connect-src 'self' " +
                $bridgeConnectSrc +
-               "https://api.openai.com https://api.anthropic.com " +
-               "https://generativelanguage.googleapis.com https://*.openai.azure.com " +
-               "http://localhost:11434 http://127.0.0.1:11434 " +
-               "http://localhost:1234 http://127.0.0.1:1234;"
+               "https: http://localhost:* http://127.0.0.1:*;"
     # Remove any pre-existing CSP header first so a re-run (installer re-run or the "Repair AKML SQL
     # Web hosting" shortcut) doesn't fail with "Cannot add duplicate collection entry ...
     # 'Content-Security-Policy'": Remove-Website above does NOT clear the site's <location> block in

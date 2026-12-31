@@ -3,7 +3,7 @@ using MessagePack;
 namespace AkmlSql.Core.Ipc.Messages;
 
 [MessagePackObject]
-public class WildcardExpansionRequest
+public class WildcardExpansionRequest : ISessionScoped
 {
     /// <summary>Session ID for schema cache lookup.</summary>
     [Key(0)]

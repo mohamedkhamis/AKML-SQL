@@ -16,7 +16,9 @@ The `WebSnippet.Body` (a `string[]` of lines, joined with `\n` on insert) embeds
 | `$CURSOR$` | Final caret resting position after the last tab-stop. Stripped from the inserted text. | engine convention |
 | `$SELECTEDTEXT$` | **Surround-with only**: replaced by the user's current selection. | engine convention |
 
-The shared `SnippetProvider` (completion path) emits a third dialect — numbered `$1`, `$2` — which the same `expandSnippet` translator also normalises to CodeMirror `${1}`, `${2}` fields. A malformed body ⇒ literal insertion of the stripped body, no throw (edge case).
+A malformed body ⇒ literal insertion of the stripped body, no throw (edge case).
+
+> **As built after the UI test of 2026-12-29 (CX-1):** the three tokens above are the only placeholders, in the browser and in the engine's expander for SSMS. Everything else in a body is SQL and comes out as written: `$10`, `$1.50`, `${x}`, `#{x}`, `\{`, `$$`. (The numbered `$1`, `$2` dialect is gone: no snippet source emits it, and it took `$10` out of the SQL.) What goes in at `$SELECTEDTEXT$` (and, in SSMS, `$CLIPBOARD$`) is the user's text and is never read for placeholders. In the browser its lines after the first are indented as the line of the script the snippet is put on, as the lines of the body are, except empty lines and the inside of a string or a quoted name; the whole expansion is one Undo. `$CURSOR$` is the last stop wherever it is written; without it, and without a named stop, the caret goes to the end.
 
 ## Expansion trigger (FR-002)
 

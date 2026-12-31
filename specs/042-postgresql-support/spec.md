@@ -610,7 +610,9 @@ Server rule fires.
 - **FR-081**: The privacy transformation applied before sending SQL to a cloud provider MUST
   work for PostgreSQL text. If a script cannot be redacted, the request MUST NOT be sent with
   unredacted literals; the user MUST be told and MAY choose to send anyway, consistent with the
-  existing consent model.
+  existing consent model. *(As built after the UI test of 2026-12-29: in the web edition an agent on this
+  computer is not a cloud provider, whatever its provider id: Ollama, LM Studio, or a custom endpoint on a
+  loopback address. It gets the script as it is.)*
 - **FR-082**: AI "fix" for a PostgreSQL error MUST receive the SQLSTATE code and the server's
   message, detail and hint.
 

@@ -27,6 +27,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         private string _currentFilter = string.Empty;
         private string _databaseName = string.Empty;
         private bool _isOpen;
+        private bool _loading;
 
         // Spec 030 T034 / FR-014 — the suggestions box is grouped by category. The ListBox holds a
         // mix of non-selectable category-header rows and item rows; _rows is the parallel model
@@ -312,6 +313,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
             // Drop the previous batch's model so navigation/commit can't act on stale rows while the
             // fresh results are in flight (IsOpen becomes false until SetItems repopulates).
             ClearItemModel();
+            _loading = true;
             _isOpen = true;
         }
 
@@ -319,6 +321,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         public void SetItems(CompletionItemModel[] items)
         {
             _allItems = items ?? Array.Empty<CompletionItemModel>();
+            _loading = false;
             _loadingText.Visibility = Visibility.Collapsed;
             _listBox.Visibility = Visibility.Visible;
             ApplyFilter();
@@ -328,6 +331,9 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         public void SetFilter(string text)
         {
             _currentFilter = text ?? string.Empty;
+            // While the list is on its way there is only the previous one to filter. Its rows, out of sight behind
+            // "Loading…", must not come back: Tab would commit one of them.
+            if (_loading) return;
             ApplyFilter();
         }
 
@@ -398,6 +404,7 @@ namespace AkmlSql.Shell.Shared.Editor.Completion
         public void Hide()
         {
             _isOpen = false;
+            _loading = false;
             _currentFilter = string.Empty;
             // Clear the grouped model so a re-trigger can't navigate/commit the previous batch before
             // fresh results arrive — the controller gates nav/commit on IsOpen (← _filteredItems).

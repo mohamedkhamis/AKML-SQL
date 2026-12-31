@@ -7,7 +7,7 @@
 // inline cell editor and to Tab), and when a press on a column edge is a click rather than a drag.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { replaceTrack, readTrack, shouldTrapKey, isClick, isKeyboardMenu } from '../../../src/AkmlSql.Web/wwwroot/js/akml-results-grid.js';
+import { replaceTrack, readTrack, shouldTrapKey, isClick, isKeyboardMenu, syncActiveDescendant, placeOf } from '../../../src/AkmlSql.Web/wwwroot/js/akml-results-grid.js';
 
 const key = (k, mods = {}) => ({ key: k, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta });
 
@@ -25,6 +25,26 @@ test('readTrack reads one track in pixels', () => {
     assert.equal(readTrack('36px 72px 236px', 2), 236);
     assert.equal(readTrack('36px 72px', 9), null);
     assert.equal(readTrack('', 0), null);
+});
+
+// UI test 2026-12-29, GR-2: the editor of a multi-line value was cut to a slit by a grid of one row.
+const view = { width: 1024, height: 768 };
+const box = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height, width, height });
+
+test('a multi-line editor opens at its cell and is as tall as it needs, whatever the height of its grid', () => {
+    assert.deepEqual(placeOf(box(100, 500, 236, 22), box(40, 478, 900, 46), 75, view), { left: 100, top: 500, width: 400 });
+    assert.equal(placeOf(box(100, 500, 640, 22), box(40, 478, 900, 46), 75, view).width, 640);   // a wide column keeps its width
+});
+
+test('without room below it opens upwards, and it never leaves the window', () => {
+    assert.equal(placeOf(box(100, 720, 236, 22), box(40, 600, 900, 150), 180, view).top, 562);   // its foot at the foot of the cell
+    assert.equal(placeOf(box(900, 500, 236, 22), box(40, 478, 984, 46), 75, view).left, 620);
+    assert.deepEqual(placeOf(box(10, 100, 236, 22), box(0, 60, 300, 90), 180, { width: 320, height: 200 }), { left: 4, top: 16, width: 312 });
+});
+
+test('a cell scrolled out of its grid keeps the editor at the edge of the grid', () => {
+    assert.equal(placeOf(box(100, 300, 236, 22), box(40, 478, 900, 100), 75, view).top, 478);
+    assert.equal(placeOf(box(-500, 500, 236, 22), box(40, 478, 900, 100), 75, view).left, 40);
 });
 
 test('the grid claims its navigation, selection and copy keys', () => {
@@ -51,11 +71,10 @@ test('a contextmenu event aimed at the grid root, or at 0,0, came from the keybo
     assert.equal(isKeyboardMenu(false, 412, 230), false, 'a right-click on a cell');
 });
 
-test('the grid leaves Tab, F5, Enter and Ctrl+V alone', () => {
+test('the grid leaves Tab, F5 and Ctrl+V alone', () => {
     assert.equal(shouldTrapKey(key('Tab'), false), false, 'Tab leaves the grid');
     assert.equal(shouldTrapKey(key('Tab', { shift: true }), false), false);
     assert.equal(shouldTrapKey(key('F5'), false), false, 'the page key handler owns F5');
-    assert.equal(shouldTrapKey(key('Enter'), false), false);
     assert.equal(shouldTrapKey(key('v', { ctrl: true }), false), false);
 });
 
@@ -78,9 +97,66 @@ test('while the inline editor has focus only Tab, Enter and Escape are claimed',
     assert.equal(shouldTrapKey(key('0', { ctrl: true }), true), false);
 });
 
+// UI test 2026-12-29, GR-2.
+test('the Enter that opens a cell is claimed: the text area has the focus before the browser acts on the key', () => {
+    assert.equal(shouldTrapKey(key('Enter'), false), true);
+});
+
+test('in a text area Shift+Enter is left to the browser, which adds a line; Enter alone still commits', () => {
+    assert.equal(shouldTrapKey(key('Enter', { shift: true }), true, true), false);
+    assert.equal(shouldTrapKey(key('Enter'), true, true), true);
+    assert.equal(shouldTrapKey(key('Tab', { shift: true }), true, true), true);
+    assert.equal(shouldTrapKey(key('Enter', { shift: true }), true, false), true, 'a one-line input has no second line');
+});
+
 test('a press that moves under 3 px is a click, so the edge double-click still arrives', () => {
     assert.equal(isClick(0, 0), true);
     assert.equal(isClick(2, -2), true);
     assert.equal(isClick(3, 0), false);
     assert.equal(isClick(0, -5), false);
+});
+
+// UI review 2026-12-03 (EG7): a virtualised grid removes the rows scrolled out of view, and the focused cell with them, while
+// aria-activedescendant still named it (axe aria-valid-attr-value, critical). The name the grid wants is kept in
+// data-active-id; the attribute is only there while that element is.
+function gridRoot(activeId, present) {
+    const attrs = { 'data-active-id': activeId, 'aria-activedescendant': activeId };
+    const ids = new Set(present);
+    return {
+        attrs,
+        getAttribute: n => (n in attrs ? attrs[n] : null),
+        setAttribute: (n, v) => { attrs[n] = String(v); },
+        removeAttribute: n => { delete attrs[n]; },
+        querySelector: sel => (ids.has(sel.slice(1)) ? { id: sel.slice(1) } : null),
+        querySelectorAll: () => [...ids].map(id => ({ id })),
+    };
+}
+
+test('the active descendant is dropped while its row is not rendered and comes back with it', () => {
+    const root = gridRoot('g-4703-2', ['g-0-0', 'g-0-1']);
+    assert.equal(syncActiveDescendant(root), false);
+    assert.equal(root.getAttribute('aria-activedescendant'), null);
+
+    root.querySelectorAll = () => [{ id: 'g-4703-2' }];
+    root.querySelector = sel => (sel === '#g-4703-2' ? { id: 'g-4703-2' } : null);
+    assert.equal(syncActiveDescendant(root), true);
+    assert.equal(root.getAttribute('aria-activedescendant'), 'g-4703-2');
+});
+
+test('a grid with no active cell has no active descendant, and a missing root is ignored', () => {
+    const root = gridRoot(null, []);
+    delete root.attrs['data-active-id'];
+    delete root.attrs['aria-activedescendant'];
+    assert.equal(syncActiveDescendant(root), false);
+    assert.equal(root.getAttribute('aria-activedescendant'), null);
+    assert.equal(syncActiveDescendant(null), false);
+});
+
+test('after Apply or Discard the grid takes focus only when the button left none behind', async () => {
+    const { focusRootIfLost } = await import('../../../src/AkmlSql.Web/wwwroot/js/akml-results-grid.js');
+    const taken = active => { let n = 0; const body = {}; focusRootIfLost({ focus: () => n++ }, { body, activeElement: active === 'body' ? body : active }); return n; };
+    assert.equal(taken('body'), 1);
+    assert.equal(taken(null), 1);
+    assert.equal(taken({ disabled: true }), 1);
+    assert.equal(taken({ tagName: 'DIV' }), 0);   // the editor, while a slow Apply answered
 });

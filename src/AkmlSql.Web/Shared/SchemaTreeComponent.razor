@@ -929,11 +929,13 @@
     {
         var age = DateTimeOffset.UtcNow - fetchedAt;
         if (age < TimeSpan.FromSeconds(60)) return "just now";
-        if (age < TimeSpan.FromHours(1)) return $"{(int)age.TotalMinutes} minutes ago";
-        if (age < TimeSpan.FromHours(24)) return $"{(int)age.TotalHours} hours ago";
+        if (age < TimeSpan.FromHours(1)) return Ago((int)age.TotalMinutes, "minute");
+        if (age < TimeSpan.FromHours(24)) return Ago((int)age.TotalHours, "hour");
         if (age < TimeSpan.FromHours(48)) return "yesterday";
         return fetchedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
     }
+
+    private static string Ago(int n, string unit) => $"{n} {unit}{(n == 1 ? "" : "s")} ago";
 
     public void Dispose()
     {

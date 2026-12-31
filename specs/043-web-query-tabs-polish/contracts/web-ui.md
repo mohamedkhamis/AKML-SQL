@@ -25,6 +25,17 @@ Replaces the `.akml-docbar` row above the editor. Built from the shared `TabStri
 | Close confirmation | `doc-close-dialog`, buttons `doc-close-save`, `doc-close-discard`, `doc-close-cancel` | "Save changes to {name}?" (FR-007); Cancel is the default and Escape; an open or aborted transaction shows the existing Disconnect warning first (`doc-close-transaction`; a SQL Server session is asked of the server then, as SSMS asks when a window closes; asked again when a run that was in flight ends while a question is open) |
 | Close a running query (review of US1) | `doc-close-running` | asked first; closing cancels the query — the engine stops the running statement and the batches after it — and anything not committed is rolled back when the tab's connection closes |
 
+As built after the UI test of 2026-12-29 (CX-3): when a window saves a tab that another window changed or closed since, its own text
+goes on as a tab of its own, in place (data-model §5). Nobody is asked. One staying message (`NotifyUntilDismissed`) says what the
+user would not see otherwise; it goes when the tab gets another name or closes, and with a reset:
+
+- the name changes: "SQLQuery1 was also changed in another window. Your text in this window is now SQLQuery3." (or "… was closed in
+  another window. …"), with the name both windows knew;
+- a tab of a saved query, which keeps its name: "Monthly was also changed in another window. Both texts are kept, each in a tab of
+  its own, and both tabs save to the same saved query.";
+- a tab closed here that another window changed (information): "SQLQuery1 was also changed in another window. That text is kept: the
+  tab opens here again when you reload this page, unless you close it there." ("… is kept as Monthly: …" under another name).
+
 Page title: the active tab's name, modified mark and connection (today's `TitleFor`).
 
 ## 2. Keys and palette commands
@@ -61,6 +72,7 @@ Ctrl+Shift+W; the three new keys appear in the keyboard help and in `NativeKeyAc
 | Fit | | the SQL Server form shows every group without an inner scroll at 1280x720; the PostgreSQL form scrolls only when the CA path row is shown |
 | Trust the certificate | `conn-trust-cert`, `conn-trust-cert-help` (kept) | saved, restored and applied on connect and on a restored tab's reattach (FR-026); the help says a server on the engine's machine is never validated (FR-028); disabled with that hint when the server is loopback |
 | Saved rows | `conn-row-kind` (kept) | kind and sign-in badges (FR-029) |
+| Password asked for (UI test of 2026-12-29, CX-4) | `conn-password-wanted` (and `conn-pg-missing-hint` / `conn-sql-missing-hint`, `…-refused-hint`, kept) | when a run opens the dialog because its tab's connection needs the password typed, or the tab is missing its password: the focus starts in the empty password box, one line says why ("Enter the password to reconnect."), and Enter in that box is Connect; the waiting run then goes on. Likewise in Team mode when the person's own connection was changed or removed meanwhile; the message at the foot says which. Any other opening starts in Display name, and Enter there does nothing |
 | Connect | `conn-connect-btn` (kept) | binds the **active tab** (or the tab that opened the dialog when a run asked for a connection, US1 scenario 7) |
 | Opening on a tab (review of US1) | | the dialog opens on the tab it connects: that tab's connection, else SQL Server. A tab still on its saved connection (same server, sign-in and security) selects that row as saved — with the tab's database when a run reconnects the tab; a tab connected differently opens as a new connection with its own values, so Save adds a row and never changes another |
 | Themes | | same layout in light, dark, high contrast; keyboard order top to bottom (FR-030) |
@@ -92,7 +104,7 @@ to the constant title; `:484` (no "SQL Server" in PostgreSQL hints) must still p
 | Action | Contract |
 | --- | --- |
 | Open in editor | writes a new tab record (text, name = entry title or next default, kind) and makes it active, then navigates to `/`; reuses the active tab when it is empty and unmodified; no "Discard the changes" prompt |
-| Re-execute | as above with `AutorunPending=true`; the editor runs it once the tab is connected (the spec 041 wait, scoped to the tab) — only while the tab still holds that query (an edit cancels the run) and only in the page that asked (a reload drops it); the `?autorun=1&kind=` query string is no longer used (`Editor.AutorunKind` and its test `HistoryPageKindTests.cs:313-314` go with it) |
+| Re-execute | as above with `AutorunPending=true`; the editor runs it once the tab is connected (the spec 041 wait, scoped to the tab) — only while the tab still holds that query (an edit cancels the run) and only in the page that asked (a reload drops it); the `?autorun=1&kind=` query string is no longer used (`Editor.AutorunKind` and its test `HistoryPageKindTests.cs:313-314` go with it). *As built after the UI test of 2026-12-29 (GR-1):* it runs only on the server and database the entry ran on (`HistoryPlace`, carried as `QueryTab.AutorunPlace` and checked again before the run). When the active tab is elsewhere, the page looks for a connection that goes there (an open tab, a saved connection, the active tab's own with the other database) and asks: Run it there, Open without running, Cancel (`history-reexecute-place`). With none, the query opens in a tab without a connection and does not run, and a message that stays names both places. An entry with no server or database is opened and not run. The same question comes, with the reason, when the entry may not name the place the query started in: a script with a `USE` after another statement, or a PostgreSQL entry without a port. PostgreSQL servers are compared by host and port however they are written (`host:port`, `host,port`, the host alone for 5432) and recorded with the port. The message about the place belongs to the tab (`IQueryTabs.Say`): "and it runs" goes when that is used up (it ran, the text was edited, the tab was connected elsewhere or closed); "connect the tab there and press F5" goes when the tab runs or closes |
 | Grouping | one history session per tab (`SessionKey`); `TabTitle` = tab name unless default |
 
 ## 7. Editor surface attributes (FR-036 to FR-038)

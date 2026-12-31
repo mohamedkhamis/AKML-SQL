@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using AkmlSql.Core;
 using AkmlSql.Core.Ipc;
 using AkmlSql.Core.Ipc.Messages;
+using AkmlSql.Engine.Handlers.Control;
 using AkmlSql.Engine.Parser;
 using AkmlSql.Engine.PostgreSql;
 using AkmlSql.Engine.Schema;
@@ -32,12 +33,13 @@ namespace AkmlSql.Engine.Execution
     /// skips the rest, a timeout or cancellation stops it. Server errors up to severity 16 arrive as info
     /// messages (the reader keeps going, as SSMS shows the sets before and after an error); every message
     /// and row count is recorded in stream order through <see cref="ExecuteOutcome"/>. The sets read so far
-    /// are always returned. Parse (219) runs the same batches under <c>SET PARSEONLY ON</c>.</para>
+    /// are always returned. Parse (219) sends the same batches under <c>SET PARSEONLY ON</c>, and only a script that
+    /// cannot switch that off (<see cref="ParseScriptGuard"/>): it runs nothing, in every mode.</para>
     /// </summary>
     public sealed class ExecuteQueryHandler
     {
         // Engine ceilings (DoS protection — clamped regardless of what the request asks).
-        public const int MaxRowsCeiling = 100_000;
+        public const int MaxRowsCeiling = ExecuteLimits.MaxRowsCeiling;
         public const int CommandTimeoutCeilingSeconds = ExecuteLimits.CommandTimeoutCeilingSeconds;
         private const int MaxRowsDefault = 1000;
         private const int CommandTimeoutDefaultSeconds = ExecuteLimits.CommandTimeoutDefaultSeconds;
@@ -56,6 +58,8 @@ namespace AkmlSql.Engine.Execution
         private readonly Func<string, DatabaseKind> _kindOf;
         private readonly Action<string>? _schemaChanged;
         private readonly PgExecuteRunner _postgresRunner = new();
+        private readonly AkmlSql.Engine.Team.Statements.IStatementGate? _gate;
+        private readonly ExecutionAudit? _audit;
 
         /// <param name="databaseMoved">Spec 041 (R27): called with (sessionId, database) when a script's <c>USE</c> left
         /// the session in another database, so the session is re-keyed (its schema cache follows).</param>
@@ -63,9 +67,15 @@ namespace AkmlSql.Engine.Execution
         /// <see cref="PgExecuteRunner"/> and <see cref="PgParseRunner"/>. Null means every session is SQL Server.</param>
         /// <param name="schemaChanged">Spec 042 (FR-043): called with the session id after a PostgreSQL run that changed the catalog,
         /// so the engine reloads that session's schema.</param>
+        /// <param name="gate">Spec 048 (T106): in Team mode, what the signed-in user may run — checked before anything runs; a
+        /// refusal runs nothing. Null (or no signed-in user) checks nothing. Parse is not checked by it: it runs nothing
+        /// (<see cref="ParseScriptGuard"/> sees to that for SQL Server; the PostgreSQL check never touches the server).</param>
         public ExecuteQueryHandler(SessionConnectionRegistry registry, SchemaCacheManager schemaCache, TsqlParserService? parser = null,
-            Action<string, string>? databaseMoved = null, Func<string, DatabaseKind>? kindOf = null, Action<string>? schemaChanged = null)
+            Action<string, string>? databaseMoved = null, Func<string, DatabaseKind>? kindOf = null, Action<string>? schemaChanged = null,
+            AkmlSql.Engine.Team.Statements.IStatementGate? gate = null, AkmlSql.Engine.Team.TeamServices? team = null)
         {
+            _audit = team == null ? null : new ExecutionAudit(team);
+            _gate = gate;
             _schemaChanged = schemaChanged;
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             _schemaCache = schemaCache ?? throw new ArgumentNullException(nameof(schemaCache));
@@ -87,11 +97,32 @@ namespace AkmlSql.Engine.Execution
             bool parseOnly,
             CancellationToken ct)
         {
+            long auditId = 0;
+            var sw = Stopwatch.StartNew();
+            var reply = await HandleCoreAsync(request, sessionLookup, parseOnly, ct,
+                (req, connection, database) => auditId = _audit?.Begin(req, connection, database) ?? 0).ConfigureAwait(false);
+            if (auditId > 0 && reply?.Payload != null)
+            {
+                var payload = reply.Payload;
+                ExecutionAudit.AfterTheRun("ExecuteQuery", auditId,
+                    () => _audit!.Complete(auditId, MessagePackSerializer.Deserialize<ExecuteQueryResult>(payload), sw.ElapsedMilliseconds));
+            }
+            return reply;
+        }
+
+        private async Task<RpcMessage?> HandleCoreAsync(
+            RpcMessage request,
+            Func<string, (string? ConnectionString, string? DatabaseName)> sessionLookup,
+            bool parseOnly,
+            CancellationToken ct,
+            Action<ExecuteQueryRequest, string, string?> begin)
+        {
             int replyType = parseOnly ? MessageTypes.ExecuteParseResult : MessageTypes.ExecuteQueryResult;
             string queryId = string.Empty;
             // Spec 041 (R27): the database the connection is in when the script ends — captured in a finally inside
             // the gated run, after the reader is disposed, so error, timeout and cancel replies carry it too.
             string? currentDatabase = null;
+            string? stopped = null;   // AD-17: why the engine stopped the run itself
             try
             {
                 if (request.Payload == null)
@@ -106,7 +137,7 @@ namespace AkmlSql.Engine.Execution
 
                 // Spec 042: a PostgreSQL session has no GO and no T-SQL parser; it runs its own way.
                 if (_kindOf(req.SessionId) == DatabaseKind.PostgreSql)
-                    return await HandlePostgresAsync(request.RequestId, replyType, req, connStr!, parseOnly, ct).ConfigureAwait(false);
+                    return await HandlePostgresAsync(request.RequestId, replyType, req, connStr!, parseOnly, ct, begin).ConfigureAwait(false);
 
                 // A GO line holding anything but a count refuses the whole script, before anything runs; so does a
                 // script with more batches than one reply can describe.
@@ -123,7 +154,22 @@ namespace AkmlSql.Engine.Execution
                     return Respond(request.RequestId, replyType, reply);
                 }
 
+                // Review of PR #262 (R03): Parse runs nothing, with Team mode on or off, so it needs no statement check and no
+                // audit entry. That holds only for a script that cannot switch PARSEONLY off: any other is answered here, and
+                // nothing of it reaches the server.
+                if (parseOnly && ParseScriptGuard.AnswerWithoutServer(split.Batches) is { } answered)
+                {
+                    answered.QueryId = queryId;
+                    return Respond(request.RequestId, replyType, answered);
+                }
+
+                // Spec 048 (T106): every statement of every batch is checked before the first one runs — for the connection it
+                // will run on (code review of PR #262: a connect in between is refused, not checked against the other one).
+                if (!parseOnly && _gate?.Check(req.SessionId, req.Sql, DatabaseKind.SqlServer, runsOn: connStr) is { Count: > 0 } notAllowed)
+                    return Respond(request.RequestId, replyType, Refused(queryId, split.Batches, notAllowed, postgres: false));
+
                 // Engine is the authority — clamp caps regardless of the request.
+                if (!parseOnly) begin(req, connStr!, dbName);
                 int maxRows = Clamp(req.MaxRows, 1, MaxRowsCeiling, MaxRowsDefault);
                 int timeoutSec = Clamp(req.CommandTimeoutSeconds, 1, CommandTimeoutCeilingSeconds, CommandTimeoutDefaultSeconds);
 
@@ -164,7 +210,7 @@ namespace AkmlSql.Engine.Execution
                         {
                             try
                             {
-                                return await RunScriptAsync(conn, req, split.Batches, maxRows, timeoutSec, scriptLimit, CacheFor, parseOnly, cts.Token).ConfigureAwait(false);
+                                return await RunScriptAsync(conn, req, split.Batches, maxRows, timeoutSec, scriptLimit, commandRuns, CacheFor, parseOnly, cts.Token).ConfigureAwait(false);
                             }
                             finally
                             {
@@ -183,18 +229,19 @@ namespace AkmlSql.Engine.Execution
                     // run on the session's current connection may move the session to the database its script ended in.
                     if (ReferenceEquals(_registry.TryGet(req.SessionId), sessionConn))
                         NoteDatabase(req.SessionId, dbName, currentDatabase);
-                    // Stamped after a USE re-keyed the session: the stamp is the connection the grid's edits will be written through.
-                    result.ConnectionStamp = ConnectionStamp.Of(DatabaseKind.SqlServer, sessionLookup(req.SessionId).ConnectionString);
-                    return Respond(request.RequestId, replyType, result);
+                    result.ConnectionStamp = ConnectionStamp.Of(DatabaseKind.SqlServer,
+                        ReadThrough(req.SessionId, sessionConn, connStr!, dbName, currentDatabase, sessionLookup));
+                    return Respond(request.RequestId, replyType, WithStop(result, sessionConn.StoppedReasonOf(queryId)));
                 }
                 finally
                 {
+                    stopped = sessionConn.StoppedReasonOf(queryId);
                     sessionConn.CompleteQuery(queryId);
                 }
             }
             catch (OperationCanceledException)
             {
-                return Respond(request.RequestId, replyType, WithDatabase(Err(queryId, ExecuteStatus.Cancelled, "Query cancelled."), currentDatabase));
+                return Respond(request.RequestId, replyType, WithStop(WithDatabase(Err(queryId, ExecuteStatus.Cancelled, "Query cancelled."), currentDatabase), stopped));
             }
             catch (SqlException sqlEx)
             {
@@ -215,7 +262,7 @@ namespace AkmlSql.Engine.Execution
         /// and caps as a SQL Server script; the session's transaction state is carried from run to run.
         /// </summary>
         private async Task<RpcMessage?> HandlePostgresAsync(int requestId, int replyType, ExecuteQueryRequest req, string connStr,
-            bool parseOnly, CancellationToken ct)
+            bool parseOnly, CancellationToken ct, Action<ExecuteQueryRequest, string, string?> begin)
         {
             string queryId = req.QueryId ?? string.Empty;
 
@@ -226,7 +273,12 @@ namespace AkmlSql.Engine.Execution
                 return Respond(requestId, replyType, parsed);
             }
 
+            // Spec 048 (T106): checked before the runner sends the first statement.
+            if (_gate?.Check(req.SessionId, req.Sql, DatabaseKind.PostgreSql, runsOn: connStr) is { Count: > 0 } notAllowed)
+                return Respond(requestId, replyType, Refused(queryId, null, notAllowed, postgres: true));
+
             int maxRows = Clamp(req.MaxRows, 1, MaxRowsCeiling, MaxRowsDefault);
+            begin(req, connStr, null);
             int timeoutSec = Clamp(req.CommandTimeoutSeconds, 1, CommandTimeoutCeilingSeconds, CommandTimeoutDefaultSeconds);
             _registry.EvictIdle();
 
@@ -256,11 +308,11 @@ namespace AkmlSql.Engine.Execution
                 result.ElapsedMs = sw.ElapsedMilliseconds;
                 result.ConnectionWasReset = wasReset;
                 result.ConnectionStamp = ConnectionStamp.Of(DatabaseKind.PostgreSql, connStr);
-                return Respond(requestId, replyType, result);
+                return Respond(requestId, replyType, WithStop(result, sessionConn.StoppedReasonOf(queryId)));
             }
             catch (OperationCanceledException)
             {
-                return Respond(requestId, replyType, Err(queryId, ExecuteStatus.Cancelled, "Query cancelled."));
+                return Respond(requestId, replyType, WithStop(Err(queryId, ExecuteStatus.Cancelled, "Query cancelled."), sessionConn.StoppedReasonOf(queryId)));
             }
             catch (Exception ex)
             {
@@ -275,6 +327,26 @@ namespace AkmlSql.Engine.Execution
             }
         }
 
+        /// <summary>Spec 048: the reply to a refused script — Error, no sets, one Error line per refused statement (ipc-team.md §5).</summary>
+        private static ExecuteQueryResult Refused(string queryId, IReadOnlyList<SqlBatchSpan>? batches,
+            IReadOnlyList<AkmlSql.Engine.Team.Statements.StatementRefusal> refusals, bool postgres)
+        {
+            var outcome = new ExecuteOutcome();
+            outcome.RefuseStatements(batches, refusals, postgres);
+            var reply = outcome.Build(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            reply.QueryId = queryId;
+            return reply;
+        }
+
+        /// <summary>UI test 2026-12-29, AD-17: a cancelled reply says when it was the engine that stopped the run, and why.</summary>
+        private static ExecuteQueryResult WithStop(ExecuteQueryResult result, string? reason)
+        {
+            if (reason == null || result.Status != ExecuteStatus.Cancelled) return result;
+            result.StoppedReason = reason;
+            result.ErrorMessage = reason;
+            return result;
+        }
+
         private static ExecuteQueryResult WithDatabase(ExecuteQueryResult result, string? database)
         {
             result.CurrentDatabase = database;
@@ -286,6 +358,23 @@ namespace AkmlSql.Engine.Execution
         {
             try { return conn.State == System.Data.ConnectionState.Open ? conn.Database : null; }
             catch (InvalidOperationException) { return null; }
+        }
+
+        /// <summary>
+        /// The connection string a run's rows are stamped with. On the session's own connection that is the session's string, read
+        /// after a USE re-keyed it: the grid's edits are written through it. UI test 2026-12-29, CN-1: a session connected to
+        /// another server while the run finished must not have the rows stamped as its own; they keep the connection the run was
+        /// on, in the database it ended in.
+        /// </summary>
+        private string? ReadThrough(string sessionId, SessionConnection ranOn, string connectionString, string? sessionDatabase, string? currentDatabase,
+            Func<string, (string? ConnectionString, string? DatabaseName)> sessionLookup)
+        {
+            var now = sessionLookup(sessionId).ConnectionString;
+            // The session names its new server just before its old connection leaves the registry, so both are asked.
+            if (ReferenceEquals(_registry.TryGet(sessionId), ranOn)
+                && ConnectionChangedHandler.ServerIdentity(now) == ConnectionChangedHandler.ServerIdentity(connectionString)) return now;
+            if (string.IsNullOrEmpty(currentDatabase) || string.Equals(sessionDatabase, currentDatabase, StringComparison.OrdinalIgnoreCase)) return connectionString;
+            return new SqlConnectionStringBuilder(connectionString) { InitialCatalog = currentDatabase }.ConnectionString;
         }
 
         /// <summary>A <c>USE</c> moved the session: re-key it so completion, the Schema panel and the next Apply follow.</summary>
@@ -306,6 +395,7 @@ namespace AkmlSql.Engine.Execution
             int maxRows,
             int timeoutSec,
             TimeSpan scriptLimit,
+            long commandRuns,
             Func<string, DatabaseCache?> cacheFor,
             bool parseOnly,
             CancellationToken cancel)
@@ -369,7 +459,7 @@ namespace AkmlSql.Engine.Execution
                     }
                     if (fate == BatchFate.Cancelled && LimitReached())
                     {
-                        outcome.AddEngineError(ExecuteOutcome.ScriptTimeLimitText(scriptLimit));
+                        outcome.AddEngineError(ExecuteOutcome.ScriptTimeLimitText(scriptLimit, timeoutSec, commandRuns));
                         fate = BatchFate.TimedOut;
                     }
                     if (fate == BatchFate.TimedOut || fate == BatchFate.Cancelled)
@@ -383,7 +473,7 @@ namespace AkmlSql.Engine.Execution
             catch (OperationCanceledException) when (LimitReached())
             {
                 // Reached the limit outside a batch (SET PARSEONLY ON): the script stops as a timeout.
-                outcome.AddEngineError(ExecuteOutcome.ScriptTimeLimitText(scriptLimit));
+                outcome.AddEngineError(ExecuteOutcome.ScriptTimeLimitText(scriptLimit, timeoutSec, commandRuns));
                 outcome.Stop(ExecuteStatus.TimedOut);
             }
             finally
@@ -454,7 +544,10 @@ namespace AkmlSql.Engine.Execution
             {
                 // Errors that still throw: severity 17 and above, and the client's timeout (-2).
                 foreach (SqlError err in ex.Errors)
-                    outcome.AddServerMessage(err.Number, err.Class, err.State, err.LineNumber, err.Procedure, err.Message);
+                {
+                    if (err.Number == -2) outcome.AddEngineError(ExecuteOutcome.CommandTimeoutText(timeoutSec), 0);
+                    else outcome.AddServerMessage(err.Number, err.Class, err.State, err.LineNumber, err.Procedure, err.Message);
+                }
                 if (ex.Number == -2) return BatchFate.TimedOut;
             }
             finally

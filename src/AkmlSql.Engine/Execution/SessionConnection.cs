@@ -35,6 +35,14 @@ namespace AkmlSql.Engine.Execution
         private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeQueries = new();
         private readonly string _sessionId;
 
+        // UI test 2026-12-29, AD-17: who stopped a query, the first one that did: "" for the user's Cancel, else why the engine
+        // did. Kept from the stop until CompleteQuery, so the reply can say it.
+        private readonly ConcurrentDictionary<string, string> _stopped = new();
+        private string _closeReason = ClosedReason;
+
+        /// <summary>Why a run was stopped when the close that stopped it gave no reason of its own.</summary>
+        public const string ClosedReason = "Its connection to the database was closed.";
+
         private DbConnection? _conn;
         private bool _everOpened;
         private volatile bool _disposeRequested;
@@ -201,15 +209,37 @@ namespace AkmlSql.Engine.Execution
         /// <summary>Drop a completed execute's CTS registration.</summary>
         public void CompleteQuery(string queryId)
         {
-            if (!string.IsNullOrEmpty(queryId))
-                _activeQueries.TryRemove(queryId, out _);
+            if (string.IsNullOrEmpty(queryId)) return;
+            _activeQueries.TryRemove(queryId, out _);
+            _stopped.TryRemove(queryId, out _);
         }
+
+        /// <summary>Why the engine stopped this query; null when it did not, or when the user's Cancel came first.</summary>
+        public string? StoppedReasonOf(string queryId) =>
+            !string.IsNullOrEmpty(queryId) && _stopped.TryGetValue(queryId, out var reason) && reason.Length > 0 ? reason : null;
+
+        private void StopActiveQueries()
+        {
+            foreach (var kv in _activeQueries)
+            {
+                _stopped.TryAdd(kv.Key, _closeReason);
+                try { kv.Value.Cancel(); } catch { /* ignore */ }
+            }
+        }
+
+        /// <summary>
+        /// Spec 048 (T055, research R8): a query is registered and not yet completed — between <see cref="RegisterQuery"/> and
+        /// <see cref="CompleteQuery"/>. A sign-in session with a running query is not idle, and a Team transition gives it its
+        /// grace (amendment A2) before the connection is closed.
+        /// </summary>
+        public bool IsRunning => !_activeQueries.IsEmpty;
 
         /// <summary>Signal cancellation for an in-flight/queued execute. Returns true when found.</summary>
         public bool TryCancel(string queryId)
         {
             if (!string.IsNullOrEmpty(queryId) && _activeQueries.TryGetValue(queryId, out var cts))
             {
+                _stopped.TryAdd(queryId, string.Empty);
                 try { cts.Cancel(); } catch (ObjectDisposedException) { }
                 return true;
             }
@@ -242,8 +272,12 @@ namespace AkmlSql.Engine.Execution
             return true;
         }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync() => DisposeAsync(null);
+
+        /// <param name="reason">Told to the runs this stops (<see cref="StoppedReasonOf"/>).</param>
+        public async ValueTask DisposeAsync(string? reason)
         {
+            if (reason != null) _closeReason = reason;
             _disposeRequested = true;
 
             // Best-effort acquire so we don't yank the connection out from under a running command.
@@ -253,10 +287,7 @@ namespace AkmlSql.Engine.Execution
                 // A command is still in flight. Do NOT dispose the live connection here — that would
                 // tear it down mid-command. Cancel the active queries so it aborts promptly; the
                 // RunExclusiveAsync finally observes _disposeRequested and disposes under the gate.
-                foreach (var kv in _activeQueries)
-                {
-                    try { kv.Value.Cancel(); } catch { /* ignore */ }
-                }
+                StopActiveQueries();
                 return;
             }
             try
@@ -275,13 +306,12 @@ namespace AkmlSql.Engine.Execution
         /// back. Throws <see cref="TimeoutException"/> when a command still holds the connection after the wait — the
         /// connection is then left as it is (closed later, when that command ends), and the caller says so.
         /// </summary>
-        public async Task<bool> CloseAsync(TimeSpan wait, CancellationToken ct)
+        /// <param name="reason">Told to the runs this stops (<see cref="StoppedReasonOf"/>).</param>
+        public async Task<bool> CloseAsync(TimeSpan wait, CancellationToken ct, string? reason = null)
         {
+            if (reason != null) _closeReason = reason;
             _disposeRequested = true;
-            foreach (var kv in _activeQueries)
-            {
-                try { kv.Value.Cancel(); } catch { /* ignore */ }
-            }
+            StopActiveQueries();
             if (!await _gate.WaitAsync(wait, ct).ConfigureAwait(false))
                 throw new TimeoutException("A statement is still running on the connection.");
             try
@@ -301,9 +331,9 @@ namespace AkmlSql.Engine.Execution
         /// </summary>
         private async Task<bool> DisposeCoreAsync()
         {
+            StopActiveQueries();
             foreach (var kv in _activeQueries)
             {
-                try { kv.Value.Cancel(); } catch { }
                 try { kv.Value.Dispose(); } catch { }
             }
             _activeQueries.Clear();

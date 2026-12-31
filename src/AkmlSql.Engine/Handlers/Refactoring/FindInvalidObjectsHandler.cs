@@ -37,6 +37,17 @@ internal sealed class FindInvalidObjectsHandler
     /// </summary>
     private const int MaxRecords = 10_000;
 
+    private readonly Func<string, string, string?>? _databaseCheck;
+
+    /// <param name="databaseCheck">
+    /// Spec 048 (FR-027; review of PR #262, R32): why the session may not be scanned in a database (session id, database) —
+    /// null when it may. The request names the database, and the scan runs on the session's own login, so in Team mode a
+    /// session on a shared connection keeps to the databases the connection allows, as ChangeDatabase, ListDatabases and
+    /// Execute do (<c>TeamConnections.SharedDatabaseRefusal</c>). Null checks nothing: the named pipe and an engine without
+    /// Team mode.
+    /// </param>
+    public FindInvalidObjectsHandler(Func<string, string, string?>? databaseCheck = null) => _databaseCheck = databaseCheck;
+
     /// <summary>
     /// One row projected from <c>sys.sql_expression_dependencies</c> joined to
     /// <c>sys.objects</c>/<c>sys.schemas</c>. The handler fills these from the live reader; the
@@ -79,6 +90,18 @@ internal sealed class FindInvalidObjectsHandler
             var targetDatabase = !string.IsNullOrEmpty(req.DatabaseName)
                 ? req.DatabaseName
                 : sessionDatabase;
+
+            // Before any connection is opened: a refused database is never switched to.
+            if (!string.IsNullOrEmpty(targetDatabase) && _databaseCheck?.Invoke(req.SessionId, targetDatabase!) is { } refused)
+            {
+                Log.Information("FindInvalidObjects: refused for database {Db}: {Reason}", targetDatabase, refused);
+                return Response(request.RequestId, new FindInvalidObjectsResponse
+                {
+                    Status = 1, // PermissionDenied
+                    IsFinalChunk = true,
+                    ErrorMessage = refused,
+                });
+            }
 
             var (rows, totalChecked) = await ReadDependencyRowsAsync(connectionString, targetDatabase, ct);
             var response = BuildResponse(totalChecked, rows, DateTime.UtcNow);

@@ -17,16 +17,40 @@ internal sealed class RecordingIndexedDbAdapter : IIndexedDbAdapter
     /// <summary>Every change of any kind.</summary>
     public int ChangeCount => Writes.Count + Deletes.Count + Clears.Count;
 
-    public Task<string?> GetAsync(string store, string key) => _inner.GetAsync(store, key);
+    /// <summary>What the caller of a read or a write of this key waits for, once: a browser's database never answers at once.</summary>
+    public Dictionary<string, Task> Slow { get; } = new();
 
-    public Task SetAsync(string store, string key, string valueJson)
+    /// <summary>While set, every change is refused with this message, as a browser whose storage is full does.</summary>
+    public string? Refusal { get; set; }
+
+    /// <summary>False: only what stores something is refused. A full browser still deletes.</summary>
+    public bool RefusesDeletes { get; set; } = true;
+
+    private void Refuse()
     {
+        if (Refusal != null) throw new Microsoft.JSInterop.JSException(Refusal);
+    }
+
+    private Task AnswerAsync(string key) => Slow.Remove(key, out var answer) ? answer : Task.CompletedTask;
+
+    public async Task<string?> GetAsync(string store, string key)
+    {
+        var value = await _inner.GetAsync(store, key);
+        await AnswerAsync(key).ConfigureAwait(false);
+        return value;
+    }
+
+    public async Task SetAsync(string store, string key, string valueJson)
+    {
+        Refuse();
         Writes.Add((store, key, valueJson));
-        return _inner.SetAsync(store, key, valueJson);
+        await _inner.SetAsync(store, key, valueJson);
+        await AnswerAsync(key).ConfigureAwait(false);
     }
 
     public Task DeleteAsync(string store, string key)
     {
+        if (RefusesDeletes) Refuse();
         Deletes.Add((store, key));
         return _inner.DeleteAsync(store, key);
     }
@@ -35,6 +59,7 @@ internal sealed class RecordingIndexedDbAdapter : IIndexedDbAdapter
 
     public Task ClearAsync(string store)
     {
+        if (RefusesDeletes) Refuse();
         Clears.Add(store);
         return _inner.ClearAsync(store);
     }

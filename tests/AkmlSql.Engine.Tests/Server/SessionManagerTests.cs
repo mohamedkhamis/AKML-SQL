@@ -22,6 +22,41 @@ public class SessionManagerTests
 
     // ── UpdateSession ─────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Code review of PR #262: the shared connection's grant level was stamped a few statements after the string, so a run
+    /// answered in between had the shared login and no level. Stamped in the same step, a snapshot never sees one without the
+    /// other, however the two threads interleave.
+    /// </summary>
+    [Fact]
+    public void A_snapshot_never_pairs_the_shared_login_with_no_grant_level()
+    {
+        const string Shared = "Server=.;User ID=team_admin;Password=x;";
+        const string Personal = "Server=.;Integrated Security=true;";
+        _mgr.UpdateSession(new ConnectionInfo { SessionId = "s1", ConnectionString = Personal, DatabaseName = "master" });
+        var session = _mgr.GetSession("s1")!;
+        var stop = DateTime.UtcNow.AddMilliseconds(600);
+        var torn = 0;
+
+        var writer = Task.Run(() =>
+        {
+            for (var i = 0; DateTime.UtcNow < stop; i++)
+            {
+                var toShared = i % 2 == 0;
+                _mgr.UpdateSession(new ConnectionInfo { SessionId = "s1", ConnectionString = toShared ? Shared : Personal, DatabaseName = "master" },
+                    toShared ? s => { s.SharedConnectionId = "c1"; s.GrantLevel = "read"; } : null);
+            }
+        });
+        while (!writer.IsCompleted)
+        {
+            var view = session.ConnectionSnapshot();
+            if (view.ConnectionString == Shared && view.GrantLevel != "read") torn++;
+            if (view.ConnectionString == Personal && view.SharedConnectionId != null) torn++;
+        }
+        writer.GetAwaiter().GetResult();
+
+        Assert.Equal(0, torn);
+    }
+
     [Fact]
     public void UpdateSession_NewSession_Stored()
     {

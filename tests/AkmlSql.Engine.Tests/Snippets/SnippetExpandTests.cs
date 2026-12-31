@@ -100,6 +100,27 @@ public sealed class SnippetExpandTests : System.IDisposable
         Assert.False(resp.Success);
     }
 
+    // UI test 2026-12-29, CX-1: what the user selected or copied is not a template, whatever is in it (Surround With in SSMS).
+    [Theory]
+    [InlineData("SELECT '$CURSOR$', '$abc$', $10, '${x}';")]
+    [InlineData("SELECT '$SELECTIONSTART$ $SELECTIONEND$ $CLIPBOARD$ $DATE$';\r\nGO")]
+    [InlineData("")]
+    public void Expand_Selected_and_copied_text_is_put_in_as_it_is(string text)
+    {
+        WriteSnippet(_builtInDir, "zwrap", "BEGIN $first$", "$CLIPBOARD$|$SELECTIONSTART$$SELECTEDTEXT$$SELECTIONEND$", "$CURSOR$END $last$");
+        var handler = new SnippetRequestHandler(_personalDir, _builtInDir);
+
+        var resp = handler.HandleExpand(new SnippetExpandRequest { Shortcode = "zwrap", SelectedText = text, ClipboardText = text + "$SELECTEDTEXT$" });
+
+        var before = $"BEGIN $first$\n{text}$SELECTEDTEXT$|";
+        Assert.Equal($"{before}{text}\nEND $last$", resp.ExpandedText);
+        Assert.Equal(before.Length, resp.SelectionStartOffset);
+        Assert.Equal(before.Length + text.Length, resp.SelectionEndOffset);
+        Assert.Equal(before.Length + text.Length + 1, resp.CursorOffset);
+        Assert.Equal(new[] { "first", "last" }, resp.Placeholders.Select(p => p.VariableName));
+        Assert.All(resp.Placeholders, p => Assert.Equal($"${p.VariableName}$", resp.ExpandedText.Substring(p.Offset, p.Length)));
+    }
+
     // ── Selection-range markers $SELECTIONSTART$ / $SELECTIONEND$ (T040 / T047) ──
 
     [Fact]

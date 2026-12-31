@@ -22,6 +22,9 @@ public interface IBridgeWebSocket : IAsyncDisposable
     /// </summary>
     Task<byte[]?> ReceiveAsync(CancellationToken ct);
 
+    /// <summary>UI test 2026-12-29, LN-2: how much of what was sent has not left this computer yet.</summary>
+    Task<long> UnsentBytesAsync() => Task.FromResult(0L);
+
     /// <summary>Current connection state -- mirrors WebSocket.readyState semantics.</summary>
     BridgeWebSocketState State { get; }
 

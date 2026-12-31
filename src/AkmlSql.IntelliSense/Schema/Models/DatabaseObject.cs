@@ -41,6 +41,7 @@ public class Column
     public int ColumnId { get; set; }
     public string ColumnName { get; set; } = string.Empty;
     public string TypeName { get; set; } = string.Empty;
+    /// <summary>The length as the type is written: characters for nvarchar and nchar, not the catalog's bytes. -1 is MAX.</summary>
     public int MaxLength { get; set; }
     public int Precision { get; set; }
     public int Scale { get; set; }

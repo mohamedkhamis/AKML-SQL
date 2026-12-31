@@ -11,6 +11,7 @@ using AkmlSql.Engine.Pairing;
 using AkmlSql.Engine.PostgreSql;
 using AkmlSql.Engine.Schema;
 using AkmlSql.Engine.Server;
+using AkmlSql.Engine.Team.Connections;
 using AkmlSql.Engine.Transports;
 using Microsoft.Data.SqlClient;
 using Npgsql;
@@ -55,9 +56,14 @@ namespace AkmlSql.Engine.Handlers.Control
                 return Refuse("That is not a valid database name.");
             var database = request.DatabaseName!;   // as listed: leading and trailing spaces are part of a name
 
+            // Spec 048 (T124, statement-classes.md §5): a signed-in Team user's session moves only where it may — a shared
+            // connection to one of its allowed databases while the grant lasts, a personal one under the Team rules.
+            var team = TeamCheck(session, database, ctx);
+            if (team.Refusal is { } teamRefusal) return Refuse(teamRefusal);
+
             // Spec 042 (FR-031): PostgreSQL cannot change database on a connection; the session reconnects to the new one.
             if (session.Kind == DatabaseKind.PostgreSql)
-                return await SwitchPostgresAsync(request.SessionId!, session, database, ctx, ct).ConfigureAwait(false);
+                return await SwitchPostgresAsync(request.SessionId!, session, database, ctx, ct, team.Checked).ConfigureAwait(false);
 
             // The same connection string, pointed at the new database (and its alias resolved), judged by the guard
             // as every other bridge request is.
@@ -71,7 +77,7 @@ namespace AkmlSql.Engine.Handlers.Control
             {
                 return Refuse("The session's connection string is not valid.");
             }
-            if (BridgeSqlTargetGuard.Check(connectionString) is { } refused)
+            if (!team.Checked && BridgeSqlTargetGuard.Check(connectionString) is { } refused)
             {
                 Log.Warning("ChangeDatabase refused for a bridge request (session={Session}) — {ConnDesc}",
                     request.SessionId, ConnectionDiagnostics.Describe(connectionString));
@@ -121,8 +127,9 @@ namespace AkmlSql.Engine.Handlers.Control
         /// transaction is rolled back, never committed: the web edition asked first) and the session is re-keyed to the new
         /// database, which is read in the background. The reply says the connection was reset and the transaction is gone.
         /// </summary>
+        /// <param name="teamChecked">Spec 048: the Team check already judged the move (the string may carry the engine's read-only option).</param>
         private static async Task<ChangeDatabaseResponse> SwitchPostgresAsync(
-            string sessionId, SessionState session, string database, RpcContext ctx, CancellationToken ct)
+            string sessionId, SessionState session, string database, RpcContext ctx, CancellationToken ct, bool teamChecked = false)
         {
             string connectionString, host;
             int port;
@@ -138,7 +145,7 @@ namespace AkmlSql.Engine.Handlers.Control
                 return Refuse("The session's connection string is not valid.");
             }
 
-            if (PgTargetGuard.Check(connectionString) is { } refusal)
+            if (!teamChecked && PgTargetGuard.Check(connectionString) is { } refusal)
             {
                 Log.Warning("ChangeDatabase (PostgreSQL) refused for a bridge request (session={Session}) - {ConnDesc}",
                     sessionId, PgConnectionString.Describe(connectionString));
@@ -222,6 +229,27 @@ namespace AkmlSql.Engine.Handlers.Control
             catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException) { return; }
             ctx.SessionConnections?.GetOrCreate(sessionId, connectionString);   // a reopen lands in the database the script chose
             Rekey(ctx, sessionId, database, connectionString);
+        }
+
+        /// <summary>
+        /// Spec 048: the Team check of a database switch. <c>Checked</c> false: not a Team request, the classic guard judges it.
+        /// A shared session needs its grant still and an allowed database; a personal one follows the Windows-authentication rules.
+        /// </summary>
+        internal static (bool Checked, string? Refusal) TeamCheck(SessionState session, string database, RpcContext ctx)
+        {
+            if (ctx.Team?.Connections is not { } connections || connections.SignedInUser() is not { } userId) return (false, null);
+            if (session.SharedConnectionId is { } sharedId)
+            {
+                var record = connections.Shared.Get(sharedId);
+                if (record == null || !connections.Shared.LevelsFor(userId).ContainsKey(sharedId)) return (true, ConnectionTexts.NotGranted);
+                if (record.AllowedDatabases.Count > 0 && !record.AllowedDatabases.Contains(database, record.DatabaseComparer))
+                    return (true, ConnectionTexts.DatabaseNotAllowed(record.Name, database, record.AllowedDatabases));
+                return (true, null);
+            }
+            if (session.Kind == DatabaseKind.SqlServer
+                && BridgeSqlTargetGuard.CheckTeam(session.ConnectionString, BridgeConnection.IsOnServer, BridgeConnection.BrowserUserResolved) is { } refused)
+                return (true, refused);
+            return (true, null);
         }
 
         private static ChangeDatabaseResponse Refuse(string message) => new() { Ok = false, ErrorMessage = message };

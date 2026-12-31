@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AkmlSql.Core.Config;
 
 namespace AkmlSql.Web.Services.Settings;
 
@@ -27,6 +28,38 @@ public static class SettingsCatalog
     public const string SchemaCache = "schema-cache";
     public const string Diagnostics = "diagnostics";
 
+    // Spec 048 (contracts/web-ui.md §4): shown only when they apply, so they are not in Sections.
+    public const string Account = "account";
+    public const string TeamMode = "team";
+
+    /// <summary>
+    /// Spec 048: Account (Team mode on) and Team mode (the engine can run it and it is off). They carry no searchable rows:
+    /// what they hold is about who you are, not a preference.
+    /// </summary>
+    public static IReadOnlyList<SettingsSectionInfo> TeamSections { get; } = new[]
+    {
+        new SettingsSectionInfo(Account, "Account"),
+        new SettingsSectionInfo(TeamMode, "Team mode"),
+    };
+
+    /// <summary>The sections the Settings page lists, in order: Account first with Team mode on, Team mode last while it is off.</summary>
+    public static IReadOnlyList<SettingsSectionInfo> Visible(bool teamOn, bool teamSupported)
+    {
+        var list = new List<SettingsSectionInfo>();
+        if (teamOn) list.Add(TeamSections[0]);
+        list.AddRange(Sections);
+        if (teamSupported && !teamOn) list.Add(TeamSections[1]);
+        return list;
+    }
+
+    /// <summary>A route among <paramref name="visible"/>; anything else is the first of them.</summary>
+    public static SettingsSectionInfo Resolve(string? route, IReadOnlyList<SettingsSectionInfo> visible)
+    {
+        if (string.IsNullOrWhiteSpace(route)) return Resolve(route);
+        var id = Aliases.TryGetValue(route, out var alias) ? alias : route;
+        return visible.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)) ?? Resolve(route);
+    }
+
     public static IReadOnlyList<SettingsSectionInfo> Sections { get; } = new[]
     {
         new SettingsSectionInfo(General, "General"),
@@ -46,9 +79,14 @@ public static class SettingsCatalog
         ["ai"] = AiAssistance,
     };
 
+    // UI test 2026-12-29, AI-21: the service names come from the templates, so a new template is found too. Above Entries, which reads it.
+    private static readonly string AgentKeywords =
+        "agent provider service template endpoint address api keys model chatgpt gpt add edit delete duplicate test connection "
+        + string.Join(" ", AiProviderTemplates.All.Select(t => $"{t.Name} {t.Id}"));
+
     public static IReadOnlyList<SettingEntry> Entries { get; } = new[]
     {
-        new SettingEntry("theme", General, "Theme", "Light, dark or high contrast; System follows Windows.", "dark light high contrast colour color appearance"),
+        new SettingEntry("theme", General, "Theme", "Light, dark or high contrast; System follows Windows. While a Windows contrast theme is on, high contrast is shown; your choice applies when it is off.", "dark light high contrast colour color appearance"),
 
         new SettingEntry("editor-font-family", Editor, "Font", "The font of the editor and of every place that shows SQL: History, Format styles, AI answers.", "typeface consolas cascadia monospace"),
         new SettingEntry("editor-font-size", Editor, "Font size", "The editor's text size, 9 to 32 pixels.", "zoom text"),
@@ -73,7 +111,7 @@ public static class SettingsCatalog
         new SettingEntry("analysis-suppressed-rules", CodeAnalysis, "Suppressed rules", "Rules turned off everywhere. Undo brings a rule back.", "disabled ignore"),
         new SettingEntry("analysis-rules", CodeAnalysis, "Rules", "Every rule, grouped by database: SQL Server and PostgreSQL. A PostgreSQL rule links to the manual page it rests on.", "catalog list severity category sql server postgres postgresql manual"),
 
-        new SettingEntry("ai-providers", AiAssistance, "AI agents", "The AI services you use — several per provider if you like — and which one is active. Keys never leave this browser.", "agent provider openai anthropic gemini ollama lm studio key model add edit delete duplicate test connection"),
+        new SettingEntry("ai-providers", AiAssistance, "AI agents", "The AI services you use — several per provider if you like — and which one is active. A key is stored only in this browser and sent only to its own service.", AgentKeywords),
         new SettingEntry("ai-privacy", AiAssistance, "Privacy", "How much of your schema is sent with an AI request.", "schema disclosure"),
         new SettingEntry("ai-ghost-text", AiAssistance, "Ghost text", "Suggest the rest of a line as you type.", "inline completion suggestion"),
 

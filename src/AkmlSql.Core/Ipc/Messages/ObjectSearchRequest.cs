@@ -7,7 +7,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell -> Engine as MessageType 62 (ObjectSearch).
     /// </summary>
     [MessagePackObject]
-    public class ObjectSearchRequest
+    public class ObjectSearchRequest : ISessionScoped
     {
         /// <summary>Session identifier to look up the active connection and schema cache.</summary>
         [Key(0)]

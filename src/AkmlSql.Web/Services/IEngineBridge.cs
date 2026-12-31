@@ -48,6 +48,18 @@ public interface IEngineBridge : IAsyncDisposable
     event Action<DateTimeOffset?>? RetryScheduled;
 
     /// <summary>
+    /// UI test 2026-12-29, CN-9: the bridge is dialling a lost engine again by itself, whatever <see cref="State"/> says between
+    /// two attempts. Nobody else dials meanwhile: a second dialler only got in its way.
+    /// </summary>
+    bool IsReconnecting => false;
+
+    /// <summary>When the next attempt of that loop is due; null while one is under way.</summary>
+    DateTimeOffset? NextRetryAt => null;
+
+    /// <summary>While <see cref="IsReconnecting"/>: the next attempt is made now, and the waits start again from the shortest.</summary>
+    void RetryNow() { }
+
+    /// <summary>
     /// Spec 025 follow-on (TLS fingerprint UI dialog — previously a deferred §Out of
     /// Scope item). Raised when a handshake response carries a <c>ServerTlsThumbprint</c>
     /// that differs from the pinned value on the same connection. The bridge still
@@ -85,8 +97,64 @@ public interface IEngineBridge : IAsyncDisposable
         CancellationToken ct);
 
     /// <summary>
+    /// Spec 048 (contracts/ipc-team.md §2.1): the same, carrying the remembered Team session token (key 7). An engine with Team
+    /// mode on answers <see cref="HandshakeStatus.SignInRequired"/> when the token is missing, expired or ended.
+    /// </summary>
+    Task<HandshakeResponse> ConnectAsync(
+        EngineConnection connection,
+        string? bearerToken,
+        string? pairingPin,
+        string? sessionToken,
+        CancellationToken ct) => ConnectAsync(connection, bearerToken, pairingPin, ct);
+
+    /// <summary>
+    /// Spec 048 (review R44): the engine record the bridge was last pointed at (connected, waiting for a sign-in, or dialling
+    /// again after a drop); null before a connect and after a disconnect. Settings › Connections can point the bridge at
+    /// another engine than the one that was active when the page started, so a sign-in is filed under this one.
+    /// </summary>
+    EngineConnection? ConnectedEngine => null;
+
+    /// <summary>
+    /// UI test 2026-12-29, SI-6: this browser as the handshake named it ("Edge on Windows · http://server:47291"); null before a
+    /// connect or when the page could not tell.
+    /// </summary>
+    string? BrowserLabel => null;
+
+    /// <summary>Spec 048: the most recent handshake reply; null before one and after a disconnect.</summary>
+    HandshakeResponse? LastHandshake => null;
+
+    /// <summary>Spec 048: the engine's Team state from the last handshake (<c>never</c> · <c>on</c> · <c>off</c>); null when unknown.</summary>
+    string? TeamMode => LastHandshake?.TeamMode;
+
+    /// <summary>Spec 048: the signed-in account, on an accepted Team handshake.</summary>
+    AccountDto? Account => LastHandshake?.Account;
+
+    /// <summary>Spec 048 (research R23): this browser runs on the engine's computer, so Team mode may be turned on or off here.</summary>
+    bool CanManageTeamHere => LastHandshake?.CanManageTeamHere ?? false;
+
+    /// <summary>
+    /// Spec 048 (contracts/ipc-team.md §4.7): a frame the engine sent on its own (request id 0), such as <c>AccountNotice</c>.
+    /// </summary>
+    event Action<RpcMessage>? NotificationReceived
+    {
+        add { }
+        remove { }
+    }
+
+    /// <summary>
+    /// UI test 2026-12-29 (AD-2): the engine refused a request because the account must choose a new password first. Raised for
+    /// every such refusal; the notice that says so may be late, or lost with the link.
+    /// </summary>
+    event Action? PasswordChangeRequired
+    {
+        add { }
+        remove { }
+    }
+
+    /// <summary>
     /// Send <paramref name="request"/> and await the matching response. Honours the
-    /// per-call <paramref name="ct"/>; on disconnect during the wait, throws.
+    /// per-call <paramref name="ct"/>; on disconnect during the wait, throws. A request that is refused because a new
+    /// password is due waits for it and is sent again, except a statement and the changes of a grid (AD-2).
     /// </summary>
     Task<TResponse> SendAsync<TRequest, TResponse>(
         int requestMessageType,
@@ -94,6 +162,23 @@ public interface IEngineBridge : IAsyncDisposable
         CancellationToken ct)
         where TRequest : class
         where TResponse : class;
+
+    /// <summary>
+    /// The same, and it throws <see cref="OperationCanceledException"/> when the engine has not answered within
+    /// <paramref name="answerWithin"/>. The time the user takes to choose a new password does not count (AD-2).
+    /// </summary>
+    async Task<TResponse> SendAsync<TRequest, TResponse>(
+        int requestMessageType,
+        TRequest request,
+        TimeSpan answerWithin,
+        CancellationToken ct)
+        where TRequest : class
+        where TResponse : class
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(answerWithin);
+        return await SendAsync<TRequest, TResponse>(requestMessageType, request, limit.Token).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Spec 030 — fire-and-forget send for engine NOTIFICATIONS (ResponseMessageType = 0), e.g.
@@ -109,7 +194,37 @@ public interface IEngineBridge : IAsyncDisposable
     Task DisconnectAsync();
 }
 
-public enum BridgeState { Disconnected, Connecting, Open, Reconnecting, Failed }
+/// <summary>
+/// Spec 048: the engine answered a request with its error envelope — the access guard's refusal ("You don't have permission
+/// to …"), "Your session has ended. Sign in again.", or a malformed request. The text is the engine's, meant to be shown.
+/// </summary>
+public sealed class EngineRefusedException(string message) : InvalidOperationException(message);
+
+/// <summary>
+/// UI test 2026-12-29, SI-4: the link to the engine is down, or went down before the answer came. It tells a request that may be
+/// sent again from one the engine refused; both are <see cref="InvalidOperationException"/>s, as the callers expect.
+/// </summary>
+public sealed class EngineLinkLostException(string message = "Can't reach the AKML server.", bool sent = false) : InvalidOperationException(message)
+{
+    /// <summary>The request had left the page, so the engine may have done what it asks (UI test 2026-12-29, CB-1, CC-2); otherwise it never saw it.</summary>
+    public bool Sent { get; } = sent;
+}
+
+public enum BridgeState
+{
+    Disconnected,
+    Connecting,
+    Open,
+    Reconnecting,
+    Failed,
+
+    /// <summary>
+    /// Spec 048: the engine has Team mode on and this browser has no valid session. The socket stays open for the sign-in;
+    /// nothing reconnects or backs off while it is open. A socket that is lost in this state is dialled again like an open
+    /// bridge's (review R43), and the engine's answer brings this state back.
+    /// </summary>
+    SignInRequired,
+}
 
 /// <summary>Spec 042 (T121): the one way to ask whether the paired engine advertises a capability.</summary>
 public static class EngineBridgeCapabilities
@@ -124,7 +239,7 @@ public static class EngineBridgeCapabilities
 /// </summary>
 public sealed record TlsFingerprintMismatch(string ConnectionName, string OldThumbprint, string NewThumbprint);
 
-internal sealed class EngineBridge : IEngineBridge
+internal sealed partial class EngineBridge : IEngineBridge
 {
     private readonly Func<IBridgeWebSocket> _socketFactory;
     private readonly IDiagnosticsRingBuffer _diagnostics;
@@ -141,9 +256,13 @@ internal sealed class EngineBridge : IEngineBridge
     private readonly BackoffSchedule _backoff;
     private CancellationTokenSource? _reconnectCts;
     private Task? _reconnectLoop;
+    private object? _reconnecting;                 // the running loop's own token
+    private TaskCompletionSource? _wakeRetry;      // cuts the wait before the next attempt short
     private bool _userDisconnectRequested;
     private EngineConnection? _lastConnection;
     private string? _lastBearerToken;
+    // Spec 048: the Team session token the last connect carried; a reconnect after a link drop sends it again.
+    private string? _lastSessionToken;
 
     // Spec 043 follow-up (review): this page, to the engine — made once per bridge (one per page), sent on every handshake so a
     // reconnect after a link drop is still the same page, and never stored. The engine copies a session's password (New query)
@@ -203,12 +322,40 @@ internal sealed class EngineBridge : IEngineBridge
         {
             if (_state == value) return;
             _state = value;
+            FollowPasswordWait(value);
             StateChanged?.Invoke(_state);
         }
     }
     public event Action<BridgeState>? StateChanged;
     public event Action<DateTimeOffset?>? RetryScheduled;
     public event Action<TlsFingerprintMismatch>? FingerprintMismatchDetected;
+    public event Action<RpcMessage>? NotificationReceived;
+
+    /// <summary>An attempt that got no answer in this time counts as failed, so that it cannot hold up the next one.</summary>
+    internal static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(15);
+
+    public bool IsReconnecting => _reconnecting != null;
+    public DateTimeOffset? NextRetryAt { get; private set; }
+
+    public void RetryNow()
+    {
+        _backoff.Reset();
+        _wakeRetry?.TrySetResult();
+    }
+
+    private void ScheduleRetry(DateTimeOffset? at)
+    {
+        NextRetryAt = at;
+        RetryScheduled?.Invoke(at);
+    }
+
+    public EngineConnection? ConnectedEngine => _lastConnection;
+
+    public string? BrowserLabel { get; private set; }
+    public HandshakeResponse? LastHandshake { get; private set; }
+    public string? TeamMode => LastHandshake?.TeamMode;
+    public AccountDto? Account => LastHandshake?.Account;
+    public bool CanManageTeamHere => LastHandshake?.CanManageTeamHere ?? false;
 
     /// <summary>
     /// The URL that actually answered, once a connect has succeeded. Surfaced for diagnostics: when
@@ -223,13 +370,21 @@ internal sealed class EngineBridge : IEngineBridge
     public string? EngineHostKind { get; private set; }
     public string? EngineRunsAs { get; private set; }
 
+    public Task<HandshakeResponse> ConnectAsync(
+        EngineConnection connection,
+        string? bearerToken,
+        string? pairingPin,
+        CancellationToken ct) => ConnectAsync(connection, bearerToken, pairingPin, sessionToken: null, ct);
+
     public async Task<HandshakeResponse> ConnectAsync(
         EngineConnection connection,
         string? bearerToken,
         string? pairingPin,
+        string? sessionToken,
         CancellationToken ct)
     {
         if (connection == null) throw new ArgumentNullException(nameof(connection));
+        _lastSessionToken = sessionToken;
 
         // Spec 025 US3 — remember what we connected to so the reconnect loop can retry
         // the same target with the same bearer (replay path per FR-013). The user-disconnect
@@ -265,7 +420,7 @@ internal sealed class EngineBridge : IEngineBridge
                 lastFailure = ex;
                 _diagnostics.Log(DiagnosticLevel.Trace, "bridge", $"{url} did not answer: {ex.Message}");
                 await CloseSocketOnlyAsync().ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
+                if (ct.IsCancellationRequested) break;
             }
         }
 
@@ -275,16 +430,19 @@ internal sealed class EngineBridge : IEngineBridge
             _diagnostics.Log(DiagnosticLevel.Error, "bridge",
                 $"Could not reach the engine at {connection.Host}:{connection.Port}. " +
                 $"Tried {string.Join(", ", candidates)}. Last error: {lastFailure?.Message}");
+            ct.ThrowIfCancellationRequested();
             throw lastFailure ?? new InvalidOperationException(
                 $"No reachable engine endpoint at {connection.Host}:{connection.Port}.");
         }
 
-        _receiveLoop = Task.Run(() => ReceiveLoopAsync(_socket));
+        var socket = _socket!;
+        _receiveLoop = Task.Run(() => ReceiveLoopAsync(socket));
 
         // Spec 047 (ENG-001): name this browser and page, so the engine's paired-browser list can tell them apart.
         string? label = null;
-        try { label = await _socket.GetBrowserLabelAsync().ConfigureAwait(false); }
+        try { label = await socket.GetBrowserLabelAsync().ConfigureAwait(false); }
         catch (Exception) { /* a label is display only; the handshake goes on without it */ }
+        BrowserLabel = label;
 
         // Send the handshake request as the first frame.
         var handshakeRequest = new HandshakeRequest
@@ -296,9 +454,33 @@ internal sealed class EngineBridge : IEngineBridge
             ProtocolVersionMax = 1,
             BrowserLabel = string.IsNullOrWhiteSpace(label) ? "Web edition" : label,
             ClientInstanceId = _clientInstanceId,
+            SessionToken = sessionToken,
         };
-        var response = await SendAsync<HandshakeRequest, HandshakeResponse>(
-            MessageTypes.HandshakeRequest, handshakeRequest, ct).ConfigureAwait(false);
+        HandshakeResponse response;
+        try
+        {
+            response = await SendAsync<HandshakeRequest, HandshakeResponse>(
+                MessageTypes.HandshakeRequest, handshakeRequest, ct).ConfigureAwait(false);
+        }
+        catch (Exception) when (ReferenceEquals(socket, _socket))
+        {
+            // No answer: the attempt has failed. The page must not stay on "connecting" with a socket nobody uses.
+            await CloseSocketOnlyAsync().ConfigureAwait(false);
+            State = BridgeState.Failed;
+            throw;
+        }
+        LastHandshake = response;
+
+        if (response.Status == HandshakeStatus.SignInRequired)
+        {
+            // Spec 048 (contracts/ipc-team.md §2.2): the engine waits for a sign-in on this very socket. Not a failure, and
+            // nothing to retry: the sign-in page takes over.
+            EngineVersion = response.EngineVersion;
+            await ThrowIfAlreadyLostAsync().ConfigureAwait(false);
+            State = BridgeState.SignInRequired;
+            _diagnostics.Log(DiagnosticLevel.Info, "bridge", "The engine has Team mode on: sign in to continue.");
+            return response;
+        }
 
         if (response.Status != HandshakeStatus.Ok)
         {
@@ -355,26 +537,42 @@ internal sealed class EngineBridge : IEngineBridge
             }
         }
 
+        await ThrowIfAlreadyLostAsync().ConfigureAwait(false);
         State = BridgeState.Open;
         _diagnostics.Log(DiagnosticLevel.Info, "bridge",
-            $"Connected to engine {EngineVersion} with {EngineCapabilities.Length} capability(s).");
+            $"Connected to engine {EngineVersion} with {EngineCapabilities.Length} {(EngineCapabilities.Length == 1 ? "capability" : "capabilities")}.");
         return response;
+    }
+
+    // UI test 2026-12-29, GR-6: the socket whose receive loop ended before its connect was done.
+    private IBridgeWebSocket? _lostWhileConnecting;
+
+    /// <summary>
+    /// GR-6: the engine answered the handshake and was gone before the answer was read. The receive loop saw no open link then, so it
+    /// started no reconnect; calling the link open now would leave the page on "Live" with nothing behind it. The attempt has failed.
+    /// </summary>
+    private async Task ThrowIfAlreadyLostAsync()
+    {
+        if (_socket != null && !ReferenceEquals(_lostWhileConnecting, _socket)) return;
+        await CloseSocketOnlyAsync().ConfigureAwait(false);
+        State = BridgeState.Failed;
+        throw new InvalidOperationException("The AKML server closed the connection right after it was opened.");
     }
 
     private static string Last12(string? thumb) =>
         string.IsNullOrEmpty(thumb) ? "<empty>" :
         thumb.Length <= 12 ? thumb : "…" + thumb.Substring(thumb.Length - 12);
 
-    public async Task<TResponse> SendAsync<TRequest, TResponse>(
+    private async Task<TResponse> SendOnceAsync<TRequest, TResponse>(
         int requestMessageType,
         TRequest request,
         CancellationToken ct)
         where TRequest : class
         where TResponse : class
     {
-        if (_socket == null || _socket.State != BridgeWebSocketState.Open)
+        if (_socket is not { State: BridgeWebSocketState.Open } socket)
         {
-            throw new InvalidOperationException("Bridge is not open.");
+            throw new EngineLinkLostException("Bridge is not open.");
         }
 
         var requestId = Interlocked.Increment(ref _nextRequestId);
@@ -390,10 +588,21 @@ internal sealed class EngineBridge : IEngineBridge
                 Payload = MessagePackSerializer.Serialize(request),
             };
             var frame = MessagePackSerializer.Serialize(envelope);
-            await _socket.SendAsync(frame, ct).ConfigureAwait(false);
+            try { await socket.SendAsync(frame, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { throw new RequestNotSentException(ex); }
+            WatchLine(socket, frame.Length);   // LN-2
 
             using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
             var response = await tcs.Task.ConfigureAwait(false);
+
+            // Spec 048: a refusal (the access guard, a missing payload) is the engine's error envelope, not the reply type.
+            if (response.MessageType == MessageTypes.Error && typeof(TResponse) != typeof(ErrorInfo))
+            {
+                string? text = null;
+                try { text = response.Payload is { Length: > 0 } ? MessagePackSerializer.Deserialize<ErrorInfo>(response.Payload).Message : null; }
+                catch (MessagePackSerializationException) { /* an envelope without a readable text */ }
+                throw new EngineRefusedException(text ?? "The engine refused the request.");
+            }
 
             if (response.Payload == null || response.Payload.Length == 0)
             {
@@ -403,7 +612,7 @@ internal sealed class EngineBridge : IEngineBridge
         }
         finally
         {
-            _pendingRequests.TryRemove(requestId, out _);
+            if (_pendingRequests.TryRemove(requestId, out _) && tcs.Task.IsCanceled) _givenUp = true;
         }
     }
 
@@ -412,7 +621,7 @@ internal sealed class EngineBridge : IEngineBridge
     {
         if (_socket == null || _socket.State != BridgeWebSocketState.Open)
         {
-            throw new InvalidOperationException("Bridge is not open.");
+            throw new EngineLinkLostException("Bridge is not open.");
         }
 
         // RequestId = 0: the engine routes by MessageType and the handler has ResponseMessageType = 0,
@@ -440,13 +649,25 @@ internal sealed class EngineBridge : IEngineBridge
                 try { envelope = MessagePackSerializer.Deserialize<RpcMessage>(frame); }
                 catch (Exception ex)
                 {
+                    Line.Heard();
                     _diagnostics.Log(DiagnosticLevel.Warn, "bridge", $"Bad inbound frame: {ex.Message}");
                     continue;
                 }
 
+                if (HeardFrame(envelope)) continue;
+
                 if (_pendingRequests.TryRemove(envelope.RequestId, out var tcs))
                 {
                     tcs.TrySetResult(envelope);
+                }
+                else if (envelope.RequestId == 0 && NotificationReceived is { } notify)
+                {
+                    // Spec 048 (contracts/ipc-team.md §4.7): a notice the engine sent on its own.
+                    try { notify(envelope); }
+                    catch (Exception ex)
+                    {
+                        _diagnostics.Log(DiagnosticLevel.Warn, "bridge", $"A notification subscriber threw: {ex.Message}");
+                    }
                 }
                 else
                 {
@@ -461,7 +682,7 @@ internal sealed class EngineBridge : IEngineBridge
         }
         finally
         {
-            FailAllPending(new InvalidOperationException("Bridge disconnected."));
+            FailAllPending(new EngineLinkLostException("Bridge disconnected.", sent: true));
         }
 
         // Spec 025 US3 — receive-loop exit fork (kept outside finally because C# forbids
@@ -473,6 +694,9 @@ internal sealed class EngineBridge : IEngineBridge
         //   3) Initial handshake never reached Open (Failed/Connecting at drop) — no
         //      auto-reconnect; surface Disconnected and let the user retry manually.
         //   4) Unexpected close from an established (Open) session — reconnect.
+        //   5) Spec 048 (review R43): unexpected close while waiting for a sign-in — reconnect too. The engine restarted
+        //      under the sign-in page; without this the form stayed disabled ("Can't reach the AKML server") with nothing
+        //      dialling again. The loop replays this page's own token and ends in SignInRequired again.
         if (!ReferenceEquals(socket, _socket)) return;
 
         if (_userDisconnectRequested)
@@ -481,8 +705,9 @@ internal sealed class EngineBridge : IEngineBridge
             return;
         }
 
-        if (State != BridgeState.Open || _lastConnection == null)
+        if (State is not (BridgeState.Open or BridgeState.SignInRequired) || _lastConnection == null)
         {
+            _lostWhileConnecting = socket;
             State = BridgeState.Disconnected;
             return;
         }
@@ -492,33 +717,51 @@ internal sealed class EngineBridge : IEngineBridge
         _backoff.Reset();
         _reconnectCts = new CancellationTokenSource();
         var reconnectCt = _reconnectCts.Token;
-        _reconnectLoop = Task.Run(() => ReconnectLoopAsync(reconnectCt));
+        var loop = _reconnecting = new object();
+        _reconnectLoop = Task.Run(() => ReconnectLoopAsync(loop, reconnectCt));
     }
 
-    private async Task ReconnectLoopAsync(CancellationToken ct)
+    private async Task ReconnectLoopAsync(object loop, CancellationToken ct)
     {
         try
         {
-            while (!ct.IsCancellationRequested && _lastConnection != null)
+            // The engine that was lost, also when an attempt at another one (Settings › Connections) fails meanwhile.
+            if (_lastConnection is not { } target) return;
+            var (targetBearer, sessionToken) = (_lastBearerToken, _lastSessionToken);
+            while (!ct.IsCancellationRequested)
             {
                 var delay = _backoff.NextDelay();
-                var nextRetryAt = DateTimeOffset.UtcNow + delay;
-                RetryScheduled?.Invoke(nextRetryAt);
+                var wake = _wakeRetry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                ScheduleRetry(DateTimeOffset.UtcNow + delay);
 
-                try { await Task.Delay(delay, ct).ConfigureAwait(false); }
-                catch (TaskCanceledException) { return; }
+                using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    await Task.WhenAny(Task.Delay(delay, wait.Token), wake.Task).ConfigureAwait(false);
+                    wait.Cancel();
+                }
+                if (ReferenceEquals(_wakeRetry, wake)) _wakeRetry = null;
 
-                if (ct.IsCancellationRequested || _userDisconnectRequested) return;
+                // A later drop has a loop of its own.
+                if (ct.IsCancellationRequested || _userDisconnectRequested || !ReferenceEquals(_reconnecting, loop)) return;
 
-                RetryScheduled?.Invoke(null);   // "trying now…"
+                // Someone else connected during the wait (auto-connect on a wake, Settings › Connections): dialling again
+                // would only close the socket a sign-in may be typed into (review R43).
+                if (State is BridgeState.Open or BridgeState.SignInRequired) return;
+
+                // This loop's own attempt is over, so somebody dials another engine right now: that one ends first (CN-9).
+                if (State == BridgeState.Connecting) continue;
+
+                ScheduleRetry(null);   // "trying now…"
 
                 // A paired connection whose token is not in memory (the vault holds it) reconnects with the stored one.
-                var bearer = _lastBearerToken ?? await StoredBearerAsync(_lastConnection).ConfigureAwait(false);
+                var bearer = targetBearer ?? await StoredBearerAsync(target).ConfigureAwait(false);
 
                 HandshakeResponse? response = null;
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(AttemptTimeout);
                 try
                 {
-                    response = await ConnectAsync(_lastConnection, bearer, pairingPin: null, ct)
+                    response = await ConnectAsync(target, bearer, pairingPin: null, sessionToken, attempt.Token)
                         .ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -536,7 +779,7 @@ internal sealed class EngineBridge : IEngineBridge
                     // Nothing was offered, so nothing was rejected: there is no token here to reconnect with. Terminal, but
                     // the stored pairing (if any) is left alone — only a token the engine refused is evidence of revocation.
                     _diagnostics.Log(DiagnosticLevel.Warn, "bridge",
-                        $"'{_lastConnection.Name}' needs its pairing PIN, and this browser holds no token for it — pair again.");
+                        $"'{target.Name}' needs its pairing PIN, and this browser holds no token for it — pair again.");
                     _userDisconnectRequested = true;
                     await CloseSocketOnlyAsync().ConfigureAwait(false);
                     State = BridgeState.Failed;
@@ -547,20 +790,20 @@ internal sealed class EngineBridge : IEngineBridge
                 {
                     // Bearer was revoked. Terminal — surface re-pair UI and exit.
                     _diagnostics.Log(DiagnosticLevel.Warn, "bridge",
-                        $"Bearer revoked for '{_lastConnection.Name}' — re-pair required.");
+                        $"Bearer revoked for '{target.Name}' — re-pair required.");
                     if (_tokenVault != null)
                     {
-                        try { await _tokenVault.RemoveAsync(_lastConnection.Id).ConfigureAwait(false); }
+                        try { await _tokenVault.RemoveAsync(target.Id).ConfigureAwait(false); }
                         catch (Exception ex)
                         {
                             _diagnostics.Log(DiagnosticLevel.Warn, "bridge",
-                                $"Token vault clear failed for '{_lastConnection.Id}': {ex.Message}");
+                                $"Token vault clear failed for '{target.Id}': {ex.Message}");
                         }
                     }
                     if (_connections != null)
                     {
-                        _lastConnection.BearerTokenWrappedRef = null;
-                        try { await _connections.UpdateAsync(_lastConnection).ConfigureAwait(false); }
+                        target.BearerTokenWrappedRef = null;
+                        try { await _connections.UpdateAsync(target).ConfigureAwait(false); }
                         catch (Exception ex)
                         {
                             _diagnostics.Log(DiagnosticLevel.Warn, "bridge",
@@ -571,6 +814,13 @@ internal sealed class EngineBridge : IEngineBridge
                     _userDisconnectRequested = true;
                     await CloseSocketOnlyAsync().ConfigureAwait(false);
                     State = BridgeState.Failed;
+                    return;
+                }
+
+                if (response.Status == HandshakeStatus.SignInRequired)
+                {
+                    // Spec 048: the session ended while the link was down (or Team mode went on). ConnectAsync set the state;
+                    // the sign-in page takes over and nothing retries.
                     return;
                 }
 
@@ -588,7 +838,11 @@ internal sealed class EngineBridge : IEngineBridge
         }
         finally
         {
-            RetryScheduled?.Invoke(null);
+            if (ReferenceEquals(_reconnecting, loop))
+            {
+                _reconnecting = null;
+                ScheduleRetry(null);
+            }
         }
     }
 
@@ -658,12 +912,14 @@ internal sealed class EngineBridge : IEngineBridge
 
         _lastConnection = null;
         _lastBearerToken = null;
+        _lastSessionToken = null;
+        LastHandshake = null;
         State = BridgeState.Disconnected;
         EngineCapabilities = Array.Empty<string>();
         EngineVersion = null;
         EngineHostKind = null;
         EngineRunsAs = null;
-        RetryScheduled?.Invoke(null);
+        ScheduleRetry(null);
     }
 
     public async ValueTask DisposeAsync()

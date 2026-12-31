@@ -46,6 +46,20 @@ public sealed class DiagnosticsStorageRowTests : IDisposable
         cut.WaitForAssertion(() => Assert.Equal("Kept until you clear it (persistent).", cut.Find("[data-testid=diag-storage]").TextContent.Trim()));
     }
 
+    /// <summary>UI test 2026-12-29, CA-5: the log showed UTC without saying so, and no date.</summary>
+    [Fact]
+    public void The_log_shows_the_day_and_the_readers_own_time()
+    {
+        var ring = (IDiagnosticsRingBuffer)_host.Ctx.Services.GetService(typeof(IDiagnosticsRingBuffer))!;
+        ring.Log(DiagnosticLevel.Warn, "test", "an entry");
+        var at = ring.Snapshot().Single(e => e.Message == "an entry").Timestamp;
+
+        var cut = _host.Open("diagnostics");
+
+        var row = cut.WaitForElements(".akml-diag-table tbody tr").Single(r => r.TextContent.Contains("an entry"));
+        Assert.Equal(LocalTime.Seconds(at), row.Children[0].TextContent);
+    }
+
     private sealed class ScriptedStorage : IBrowserStorageState
     {
         public bool? Persisted { get; set; }

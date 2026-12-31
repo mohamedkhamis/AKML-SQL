@@ -194,7 +194,8 @@ this checklist for each file:
    - Foregrounds → `Text.Primary` / `Text.Secondary` / `Text.Disabled` /
      `Text.Placeholder` / `Text.Link` / `Text.OnAccent` / `Text.OnDanger`
    - Borders → `Border.Default` / `Border.Strong` / `Border.Subtle` /
-     `Border.Focus` / `Border.Splitter`
+     `Border.Focus` / `Border.Splitter` / `Border.Control` (the edge of an
+     input box or list)
    - Accent fills → `Accent.Primary` / `AccentPrimary.Hover` / `AccentPrimary.Pressed`
    - Status (success/warning/danger/info icons & badges) → `Status.Success`
      / `Status.Warning` / `Status.Danger` / `Status.Info`

@@ -61,17 +61,17 @@ public sealed class SettingsPageTests
     }
 
     [SkippableFact]
-    public async Task Five_places_in_the_navigation_and_the_old_routes_open_their_sections()
+    public async Task Navigation_includes_saved_queries_and_the_old_routes_open_their_sections()
     {
         await using var s = await WebAppFixture.WithSqlOrSkipAsync(_output);
         var page = s.Page;
 
-        Assert.Equal(new[] { "Editor", "Snippets", "Format styles", "History", "Settings" },
+        Assert.Equal(new[] { "Editor", "Saved queries", "Snippets", "Format styles", "History", "Settings" },
             (await page.Locator("nav.akml-nav a.akml-nav-link").AllInnerTextsAsync()).Select(t => t.Trim()));
 
         await page.ClickAsync("nav >> text=Settings");
         await Assertions.Expect(page.Locator("nav.akml-nav a.akml-nav-link.active")).ToHaveTextAsync("Settings");
-        Assert.Equal(new[] { "General", "Editor", "Format", "Queries", "Code analysis", "AI assistance", "Connections", "Schema cache", "Diagnostics" },
+        Assert.Equal(new[] { "General", "Editor", "Format", "Queries", "Code analysis", "AI assistance", "Connections", "Schema cache", "Diagnostics", "Team mode" },
             (await page.Locator("[data-testid^='settings-nav-']").AllInnerTextsAsync()).Select(t => t.Trim()));
 
         foreach (var (route, section) in new[] { ("settings/ai", "ai-assistance"), ("settings/schema-cache", "schema-cache"), ("diagnostics", "diagnostics") })
@@ -96,6 +96,15 @@ public sealed class SettingsPageTests
         await Assertions.Expect(Id(page, "results-set-header-0")).ToContainTextAsync("500");
 
         await SetNumberAsync(page, "[data-testid='caps-maxrows']", "50");
+        // UI test 2026-12-29, ER-7: a refused number goes back to the value in effect, and the keyboard is not lost with it.
+        await Id(page, "caps-maxrows").FillAsync("100001");
+        await Id(page, "caps-maxrows").PressAsync("Enter");
+        await Assertions.Expect(Id(page, "caps-maxrows")).ToHaveValueAsync("50");
+        await Assertions.Expect(Id(page, "caps-maxrows")).ToBeFocusedAsync();
+        await Id(page, "caps-maxrows").FillAsync("0");
+        await Id(page, "caps-maxrows").PressAsync("Tab");
+        await Assertions.Expect(Id(page, "caps-maxrows")).ToHaveValueAsync("50");
+        await Assertions.Expect(Id(page, "caps-timeout")).ToBeFocusedAsync();
         await OpenAsync(page, "queries");
         await Assertions.Expect(page.Locator("#setting-queries-max-rows-control")).ToHaveValueAsync("500");
 

@@ -1,5 +1,14 @@
 # Set up the AKML browser workspace
 
+## Signing in to a team workspace
+
+When [Team mode](team-mode.md) is on, enter the account and temporary password supplied by your administrator.
+Choose a new password at first sign-in, then connect using **Shared with you** or an allowed personal connection.
+The sign-in page appears before the editor or settings become available. An expired or ended session requires
+sign-in again. Each account has its own browser tabs and local data; signing out and removing this browser's data
+does not remove the server's saved queries or history. Tabs do not roam to a different browser. A first-sign-in
+import offer can copy supported pre-Team browser data while preserving its originals.
+
 AKML provides a browser workspace for SQL Server and PostgreSQL. The browser is the
 editor; a connected AKML engine handles database access. The SSMS 22 extension is
 the separate desktop experience for SQL Server.

@@ -16,7 +16,7 @@ internal sealed class SettingsStoresHost
         public Task ForgetAsync() { Forgets++; return Task.CompletedTask; }
     }
 
-    public RecordingIndexedDbAdapter Db { get; } = new();
+    public RecordingIndexedDbAdapter Db { get; }
     public InMemoryWebCryptoWrapper Crypto { get; } = new();
 
     public ThemeService Theme { get; }
@@ -37,8 +37,10 @@ internal sealed class SettingsStoresHost
     public IReadOnlyList<ISettingsSection> Sections { get; }
     public SettingsPortabilityService Portability { get; }
 
-    public SettingsStoresHost()
+    /// <param name="db">Another host's database: this one is then a second window of the same browser.</param>
+    public SettingsStoresHost(RecordingIndexedDbAdapter? db = null)
     {
+        Db = db ?? new();
         Theme = new ThemeService(Db, new NoopApplier());
         Editor = new EditorSettingsStore(Db);
         Profiles = new ProfileStore(Db);

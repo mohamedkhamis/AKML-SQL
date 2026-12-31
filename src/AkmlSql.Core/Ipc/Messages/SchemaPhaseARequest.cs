@@ -9,7 +9,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// browser can serve completion offline.
     /// </summary>
     [MessagePackObject]
-    public sealed class SchemaPhaseARequest
+    public sealed class SchemaPhaseARequest : ISessionScoped
     {
         /// <summary>The session whose DatabaseCache we want a Phase A snapshot of.</summary>
         [Key(0)] public string SessionId { get; set; } = string.Empty;

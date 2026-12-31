@@ -274,6 +274,92 @@ namespace AkmlSql.Shell.Shared.Tests
             Assert.Equal(AgentHealthStatus.Ready, controls.WorkingAgents[0].Health?.Status);
         }
 
+        /// <summary>UI test 2026-12-29: an answer that comes after an edit speaks of values that are no longer there.</summary>
+        [StaTheory]
+        [InlineData("model")]
+        [InlineData("provider")]
+        public async Task A_late_test_outcome_is_not_recorded_for_edited_values(string edit)
+        {
+            var editor = AiPageTestKit.EditorFor(MakeAgent("Claude"));
+            var fake = new FakeRpcClientAccessor();
+            fake.Respond<AiProviderTestRequest>(MessageTypes.AiProviderTest, _ =>
+            {
+                if (edit == "model") editor.ModelBox.Text = "claude-opus-4-8";
+                else editor.ProviderCombo.SelectedIndex = 5;   // Kimi
+                Assert.Equal("Testing the connection\u2026", editor.TestResult.Text);   // still under way
+                return new AiProviderTestResponse { Success = true, LatencyMs = 5, ModelName = "claude-sonnet-4-6" };
+            });
+
+            await WithRpcAsync(fake, async () =>
+            {
+                await editor.RunProviderTestAsync();
+
+                Assert.Equal("The values changed during the test. Test again.", editor.TestResult.Text);
+                Assert.NotEqual(AgentHealthStatus.Ready, editor.Draft.Health?.Status);
+                Assert.True(editor.TestButton.IsEnabled);
+            });
+        }
+
+        /// <summary>UI test 2026-12-29, SS-2: a key typed earlier is not sent from the hidden key box of a local provider.</summary>
+        [StaFact]
+        public async Task Testing_a_local_provider_sends_no_typed_key()
+        {
+            var editor = AiPageTestKit.EditorFor(MakeAgent("New", provider: "", model: "", apiKey: ""));
+            editor.KeyBox.Text = "sk-typed";
+            editor.ProviderCombo.SelectedIndex = 6;   // Ollama
+            var fake = new FakeRpcClientAccessor();
+            fake.Respond(MessageTypes.AiProviderTest, new AiProviderTestResponse { Success = true, LatencyMs = 5, ModelName = "m" });
+
+            await WithRpcAsync(fake, async () => await editor.RunProviderTestAsync());
+
+            Assert.Equal(string.Empty, ((AiProviderTestRequest)Assert.Single(fake.Requests).Payload!).ApiKey);
+        }
+
+        [StaFact]
+        public async Task A_late_test_outcome_stays_with_the_agent_that_was_tested()
+        {
+            var fake = new FakeRpcClientAccessor();
+            await WithRpcAsync(fake, async () =>
+            {
+                var (_, controls) = BuildPage(SettingsWith(MakeAgent("First"), MakeAgent("Second")));
+                fake.Respond<AiProviderTestRequest>(MessageTypes.AiProviderTest, _ =>
+                {
+                    Assert.False(controls.ListView.TestButton.IsEnabled);
+                    controls.ListView.List.SelectedIndex = 1;
+                    Assert.False(controls.ListView.TestButton.IsEnabled, "one test at a time");
+                    return new AiProviderTestResponse { Success = true, LatencyMs = 5, ModelName = "m" };
+                });
+
+                await controls.RunProviderTestAsync();
+
+                Assert.Equal(string.Empty, TestResult(controls).Text);   // the summary shows Second
+                Assert.Equal(AgentHealthStatus.Ready, controls.WorkingAgents[0].Health?.Status);
+                Assert.NotEqual(AgentHealthStatus.Ready, controls.WorkingAgents[1].Health?.Status);
+                Assert.True(controls.ListView.TestButton.IsEnabled);
+            });
+        }
+
+        [StaFact]
+        public async Task A_late_test_outcome_is_not_recorded_for_an_agent_edited_meanwhile()
+        {
+            var fake = new FakeRpcClientAccessor();
+            await WithRpcAsync(fake, async () =>
+            {
+                var (_, controls) = BuildPage(SettingsWith(MakeAgent("First")));
+                fake.Respond<AiProviderTestRequest>(MessageTypes.AiProviderTest, _ =>
+                {
+                    AiPageTestKit.AcceptNextEditor(controls, e => e.ModelBox.Text = "claude-opus-4-8");
+                    controls.TryEditSelectedAgent();
+                    return new AiProviderTestResponse { Success = true, LatencyMs = 5, ModelName = "m" };
+                });
+
+                await controls.RunProviderTestAsync();
+
+                Assert.NotEqual(AgentHealthStatus.Ready, controls.WorkingAgents[0].Health?.Status);
+                Assert.Equal("The agent changed during the test. Test again.", TestResult(controls).Text);
+            });
+        }
+
         // ── T079: the FR-056 failure taxonomy ────────────────────────────────
 
         [StaFact]
@@ -794,6 +880,50 @@ namespace AkmlSql.Shell.Shared.Tests
             var value = f!.GetValue(instance) as T;
             Assert.NotNull(value);
             return value!;
+        }
+
+        // ── UI test 2026-12-29, SS-8: the outcome names the service, never the id "custom" ──
+
+        [StaTheory]
+        [InlineData("custom", "https://api.groq.com/openai/v1", "My agent", "Groq")]
+        [InlineData("custom", "http://localhost:8000/v1", "vLLM box", "vLLM box")]
+        [InlineData("custom", "http://localhost:8000/v1", "", "localhost:8000")]
+        [InlineData("kimi", "", "My agent", "Kimi (Moonshot)")]
+        public async Task The_test_outcome_names_the_service(string provider, string endpoint, string agentName, string service)
+        {
+            var fake = new FakeRpcClientAccessor();
+            fake.Respond(MessageTypes.AiProviderTest,
+                new AiProviderTestResponse { Success = true, ModelName = "mock-model", ProviderVersion = provider, LatencyMs = 193 });
+
+            await WithRpcAsync(fake, async () =>
+            {
+                var editor = AiPageTestKit.EditorFor(MakeAgent("Before", provider: provider, model: "mock-model", endpoint: endpoint));
+                editor.NameBox.Text = agentName;
+                await editor.RunProviderTestAsync();
+
+                var expected = $"Connection succeeded — {service} answered in 193 ms using model 'mock-model'.";
+                Assert.Equal(expected, editor.TestResult.Text);
+                Assert.Equal(expected, editor.Draft.Health?.Message);
+                // The engine words the failures: it is told the name.
+                Assert.Equal(service, Assert.IsType<AiProviderTestRequest>(Assert.Single(fake.Requests).Payload).ServiceName);
+            });
+        }
+
+        [StaFact]
+        public async Task The_page_test_names_the_service_too()
+        {
+            var agent = MakeAgent("vLLM box", provider: "custom", model: "m", endpoint: "http://localhost:8000/v1");
+            var fake = new FakeRpcClientAccessor();
+            fake.Respond(MessageTypes.AiProviderTest, new AiProviderTestResponse { Success = true, ModelName = "m", LatencyMs = 5 });
+
+            await WithRpcAsync(fake, async () =>
+            {
+                var (_, controls) = BuildPage(SettingsWith(agent));
+                await controls.RunProviderTestAsync();
+
+                Assert.Contains("vLLM box answered in 5 ms", TestResult(controls).Text);
+                Assert.Equal("vLLM box", Assert.IsType<AiProviderTestRequest>(Assert.Single(fake.Requests).Payload).ServiceName);
+            });
         }
     }
 }

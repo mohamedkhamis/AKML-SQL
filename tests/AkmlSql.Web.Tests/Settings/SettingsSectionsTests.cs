@@ -1,5 +1,8 @@
 using AkmlSql.Web.Services;
+using AkmlSql.Web.Tests.Bridge;
 using Bunit;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace AkmlSql.Web.Tests.Settings;
@@ -56,6 +59,23 @@ public sealed class SettingsSectionsTests : IDisposable
         Assert.False(stored.RuleOverrides.ContainsKey("pe001"));
         Assert.Equal("error", stored.RuleOverrides["ST002"]);
         cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=suppressed-rule-pe001]")));
+    }
+
+    // UI test 2026-12-29 (final check): the second click of a double click on Undo lands on the next rule.
+    [Fact]
+    public async Task A_double_click_on_Undo_brings_one_rule_back()
+    {
+        var settings = new WebAnalysisSettings();
+        settings.RuleOverrides["PE001"] = settings.RuleOverrides["PE002"] = "off";
+        await _host.Stores.Analysis.SetAsync(settings);
+        var cut = _host.Open("settings/code-analysis");
+
+        cut.Find("[data-testid=suppressed-rule-undo-PE001]").Click(new MouseEventArgs { Detail = 1 });
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=suppressed-rule-PE001]")));
+        cut.Find("[data-testid=suppressed-rule-undo-PE002]").Click(new MouseEventArgs { Detail = 2 });
+
+        Assert.Equal("off", (await new AnalysisSettingsStore(_host.Stores.Db).GetAsync()).RuleOverrides["PE002"]);
+        Assert.NotNull(cut.Find("[data-testid=suppressed-rule-PE002]"));
     }
 
     [Fact]
@@ -126,12 +146,26 @@ public sealed class SettingsSectionsTests : IDisposable
     {
         var cut = _host.Open("settings/editor");
 
+        // UI test 2026-12-29, ER-7: 99 was saved as 32, while the box went on showing 99.
         cut.Find("#setting-editor-font-size-control").Change("99");
+        cut.Find("#setting-editor-tab-size-control").Change("0");
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal(("13", "Font size needs a whole number from 9 to 32. It stays 13 px."),
+                (cut.Find("#setting-editor-font-size-control").GetAttribute("value"), cut.Find("#setting-editor-font-size-control-error").TextContent));
+            Assert.Equal(("4", "Tab size needs a whole number from 1 to 8. It stays 4."),
+                (cut.Find("#setting-editor-tab-size-control").GetAttribute("value"), cut.Find("#setting-editor-tab-size-control-error").TextContent));
+        });
+        Assert.Empty(_host.Notifications.Sent);
+
+        cut.Find("#setting-editor-font-size-control").Change("32");
+        cut.Find("#setting-editor-tab-size-control").Change("2");
         cut.Find("#setting-editor-word-wrap-control").Change(true);
 
         var stored = await new EditorSettingsStore(_host.Stores.Db).GetAsync();
-        Assert.Equal(32, stored.FontSize);
-        Assert.True(stored.WordWrap);
+        Assert.Equal((32, 2, true), (stored.FontSize, stored.TabSize, stored.WordWrap));
+        Assert.Contains(("Editor font size: 32 px.", NotificationKind.Success), _host.Notifications.Sent);
+        Assert.Empty(cut.FindAll("#setting-editor-font-size-control-error"));
     }
 
     [Fact]
@@ -213,5 +247,49 @@ public sealed class SettingsSectionsTests : IDisposable
         Assert.Empty(_host.Stores.Db.Writes);
         Assert.Empty(_host.Stores.Db.Deletes);
         Assert.Empty(_host.Stores.Db.Clears);
+    }
+
+    /// <summary>UI test 2026-12-29 (CB-1): only a browser without a pairing is told to pair an engine.</summary>
+    [Theory]
+    [InlineData(BridgeState.Reconnecting, "Can't reach the engine.")]
+    [InlineData(BridgeState.Failed, "Can't reach the engine.")]
+    [InlineData(BridgeState.Disconnected, "Pair an engine first (Engine connections › Add), then connect to a database.")]
+    public void Connections_does_not_ask_to_pair_an_engine_that_is_only_away(BridgeState state, string expected)
+    {
+        _host.Bridge.SetState(state);
+
+        var cut = _host.Open("settings/connections");
+
+        Assert.Contains(cut.FindAll(".akml-settings-status"), e => e.TextContent.Trim() == expected);
+    }
+
+    [Fact]
+    public void Connections_follows_the_reason_that_comes_after_the_state()
+    {
+        var dialler = new FakeEngineAutoConnect();
+        _host.Ctx.Services.AddSingleton<IEngineAutoConnect>(dialler);
+        _host.Bridge.SetState(BridgeState.Failed);
+        var cut = _host.Open("settings/connections");
+        Assert.Contains("Can't reach the engine.", cut.Markup);
+
+        dialler.Fail(EngineConnectFailureKind.PairingRequired);
+
+        cut.WaitForAssertion(() => Assert.Contains("Pair an engine first", cut.Markup));
+    }
+
+    /// <summary>UI test 2026-12-29 (CB-4): one entry is not "1 entries".</summary>
+    [Theory]
+    [InlineData(1, "1 entry", "Clear the one diagnostic entry kept in this browser?")]
+    [InlineData(2, "2 entries", "Clear the 2 diagnostic entries kept in this browser?")]
+    public void Diagnostics_counts_its_entries_in_words_that_fit(int count, string shown, string question)
+    {
+        for (var i = 0; i < count; i++) _host.Diagnostics.Log(DiagnosticLevel.Info, "test", $"entry {i}");
+        _host.Dialogs.ConfirmAnswer = _ => false;
+
+        var cut = _host.Open("diagnostics");
+
+        Assert.Contains(cut.FindAll(".akml-settings-status"), e => e.TextContent.Trim() == shown);
+        cut.Find("[data-testid=setting-diagnostics-log] .akml-btn--danger").Click();
+        Assert.Equal(question, Assert.Single(_host.Dialogs.Confirms).Message);
     }
 }

@@ -8,7 +8,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell -> Engine.
     /// </summary>
     [MessagePackObject]
-    public class AiChatRequest
+    public class AiChatRequest : ISessionScoped
     {
         /// <summary>Session identifier to look up the active connection and schema context.</summary>
         [Key(0)]

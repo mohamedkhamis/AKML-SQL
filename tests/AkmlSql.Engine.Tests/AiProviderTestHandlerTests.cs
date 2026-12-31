@@ -441,4 +441,43 @@ public class AiProviderTestHandlerTests
 
         Assert.Equal(42, response!.RequestId);
     }
+
+    // ─── UI test 2026-12-29, SS-8: "custom" names no service ───
+
+    [Theory]
+    [InlineData(401, "The API key was rejected by vLLM box (HTTP 401).")]
+    [InlineData(404, "was not found at vLLM box (HTTP 404)")]
+    [InlineData(429, "The vLLM box account is rate-limited")]
+    [InlineData(503, "vLLM box is temporarily unavailable")]
+    public void Failures_name_the_service_the_shell_gives(int status, string expected)
+    {
+        var msg = AiProviderTestHandler.MapFailureMessage(new SynthesizedProviderException(status, "x"),
+            "custom", "m", "http://localhost:8000/v1", 30, "vLLM box");
+
+        Assert.Contains(expected, msg);
+        Assert.DoesNotContain("custom", msg);
+    }
+
+    [Theory]
+    [InlineData("https://api.groq.com/openai/v1", "Groq")]
+    [InlineData("http://localhost:8000/v1", "localhost:8000")]
+    public void A_custom_endpoint_without_a_name_is_called_by_its_service_or_server(string endpoint, string expected)
+    {
+        // The chat's live path and an older shell send no name.
+        var msg = AiFailureTaxonomy.Map(new SynthesizedProviderException(401, "x"), "custom", "m", endpoint, 30, "The AI request");
+
+        Assert.StartsWith($"The API key was rejected by {expected} (HTTP 401).", msg);
+    }
+
+    [Fact]
+    public void A_test_request_of_an_older_shell_still_reads()
+    {
+        var old = MessagePackSerializer.Serialize(new object?[] { "custom", "sk", "http://localhost:8000/v1", "m" },
+            MessagePack.Resolvers.ContractlessStandardResolver.Options);
+
+        var request = MessagePackSerializer.Deserialize<AiProviderTestRequest>(old);
+
+        Assert.Equal("m", request.Model);
+        Assert.Null(request.ServiceName);
+    }
 }

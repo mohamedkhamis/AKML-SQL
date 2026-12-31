@@ -76,10 +76,11 @@ namespace AkmlSql.Engine.Execution
         /// after <paramref name="wait"/> surfaces as <see cref="TimeoutException"/>; the entry is removed regardless, so the
         /// next run opens a fresh connection, and the old one closes when its command ends.
         /// </summary>
-        public async Task<bool> CloseAsync(string sessionId, TimeSpan wait, System.Threading.CancellationToken ct)
+        /// <param name="reason">What a run this stops says (<see cref="SessionConnection.StoppedReasonOf"/>).</param>
+        public async Task<bool> CloseAsync(string sessionId, TimeSpan wait, System.Threading.CancellationToken ct, string? reason = null)
         {
             if (!_connections.TryRemove(sessionId, out var conn)) return false;
-            return await conn.CloseAsync(wait, ct).ConfigureAwait(false);
+            return await conn.CloseAsync(wait, ct, reason).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -87,13 +88,14 @@ namespace AkmlSql.Engine.Execution
         /// Removes the entry immediately so a fresh GetOrCreate makes a new connection; the actual
         /// SqlConnection teardown runs on a background task.
         /// </summary>
-        public void Dispose(string sessionId)
+        /// <param name="reason">What a run this stops says (<see cref="SessionConnection.StoppedReasonOf"/>).</param>
+        public void Dispose(string sessionId, string? reason = null)
         {
             if (_connections.TryRemove(sessionId, out var conn))
             {
                 _ = Task.Run(async () =>
                 {
-                    try { await conn.DisposeAsync().ConfigureAwait(false); }
+                    try { await conn.DisposeAsync(reason).ConfigureAwait(false); }
                     catch (Exception ex) { Log.Warning(ex, "SessionConnectionRegistry: async dispose failed for session {Session}", sessionId); }
                 });
             }

@@ -374,7 +374,7 @@ namespace AkmlSql.Shell.Shared.Dialogs
             };
             nameBox.SetResourceReference(BackgroundProperty, ThemeTokens.SurfaceInput);
             nameBox.SetResourceReference(ForegroundProperty, ThemeTokens.TextPrimary);
-            nameBox.SetResourceReference(BorderBrushProperty, ThemeTokens.BorderDefault);
+            nameBox.SetResourceReference(BorderBrushProperty, ThemeTokens.BorderControl);
             nameBox.SetResourceReference(TextBoxBase.CaretBrushProperty, ThemeTokens.TextPrimary);
             AutomationProperties.SetName(nameBox, "Environment name");
             Grid.SetColumn(nameBox, 1);

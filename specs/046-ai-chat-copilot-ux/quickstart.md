@@ -69,7 +69,7 @@ database. Record results in `baseline.md` (pass/fail, SSMS build, date).
 | S2-3 | Scroll up in a long conversation, send from the composer | View follows your own message; an answer arriving while scrolled up does not move the view |
 | S2-4 | Switch theme light → dark → high contrast | All chat elements follow; tab through every control with a screen reader on — each announced by name |
 | S3-1 | Type, press Ctrl+Enter | Sent (if not: record it — research R14 fallback) |
-| S3-2 | Hover Send with text / empty / while sending | `Send (Ctrl+Enter)` / `Type a question first` / `Wait for the answer to finish` |
+| S3-2 | Hover Send with text / empty / while sending | `Send (Ctrl+Enter)` / `Type a question first` / `Wait for the answer to finish` (web: the button reads Stop, `Stop the answer (Esc)`) |
 | S3-3 | Hover New chat, the selector, Copy conversation, a block's Copy and Insert | Each shows its tooltip |
 | S4-1 | Configure two agents; open the selector | Entries `Name · Provider · model`; current one selected |
 | S4-2 | Pick the other agent; send | Note `Now answering with …`; answer attributed to it |

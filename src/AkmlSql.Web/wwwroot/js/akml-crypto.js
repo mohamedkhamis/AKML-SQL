@@ -36,10 +36,11 @@ async function withKeyStore(mode, body) {
         return await new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_KEY_MATERIAL, mode);
             let result = null;
-            body(tx.objectStore(STORE_KEY_MATERIAL), value => { result = value; });
+            // UI test 2026-12-29, FS-1: the error starts with its name ("QuotaExceededError: …"), as in akml-indexeddb.js.
+            const fail = error => reject(new Error(`${error?.name ?? 'AbortError'}: ${error?.message || 'The key was not stored.'}`));
+            body(tx.objectStore(STORE_KEY_MATERIAL), value => { result = value; }, fail);
             tx.oncomplete = () => resolve(result);
-            tx.onerror = () => reject(tx.error);
-            tx.onabort = () => reject(tx.error ?? new Error('The key transaction was aborted.'));
+            tx.onabort = () => fail(tx.error);
         });
     } finally {
         db.close();
@@ -59,11 +60,12 @@ function getStoredWrapKey() {
  * writes it and every other reads that one back. Resolves with the key that won. An established key is never replaced.
  */
 function storeWrapKeyIfAbsent(candidate) {
-    return withKeyStore('readwrite', (store, done) => {
+    return withKeyStore('readwrite', (store, done, fail) => {
         const req = store.get(PRIMARY_WRAP_KEY);
         req.onsuccess = () => {
             if (req.result) { done(req.result); return; }
-            store.add(candidate, PRIMARY_WRAP_KEY).onsuccess = () => done(candidate);
+            try { store.add(candidate, PRIMARY_WRAP_KEY).onsuccess = () => done(candidate); }
+            catch (error) { fail(error); }   // a full browser may refuse at once; thrown out of here nobody would hear of it
         };
     });
 }

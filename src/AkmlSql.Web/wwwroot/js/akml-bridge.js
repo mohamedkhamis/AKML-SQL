@@ -159,6 +159,11 @@ export function receive(id) {
     });
 }
 
+/** UI test 2026-12-29, LN-2: bytes given to send() that have not left the browser yet (a big request on a slow line). */
+export function unsentBytes(id) {
+    return _sockets.get(id)?.ws.bufferedAmount ?? 0;
+}
+
 export function getState(id) {
     const state = _sockets.get(id);
     if (!state) return 3;   // Closed

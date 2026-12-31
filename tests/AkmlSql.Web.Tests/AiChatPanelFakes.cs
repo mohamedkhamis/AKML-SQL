@@ -7,6 +7,15 @@ internal sealed class FakeAiClientFactory : IAiClientFactory
 {
     public List<AiChatRequest> Requests { get; } = new();
 
+    /// <summary>What a streamed call fails with; null answers it.</summary>
+    public Exception? Throw { get; set; }
+
+    /// <summary>With <see cref="Throw"/>: the answer starts and then breaks off.</summary>
+    public bool ThrowAfterText { get; set; }
+
+    /// <summary>A streamed answer waits for it before its first text.</summary>
+    public TaskCompletionSource? Gate { get; set; }
+
     public Task<string> SendAsync(string providerId, AiChatRequest request, CancellationToken ct)
     {
         Requests.Add(request);
@@ -18,13 +27,19 @@ internal sealed class FakeAiClientFactory : IAiClientFactory
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
         Requests.Add(request);
+        if (Gate != null) await Gate.Task;
+        if (Throw != null && !ThrowAfterText) throw Throw;
         yield return "It lists ";
+        if (Throw != null) throw Throw;
         yield return "databases.";
         await Task.CompletedTask;
     }
 
     public bool IsOriginAllowed(string providerId, string origin) => true;
-    public bool IsBrowserDirectCapable(string providerId) => true;
+    public bool IsBrowserDirectCapable(string providerId) => !DesktopOnly.Contains(providerId);
+
+    /// <summary>Providers whose API the browser cannot call; none unless a test names one.</summary>
+    public HashSet<string> DesktopOnly { get; } = new();
 }
 
 internal sealed class FakeAiPreference : IAiPreference

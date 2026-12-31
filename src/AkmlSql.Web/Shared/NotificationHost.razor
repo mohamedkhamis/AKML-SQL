@@ -3,15 +3,19 @@
     status messages. Mounted once in MainLayout; position:fixed, so it adds no in-flow row to the layout's
     three-row grid. Information and success are polite status messages; errors are alerts and stay until
     closed. Never uses the reserved error-banner test id. Styles: .akml-toast* in components/shell.css.
+    UI test 2026-12-29, CN-18: messages lie above the Connect to database dialog but never on it: beside it, or above it on a
+    narrow window, where the dialog gives way by their height (js/akml-toasts.js).
 *@
 @using AkmlSql.Web.Services
-@implements IDisposable
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
 @inject INotificationService Notifications
+@inject IJSRuntime JS
 
 @{ var visible = Notifications.Visible; }
 @if (visible.Count > 0)
 {
-    <div class="akml-toast-stack" data-testid="toast-stack">
+    <div class="akml-toast-stack" @ref="_stack" data-testid="toast-stack">
         @foreach (var note in visible)
         {
             var id = note.Id;
@@ -31,7 +35,26 @@
 }
 
 @code {
+    private ElementReference _stack;
+    private IJSObjectReference? _module;
+    private bool _watched;
+
     protected override void OnInitialized() => Notifications.Changed += OnChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var any = Notifications.Visible.Count > 0;
+        if (any == _watched) return;
+        _watched = any;
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-toasts.js");
+            if (_module == null) return;
+            if (any) await _module.InvokeVoidAsync("watch", _stack);
+            else await _module.InvokeVoidAsync("unwatch");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the messages show all the same */ }
+    }
 
     private void OnChanged() => _ = InvokeAsync(StateHasChanged);
 
@@ -56,5 +79,15 @@
         _ => "info",
     };
 
-    public void Dispose() => Notifications.Changed -= OnChanged;
+    public async ValueTask DisposeAsync()
+    {
+        Notifications.Changed -= OnChanged;
+        if (_module == null) return;
+        try
+        {
+            await _module.InvokeVoidAsync("unwatch");
+            await _module.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { /* the page is closing */ }
+    }
 }

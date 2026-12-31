@@ -31,7 +31,7 @@ namespace AkmlSql.Core.Ipc.Messages
     }
 
     [MessagePackObject]
-    public class FormatActionRequest
+    public class FormatActionRequest : ISessionScoped
     {
         [Key(0)]
         public string SessionId { get; set; } = string.Empty;

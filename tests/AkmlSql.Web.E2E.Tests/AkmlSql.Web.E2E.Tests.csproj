@@ -23,6 +23,8 @@
     <PackageReference Include="Deque.AxeCore.Playwright" Version="4.10.*" />
     <!-- FormatStylesTests compares exported SQL Prompt styles with the document model. -->
     <ProjectReference Include="..\..\src\AkmlSql.Formatting\AkmlSql.Formatting.csproj" />
+    <!-- Spec 048 (T049): TeamTestClient speaks the engine's MessagePack RpcMessage protocol to seed Team data without the UI. -->
+    <ProjectReference Include="..\..\src\AkmlSql.Core\AkmlSql.Core.csproj" />
     <PackageReference Include="coverlet.collector" Version="10.0.1">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>

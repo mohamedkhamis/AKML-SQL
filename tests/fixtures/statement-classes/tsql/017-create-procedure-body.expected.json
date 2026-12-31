@@ -1,0 +1,35 @@
+{
+  "statements": [
+    {
+      "line": 2,
+      "classes": [
+        "schema"
+      ]
+    },
+    {
+      "line": 9,
+      "classes": [
+        "schema"
+      ]
+    },
+    {
+      "line": 11,
+      "classes": [
+        "schema"
+      ]
+    },
+    {
+      "line": 13,
+      "classes": [
+        "schema"
+      ]
+    },
+    {
+      "line": 15,
+      "classes": [
+        "schema"
+      ]
+    }
+  ],
+  "parseable": true
+}

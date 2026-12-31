@@ -68,6 +68,11 @@ finding in both modes.
     existing click-to-jump mark), set without a click.
   - **Status segment:** "Parse failed: 1 syntax error." / "Parse failed: {n} syntax errors." / "Parse succeeded.".
     The Run status keeps "Query completed with errors.".
+  - **As built after the UI test of 2026-12-29 (ER-7).** Without a syntax error found, a check that did not reach the end of the
+    script says so instead of "Parse succeeded.": "Parse was cancelled by user." after Cancel, "Parse was stopped." when the
+    engine ended it because the connection was taken away or changed, and "Not parsed: see Messages." for every other reason
+    (a refusal, a timeout, no answer, a lost connection), which the Messages tab names. An error that was found before that
+    still says "Parse failed: …".
   - **Tooltip:** "Parse (Ctrl+F5) — checks the syntax without running it; on the server when connected, else in the
     browser".
 

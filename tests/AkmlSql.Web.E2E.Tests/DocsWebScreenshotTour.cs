@@ -34,7 +34,7 @@ public sealed class DocsWebScreenshotTour(ITestOutputHelper output)
             ViewportSize = new() { Width = 1280, Height = 800 }, ReducedMotion = ReducedMotion.Reduce, ColorScheme = ColorScheme.Light,
         });
         var page = await context.NewPageAsync();
-        var folder = Path.Combine(SandboxEngine.RepoRoot(), "doc", "images", "web");
+        var folder = ScreenshotOutput.Resolve(Path.Combine(SandboxEngine.RepoRoot(), "doc", "images", "web"), "docs");
         Directory.CreateDirectory(folder);
         async Task ShootAsync(ILocator target, string name)
         {

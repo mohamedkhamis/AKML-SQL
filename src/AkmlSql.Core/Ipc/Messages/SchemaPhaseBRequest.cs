@@ -9,7 +9,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// so the browser's first-completion path is never blocked on column metadata.
     /// </summary>
     [MessagePackObject]
-    public sealed class SchemaPhaseBRequest
+    public sealed class SchemaPhaseBRequest : ISessionScoped
     {
         [Key(0)] public string SessionId { get; set; } = string.Empty;
         [Key(1)] public string DatabaseName { get; set; } = string.Empty;

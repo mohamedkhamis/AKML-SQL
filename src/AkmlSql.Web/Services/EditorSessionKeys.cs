@@ -160,7 +160,8 @@ internal static class EditorSessionKeys
             await store.DeleteTabAsync(tabId).ConfigureAwait(false);
             return await store.RestoreSetAsync().ConfigureAwait(false) ?? set;
         }
-        if (legacy != null) await store.ClearAsync().ConfigureAwait(false);
+        // CN-11: with the browser's storage full the old record is the only stored copy: it stays.
+        if (legacy != null && store.Failure == EditorStoreFailure.None) await store.ClearAsync().ConfigureAwait(false);
         return set;
     }
 }

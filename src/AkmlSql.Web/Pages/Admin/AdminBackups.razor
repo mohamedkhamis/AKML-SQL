@@ -1,0 +1,343 @@
+@page "/admin/backups"
+@*
+    Spec 048 (Phase 11, contracts/web-ui.md §10): Administration › Backups — status, passphrase, folder, Back up now and the list.
+    UI review 2026-12-03 (TA11, R53): each action's result or refusal is shown beside the control that caused it, styled as
+    a status or an error; a refused folder keeps what was typed; the passphrase says it needs 12 characters. TA13: times are
+    UTC, year first, and say so. TV15: the caption reads with the table, sizes are in KB or MB, kinds are words.
+    UI test 2026-12-29: a passphrase is typed twice (AD-3); a typed folder stays until it is saved (AD-52); after a move the
+    page says where the earlier backups are (AD-45); busy buttons keep the focus (AD-26); the restore command has the full
+    path of the newest backup (AD-23).
+*@
+@using System.Globalization
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Services
+@using AkmlSql.Web.Shared.Admin
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject ITeamAdminClient Admin
+@inject IJSRuntime JS
+
+<AdminPage PageId="backups" Title="Backups" OnAvailable="LoadAsync" @ref="_frame">
+    <ListState Loaded="_status != null" Error="@_loadError" Stale="_unanswered != null" OnRetry="LoadAsync" TestId="admin-backup" ErrorTestId="admin-backup-message">
+    @if (_status is { } status)
+    {
+        <div data-testid="admin-backup-status" role="status">
+            <dl class="akml-admin-facts">
+                <dt>Last success</dt><dd>@AdminTime.StampWithZone(status.LastSuccessUtc)</dd>
+                <dt>Last failure</dt><dd>@AdminTime.StampWithZone(status.LastFailureUtc) @status.LastError</dd>
+                <dt>Next due</dt><dd>@AdminTime.StampWithZone(status.NextDueUtc)</dd>
+            </dl>
+        </div>
+        <div class="akml-backup-settings">
+            <form class="akml-admin-form" @ref="_passphraseForm" @onsubmit="SavePassphraseAsync" @onsubmit:preventDefault novalidate>
+                <label class="akml-field"><span class="akml-field-label">Backup passphrase (@(status.HasPassphrase ? "set" : "not set"))</span>
+                    <input type="password" class="akml-input" data-testid="admin-backup-passphrase" @bind="_passphrase" @bind:event="oninput" @bind:after="PassphraseTyped" minlength="@MinPassphrase" autocomplete="new-password"
+                           aria-invalid="@(_wrong == WrongField.Passphrase ? "true" : null)"
+                           aria-describedby="@($"admin-backup-passphrase-length admin-backup-passphrase-note{(_wrong == WrongField.Passphrase ? " admin-backup-passphrase-message" : null)}")" />
+                </label>
+                <p class="akml-hint" id="admin-backup-passphrase-length" data-testid="admin-backup-passphrase-length">At least 12 characters.</p>
+                <label class="akml-field"><span class="akml-field-label">Confirm backup passphrase</span>
+                    <input type="password" class="akml-input" data-testid="admin-backup-passphrase-confirm" @bind="_confirm" @bind:event="oninput" @bind:after="PassphraseTyped" autocomplete="new-password"
+                           aria-invalid="@(_wrong == WrongField.Confirm ? "true" : null)"
+                           aria-describedby="@(_wrong == WrongField.Confirm ? "admin-backup-passphrase-message" : null)" />
+                </label>
+                <p class="akml-hint" id="admin-backup-passphrase-note" data-testid="admin-backup-passphrase-note">Without the passphrase, a backup can't be read. Keep it somewhere safe.</p>
+                @if (status.HasPassphrase)
+                {
+                    <p class="akml-hint" data-testid="admin-backup-passphrase-earlier">If you change it, the backups made before still need the previous passphrase.</p>
+                }
+                <button type="submit" class="akml-btn" data-testid="admin-backup-passphrase-save" aria-disabled="@Off(NoPassphraseTyped)">Set passphrase</button>
+                @Message(Area.Passphrase, "admin-backup-passphrase-message")
+            </form>
+            <form class="akml-admin-form" @onsubmit="SaveFolderAsync" @onsubmit:preventDefault>
+                <label class="akml-field"><span class="akml-field-label">Backup folder on the server</span>
+                    <input class="akml-input" data-testid="admin-backup-folder" @bind="_folder" @bind:event="oninput" @bind:after="FolderTyped" aria-invalid="@(_wrong == WrongField.Folder ? "true" : null)"
+                           aria-describedby="@(_area == Area.Folder ? "admin-backup-folder-message" : null)" /></label>
+                <button type="submit" class="akml-btn" data-testid="admin-backup-folder-save" aria-disabled="@Off(_folder == _storedFolder)">Save folder</button>
+                @Message(Area.Folder, "admin-backup-folder-message")
+            </form>
+        </div>
+        <div class="akml-admin-stack">
+            <div class="akml-page-actions">
+                <button type="button" class="akml-btn akml-btn--primary" data-testid="admin-backup-now" @onclick="BackUpNowAsync" @onkeydown="KeyDown" @onkeyup="KeyReleased" @onblur="KeyReleased" aria-disabled="@Off(!status.HasPassphrase)">@(_making ? "Backing up…" : "Back up now")</button>
+                <button type="button" class="akml-btn" data-testid="admin-backup-refresh" @onclick="RefreshAsync" aria-disabled="@Off(false)"><Icon Name="refresh-cw" /><span>Refresh</span></button>
+            </div>
+            @Message(Area.Actions, "admin-backup-message")
+        </div>
+        <p class="akml-hint">Backups run daily after 02:00 in the server's time zone, which the file names use too. The times on this page are in UTC. The newest 14 backups are kept.</p>
+        @foreach (var folder in _earlierFolders)
+        {
+            <p class="akml-hint akml-admin-break" role="status" data-testid="admin-backup-earlier">Earlier backups are still in @folder. They are not in the list below.</p>
+        }
+        <table class="akml-table akml-table--stack" data-testid="admin-backup-list">
+            <caption>Available backups</caption>
+            <thead><tr><th scope="col">Name</th><th scope="col">Created (@AdminTime.Zone)</th><th scope="col">Kind</th><th scope="col">Size</th><th scope="col">Download</th></tr></thead>
+            <tbody>@foreach (var file in _files)
+            {
+                <tr><td data-label="Name" class="akml-admin-break">@file.Name</td><td data-label="Created (@AdminTime.Zone)" class="akml-admin-nowrap">@AdminTime.Stamp(file.CreatedUtc)</td><td data-label="Kind">@Kind(file.Kind)</td><td data-label="Size" class="akml-admin-nowrap">@Size(file.SizeBytes)</td>
+                    <td class="akml-table-actions"><button type="button" class="akml-btn akml-btn--compact" data-testid="@($"admin-backup-download-{file.Name}")" aria-label="@($"Download {file.Name}")" @onclick="e => DownloadAsync(file, e)" @onkeydown="KeyDown" @onkeyup="KeyReleased" @onblur="KeyReleased" aria-disabled="@Off(false)">@(_downloading == file.Name ? "Downloading…" : "Download")</button></td></tr>
+            }</tbody>
+        </table>
+        @if (_files.Length == 0)
+        {
+            <p class="akml-hint" data-testid="admin-backup-empty">No backups in this folder yet. Backups made in another folder stay there.</p>
+        }
+        <p>To restore a backup, open a command prompt as administrator on the server, go to the Engine folder of the AKML SQL installation, and run:</p>
+        <p><code class="akml-admin-break" data-testid="admin-backup-restore-command">@RestoreCommand</code></p>
+        <p>@(_files.Length > 0 ? "This is the newest backup in the list. For another one, change the name. " : null)Enter the passphrase when prompted. Everything after the backup date, including audit entries, will be lost. After a restore, new backups go to the server's default folder until you choose another one here.</p>
+    }
+    </ListState>
+</AdminPage>
+
+<style>
+    .akml-backup-settings { display: grid; gap: var(--akml-scalar-spacing-l); max-width: 640px; }
+    .akml-backup-settings .akml-input { max-width: 100%; box-sizing: border-box; }
+</style>
+
+@code {
+    /// <summary>Where a result is shown: beside the control that caused it.</summary>
+    private enum Area { None, Passphrase, Folder, Actions }
+
+    /// <summary>The box whose text was refused: a passphrase by the page itself, a folder by the engine.</summary>
+    private enum WrongField { None, Passphrase, Confirm, Folder }
+
+    /// <summary>The engine's own minimum (BackupKeyStore.MinPassphraseLength).</summary>
+    private const int MinPassphrase = 12;
+
+    private AdminPage? _frame;
+    private BackupStatusDto? _status;
+    private BackupFileDto[] _files = Array.Empty<BackupFileDto>();
+    private string _passphrase = "", _confirm = "", _folder = "";
+    /// <summary>The server's folder as last heard; the box holds something unsaved while it differs.</summary>
+    private string _storedFolder = "";
+    /// <summary>The folder <see cref="_files"/> was read from.</summary>
+    private string _listedFolder = "";
+    /// <summary>Folders that held backups when the server moved on to another one.</summary>
+    private readonly List<string> _earlierFolders = new();
+    private string? _message;
+    private string? _loadError;
+    /// <summary>A change without an answer: the list is read again when the connection is back, and says what became of it (CC-2).</summary>
+    private BackupRequest? _unanswered;
+    private Area _area;
+    private bool _isError;
+    private bool _busy;
+    private bool _making;
+    private string? _downloading;
+    private WrongField _wrong;
+    private bool _focusWrong;
+    private bool _keyRepeats;
+    private ElementReference _passphraseForm;
+    private IJSObjectReference? _module;
+
+    private bool NoPassphraseTyped => _passphrase.Length == 0 && _confirm.Length == 0;
+
+    /// <summary>aria-disabled, not disabled: a button that is disabled while it has the focus drops it to the page (AD-26).</summary>
+    private string? Off(bool nothingToDo) => _busy || nothingToDo ? "true" : null;
+
+    private string RestoreCommand
+    {
+        get
+        {
+            var folder = _files.Length > 0 ? _listedFolder : _storedFolder;
+            if (!folder.EndsWith('\\')) folder += '\\';
+            return $"AkmlSql.Engine.exe team restore --file \"{folder}{(_files.Length > 0 ? _files[0].Name : "<backup file>")}\"";
+        }
+    }
+
+    /// <summary>The first read; Refresh and the other actions keep the page and answer beside their own button.</summary>
+    private async Task LoadAsync()
+    {
+        if (_unanswered is { } change) { await SettleAsync(change); return; }
+        await RefreshAsync();
+        _loadError = _status == null ? _message ?? "The backups could not be read." : null;
+    }
+
+    private async Task SettleAsync(BackupRequest change)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var response = await Admin.BackupsAsync(new() { Action = BackupActions.List });
+            if (!response.Ok || response.Status is not { } now) return;
+            _unanswered = null;
+            var moved = !SameFolder(_storedFolder, now.Folder);
+            var known = _files.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Accept(response, saved: moved ? change.Folder : null);
+            ShowFiles(response.Backups);
+            if (change.Action == BackupActions.SetFolder)
+                Show(Area.Folder, moved ? "Backup folder saved." : "The backup folder was not changed, because the connection was lost. Save it again.", !moved);
+            else if (change.Action == BackupActions.BackupNow && !moved && response.Backups.Any(b => !known.Contains(b.Name)))
+                Show(Area.Actions, "Backup made.", false);
+            // Otherwise what was said stays: the backup may still be on its way, and no answer tells which passphrase is set.
+        }
+        finally { _busy = false; }
+    }
+
+    private RenderFragment Message(Area area, string testId) => builder =>
+    {
+        if (_message == null || _area != area) return;
+        builder.OpenElement(0, "p");
+        builder.AddAttribute(1, "id", testId);
+        builder.AddAttribute(2, "class", _isError ? "akml-field-error" : "akml-admin-status");
+        builder.AddAttribute(3, "role", _isError ? "alert" : "status");
+        builder.AddAttribute(4, "data-testid", testId);
+        builder.AddContent(5, _message);
+        builder.CloseElement();
+    };
+
+    private static string Kind(string? kind) =>
+        string.IsNullOrEmpty(kind) ? string.Empty : char.ToUpperInvariant(kind[0]) + kind[1..];
+
+    /// <summary>34,997 bytes reads "34.2 KB"; the exact count stays in the downloaded file.</summary>
+    internal static string Size(long bytes) => bytes switch
+    {
+        1 => "1 byte",
+        < 1024 => bytes.ToString("N0", CultureInfo.InvariantCulture) + " bytes",
+        < 1024 * 1024 => (bytes / 1024d).ToString("0.0", CultureInfo.InvariantCulture) + " KB",
+        _ => (bytes / (1024d * 1024d)).ToString("0.0", CultureInfo.InvariantCulture) + " MB",
+    };
+
+    private void Show(Area area, string? message, bool isError)
+    {
+        _area = message == null ? Area.None : area;
+        _message = message;
+        _isError = isError;
+        _wrong = WrongField.None;
+    }
+
+    private void Accept(BackupResponse response, string? saved)
+    {
+        if (response.Status is { } status)
+        {
+            _status = status;
+            // What was typed stays until it is saved: also after a refusal (TA11), another button (AD-52) or more typing meanwhile.
+            if (_folder == _storedFolder || _folder == saved) _folder = status.Folder;
+            _storedFolder = status.Folder;
+            _frame?.SetBackupStatus(status);
+        }
+    }
+
+    private void ShowFiles(BackupFileDto[] files)
+    {
+        if (_files.Length > 0 && !SameFolder(_listedFolder, _storedFolder) && !_earlierFolders.Exists(f => SameFolder(f, _listedFolder)))
+            _earlierFolders.Add(_listedFolder);
+        _earlierFolders.RemoveAll(f => SameFolder(f, _storedFolder));
+        _files = files;
+        _listedFolder = _storedFolder;
+    }
+
+    private static bool SameFolder(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    // An error goes with the text it was about once nothing is left to save.
+    private void PassphraseTyped() { if (_isError && _area == Area.Passphrase && NoPassphraseTyped) Show(Area.None, null, false); }
+    private void FolderTyped() { if (_isError && _area == Area.Folder && _folder == _storedFolder) Show(Area.None, null, false); }
+
+    // The button keeps the focus, so a held Enter presses it again after each answer: each time another backup, and only the
+    // newest 14 are kept. The key's repeats and the second half of a double click are not presses of their own.
+    private void KeyDown(KeyboardEventArgs e) => _keyRepeats = e.Repeat && e.Key == "Enter";
+    private void KeyReleased() => _keyRepeats = false;
+    private bool IsRepeat(MouseEventArgs e) => e.Detail > 1 || (e.Detail == 0 && _keyRepeats);
+
+    private async Task ActAsync(BackupRequest request, Area area, bool list = false)
+    {
+        if (_busy) return;
+        _busy = true; Show(Area.None, null, false);
+        _unanswered = null;
+        var hadPassphrase = _status?.HasPassphrase == true;
+        try
+        {
+            var response = await Admin.BackupsAsync(request);
+            Accept(response, saved: response.Ok ? request.Folder : null);
+            if (response.Ok && list) ShowFiles(response.Backups);
+            if (response is { Ok: false, Message: BackupResponses.AnswerLost })
+            {
+                var next = request.Action switch
+                {
+                    BackupActions.SetPassphrase => " The passphrase may have been changed: set it again to be sure.",
+                    BackupActions.SetFolder => " Refresh to see which folder is used.",
+                    BackupActions.BackupNow => " Refresh to see whether the backup was made.",
+                    _ => null,
+                };
+                Show(area, response.Message + next, true);
+                if (next != null) _unanswered = request;
+                return;
+            }
+            // Only a passphrase that was taken leaves the boxes, and not one typed meanwhile (UI test 2026-12-29, AD-3).
+            if (response.Ok && request.Passphrase != null && _passphrase == request.Passphrase && _confirm == request.Passphrase) _passphrase = _confirm = "";
+            var done = !response.Ok ? null : request.Action switch
+            {
+                BackupActions.BackupNow => "Backup made.",
+                BackupActions.SetPassphrase => hadPassphrase ? "Backup passphrase changed. It applies to backups made from now on." : "Backup passphrase set.",
+                BackupActions.SetFolder => "Backup folder saved.",
+                _ => null,
+            };
+            Show(area, response.Ok ? done ?? response.Message : response.Message ?? "The server refused this. Try again.", !response.Ok);
+            // The engine's own answer to a folder has the status with it; a server out of reach says nothing about the folder.
+            if (response is { Ok: false, Status: not null } && area == Area.Folder) _wrong = WrongField.Folder;
+        }
+        finally { _busy = false; }
+    }
+
+    private Task RefreshAsync() => ActAsync(new() { Action = BackupActions.List }, Area.Actions, list: true);
+    private Task SaveFolderAsync() => _folder == _storedFolder ? Task.CompletedTask
+        : ActAsync(new() { Action = BackupActions.SetFolder, Folder = _folder }, Area.Folder, list: true);
+    private async Task BackUpNowAsync(MouseEventArgs e)
+    {
+        if (_busy || IsRepeat(e) || _status?.HasPassphrase != true) return;
+        _making = true;
+        try { await ActAsync(new() { Action = BackupActions.BackupNow }, Area.Actions, list: true); }
+        finally { _making = false; }
+    }
+    private async Task SavePassphraseAsync()
+    {
+        if (_busy || NoPassphraseTyped) return;
+        if (_passphrase.Length < MinPassphrase || _passphrase != _confirm)
+        {
+            var tooShort = _passphrase.Length < MinPassphrase;
+            Show(Area.Passphrase, tooShort ? $"Use a passphrase of at least {MinPassphrase} characters." : "The passphrases don't match.", true);
+            _wrong = tooShort ? WrongField.Passphrase : WrongField.Confirm;
+            _focusWrong = true;
+            return;
+        }
+        await ActAsync(new() { Action = BackupActions.SetPassphrase, Passphrase = _passphrase }, Area.Passphrase);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusWrong) return;
+        _focusWrong = false;
+        try
+        {
+            await using var ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            await ui.InvokeVoidAsync("focusFirstInvalid", _passphraseForm);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    private async Task DownloadAsync(BackupFileDto file, MouseEventArgs e)
+    {
+        if (_busy || IsRepeat(e)) return;
+        _busy = true; _downloading = file.Name; Show(Area.None, null, false);
+        try
+        {
+            var chunks = new List<byte[]>(); long offset = 0;
+            do
+            {
+                var response = await Admin.BackupsAsync(new() { Action = BackupActions.Download, BackupName = file.Name, Offset = offset, Length = 4 * 1024 * 1024 });
+                if (!response.Ok || response.Chunk is not { Length: > 0 and <= 4 * 1024 * 1024 } bytes || response.TotalLength != file.SizeBytes || bytes.Length > file.SizeBytes - offset)
+                    throw new InvalidOperationException("Incomplete backup download.");
+                chunks.Add(bytes); offset += bytes.Length;
+            } while (offset < file.SizeBytes);
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-download.js");
+            await _module.InvokeVoidAsync("downloadBytes", file.Name, chunks.ToArray());
+        }
+        catch (Exception) { Show(Area.Actions, "The backup could not be downloaded. Refresh the list and try again.", true); }
+        finally { _busy = false; _downloading = null; }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        _passphrase = _confirm = "";
+        if (_module != null) { try { await _module.DisposeAsync(); } catch (JSDisconnectedException) { } }
+    }
+}

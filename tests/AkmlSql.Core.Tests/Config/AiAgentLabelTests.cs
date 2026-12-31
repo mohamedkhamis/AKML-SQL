@@ -44,6 +44,14 @@ public class AiAgentLabelTests
     public void A_blank_provider_is_left_out_with_its_separator()
         => Assert.Equal("Mine · m1", AiAgentLabel.Format("Mine", "", "m1"));
 
+    /// <summary>UI test 2026-12-29 (AI-14): the web edition gives the service's own name.</summary>
+    [Theory]
+    [InlineData("Fast one", "Groq", "Fast one · Groq · llama")]
+    [InlineData("groq", "Groq", "groq · llama")]
+    [InlineData("Fast one", null, "Fast one · llama")]
+    public void A_service_is_named_as_given(string name, string? service, string expected)
+        => Assert.Equal(expected, AiAgentLabel.FormatService(name, service, "llama"));
+
     [Fact]
     public void Only_a_name_reads_as_the_name()
         => Assert.Equal("Kimi", AiAgentLabel.Format("Kimi", null, null));

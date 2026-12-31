@@ -2,6 +2,20 @@
 
 AKML SQL works with the connection your query window already uses. Connect in SSMS the way you normally do, and AKML SQL picks up the active connection, loads the database schema, and starts offering completions, hover info, and schema-aware features.
 
+## Connections in the browser with Team mode
+
+[Team mode](team-mode.md) separates **Shared with you** connections from your personal connections. Administrators
+store shared passwords on the AKML server and grant users or roles read-only, read-and-change-data, or full access.
+The browser selects the shared connection by identifier and never receives its saved password. Your role and the
+connection grant both limit statements. Revoking a grant disconnects affected tabs. Use a database login whose
+actual permissions match the intended access, particularly for read-only sharing.
+
+Creating personal connections requires **Add personal connections**. Remembered personal passwords are protected
+on the server for that account. From another computer, personal Windows authentication is unavailable: use SQL or
+PostgreSQL authentication, or an administrator-defined shared connection. On the server, personal Windows sign-in
+can use the browser's Windows identity. A shared connection whose authentication is **The AKML server's Windows
+account** signs in as the account the AKML service runs under. The AKML server looks up the names of the database servers.
+
 ## Connect a query window
 
 1. Open a new query window in SSMS.
@@ -54,6 +68,7 @@ In the web edition you connect from **Connect to database** (the connection stat
   - if it fails, the dialog says "Saved without the password: the login test failed —" and the server's reason. Nothing is kept;
   - with no engine that keeps passwords connected, the dialog says "Saved. No engine that keeps passwords is connected, so the password was not checked or kept.".
 - **Forget it** removes a remembered password from the engine. Unticking Remember and saving does the same.
+- **With Team mode on**, the dialog lists the connections your administrator shared with you first and opens on one of them; **Add connection** makes one of your own when your role allows it. Your own connections are saved on the AKML server for your account, not in the browser. A password is remembered only with a saved connection, for your account only. See [Team mode](team-mode.md#share-database-connections).
 - Passwords saved by the SSMS extension are separate. They belong to your Windows account on your machine, the web engine runs as its own account, and it never reuses them.
 - Saved connections and pairings belong to the address you opened. `http://localhost:…` and `http://127.0.0.1:…` are different addresses to the browser, so each has its own list. **Export settings** and **Import settings** (Settings) move your preferences between addresses or browsers. They do not move connections, pairings or passwords.
 

@@ -14,17 +14,22 @@ namespace AkmlSql.Web.E2E.Tests.Harness;
 /// </summary>
 public sealed class SandboxEngine : IAsyncDisposable
 {
-    private SandboxEngine(Process process, string root, int port, string exe, string config)
+    private SandboxEngine(Process process, string root, int port, string exe, string config, bool remote)
     {
         Process = process;
         Root = root;
         Port = port;
         _exe = exe;
         _config = config;
+        _remote = remote;
     }
 
     private readonly string _exe;
     private readonly string _config;
+    private readonly bool _remote;
+
+    /// <summary>Spec 048: the engine's <c>--config</c> path; the Team store sits beside it (<c>{Root}\team</c>).</summary>
+    public string ConfigPath => _config;
 
     public Process Process { get; private set; }
 
@@ -38,12 +43,68 @@ public sealed class SandboxEngine : IAsyncDisposable
     /// Spec 042 (FR-093): false writes <c>"postgreSql": { "enabled": false }</c> into the engine's own config.json first, so the engine
     /// neither advertises <c>dialect.postgresql.v1</c> nor registers a PostgreSQL handler - an engine as it was before the feature.
     /// </param>
-    public static async Task<SandboxEngine> StartAsync(bool postgreSqlEnabled = true, string? webRoot = null)
+    /// <param name="remote">Spec 048 (research R23): every browser counts as remote (<c>AKML_TEST_PEERS_ARE_REMOTE=1</c>), as one on
+    /// another computer would — it may not turn Team mode on or off.</param>
+    public static Task<SandboxEngine> StartAsync(bool postgreSqlEnabled = true, string? webRoot = null, bool remote = false) =>
+        StartCoreAsync(postgreSqlEnabled, webRoot, remote, beforeLaunch: null);
+
+    /// <summary>
+    /// Spec 048 (T049): a sandbox engine with Team mode already on — the support tool (<c>team on</c>) is run against the
+    /// sandbox config first, with the owner's password and the backup passphrase on standard input, then the engine starts.
+    /// </summary>
+    public static Task<SandboxEngine> StartTeamAsync(string owner, string password, string passphrase, bool remote = false, string? webRoot = null) =>
+        StartCoreAsync(true, webRoot, remote, async (exe, config, root) =>
+        {
+            var (code, output, error) = await RunToolAsync(exe, config, root, $"{password}\n{passphrase}\n", "on", "--owner", owner);
+            if (code != 0) throw new InvalidOperationException($"team on exited {code}: {output} {error}");
+        });
+
+    /// <summary>Spec 048 (V10): runs <c>AkmlSql.Engine.exe team &lt;args&gt; --config &lt;sandbox config&gt;</c>.</summary>
+    public Task<(int ExitCode, string Output, string Error)> RunTeamToolAsync(string? stdin, params string[] args) =>
+        RunToolAsync(_exe, _config, Root, stdin, args);
+
+    private static async Task<(int ExitCode, string Output, string Error)> RunToolAsync(string exe, string config, string root, string? stdin, params string[] args)
     {
-        var exe = Path.Combine(RepoRoot(), "src", "AkmlSql.Engine", "bin", "Debug", "net10.0", "win-x64", "AkmlSql.Engine.exe");
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Path.GetDirectoryName(exe)!,
+        };
+        psi.ArgumentList.Add("team");
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+        psi.ArgumentList.Add("--config");
+        psi.ArgumentList.Add(config);
+        psi.Environment["AKML_APP_DATA_ROOT"] = root;
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("The support tool did not start.");
+        if (stdin != null) await process.StandardInput.WriteAsync(stdin);
+        process.StandardInput.Close();
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await process.WaitForExitAsync(timeout.Token);
+        return (process.ExitCode, await output, await error);
+    }
+
+    private static async Task<SandboxEngine> StartCoreAsync(bool postgreSqlEnabled, string? webRoot, bool remote,
+        Func<string, string, string, Task>? beforeLaunch)
+    {
+        var exe = InstalledTestRoot.Current is { } installed
+            ? Path.Combine(installed, "Engine", "AkmlSql.Engine.exe")
+            : Path.Combine(RepoRoot(), "src", "AkmlSql.Engine", "bin", "Debug", "net10.0", "win-x64", "AkmlSql.Engine.exe");
         if (!File.Exists(exe)) throw new Xunit.SkipException($"Build the engine first (Debug): {exe}");
 
         var root = Directory.CreateTempSubdirectory("akml-e2e-engine-").FullName;
+        if (InstalledTestRoot.Current is { } installedRoot)
+        {
+            // The engine rewrites its sibling Web manifest. Stage its installed bytes so a Team sandbox cannot
+            // change discovery state for the real IIS/files-only installation.
+            var staged = Path.Combine(root, "Engine");
+            CopyInstalledEngine(Path.Combine(installedRoot, "Engine"), staged);
+            exe = Path.Combine(staged, "AkmlSql.Engine.exe");
+        }
         var appData = Directory.CreateDirectory(Path.Combine(root, "AKML SQL")).FullName;
         File.WriteAllText(Path.Combine(appData, "config.json"), JsonSerializer.Serialize(new
         {
@@ -58,7 +119,8 @@ public sealed class SandboxEngine : IAsyncDisposable
             bridge = new { enabled = true, bindAddress = "127.0.0.1", port, webRoot = webRoot ?? "", tokenStorePath = Path.Combine(root, "tokens.json"), tokenTtlDays = 1 },
         }));
 
-        var engine = new SandboxEngine(Launch(exe, config, root), root, port, exe, config);
+        if (beforeLaunch != null) await beforeLaunch(exe, config, root);
+        var engine = new SandboxEngine(Launch(exe, config, root, remote), root, port, exe, config, remote);
         try
         {
             await engine.WaitListeningAsync();
@@ -77,14 +139,27 @@ public sealed class SandboxEngine : IAsyncDisposable
     /// </summary>
     public async Task RestartAsync()
     {
-        try { if (!Process.HasExited) Process.Kill(entireProcessTree: true); } catch { /* already gone */ }
-        await Process.WaitForExitAsync();
+        await StopAsync();
         Process.Dispose();
-        Process = Launch(_exe, _config, Root);
+        Process = Launch(_exe, _config, Root, _remote);
         await WaitListeningAsync();
     }
 
-    private static Process Launch(string exe, string config, string root)
+    private static void CopyInstalledEngine(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source)) File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
+        foreach (var child in Directory.EnumerateDirectories(source)) CopyInstalledEngine(child, Path.Combine(destination, Path.GetFileName(child)));
+    }
+
+    /// <summary>Stops this sandbox process before an offline restore; never controls the installed service.</summary>
+    public async Task StopAsync()
+    {
+        if (!Process.HasExited) Process.Kill(entireProcessTree: true);
+        await Process.WaitForExitAsync();
+    }
+
+    private static Process Launch(string exe, string config, string root, bool remote)
     {
         var psi = new ProcessStartInfo(exe, $"--web --config \"{config}\"")
         {
@@ -94,6 +169,7 @@ public sealed class SandboxEngine : IAsyncDisposable
             WorkingDirectory = Path.GetDirectoryName(exe)!,
         };
         psi.Environment["AKML_APP_DATA_ROOT"] = root;
+        if (remote) psi.Environment["AKML_TEST_PEERS_ARE_REMOTE"] = "1";
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Engine did not start.");
         // Drain the pipes so a chatty engine can never block on a full stdout buffer.
         process.OutputDataReceived += (_, _) => { };

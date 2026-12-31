@@ -7,6 +7,8 @@ companion `data-*` attributes, hidden `*-complete` markers with `data-version` f
 edge-trigger waits. bUnit and Playwright select through these ids only; CSS classes change with
 the restyle and are never selectors.
 
+Added after the UI test of 2026-12-29: `results-cell-input-hint` (the keys of a text cell's editor, GR-2).
+
 ## Never change (existing tests select them)
 
 `results-cell-{r}-{c}`, `results-cell-input`, `results-apply`, `results-apply-message`,
@@ -38,7 +40,7 @@ header cells carry `data-header-c`, resize handles `data-col`. The grid root's
 | Grid | `results-corner`, `results-rownum-{r}`, `results-col-{c}`, `results-col-resizer-{c}`, `results-sort-{c}`, `results-col-type-{c}`, `results-context-menu`, `results-header-menu`, `results-view-value`, `results-save-csv`, `results-save-tsv`, `results-cell-tooltip`, `results-cell-invalid-{r}-{c}`, `results-insert-invalid-{i}-{c}`, `results-apply-blocked` (why Apply is disabled) |
 | Grid menus | Cell menu: `results-menu-copy`, `results-menu-copy-headers`, `results-menu-copy-as` (submenu `results-menu-copy-csv`, `-json`, `-markdown`, `-insert`), `results-menu-select-all`, `results-menu-view-value`, `results-menu-set-null`, `results-save-csv`, `results-save-tsv`, `results-menu-delete-row` (Delete / Restore). Header menu: `results-menu-autofit`, `results-menu-autofit-all`, `results-menu-reset-widths`, `results-menu-copy-name`, `results-menu-sort-asc`, `results-menu-sort-desc`, `results-menu-sort-clear` |
 | View value | `results-view-value` (the dialog), `results-view-value-title`, `results-view-value-type`, `results-view-value-size`, `results-view-value-text`, `results-view-value-cut` (engine-cut note), `results-view-value-copy`, `results-view-value-copied`, `results-view-value-close` |
-| Messages | `messages-list`, `messages-line-{i}`, `messages-error-{i}`, `messages-completion` |
+| Messages | `messages-list`, `messages-refusal-summary` (a refused script in Team mode, spec 048), `messages-line-{i}`, `messages-error-{i}`, `messages-completion` |
 | Toolbar | `execute-cancel` (existing, relabelled "Cancel if not started"), `parse-button`, `db-selector`, `db-selector-list`, `doc-new`, `doc-open`, `doc-open-input`, `doc-save`, `doc-saveas`, `view-menu` (opens `view-menu-list`), `view-toggle-{panel}` (`nav`, `schema`, `results`, `ai`, `maximise`), `view-cycle-panes`, `caps-maxrows`, `caps-timeout` (the existing ids, kept — earlier drafts said `caps-rows`) |
 | Document bar | `doc-bar`, `doc-name`, `doc-modified` (present only while modified). `doc-open` is a `<label>` around the hidden `doc-open-input` (`id=akml-doc-open-input`; the Open command clicks it); tab strips render `tabstrip-{name}` (`results`, `ai`, `preview`) |
 | Workspace | `workspace`, `workspace-schema`, `workspace-ai`, `workspace-results`, `workspace-splitter-left`, `workspace-splitter-right`, `workspace-splitter-bottom`, `workspace-edge-left`, `workspace-edge-right`, `workspace-edge-bottom`, `workspace-edge-nav`, `workspace-reset-layout`. The side panels and the results host stay in the DOM while hidden — assert visibility, not presence. Region ids for F6: `#akml-ws-centre`, `#akml-ws-results`, `#akml-ws-schema`, `#akml-ws-ai` |

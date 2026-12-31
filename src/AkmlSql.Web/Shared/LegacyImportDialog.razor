@@ -1,0 +1,115 @@
+@using AkmlSql.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject ILegacyImport Import
+@inject IJSRuntime JS
+
+<div class="akml-scrim">
+    <div class="akml-dialog" role="dialog" aria-modal="true" aria-labelledby="legacy-import-title" tabindex="-1"
+         data-testid="legacy-import-dialog" @ref="_panel" @onkeydown="KeyAsync">
+        <div class="akml-dialog-header">
+            <h2 class="akml-dialog-title" id="legacy-import-title">@(Offer.HasItems ? "Bring this browser's data into your account?" : "Your AI agents stay behind")</h2>
+        </div>
+        <div class="akml-dialog-body">
+            @if (Offer.HasItems)
+            {
+                <p>
+                    The originals stay in this browser. Imported items will follow your account on the AKML server@(Offer.Tabs.Count > 0 ? ", except query tabs, which open in this browser only" : "").
+                </p>
+                <ul class="akml-legacy-import-items" data-testid="legacy-import-items">
+                    @if (Offer.Tabs.Count > 0)
+                    {
+                        <li>@LegacyImportText.Count(Offer.Tabs.Count, "open query tab") with @(Offer.Tabs.Count == 1 ? "its" : "their") text: <NameList Names="@Offer.Tabs.Take(MaxTabNames).ToList()" />@(Offer.Tabs.Count > MaxTabNames ? $" and {Offer.Tabs.Count - MaxTabNames} more" : "")</li>
+                    }
+                    @if (Offer.SettingsSections > 0) { <li>@LegacyImportText.Count(Offer.SettingsSections, "settings section")</li> }
+                    @if (Offer.Styles > 0) { <li>@LegacyImportText.Count(Offer.Styles, "style")</li> }
+                    @if (Offer.Snippets > 0) { <li>@LegacyImportText.Count(Offer.Snippets, "snippet")</li> }
+                    @if (Offer.Connections > 0) { <li>@LegacyImportText.Count(Offer.Connections, "saved connection")</li> }
+                </ul>
+                @if (Offer.Connections > 0)
+                {
+                    <p class="akml-hint">Saved connections are imported when your account can add personal connections. Passwords are not imported.</p>
+                }
+                <p data-testid="legacy-import-once">
+                    After “Don't import” nobody is asked again in this browser: what is listed here stays behind and is there again when Team mode is off. “Ask me later” leaves the question for the next time this page is opened.
+                </p>
+            }
+            @if (Offer.AiAgents > 0)
+            {
+                <p data-testid="legacy-import-agents">
+                    @(Offer.AiAgents == 1 ? "1 AI agent is" : $"{Offer.AiAgents} AI agents are") not brought into your account, because of the API keys stored with @(Offer.AiAgents == 1 ? "it. It stays" : "them. They stay") in this browser and @(Offer.AiAgents == 1 ? "is" : "are") there again when Team mode is off.
+                </p>
+            }
+            @if (_error != null) { <p class="akml-field-error" role="alert">@_error</p> }
+        </div>
+        <div class="akml-dialog-footer">
+            <button type="button" class="akml-btn" data-testid="legacy-import-decline" aria-disabled="@(_busy ? "true" : null)" @onclick="DeclineAsync">@(Offer.HasItems ? "Don't import" : "OK")</button>
+            @if (Offer.HasItems)
+            {
+                <button type="button" class="akml-btn" data-testid="legacy-import-later" aria-disabled="@(_busy ? "true" : null)" @onclick="LaterAsync">Ask me later</button>
+                <button type="button" class="akml-btn akml-btn--primary" data-testid="legacy-import-accept" aria-disabled="@(_busy ? "true" : null)" @onclick="AcceptAsync">@(_busy ? "Importing…" : "Import")</button>
+            }
+        </div>
+    </div>
+</div>
+
+<style>
+    .akml-legacy-import-items { overflow-wrap: anywhere; }
+</style>
+
+@code {
+    [Parameter, EditorRequired] public LegacyImportOffer Offer { get; set; } = default!;
+    [Parameter] public EventCallback<LegacyImportResult?> OnFinished { get; set; }
+
+    /// <summary>Closed without an answer: nothing is recorded.</summary>
+    [Parameter] public EventCallback OnPostponed { get; set; }
+    private const int MaxTabNames = 5;
+    private ElementReference _panel;
+    private IJSObjectReference? _ui;
+    private IAsyncDisposable? _otherTabs;
+    private bool _busy, _stashed, _disposed;
+    private string? _error;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+            if (_ui != null) { _stashed = await _ui.InvokeAsync<bool>("stashFocus", _panel); await _ui.InvokeVoidAsync("trapTab", _panel); }
+            // SI-2: the dialog itself, not a button: it opens under the hands of someone who presses Enter for something else.
+            await _panel.FocusAsync();
+            _otherTabs = await Import.WatchAnswerAsync(() => InvokeAsync(AnsweredElsewhereAsync));
+            if (_disposed && _otherTabs != null) await _otherTabs.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { }
+    }
+    private Task AnsweredElsewhereAsync()
+    {
+        if (_busy || _disposed) return Task.CompletedTask;   // pressed here meanwhile: that answer says it
+        _busy = true;
+        return OnFinished.InvokeAsync(Offer.HasItems ? new LegacyImportResult(0, 0) { AnsweredElsewhere = true } : null);
+    }
+    private async Task DeclineAsync()
+    {
+        if (_busy) return; _busy = true; _error = null;
+        try { await Import.DeclineAsync(); await OnFinished.InvokeAsync(null); }
+        catch (Exception) { _error = "The choice could not be saved. Try again."; _busy = false; }
+    }
+    private Task LaterAsync() => _busy ? Task.CompletedTask : OnPostponed.InvokeAsync();
+    private async Task AcceptAsync()
+    {
+        if (_busy) return; _busy = true; _error = null;
+        try { var result = await Import.ImportAsync(); await OnFinished.InvokeAsync(result); }
+        catch (EngineLinkLostException) { _error = "The AKML server stopped answering before the import finished. The originals are kept. Press Import to go on: what has arrived is not added twice. “Don't import” stops here, and what has arrived stays in your account."; _busy = false; }
+        catch (Exception) { _error = "The import could not finish. The originals are kept. Press Import to try again: what has arrived is not added twice. “Don't import” stops here, and what has arrived stays in your account."; _busy = false; }
+    }
+    private Task KeyAsync(KeyboardEventArgs key) => key.Key != "Escape" ? Task.CompletedTask : Offer.HasItems ? LaterAsync() : DeclineAsync();
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_otherTabs != null) await _otherTabs.DisposeAsync();
+        if (_ui == null) return;
+        try { await _ui.InvokeVoidAsync("untrapTab", _panel); if (_stashed) await _ui.InvokeVoidAsync("restoreFocus"); await _ui.DisposeAsync(); }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { }
+    }
+}

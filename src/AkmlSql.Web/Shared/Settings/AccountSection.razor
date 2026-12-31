@@ -1,0 +1,253 @@
+@*
+    Spec 048 (T068, contracts/web-ui.md §4): Settings › Account, shown with Team mode on. Who is signed in, the password
+    change, and this user's sessions — each can be ended, and "Sign out everywhere else" ends all but this one. Both ask first,
+    name what they end and say what happened, as Administration › Users does (UI test 2026-12-29, SI-6).
+*@
+@using AkmlSql.Core.Ipc.Messages
+@using AkmlSql.Web.Pages
+@using AkmlSql.Web.Services
+@inject ITeamAccount Team
+@inject ITeamAdminClient Admin
+@inject IDialogService Dialogs
+@inject INotificationService Notifications
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="akml-account-section" data-testid="account-section">
+    @if (Team.Account is { } account)
+    {
+        <dl class="akml-account-facts">
+            <dt>Name</dt>
+            <dd data-testid="account-display-name"><span dir="auto">@account.DisplayName</span></dd>
+            <dt>Username</dt>
+            <dd data-testid="account-username">@account.Username</dd>
+        </dl>
+
+        <h3 class="akml-account-heading">Password</h3>
+        <div @ref="_passwordArea" @oninput="@(e => _typed |= e.Value is string)">
+            @if (_changing)
+            {
+                @* UI test 2026-12-29, CA-6: a word in the search box dropped the passwords that were typed. *@
+                @if (_typed)
+                {
+                    <KeepShown Section="@AkmlSql.Web.Services.Settings.SettingsCatalog.Account" What="your new password" />
+                }
+                <ChangePassword Embedded="true" OnChanged="PasswordChangedAsync" OnCancel="CloseChange" />
+            }
+            else
+            {
+                @if (_changed)
+                {
+                    <p class="akml-account-done" id="account-password-changed" data-testid="password-changed" role="status">
+                        <Icon Name="circle-check" Size="16" /> @ChangePassword.ChangedText
+                    </p>
+                }
+                <button type="button" class="akml-btn" data-testid="account-change-password" @ref="_changeButton"
+                        aria-describedby="@(_changed ? "account-password-changed" : null)" @onclick="OpenChange">Change password…</button>
+            }
+        </div>
+
+        <h3 class="akml-account-heading">Your sessions</h3>
+        <div @ref="_sessionsArea" class="akml-account-sessions" role="group" aria-label="Your sessions" tabindex="-1">
+            <ListState Loaded="_loaded" Error="@_message" ErrorTestId="account-sessions-message" OnRetry="LoadAsync" TestId="account-sessions">
+                <table class="akml-table akml-table--stack" data-testid="account-sessions">
+                    <thead>
+                        <tr><th scope="col">Browser</th><th scope="col">From</th><th scope="col">Signed in</th><th scope="col">Last active</th><th scope="col"><span class="akml-visually-hidden">Actions</span></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var s in _sessions)
+                        {
+                            <tr data-testid="@($"account-session-{s.Id}")">
+                                <td data-label="Browser"><span dir="auto">@BrowserOf(s)</span>@if (s.IsCurrent) {<span class="akml-account-current"> (This session)</span>}</td>
+                                <td data-label="From">@s.SourceAddress</td>
+                                <td data-label="Signed in">@LocalTime.Stamp(s.SignedInUtc)</td>
+                                <td data-label="Last active">@LocalTime.Stamp(s.LastActiveUtc)</td>
+                                @if (s.IsCurrent)
+                                {
+                                    <td></td>
+                                }
+                                else
+                                {
+                                    <td class="akml-table-actions">
+                                        <button type="button" class="akml-btn akml-btn--compact" data-testid="@($"account-session-end-{s.Id}")"
+                                                aria-label="@($"End the session on {BrowserOf(s)}, signed in {LocalTime.Stamp(s.SignedInUtc)}")"
+                                                aria-disabled="@(_ending ? "true" : null)" @onclick="() => EndAsync(s)">End…</button>
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (_sessions.Any(s => !s.IsCurrent))
+                {
+                    <button type="button" class="akml-btn" data-testid="account-signout-others"
+                            aria-disabled="@(_ending ? "true" : null)" @onclick="EndOthersAsync">Sign out everywhere else…</button>
+                }
+            </ListState>
+        </div>
+    }
+</div>
+
+<style>
+    .akml-account-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--akml-scalar-spacing-xs) var(--akml-scalar-spacing-m); }
+    .akml-account-facts dt { color: var(--akml-text-secondary); }
+    .akml-account-facts dd { margin: 0; overflow-wrap: anywhere; }
+    .akml-account-heading { margin: var(--akml-scalar-spacing-m) 0 var(--akml-scalar-spacing-s); font-size: 1em; }
+    .akml-account-sessions:focus { outline: none; }
+    .akml-account-sessions .akml-table { margin-bottom: var(--akml-scalar-spacing-s); }
+    .akml-account-current { color: var(--akml-text-secondary); }
+    .akml-account-done { display: flex; align-items: center; gap: var(--akml-scalar-spacing-xs); margin: 0 0 var(--akml-scalar-spacing-s); color: var(--akml-statustext-success); }
+    .akml-account-done .akml-icon { flex: 0 0 auto; }
+</style>
+
+@code {
+    private SessionDto[] _sessions = Array.Empty<SessionDto>();
+    private bool _loaded, _ending, _focusSessions;
+    private string? _message, _focusId;
+    private ElementReference _sessionsArea;
+
+    protected override Task OnInitializedAsync()
+    {
+        Team.Changed += OnTeamChanged;
+        return LoadAsync();
+    }
+
+    /// <summary>AD-36: a new name shows here while the page is open, as it does in the account menu.</summary>
+    private void OnTeamChanged() => _ = InvokeAsync(StateHasChanged);
+
+    // UI test 2026-12-29, SI-19: the form closes after the change and on Cancel. The focus goes back to the button, which
+    // reads the result out, and the message stays until the form is opened again.
+    private bool _changing, _typed, _changed, _focusButton;
+    private ElementReference _passwordArea, _changeButton;
+    private IJSObjectReference? _ui;
+
+    private void OpenChange()
+    {
+        _changing = true;
+        _typed = false;
+        _changed = false;
+    }
+
+    private void CloseChange()
+    {
+        _changing = false;
+        _focusButton = true;
+    }
+
+    private Task PasswordChangedAsync()
+    {
+        _changed = true;
+        CloseChange();
+        return LoadAsync();   // the change ended the other sessions (SI-7)
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            if (_focusButton && !_changing)
+            {
+                _focusButton = false;
+                await _changeButton.FocusAsync();
+            }
+            if (_ui == null && Team.Account != null)
+            {
+                _ui = await JS.InvokeAsync<IJSObjectReference>("import", "./js/akml-ui.js");
+                // The Enter that opens the form does not send it as well, and the one that sent it does not open it again.
+                if (_ui != null)
+                {
+                    await _ui.InvokeVoidAsync("holdEnterRepeats", _passwordArea);
+                    await _ui.InvokeVoidAsync("holdSecondPress", _passwordArea);   // the same for a double click
+                }
+            }
+            if (_focusSessions && _ui != null)
+            {
+                // The pressed button went with its row: the next session's button, or the one below the list, or the list.
+                _focusSessions = false;
+                await _ui.InvokeVoidAsync("focusIfLost", _sessionsArea,
+                    _focusId is { } id ? $"[data-testid='account-session-end-{id}']" : "[data-testid='account-signout-others']");
+            }
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException) { /* the page is going away */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Team.Changed -= OnTeamChanged;
+        if (_ui == null) return;
+        try { await _ui.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private async Task LoadAsync()
+    {
+        var reply = await Admin.ListSessionsAsync();
+        _message = reply.Ok ? null : reply.Message ?? "Your sessions could not be read. Try again.";
+        if (!reply.Ok) return;   // the list that was read last stays under the message
+        _sessions = reply.Sessions;
+        _loaded = true;
+    }
+
+    private static string BrowserOf(SessionDto s) => string.IsNullOrWhiteSpace(s.BrowserLabel) ? "an unnamed browser" : s.BrowserLabel;
+
+    private async Task EndAsync(SessionDto session)
+    {
+        if (_ending) return;
+        _ending = true;
+        try
+        {
+            var from = string.IsNullOrEmpty(session.SourceAddress) ? null : $" from {session.SourceAddress}";
+            var confirmed = await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "End this session?",
+                Message = $"The session on {BrowserOf(session)}{from}, signed in {LocalTime.Stamp(session.SignedInUtc)}, ends now, and its running queries are stopped. " +
+                          "Whoever uses that browser must sign in again.",
+                ConfirmLabel = "End session",
+                Destructive = true,
+                ConfirmTestId = "account-session-end-confirm",
+            });
+            if (!confirmed) return;
+            var place = Array.FindIndex(_sessions, s => s.Id == session.Id);
+            _focusId = (_sessions.Skip(place + 1).Concat(_sessions.Take(Math.Max(place, 0)).Reverse())).FirstOrDefault(s => !s.IsCurrent)?.Id;
+            await EndAsync(new[] { session.Id },
+                ended => ended > 0 ? $"Ended the session on {BrowserOf(session)}." : $"The session on {BrowserOf(session)} had already ended.");
+        }
+        finally { _ending = false; }
+    }
+
+    private async Task EndOthersAsync()
+    {
+        if (_ending) return;
+        _ending = true;
+        try
+        {
+            var count = _sessions.Count(s => !s.IsCurrent);
+            var confirmed = await Dialogs.ConfirmAsync(new DialogRequest
+            {
+                Title = "Sign out everywhere else?",
+                Message = (count == 1 ? "Your other session ends now, and its running queries are stopped." : $"Your {count} other sessions end now, and their running queries are stopped.") +
+                          " This browser stays signed in.",
+                ConfirmLabel = "Sign out everywhere else",
+                Destructive = true,
+                ConfirmTestId = "account-signout-others-confirm",
+            });
+            if (!confirmed) return;
+            // Also a session that started since the list was read.
+            await LoadAsync();
+            if (_message != null) return;
+            _focusId = null;
+            await EndAsync(_sessions.Where(s => !s.IsCurrent).Select(s => s.Id).ToArray(),
+                ended => ended switch { 0 => "Your other sessions had already ended.", 1 => "Ended 1 other session.", _ => $"Ended {ended} other sessions." });
+        }
+        finally { _ending = false; }
+    }
+
+    private async Task EndAsync(string[] ids, Func<int, string> done)
+    {
+        var reply = ids.Length == 0 ? new SessionEndResponse { Ok = true } : await Admin.EndSessionsAsync(ids);
+        if (reply.Ok) Notifications.Notify(done(reply.Ended), reply.Ended > 0 ? NotificationKind.Success : NotificationKind.Info);
+        await LoadAsync();
+        if (!reply.Ok) _message ??= reply.Message;
+        _focusSessions = true;
+    }
+}

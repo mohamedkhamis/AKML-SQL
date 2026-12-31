@@ -30,7 +30,17 @@ public sealed record ConnectionTarget(
     bool RememberPassword = false,
     bool TrustServerCertificate = false,
     string? SavedConnectionId = null,
-    string? CopyPasswordFrom = null);
+    string? CopyPasswordFrom = null,
+    string? SharedConnectionId = null,
+    string? PersonalConnectionId = null,
+    long? PersonalRowVersion = null)
+{
+    /// <summary>
+    /// Spec 048 (US5): a connection of Team mode — a shared one (the engine signs in with what the administrator stored; the
+    /// browser sends no credentials) or a personal one of the account (the engine builds it from the stored definition).
+    /// </summary>
+    public bool IsTeamConnection => SharedConnectionId != null || PersonalConnectionId != null;
+}
 
 /// <summary>
 /// Review WEB-06: the outcome of a Disconnect. <see cref="Released"/> means the engine closed the session's connection;
@@ -46,9 +56,11 @@ public sealed record DisconnectResult(bool Released, bool RolledBack, string? Wa
 /// <see cref="Remembered"/> (spec 043 follow-up, review): the SQL Server password the connect asked the engine to remember is
 /// in the engine's store now; false when it was not asked for or the engine could not keep it. Review, round 2: an engine with
 /// only <c>credentials.sqlserver.v1</c> cannot say, so a password it was asked to keep counts as kept, as it did before.
+/// <see cref="ConnectionName"/> (UI test 2026-12-29, CN-6): the name the user knows the connection by, when a tab could not
+/// reconnect to a connection of Team mode.
 /// </summary>
 public sealed record ConnectResult(bool Ok, string? Error = null, bool PasswordRequired = false, string? ServerVersion = null,
-    string? ErrorCode = null, bool Remembered = false)
+    string? ErrorCode = null, bool Remembered = false, string? ConnectionName = null)
 {
     public static ConnectResult Failed(string error) => new(false, error);
 }

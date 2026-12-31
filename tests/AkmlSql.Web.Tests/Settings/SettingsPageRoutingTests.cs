@@ -53,6 +53,36 @@ public sealed class SettingsPageRoutingTests : IDisposable
         Assert.EndsWith("/settings/queries", _host.Nav.Uri);
     }
 
+    /// <summary>UI test 2026-12-29, VA-4: ten sections with one title could not be told apart in the browser's history.</summary>
+    [Fact]
+    public void The_tab_title_names_the_section()
+    {
+        string Title(IRenderedComponent<AkmlSql.Web.Pages.Settings> page) =>
+            _host.Ctx.Render(page.FindComponent<Microsoft.AspNetCore.Components.Web.PageTitle>().Instance.ChildContent!).Markup.Trim();
+
+        Assert.Equal("Code analysis — Settings — AKML SQL", Title(_host.Open("settings/code-analysis")));
+        Assert.Equal("Diagnostics — Settings — AKML SQL", Title(_host.Open("diagnostics")));
+        var cut = _host.Open("settings/queries");
+        Assert.Equal("Queries — Settings — AKML SQL", Title(cut));
+        cut.Find("[data-testid=settings-filter]").Input("row");   // the matches of every section
+        Assert.Equal("Settings — AKML SQL", Title(cut));
+    }
+
+    /// <summary>UI test 2026-12-29, WD-1: a section without a match is dimmed; Enter on it, or a click, does nothing.</summary>
+    [Fact]
+    public void A_section_without_a_match_does_not_open()
+    {
+        var cut = _host.Open("settings/queries");
+        cut.Find("[data-testid=settings-filter]").Input("no setting has these words");
+        var before = _host.Nav.Uri;
+        Assert.Equal("true", cut.Find("[data-testid=settings-nav-general]").GetAttribute("aria-disabled"));
+
+        cut.Find("[data-testid=settings-nav-general]").Click();
+
+        Assert.Equal(before, _host.Nav.Uri);
+        Assert.Equal("no setting has these words", cut.Find("[data-testid=settings-filter]").GetAttribute("value"));
+    }
+
     [Fact]
     public async Task At_settings_ai_the_agent_list_is_shown()
     {

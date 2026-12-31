@@ -45,7 +45,7 @@ How the suggestion list behaves while you type.
 - **JOIN clause assistance** — after `JOIN`, suggest related tables first, with the full `ON` condition built from their foreign keys.
 - **Suggest table aliases** — give inserted tables a short alias, for example `Orders o`.
 - **Disable native SSMS IntelliSense** — turn off SSMS's own IntelliSense so the two lists don't compete. Recommended.
-- **Commit with Space** and **Commit with Dot** — let Space or `.` accept the highlighted suggestion, as well as Tab and Enter.
+- **Commit with Space** and **Commit with Dot** — let Space or `.` accept the highlighted suggestion, as well as Tab and Enter. A dot completes only the name of a variable. It leaves everything else as you typed it, for example a table alias.
 - **Show snippets in the completion list** — include snippet shortcuts (such as `ssf`) in the list.
 
 ### Tooltips
@@ -219,11 +219,11 @@ You can also turn a rule off for one line, one script, the current session or ev
 Connect AKML SQL to an AI provider. See [AI Assistance](ai-assistance.md) for what the AI features do.
 
 - **AI agents** — your saved AI connections, up to 20, in a list with each agent's **Name**, **Provider**, **Model** and **Status** (Ready, Failed, Not tested or Needs API key, with the time of the last check). The active agent has a ● mark. Use the buttons above the list:
-  - **Add…** and **Edit…** open the agent window: **Name**, **Enabled**, **Provider**, **Model**, **API key** and **Endpoint URL** (needed for Azure OpenAI and custom providers). **Test connection** in that window checks what you typed with a short test request. **OK** puts the change in the list, and the Options window's **OK** saves it. Double-click an agent or press Enter to edit it.
+  - **Add…** and **Edit…** open the agent window: **Name**, **Enabled**, **Provider**, **Model**, **API key** and **Endpoint URL** (needed for Azure OpenAI and custom providers). **Add…** starts with **Start from a template**. It fills these in for a well-known service such as Groq, OpenRouter, DeepSeek or Mistral AI (see [AI Assistance](ai-assistance.md#start-from-a-template)). **Test connection** in that window checks what you typed with a short test request. **OK** puts the change in the list, and the Options window's **OK** saves it. Double-click an agent or press Enter to edit it.
   - **Duplicate** copies the selected agent, key included. **Delete** removes it after asking, and names the features that use it. You can also press the Delete key.
   - **Set as active** makes the selected agent the default. **Test** checks the selected agent as it is saved.
 - **Selected agent** — a summary of the agent selected in the list: its provider, model, endpoint and key, which features it answers, and its last check.
-- **API keys** are stored encrypted and are never shown again. When you edit an agent, leave the key box empty to keep the stored key. If you change the provider, enter a key for the new one.
+- **API keys** are stored encrypted. When you edit an agent, leave the key box empty to keep the stored key, or click **Show** to see it in the box. If you change the provider, or a custom agent's server, enter a key for the new one. Picking another provider or template also replaces the old service's model and endpoint, and takes a key you typed for it out of the box. They come back when you return to the agent's own provider.
 - **Feature assignments** — which agent each feature uses (chat, text-to-SQL, explain, fix, optimize, index suggestions, inline suggestions). **Use active agent** follows whichever agent is active.
 - **Fallback order** — the agents to try, in order, when the one answering fails.
 - **Privacy mode** — what is sent to the provider: **Full** (your SQL and schema as they are), **Schema Only** (values in your SQL are hidden), **Anonymous** (values hidden and table and column names replaced), or **Offline** / **Disabled** (nothing is sent; AI features are off).

@@ -30,6 +30,19 @@ public static class EditorDocument
     /// <summary>True for a name the editor gave (<c>SQLQuery{n}</c>), not one the user chose.</summary>
     public static bool IsDefaultName(string? name) => name != null && DefaultNamePattern.IsMatch(name);
 
+    private static readonly Regex NumberedName = new(@"^(.*\S) \([0-9]{1,6}\)$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    /// <summary>UI test 2026-12-29, CX-3: <c>Report</c> → <c>Report (2)</c>, or the next number that is not <paramref name="taken"/>.</summary>
+    internal static string NumberedCopy(string name, Func<string, bool> taken)
+    {
+        var bare = NumberedName.Match(name) is { Success: true } m ? m.Groups[1].Value : name;
+        for (int n = 2; ; n++)
+        {
+            var candidate = $"{bare} ({n})";
+            if (candidate != name && !taken(candidate)) return candidate;
+        }
+    }
+
     /// <summary>
     /// A name the user typed (Save, Save as), made safe to save under: the characters a file name cannot hold removed,
     /// a trailing <c>.sql</c> dropped (the file gets one), spaces and dots trimmed; nothing left gives the next default
@@ -63,14 +76,14 @@ public static class EditorDocument
         return cleaned.Length == 0 ? DefaultName(nextDefaultNumber) : cleaned;
     }
 
-    /// <summary>The browser title: <c>orders-audit* - SERVER.db - AKML SQL</c>, or <c>SQLQuery1 - AKML SQL</c>
+    /// <summary>The browser title: <c>orders-audit* — SERVER.db — AKML SQL</c>, or <c>SQLQuery1 — AKML SQL</c>
     /// with no connection.</summary>
     public static string TitleFor(string name, bool modified, string? server, string? database)
     {
         var title = name + (modified ? "*" : string.Empty);
         if (!string.IsNullOrEmpty(server))
-            title += string.IsNullOrEmpty(database) ? $" - {server}" : $" - {server}.{database}";
-        return title + " - AKML SQL";
+            title += string.IsNullOrEmpty(database) ? $" — {server}" : $" — {server}.{database}";
+        return title + " — AKML SQL";
     }
 
     /// <summary>
@@ -95,7 +108,29 @@ public static class EditorDocument
         }
         if (text.Length > DocumentSizeLimit.MaxDocumentSizeChars || Encoding.UTF8.GetByteCount(text) > DocumentSizeLimit.MaxDocumentSizeChars)
             return new DecodedFile(null, "The file is larger than the 10 MB limit for a document.");
+        if (LooksBinary(text)) return new DecodedFile(null, NotTextError);
         return new DecodedFile(text, null);
+    }
+
+    /// <summary>UI review 2026-12-03 (IT13): why a file that is not text (a picture, an archive) opens nothing.</summary>
+    public const string NotTextError = "It is not a text file: the editor opens .sql scripts and other text files.";
+
+    /// <summary>
+    /// UI review 2026-12-03 (IT13): whether decoded text is really binary data. A picture chosen through "All files" opened as a
+    /// tab of garbage under "Opened photo.png.". A NUL never occurs in a script (and UTF-16 without a BOM decodes to one between
+    /// every letter); other control characters count when they are more than one in a hundred of the first 8,000. Tab, line
+    /// breaks, form feed and the old end-of-file mark (Ctrl+Z) are text.
+    /// </summary>
+    internal static bool LooksBinary(string text)
+    {
+        int n = Math.Min(text.Length, 8_000), controls = 0;
+        for (int i = 0; i < n; i++)
+        {
+            char c = text[i];
+            if (c == '\0') return true;
+            if (c < ' ' && c is not ('\t' or '\n' or '\r' or '\f' or '\v' or '\u001A')) controls++;
+        }
+        return n > 0 && controls * 100 > n;
     }
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);

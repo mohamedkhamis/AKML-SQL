@@ -17,6 +17,19 @@ Satisfies **FR-024 – FR-036** and **FR-053 – FR-058**. Shell-side, WPF, prog
 > spec-037 layout it replaced; the working-copy, CRUD, validation, key-protection and health
 > contracts that follow are unchanged. Tests: `AiAssistanceTabsLayoutTests`.
 
+> **As built after the UI test of 2026-12-29** (SS-1 to SS-9), in the Add / Edit AI agent window:
+> a provider picked by hand takes the new provider's endpoint and model when the old ones came from
+> another service's template, and the saved agent's endpoint does not move to another provider; going
+> back to the agent's own provider brings its saved endpoint and model back; a typed key leaves the box
+> when a template or provider moves to another service, and is back when its service is (typing in the
+> Endpoint box keeps it; a cleared endpoint or "(None)" does not free it for another service); a refusal
+> and a test outcome leave with the service they name; a test's answer that comes after an edit is
+> neither shown nor recorded as health, also for the toolbar's Test; Escape in an open list closes the list only; the form
+> scrolls when the window reaches the work area; key addresses are links; the template line of the key
+> help shows in Add only. In the list a long name ends in "…" before its "(copy)" or number, with the
+> full name in a tooltip, and the actions above it wrap at the window's smallest width. Tests:
+> `AiAgentDialogUxTests`, `AiAgentTemplatesAndKeyTests`, `AiAgentHealthTests`, `AiAgentListPageTests`.
+
 The page keeps its current structure and gains a list above the provider rows. The provider rows
 become the **editor for the selected agent**.
 

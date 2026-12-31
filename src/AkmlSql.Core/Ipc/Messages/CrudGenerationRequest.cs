@@ -7,7 +7,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// Sent Shell -> Engine as MessageType 66 (CrudGeneration).
     /// </summary>
     [MessagePackObject]
-    public class CrudGenerationRequest
+    public class CrudGenerationRequest : ISessionScoped
     {
         /// <summary>Session identifier for the active connection.</summary>
         [Key(0)]

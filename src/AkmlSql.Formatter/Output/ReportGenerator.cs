@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -8,7 +9,7 @@ namespace AkmlSql.Formatter.Output;
 /// </summary>
 public class ReportGenerator
 {
-    private readonly List<FileReport> _files = [];
+    private readonly ConcurrentBag<FileReport> _files = [];
     private long _totalElapsedMs;
 
     public void AddFile(string path, bool modified, bool success, string[] diagnostics, long elapsedMs)
@@ -30,14 +31,15 @@ public class ReportGenerator
 
     public string Generate()
     {
+        var files = _files.ToList();
         var report = new FormatReport
         {
             Timestamp = DateTime.UtcNow,
-            TotalFiles = _files.Count,
-            ModifiedFiles = _files.Count(f => f.Modified),
-            ErrorFiles = _files.Count(f => !f.Success),
+            TotalFiles = files.Count,
+            ModifiedFiles = files.Count(f => f.Modified),
+            ErrorFiles = files.Count(f => !f.Success),
             TotalElapsedMs = _totalElapsedMs,
-            Files = _files
+            Files = files
         };
 
         return JsonSerializer.Serialize(report, ReportJsonContext.Default.FormatReport);

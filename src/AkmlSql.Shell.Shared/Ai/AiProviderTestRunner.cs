@@ -26,16 +26,20 @@ namespace AkmlSql.Shell.Shared.Ai
         /// like "Kimi (Moonshot)" or a canonical id) is normalised through
         /// <see cref="AiProviderIds.Normalize"/> — sending the display string would reproduce the
         /// R8 bug. A blank endpoint is sent as null so the engine applies the provider default.
+        /// The outcome names the service, or a custom endpoint's agent by
+        /// <paramref name="agentName"/>, never the provider id (UI test 2026-12-29, SS-8).
         /// </summary>
         public static AiProviderTestRequest BuildRequest(string? providerSelection, string? model,
-            string? apiKey, string? endpoint)
+            string? apiKey, string? endpoint, string? agentName = null)
         {
+            var provider = AiProviderIds.Normalize(providerSelection);
             return new AiProviderTestRequest
             {
-                Provider = AiProviderIds.Normalize(providerSelection),
+                Provider = provider,
                 Model = (model ?? string.Empty).Trim(),
                 ApiKey = apiKey ?? string.Empty,
                 Endpoint = string.IsNullOrWhiteSpace(endpoint) ? null : endpoint!.Trim(),
+                ServiceName = AiProviderTemplates.ServiceName(provider, endpoint, agentName),
             };
         }
 
@@ -66,7 +70,7 @@ namespace AkmlSql.Shell.Shared.Ai
 
                 if (response.Success)
                 {
-                    return (true, $"Connection succeeded — '{request.Provider}' answered in " +
+                    return (true, $"Connection succeeded — {request.ServiceName ?? request.Provider} answered in " +
                                   $"{response.LatencyMs} ms using model " +
                                   $"'{response.ModelName ?? request.Model}'.");
                 }

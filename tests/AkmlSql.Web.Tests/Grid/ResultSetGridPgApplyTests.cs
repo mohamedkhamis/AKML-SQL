@@ -194,7 +194,7 @@ public sealed class ResultSetGridPgApplyTests : IDisposable
 
         cut.Find("[data-testid=results-apply]").Click();
 
-        Assert.Equal("Row 2, price: " + error, cut.Find("[data-testid=results-apply-message]").TextContent.Trim());
+        Assert.Equal("Row 2, price: " + error + " " + AkmlSql.Web.Shared.ResultSetGrid.NothingSavedNote, cut.Find("[data-testid=results-apply-message]").TextContent.Trim());
         Assert.Equal(error, cut.Find("[data-testid=results-cell-invalid-1-2]").GetAttribute("title"));
         Assert.NotEmpty(cut.FindAll("[data-testid=results-applybar]"));      // the edits are still pending: correct and apply again
         Assert.False(cut.Find("[data-testid=results-apply]").HasAttribute("disabled"));

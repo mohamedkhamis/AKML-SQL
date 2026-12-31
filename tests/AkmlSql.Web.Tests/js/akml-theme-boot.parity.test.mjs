@@ -18,7 +18,7 @@ const wwwroot = join(here, '..', '..', '..', 'src', 'AkmlSql.Web', 'wwwroot');
 const bootSource = readFileSync(join(wwwroot, 'js', 'akml-theme-boot.js'), 'utf8');
 
 /** Run the boot script against a fake page; returns what it did to the link and the root element. */
-function boot({ stored = null, dark = false, contrast = false, storageThrows = false } = {}) {
+function boot({ stored = null, dark = false, contrast = false, forced = false, storageThrows = false } = {}) {
     const link = { href: 'css/themes/light.css', setAttribute(name, value) { this[name] = value; } };
     const attrs = {};
     const storage = {
@@ -29,7 +29,8 @@ function boot({ stored = null, dark = false, contrast = false, storageThrows = f
     };
     const window = {
         localStorage: storage,
-        matchMedia: (q) => ({ matches: (q.includes('prefers-contrast') && contrast) || (q.includes('prefers-color-scheme: dark') && dark) }),
+        matchMedia: (q) => ({ matches: (q.includes('prefers-contrast') && contrast) || (q.includes('prefers-color-scheme: dark') && dark)
+            || (q === '(forced-colors: active)' && forced) }),
     };
     const document = {
         getElementById: (id) => (id === 'akml-theme-css' ? link : null),
@@ -56,6 +57,14 @@ test('System, nothing remembered, or an unknown mode follows the OS', () => {
     assert.equal(boot({ stored: null, dark: true }).href, THEMES.dark);
     assert.equal(boot({ stored: null }).href, THEMES.light);
     assert.equal(boot({ stored: 'sepia', contrast: true }).href, THEMES['high-contrast']);
+});
+
+test('a Windows contrast theme shows the high-contrast theme whatever is remembered (UI test 2026-12-29, VA-1)', () => {
+    for (const stored of ['light', 'dark', 'system', 'high-contrast', null]) {
+        const r = boot({ stored, forced: true, dark: true });
+        assert.equal(r.theme, 'high-contrast', String(stored));
+        assert.equal(r.href, THEMES['high-contrast']);
+    }
 });
 
 test('blocked storage still gives the OS theme', () => {

@@ -22,7 +22,7 @@ public sealed class DatabaseSelectorPgTests : BunitContext
         public string? Database { get; set; } = "northwind";
         public DatabaseKind Kind { get; set; } = DatabaseKind.PostgreSql;
         public TransactionState TransactionState { get; set; }
-        public bool CanChangeDatabase => true;
+        public bool CanChangeDatabase { get; set; } = true;
         public event Action? StateChanged;
         public List<string> Switches { get; } = new();
         public bool Reset { get; set; } = true;
@@ -69,6 +69,28 @@ public sealed class DatabaseSelectorPgTests : BunitContext
     private static void Pick(IRenderedComponent<DatabaseSelectorComponent> cut, string name) =>
         cut.FindAll("[data-testid='db-selector-list'] [role='menuitem'], [data-testid='db-selector-list'] [role='menuitemcheckbox'], [data-testid='db-selector-list'] button")
             .First(e => e.TextContent.Trim() == name).Click();
+
+    /// <summary>UI test 2026-12-29, CB-1: the link broke while the list loaded. The selector stayed disabled after it was back, for "a newer
+    /// engine", so "Try again." could not be done.</summary>
+    [Fact]
+    public async Task The_selector_can_be_used_again_when_the_link_is_back()
+    {
+        var bridge = new Bridge.FakeEngineBridge();
+        bridge.SetState(BridgeState.Open);
+        Services.AddSingleton<IEngineBridge>(bridge);
+        var cut = Render<DatabaseSelectorComponent>();
+        var button = () => cut.Find("[data-testid='db-selector']");
+        Assert.False(button().HasAttribute("disabled"));
+
+        _sql.CanChangeDatabase = false;
+        await cut.InvokeAsync(() => bridge.SetState(BridgeState.Reconnecting));
+        cut.WaitForAssertion(() => Assert.True(button().HasAttribute("disabled")));
+        Assert.Equal("Can't reach the engine", button().GetAttribute("title"));
+
+        _sql.CanChangeDatabase = true;
+        await cut.InvokeAsync(() => bridge.SetState(BridgeState.Open));
+        cut.WaitForAssertion(() => Assert.False(button().HasAttribute("disabled")));
+    }
 
     [Fact]
     public void A_switch_asks_first_and_says_it_reconnects()

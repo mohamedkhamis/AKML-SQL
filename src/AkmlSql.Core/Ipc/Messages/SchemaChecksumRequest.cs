@@ -9,7 +9,7 @@ namespace AkmlSql.Core.Ipc.Messages
     /// See <c>specs/021-web-edition/contracts/schema-cache-shape.md</c>.
     /// </summary>
     [MessagePackObject]
-    public sealed class SchemaChecksumRequest
+    public sealed class SchemaChecksumRequest : ISessionScoped
     {
         /// <summary>The session whose connection to query. Identifies which engine connection.</summary>
         [Key(0)] public string SessionId { get; set; } = string.Empty;

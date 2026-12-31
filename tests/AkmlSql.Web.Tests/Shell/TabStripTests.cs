@@ -369,6 +369,31 @@ public sealed class TabStripTests : BunitContext
         Assert.Empty(module.Invocations.Where(i => i.Identifier == "refocusTabStrip"));
     }
 
+    // UI review 2026-12-03 (IT3): the active query tab stays in view when the strip changes size, and a vertical wheel
+    // scrolls the strip sideways (akml-ui.js watchClosableStrip; the node tests pin what it does). Before, a narrower
+    // window left the active tab out of view with nothing on screen to scroll the strip.
+    [Fact]
+    public void A_closable_strip_is_watched_once_for_size_and_wheel()
+    {
+        var module = JSInterop.SetupModule("./js/akml-ui.js");
+        var cut = RenderClosable("q2");
+
+        cut.WaitForAssertion(() => Assert.Single(module.Invocations.Where(i => i.Identifier == "watchClosableStrip")));
+        cut.Render(p => ClosableParameters(p, Queries, "q1"));
+        Assert.Single(module.Invocations.Where(i => i.Identifier == "watchClosableStrip"));   // once per strip, not per render
+    }
+
+    [Fact]
+    public void A_strip_that_is_not_closable_is_not_watched()
+    {
+        var module = JSInterop.SetupModule("./js/akml-ui.js");
+
+        RenderStrip("results");
+
+        module.VerifyInvoke("trapTabStripKeys");
+        Assert.DoesNotContain(module.Invocations, i => i.Identifier == "watchClosableStrip");
+    }
+
     [Fact]
     public void A_strip_that_is_not_closable_keeps_its_button_tabs()
     {

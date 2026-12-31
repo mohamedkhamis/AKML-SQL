@@ -42,6 +42,23 @@ namespace AkmlSql.Shell.Shared.Tests
                 $"'{keyword}' should auto-trigger object completion after a space");
         }
 
+        /// <summary>After ALTER, DROP and TRUNCATE comes TABLE or VIEW: without them, <c>ALTER ta</c> and Tab wrote dbo.[Order Details].</summary>
+        [Theory]
+        [InlineData("FROM", true)]
+        [InlineData("join", true)]
+        [InlineData("DELETE", true)]
+        [InlineData("INSERT", true)]
+        [InlineData("ALTER", false)]
+        [InlineData("alter", false)]
+        [InlineData("DROP", false)]
+        [InlineData("TRUNCATE", false)]
+        [InlineData("SELECT", false)]
+        [InlineData("", false)]
+        public void Only_before_a_name_the_list_goes_without_keywords(string keyword, bool without)
+        {
+            Assert.Equal(without, CompletionController.LeavesKeywordsOut(keyword));
+        }
+
         [Theory]
         [InlineData("delete")]
         [InlineData("Delete")]
